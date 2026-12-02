@@ -271,7 +271,7 @@ bool SpriteOnStage3(const State& s, uint32_t prim);
 State SpriteStageZero(const State& s);
 
 // draw constants
-void FillSurfaceConstants(const State& s, GuestExtent size, DrawConstants& c);
+void FillSurfaceConstants(const State& s, GuestExtent size, bool vertex_program, DrawConstants& c);
 void FillFogConstants(const State& s, bool vertex_program, DrawConstants& c);
 void FillCombinerConstants(const State& s, DrawConstants& c);
 void FillDepthConstants(const State& s, const DrawShaders& sh, const PsoKey& k, DrawConstants& c);

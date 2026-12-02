@@ -459,9 +459,11 @@ void FillFogConstants(const State& s, bool vertex_program, DrawConstants& c) {
     c.fog[3] = float(s.rs[kRsFogTableMode]);
 }
 
-void FillSurfaceConstants(const State& s, GuestExtent size, DrawConstants& c) {
-    c.surf[0] = float(size.w);
-    c.surf[1] = float(size.h);
+// a vertex program's screen space positions are the render target's pixels, SuperSampleScale of them to each of the
+// frame's on a supersampled back buffer; fixed function and pretransformed positions stay in the frame's
+void FillSurfaceConstants(const State& s, GuestExtent size, bool vertex_program, DrawConstants& c) {
+    c.surf[0] = float(size.w) * (vertex_program ? s.super_x : 1.0f);
+    c.surf[1] = float(size.h) * (vertex_program ? s.super_y : 1.0f);
     c.surf[2] = 1.0f / s.zscale;
     Color(s.rs[kRsFogColor], c.fog_color);
     c.misc[0] = float(SimpleState(s, kMAlphaRef) & 0xFF);

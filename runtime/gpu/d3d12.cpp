@@ -1749,7 +1749,7 @@ void D3D12Backend::UploadConstants(const State& s, const DrawShaders& sh, const 
     // the extension edits the uploaded copy, so its draws always get their own
     bool same = !ext_ && last_vsc_gpu_ && !std::memcmp(last_vsc_.data(), s.vsc.data(), sizeof(s.vsc));
     uint8_t* vsc = same ? nullptr : UploadVertexConstants(s);
-    FillSurfaceConstants(s, size, c);
+    FillSurfaceConstants(s, size, sh.prog, c);
     // points: host pixels per console pixel, also keeps them off the far edge pull out of screen passes
     if (k.topo == uint32_t(Topology::Points)) c.surf[3] = TargetScale();
     FillFogConstants(s, sh.prog, c);

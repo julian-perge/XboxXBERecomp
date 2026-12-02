@@ -2424,7 +2424,7 @@ VkShaderModule VulkanBackend::EnsurePointShader(bool sprite) {
 // false when the ring has no room left for them
 bool VulkanBackend::UploadConstants(const State& s, const DrawShaders& sh, const PsoKey& k,
                                     const DrawTextures& stages, GuestExtent size, DrawConstants& c, Bindings& b) {
-    FillSurfaceConstants(s, size, c);
+    FillSurfaceConstants(s, size, sh.prog, c);
     // points: host pixels per console pixel, also keeps them off the far edge pull out of screen passes
     if (k.topo == uint32_t(Topology::Points)) c.surf[3] = TargetScale();
     FillFogConstants(s, sh.prog, c);
