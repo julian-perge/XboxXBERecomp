@@ -50,6 +50,14 @@ find_library(XBE_GLSLANG glslang REQUIRED)
 find_library(XBE_SPIRV SPIRV REQUIRED)
 find_library(XBE_GLSLANG_RES glslang-default-resource-limits REQUIRED)
 find_path(XBE_GLSLANG_INCLUDE glslang/Public/ShaderLang.h REQUIRED)
+# A static glslang (Fedora) leaves its calls into SPIRV-Tools for the executable to resolve. A shared glslang
+# (Homebrew) carries that dependency itself.
+set(XBE_GLSLANG_DEPS)
+if(XBE_GLSLANG MATCHES "\\.a$")
+    find_library(XBE_SPIRV_TOOLS_OPT SPIRV-Tools-opt REQUIRED)
+    find_library(XBE_SPIRV_TOOLS SPIRV-Tools REQUIRED)
+    set(XBE_GLSLANG_DEPS ${XBE_SPIRV_TOOLS_OPT} ${XBE_SPIRV_TOOLS})
+endif()
 find_package(ZLIB REQUIRED)
 if(APPLE)
     # SDL looks for the Vulkan loader by file name in the default library paths, and Homebrew's lib folder is not one
@@ -242,7 +250,7 @@ function(add_xbe_image target xbe config partitions game_dir)
     target_compile_definitions(${target} PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
     # SDL3 plain, not LINK_ONLY: the window, the audio output and the Vulkan surface need its headers too
     target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus Vulkan::Headers SDL3::SDL3-static
-        ${XBE_GLSLANG} ${XBE_SPIRV} ${XBE_GLSLANG_RES} ZLIB::ZLIB pthread dl)
+        ${XBE_GLSLANG} ${XBE_SPIRV} ${XBE_GLSLANG_RES} ${XBE_GLSLANG_DEPS} ZLIB::ZLIB pthread dl)
     target_link_options(${target} PRIVATE -g)
 endfunction()
 endif()
