@@ -216,7 +216,8 @@ bool CompileGlslang(const std::string& hlsl, const char* entry, bool fragment, s
     }
     glslang::TProgram program;
     program.addShader(&shader);
-    if (!program.link(EShMsgDefault)) {
+    // glslang applies the binding shifts above in mapIO, not in link
+    if (!program.link(EShMsgDefault) || !program.mapIO()) {
         if (error) *error = std::string("glslang: ") + program.getInfoLog();
         return false;
     }

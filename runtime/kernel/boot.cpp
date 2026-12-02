@@ -16,8 +16,10 @@
 #include <windows.h>
 #else
 #include <sys/socket.h>
+#if !defined(__APPLE__)
 #include <sys/syscall.h>  // SYS_pidfd_open: glibc 2.44's <sys/pidfd.h> declares pidfd_open with C++
                           // linkage under clang, so the wrapper does not resolve against libc
+#endif
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
@@ -29,6 +31,8 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <unistd.h>
+
+#include "core/host.h"
 #endif
 #include "xbe/xbe.h"
 
@@ -221,32 +225,17 @@ void Relaunch(const char* exe) {
     }
     std::_Exit(0);
 #else
-    char self[4096] = {};
-    ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
-    if (n <= 0) {
-        LOGE("relaunch: cannot find own executable (%s)", std::strerror(errno));
+    std::string path = host::ExePath();
+    if (path.empty()) {
+        LOGE("relaunch: cannot find own executable");
         std::_Exit(0);
     }
-    std::string path = std::string(self, size_t(n));
     path = path.substr(0, path.find_last_of('/') + 1) + exe;
 
-    // The new instance's argument vector: this one's, read back from
-    // /proc/self/cmdline (the host's argv lives in app's translation unit),
-    // re-pointed at the new executable and carrying --relaunched.
-    std::vector<std::string> args;
-    if (FILE* f = std::fopen("/proc/self/cmdline", "rb")) {
-        std::string cmd;
-        char buf[1024];
-        size_t got;
-        while ((got = std::fread(buf, 1, sizeof(buf), f)) > 0) cmd.append(buf, got);
-        std::fclose(f);
-        for (size_t at = 0; at < cmd.size();) {
-            size_t end = cmd.find('\0', at);
-            if (end == std::string::npos) end = cmd.size();
-            args.emplace_back(cmd, at, end - at);
-            at = end + 1;
-        }
-    }
+    // The new instance's argument vector: this one's, read back from the OS
+    // (the host's argv lives in app's translation unit), re-pointed at the
+    // new executable and carrying --relaunched.
+    std::vector<std::string> args = host::CommandLine();
     if (args.empty()) args.push_back(path);
     else args[0] = path;
     bool relaunched = false;
@@ -266,7 +255,17 @@ void Relaunch(const char* exe) {
     // connect. Closing the pipe instead releases it just the same (it
     // execs on EOF too), so no failure below can leave it blocked.
     int sync_pipe[2] = {-1, -1};
+#if defined(__APPLE__)
+    // macOS has no pipe2, SOCK_CLOEXEC or accept4: each descriptor gets FD_CLOEXEC right after it is made.
+    bool piped = pipe(sync_pipe) == 0;
+    if (piped) {
+        fcntl(sync_pipe[0], F_SETFD, FD_CLOEXEC);
+        fcntl(sync_pipe[1], F_SETFD, FD_CLOEXEC);
+    }
+    if (!piped) {
+#else
     if (pipe2(sync_pipe, O_CLOEXEC) != 0) {
+#endif
         LOGE("relaunch: cannot start %s (%s)", exe, std::strerror(errno));
         std::_Exit(0);
     }
@@ -317,24 +316,47 @@ void Relaunch(const char* exe) {
 
     int listener = -1, pidfd = -1;
     bool listening = false;
+#if defined(__APPLE__)
+    std::string handover_file;
+    if (name.size() + 6 >= sizeof(sockaddr_un{}.sun_path)) {
+#else
     if (name.size() + 1 >= sizeof(sockaddr_un{}.sun_path)) {
+#endif
         LOGE("relaunch: handover socket name too long (%zu bytes)", name.size());
+#if defined(__APPLE__)
+    } else if ((listener = socket(AF_UNIX, SOCK_STREAM, 0)) < 0) {
+#else
     } else if ((listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)) < 0) {
+#endif
         LOGE("relaunch: handover socket failed (%s)", std::strerror(errno));
     } else {
         sockaddr_un addr{};
         addr.sun_family = AF_UNIX;
+#if defined(__APPLE__)
+        // macOS has no abstract socket namespace. The name becomes a file in /tmp (app/handover.cpp builds the same
+        // path), removed before the bind and again when the wait below ends.
+        fcntl(listener, F_SETFD, FD_CLOEXEC);
+        for (char& c : name)
+            if (c == '/' || c == '\\') c = '_';
+        handover_file = "/tmp/" + name;
+        std::memcpy(addr.sun_path, handover_file.c_str(), handover_file.size() + 1);
+        unlink(addr.sun_path);
+        socklen_t len = socklen_t(sizeof(addr));
+#else
         addr.sun_path[0] = '\0';  // abstract namespace: the name is not a file
         std::memcpy(addr.sun_path + 1, name.data(), name.size());
         socklen_t len = socklen_t(offsetof(sockaddr_un, sun_path) + 1 + name.size());
+#endif
         if (bind(listener, reinterpret_cast<const sockaddr*>(&addr), len) != 0) {
             LOGE("relaunch: handover bind failed (%s)", std::strerror(errno));
         } else if (listen(listener, 1) != 0) {
             LOGE("relaunch: handover listen failed (%s)", std::strerror(errno));
         } else {
             listening = true;
+#if !defined(__APPLE__)  // macOS has no pidfd: a child that dies early is noticed only when the 15 s are up
             pidfd = int(::syscall(SYS_pidfd_open, child, 0u));
             if (pidfd < 0) LOGW("relaunch: pidfd failed (%s), child exit will not cut the wait short", std::strerror(errno));
+#endif
         }
     }
 
@@ -384,7 +406,12 @@ void Relaunch(const char* exe) {
             }
             if (!(fds[0].revents & (POLLIN | POLLERR | POLLHUP))) continue;
             if (conn < 0) {
+#if defined(__APPLE__)
+                conn = accept(listener, nullptr, nullptr);
+                if (conn >= 0) fcntl(conn, F_SETFD, FD_CLOEXEC);
+#else
                 conn = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
+#endif
                 if (conn < 0) {
                     if (errno == EINTR || errno == EAGAIN) continue;
                     LOGW("relaunch: handover accept failed (%s)", std::strerror(errno));
@@ -417,6 +444,9 @@ void Relaunch(const char* exe) {
     }
     if (listener >= 0) close(listener);
     if (pidfd >= 0) close(pidfd);
+#if defined(__APPLE__)
+    if (!handover_file.empty()) unlink(handover_file.c_str());
+#endif
     // A child that died during the wait is reaped above (or here, if it died
     // in the last instant); one still running is left to run -- exiting now
     // reparents it, exactly as closing the process handle does on Windows.

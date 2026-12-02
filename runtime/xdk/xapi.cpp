@@ -1,5 +1,6 @@
 // XAPI functions that talk to hardware: controller ports and the hard disk cache partition
 #include <chrono>
+#include <cstdlib>
 
 #include "core/input.h"
 #include "xdk/hle.h"
@@ -33,7 +34,15 @@ struct Handle {
     uint32_t port;
     uint32_t packet;
     input::Pad last;
+    bool traced = false;
 };
+
+// XBE_PAD_TRACE set: one log line for the first XINPUT state the game reads on a port and for each one that differs
+// from the one before it. The line holds every field that XInputGetState writes into the game's memory.
+bool PadTrace() {
+    static const bool on = std::getenv("XBE_PAD_TRACE") != nullptr;
+    return on;
+}
 std::unordered_map<uint32_t, Handle> g_handles;
 
 }  // namespace
@@ -102,8 +111,15 @@ HLE_STDCALL(XInputGetState, 2) {
     std::lock_guard<std::mutex> lock(g_ports_lock);
     Handle& h = g_handles[a[0]];
     const bool buttons_changed = p.buttons != h.last.buttons || std::memcmp(p.analog, h.last.analog, 8) != 0;
-    if (std::memcmp(&p, &h.last, sizeof(p))) h.packet++;
+    const bool changed = std::memcmp(&p, &h.last, sizeof(p)) != 0;
+    if (changed) h.packet++;
     h.last = p;
+    if (PadTrace() && (changed || !h.traced)) {
+        h.traced = true;
+        LOGR("xapi: pad port=%u packet=%u wButtons=0x%04X analog=%02X %02X %02X %02X %02X %02X %02X %02X lx=%d ly=%d rx=%d ry=%d",
+             port, h.packet, p.buttons, p.analog[0], p.analog[1], p.analog[2], p.analog[3], p.analog[4], p.analog[5],
+             p.analog[6], p.analog[7], p.lx, p.ly, p.rx, p.ry);
+    }
     if (buttons_changed)
         LOGI("xapi: XInputGetState port=%u packet=%u wButtons=0x%04X analog=%02X %02X %02X %02X %02X %02X %02X %02X", port,
              h.packet, p.buttons, p.analog[0], p.analog[1], p.analog[2], p.analog[3], p.analog[4], p.analog[5], p.analog[6],

@@ -25,6 +25,7 @@
 #include "app/app.h"
 #include "app/platform.h"
 #include "common/input_kbm.h"  // kbm::NoteMouse (D11 mouse cache)
+#include "core/host.h"
 #include "core/input.h"
 #include "core/log.h"
 #include "gpu/backend.h"  // gpu::g_capture (F3)
@@ -216,6 +217,7 @@ bool HandleEvent(const SDL_Event& e) {  // window thread; true: quit
     }
     // GameInfo::message is a Win32-message hook; there are no window
     // messages to offer it here, and games leave it null off Windows.
+    input::OnEvent(&e);
     if (e.type == g_apply_event) {
         ApplyNow();
         return false;
@@ -260,10 +262,9 @@ bool HandleEvent(const SDL_Event& e) {  // window thread; true: quit
 }  // namespace
 
 std::filesystem::path ExeDir() {
-    char self[4096] = {};
-    ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
-    if (n <= 0) return std::filesystem::current_path();
-    return std::filesystem::path(std::string(self, size_t(n))).parent_path();
+    std::string self = host::ExePath();
+    if (self.empty()) return std::filesystem::current_path();
+    return std::filesystem::path(self).parent_path();
 }
 
 int Instance() {
@@ -378,7 +379,7 @@ bool CursorVisible() { return SDL_CursorVisible(); }
 
 HdrInfo QueryHdr() {
     // No HDR swap chain exists in the Vulkan build; say so, never pretend.
-    return {false, false, 0, "HDR is not available on Linux"};
+    return {false, false, 0, "HDR is not available in the Vulkan build"};
 }
 
 }  // namespace platform
@@ -404,6 +405,10 @@ int main(int argc, char** argv) {
 
     bool splash = app::OpenSplash(), handover = app::StartHandover();
 
+#if defined(__APPLE__) && defined(XBE_VULKAN_LIBRARY)
+    // SDL looks for the Vulkan loader by file name in the system's default folders, and Homebrew's is not in one.
+    if (std::filesystem::exists(XBE_VULKAN_LIBRARY)) SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, XBE_VULKAN_LIBRARY);
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         LOGE("sdl: video failed to start: %s", SDL_GetError());
         return 1;
@@ -426,7 +431,7 @@ int main(int argc, char** argv) {
     app::CacheClientSize();
     app::g_focus = SDL_GetKeyboardFocus() == app::g_window;
     // HDR is honestly off on this platform, from the start.
-    app::SetHdr({false, false, 0, "HDR is not available on Linux"});
+    app::SetHdr({false, false, 0, "HDR is not available in the Vulkan build"});
 
     // Vulkan handshake: the backend owns the instance; SDL names the
     // extensions it needs, the backend creates it, SDL makes the surface.
@@ -475,12 +480,19 @@ int main(int argc, char** argv) {
     bool quit = false;
     while (!quit) {
         SDL_Event e;
-        if (SDL_WaitEventTimeout(&e, 16)) {
+#if defined(__APPLE__)
+        // On macOS only this loop refreshes the controllers (core/input.cpp), so it turns over faster than a frame.
+        const Sint32 wait_ms = 4;
+#else
+        const Sint32 wait_ms = 16;
+#endif
+        if (SDL_WaitEventTimeout(&e, wait_ms)) {
             if (app::HandleEvent(e)) quit = true;
             while (!quit && SDL_PollEvent(&e))
                 if (app::HandleEvent(e)) quit = true;
         }
         app::CacheMouseState();  // D11: sample SDL mouse state here, on the window thread
+        input::Tick();
         app::TryInitImGuiVulkan();
     }
     // Vulkan teardown handshake (the one main_sdl change in the present fix): the

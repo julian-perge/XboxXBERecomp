@@ -9,9 +9,15 @@
 #include <windows.h>
 #include <intrin.h>
 #else
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#else
 #include <cpuid.h>
+#endif
 #include <sys/utsname.h>
 #include <unistd.h>
+
+#include "core/host.h"
 #endif
 
 #include <algorithm>
@@ -85,6 +91,30 @@ std::string CpuName() {
     return s;
 }
 
+#elif defined(__APPLE__)
+
+std::string SysctlString(const char* name) {
+    char text[256] = {};
+    size_t size = sizeof(text) - 1;
+    if (sysctlbyname(name, text, &size, nullptr, 0) != 0) return {};
+    return text;
+}
+
+std::string OsVersion() {
+    utsname u{};
+    if (uname(&u) != 0) return "macOS (uname failed)";
+    std::string version = SysctlString("kern.osproductversion");
+    return "macOS " + (version.empty() ? std::string("(version unknown)") : version) + " (kernel " + u.release + " " + u.machine + ")";
+}
+
+std::string CpuName() {
+    std::string brand = SysctlString("machdep.cpu.brand_string");
+    return brand.empty() ? "unknown" : brand;
+}
+
+// The log names the window system as the Linux host names its display server.
+std::string DisplayStack() { return "Cocoa (macOS window server), Vulkan on Metal through MoltenVK"; }
+
 #else
 
 // The distribution's own name for itself (PRETTY_NAME in /etc/os-release), with the
@@ -139,14 +169,6 @@ std::string CpuName() {
     return s;
 }
 
-// This process's own executable, resolved the way ExeDir resolves it in main_sdl.cpp.
-std::string ExePath() {
-    char self[4096] = {};
-    ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
-    if (n <= 0) return {};
-    return {self, size_t(n)};
-}
-
 // Windows enumerates a GPU line per display adapter; Linux has no equivalent list to
 // read before the renderer starts (the Vulkan backend logs its "Vulkan adapter: ..."
 // line when it picks a device), so the honest fact here is the display server this
@@ -171,9 +193,9 @@ void LogSystem() {
     LOGR("Path: %ls", ExeDir().c_str());
 #else
     LOGR("Path: %s", ExeDir().string().c_str());
-    std::string exe = ExePath();
+    std::string exe = host::ExePath();
     if (exe.empty()) {
-        LOGR("Exe: /proc/self/exe could not be read");
+        LOGR("Exe: the path of the executable could not be read");
     } else {
         std::error_code ec;
         uintmax_t size = std::filesystem::file_size(exe, ec);

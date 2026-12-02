@@ -12,8 +12,12 @@
 #include <windows.h>
 #else
 #include <pthread.h>
+
+#include "core/host.h"
 #endif
+#if defined(__x86_64__) || defined(_M_X64)
 #include <smmintrin.h>
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -102,6 +106,7 @@ std::vector<Range> StatePieces() {
     return pieces;
 }
 
+#if defined(__x86_64__) || defined(_M_X64)
 // equal bytes, 16 at a time
 bool Same(const uint8_t* a, const uint8_t* b, size_t n) {
     size_t i = 0;
@@ -112,6 +117,9 @@ bool Same(const uint8_t* a, const uint8_t* b, size_t n) {
     if (!_mm_testz_si128(diff, diff)) return false;
     return i == n || !std::memcmp(a + i, b + i, n - i);
 }
+#else
+bool Same(const uint8_t* a, const uint8_t* b, size_t n) { return !std::memcmp(a, b, n); }
+#endif
 
 using Clock = std::chrono::steady_clock;
 uint64_t Ns(Clock::time_point t) { return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t).count()); }
@@ -469,7 +477,7 @@ private:
                 reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription"))))
             set(GetCurrentThread(), L"render");
 #else
-        pthread_setname_np(pthread_self(), "render");  // 15 chars plus NUL is the kernel's limit
+        host::NameThread("render");  // 15 chars plus NUL is the Linux kernel's limit
 #endif
         for (;;) {
             Batch* b;

@@ -78,6 +78,12 @@ bool StartHandover() {
     // (ECONNREFUSED / no listener at our name) is the ordinary first
     // launch: carry on alone, exactly as a failed OpenEventW does.
     std::string name = Narrow(kernel::HandoverEvent(static_cast<unsigned long>(getpid())));
+#if defined(__APPLE__)
+    // macOS has no abstract socket namespace: kernel::Relaunch listens on this file in /tmp instead.
+    for (char& c : name)
+        if (c == '/' || c == '\\') c = '_';
+    name = "/tmp/" + name;
+#endif
     if (name.size() + 1 >= sizeof(sockaddr_un{}.sun_path)) {
         LOGW("handover: socket name too long (%zu bytes), carrying on alone", name.size());
         return false;
@@ -89,9 +95,14 @@ bool StartHandover() {
     }
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
+#if defined(__APPLE__)
+    std::memcpy(addr.sun_path, name.c_str(), name.size() + 1);
+    socklen_t len = socklen_t(sizeof(addr));
+#else
     addr.sun_path[0] = '\0';  // abstract namespace: the name is not a file
     std::memcpy(addr.sun_path + 1, name.data(), name.size());
     socklen_t len = socklen_t(offsetof(sockaddr_un, sun_path) + 1 + name.size());
+#endif
     if (connect(fd, reinterpret_cast<const sockaddr*>(&addr), len) != 0) {
         if (errno != ECONNREFUSED && errno != ENOENT)
             LOGW("handover: connect failed (%s), carrying on alone", std::strerror(errno));
