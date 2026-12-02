@@ -12,7 +12,13 @@ set(ZYDIS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(ZYDIS_BUILD_DOXYGEN OFF CACHE BOOL "" FORCE)
 FetchContent_Declare(zydis GIT_REPOSITORY https://github.com/zyantific/zydis.git GIT_TAG v4.1.1 GIT_SHALLOW TRUE)
 FetchContent_Declare(tomlplusplus GIT_REPOSITORY https://github.com/marzer/tomlplusplus.git GIT_TAG v3.4.0 GIT_SHALLOW TRUE)
-FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git GIT_TAG v1.91.0 GIT_SHALLOW TRUE)
+if(WIN32)
+    set(XBE_IMGUI_TAG v1.91.0)
+else()
+    # the SDL3 platform backend of 1.91.0 is older than SDL 3.4 and does not compile against it
+    set(XBE_IMGUI_TAG v1.91.9b)
+endif()
+FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git GIT_TAG ${XBE_IMGUI_TAG} GIT_SHALLOW TRUE)
 # SDL3 for controllers, static so it links into the exe
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
@@ -31,10 +37,26 @@ FetchContent_Declare(dxc
     URL https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/dxc_2025_07_14.zip
     URL_HASH SHA256=9ad895a6b039e3a8f8c22a1009f866800b840a74b50db9218d13319e215ea8a4
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+if(WIN32)
 FetchContent_MakeAvailable(zydis tomlplusplus imgui SDL3 vulkan_headers dxc)
 # the shader compiler the Vulkan renderer runs, dxcompiler.dll and dxil.dll: the release's unless XBE_DXC_DIR says
 if(NOT XBE_DXC_DIR)
     set(XBE_DXC_DIR ${dxc_SOURCE_DIR}/bin/x64)
+endif()
+else()
+# Microsoft's DXC release holds Windows binaries only. Off Windows the Vulkan renderer compiles its HLSL with glslang.
+FetchContent_MakeAvailable(zydis tomlplusplus imgui SDL3 vulkan_headers)
+find_library(XBE_GLSLANG glslang REQUIRED)
+find_library(XBE_SPIRV SPIRV REQUIRED)
+find_library(XBE_GLSLANG_RES glslang-default-resource-limits REQUIRED)
+find_path(XBE_GLSLANG_INCLUDE glslang/Public/ShaderLang.h REQUIRED)
+find_package(ZLIB REQUIRED)
+if(APPLE)
+    # SDL looks for the Vulkan loader by file name in the default library paths, and Homebrew's lib folder is not one
+    find_library(XBE_VULKAN_LOADER vulkan REQUIRED)
+    set_source_files_properties(${XBE_SDK_DIR}/runtime/app/main_sdl.cpp PROPERTIES
+        COMPILE_DEFINITIONS "XBE_VULKAN_LIBRARY=\"${XBE_VULKAN_LOADER}\"")
+endif()
 endif()
 
 # What the game needs to build its code on the player's PC (runtime/app/game_code.cpp), beside the executables: the
@@ -53,6 +75,7 @@ foreach(layout ${XBE_LAYOUTS})
     list(APPEND XBE_COPY_LAYOUTS COMMAND ${CMAKE_COMMAND} -E make_directory ${XBE_COMPILER_DIR}/xdk/${build}
          COMMAND ${CMAKE_COMMAND} -E copy_if_different ${layout} ${XBE_COMPILER_DIR}/xdk/${build})
 endforeach()
+if(WIN32)
 add_custom_target(compiler_files ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory ${XBE_COMPILER_DIR}/config ${XBE_COMPILER_DIR}/include/cpu
             ${XBE_COMPILER_DIR}/include/freestanding
@@ -63,6 +86,7 @@ add_custom_target(compiler_files ALL
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_FREESTANDING_HEADERS} ${XBE_COMPILER_DIR}/include/freestanding
     ${XBE_COPY_LAYOUTS}
     VERBATIM)
+endif()
 
 # x86 to C++ recompiler
 file(GLOB XBE_RECOMP_SOURCES CONFIGURE_DEPENDS ${XBE_SDK_DIR}/tools/recomp/*.cpp)
@@ -83,12 +107,35 @@ set(XBE_IMGUI_SOURCES
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
     ${imgui_SOURCE_DIR}/imgui_tables.cpp
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_dx12.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
+if(WIN32)
+    list(APPEND XBE_IMGUI_SOURCES
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_dx12.cpp)
+else()
+    list(APPEND XBE_IMGUI_SOURCES ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp)
+endif()
 
 file(GLOB XBE_RUNTIME_SOURCES CONFIGURE_DEPENDS ${XBE_SDK_DIR}/runtime/*/*.cpp)
+# Sources of one host only. The SDL window, SDL audio and the PNG decoder of the splash stand in for the Win32 window,
+# XAudio2 and WIC. Direct3D and the first-start game code build (app/game_code.cpp) exist on Windows only.
+set(XBE_WINDOWS_ONLY_SOURCES
+    ${XBE_SDK_DIR}/runtime/app/main.cpp
+    ${XBE_SDK_DIR}/runtime/app/game_code.cpp
+    ${XBE_SDK_DIR}/runtime/audio/xaudio2.cpp
+    ${XBE_SDK_DIR}/runtime/gpu/d3d11.cpp
+    ${XBE_SDK_DIR}/runtime/gpu/d3d12.cpp)
+set(XBE_SDL_ONLY_SOURCES
+    ${XBE_SDK_DIR}/runtime/app/main_sdl.cpp
+    ${XBE_SDK_DIR}/runtime/app/image_decode.cpp
+    ${XBE_SDK_DIR}/runtime/audio/sdl_audio.cpp
+    ${XBE_SDK_DIR}/runtime/core/host.cpp)
+if(WIN32)
+    list(REMOVE_ITEM XBE_RUNTIME_SOURCES ${XBE_SDL_ONLY_SOURCES})
+else()
+    list(REMOVE_ITEM XBE_RUNTIME_SOURCES ${XBE_WINDOWS_ONLY_SOURCES})
+endif()
 # SDL's headers go to the input code alone (it is linked LINK_ONLY)
 set_source_files_properties(${XBE_SDK_DIR}/runtime/core/input.cpp PROPERTIES INCLUDE_DIRECTORIES "${sdl3_SOURCE_DIR}/include")
 
@@ -98,6 +145,7 @@ set_source_files_properties(${XBE_SDK_DIR}/runtime/core/input.cpp PROPERTIES INC
 # release leaves it out and the executable builds it from the player's xbe (runtime/app/game_code.cpp, which compiles
 # with the same flags). Expects assets/<xbe> and the config's out = "generated/<game_dir>". At run time the game may be
 # a disc image instead.
+if(WIN32)
 function(add_xbe_image target xbe config partitions game_dir)
     set(GEN ${CMAKE_CURRENT_SOURCE_DIR}/generated/${game_dir})
     set(GEN_SOURCES ${GEN}/x86_func_mapping.cpp)
@@ -157,3 +205,44 @@ function(add_xbe_image target xbe config partitions game_dir)
     add_custom_command(TARGET ${target}_code POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E rm -f $<TARGET_FILE_DIR:${target}_code>/${target}_built.txt)
 endfunction()
+else()
+# Off Windows: the same arguments, but the image's code links into the executable (no DLL and no first-start build).
+function(add_xbe_image target xbe config partitions game_dir)
+    set(GEN ${CMAKE_CURRENT_SOURCE_DIR}/generated/${game_dir})
+    set(GEN_SOURCES ${GEN}/x86_func_mapping.cpp)
+    math(EXPR last "${partitions} - 1")
+    foreach(i RANGE ${last})
+        list(APPEND GEN_SOURCES ${GEN}/x86_recomp.${i}.cpp)
+    endforeach()
+    file(GLOB configs CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/config/*.toml ${XBE_SDK_DIR}/xdk/*/*.toml)
+    add_custom_command(
+        OUTPUT ${GEN}/codegen.stamp
+        BYPRODUCTS ${GEN_SOURCES} ${GEN}/x86_recomp_shared.h ${GEN}/image_symbols.h ${GEN}/hook_exports.h
+        COMMAND xbe_recomp config/${config} --xdk ${XBE_SDK_DIR}/xdk
+        COMMAND ${CMAKE_COMMAND} -E touch ${GEN}/codegen.stamp
+        DEPENDS xbe_recomp ${configs} ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe}
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+        COMMENT "Recompiling ${xbe}"
+        VERBATIM)
+    add_custom_target(recompile_${target} DEPENDS ${GEN}/codegen.stamp)
+    set_source_files_properties(${GEN_SOURCES} PROPERTIES GENERATED TRUE
+        COMPILE_OPTIONS "-O2;-fno-strict-aliasing;-w")
+    file(GLOB GAME_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/${game_dir}/*.cpp)
+    # the xbe's SHA-1: the executable checks the game it finds is the release it was made from
+    set(xbe_file ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe})
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${xbe_file})
+    file(SHA1 ${xbe_file} xbe_sha1)
+    set(XBE_HASH ${CMAKE_CURRENT_BINARY_DIR}/${target}_xbe.cpp)
+    file(CONFIGURE OUTPUT ${XBE_HASH} CONTENT "extern const char kImageSha1[] = \"${xbe_sha1}\";\n")
+    add_executable(${target} ${XBE_RUNTIME_SOURCES} ${XBE_HOST_SOURCES} ${GAME_SOURCES} ${GEN_SOURCES} ${XBE_IMGUI_SOURCES} ${XBE_HASH})
+    add_dependencies(${target} recompile_${target})
+    target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${XBE_SDK_DIR}/runtime ${GEN})
+    target_include_directories(${target} SYSTEM PRIVATE ${imgui_SOURCE_DIR} ${XBE_GLSLANG_INCLUDE})
+    target_compile_options(${target} PRIVATE -fno-strict-aliasing)
+    target_compile_definitions(${target} PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
+    # SDL3 plain, not LINK_ONLY: the window, the audio output and the Vulkan surface need its headers too
+    target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus Vulkan::Headers SDL3::SDL3-static
+        ${XBE_GLSLANG} ${XBE_SPIRV} ${XBE_GLSLANG_RES} ZLIB::ZLIB pthread dl)
+    target_link_options(${target} PRIVATE -g)
+endfunction()
+endif()
