@@ -68,7 +68,7 @@ using VkPerfClock = std::chrono::steady_clock;
 double VkPerfMs(VkPerfClock::time_point t) { return std::chrono::duration<double, std::milli>(VkPerfClock::now() - t).count(); }
 struct VkPerf {
     double draw = 0, present = 0, clear = 0, copy = 0;
-    uint64_t draws = 0, skipped = 0, nopipeline = 0, nopipeShader = 0, nopipePso = 0, nopipeSet = 0, staleAlloc = 0, verts = 0, raw = 0;
+    uint64_t draws = 0, skipped = 0, nopipeline = 0, nopipeShader = 0, nopipePso = 0, nopipeSet = 0, staleAlloc = 0, verts = 0, raw = 0, passDraws = 0;
     uint64_t upload = 0, overflow = 0, texups = 0, texupBytes = 0, newtex = 0;
     uint64_t targets = 0, rtups = 0, syncs = 0, shaders = 0, psos = 0, clears = 0, copies = 0;
 };
@@ -360,7 +360,20 @@ private:
     Alloc UploadAlloc(uint64_t size, uint64_t align = 256);
     void Transition(ImageRes& r, VkImageLayout want);
     void TransitionRaw(VkImage image, VkImageLayout& cur, VkImageLayout want, VkImageAspectFlags aspect);
-    VkCommandBuffer Cmd() { EnsureRecording(); return Cur().cmd; }
+    VkCommandBuffer Cmd() { EnsureRecording(); CloseDrawPass(); return Cur().cmd; }
+    // On macOS one render pass holds every consecutive draw to the same targets. Apple GPUs render in tiles: each
+    // pass loads and stores its whole target, so one pass per draw cost about 40 ms a frame in a 1900-draw scene on an M2 Pro (12.7 fps against 26.8 fps).
+    // Draw records through PassCmd, which leaves the pass open. Every other command goes through Cmd, which ends it
+    // first, and Submit ends it before the command buffer does.
+#if defined(__APPLE__)
+    static constexpr bool kKeepDrawPassOpen = true;
+#else
+    static constexpr bool kKeepDrawPassOpen = false;
+#endif
+    bool drawPass_ = false; VkImageView passRtView_ = VK_NULL_HANDLE, passDsView_ = VK_NULL_HANDLE;
+    VkCommandBuffer PassCmd() { return Cur().cmd; }
+    void CloseDrawPass() { if (drawPass_) { drawPass_ = false; vkCmdEndRenderPass(Cur().cmd); } }
+    void BeginDrawPass(Target* rt, Target* ds);
     uint32_t WidenedGuestWidth() const;
     bool IsFrameTarget(const Target& t) const { return t.gw == guestW_ && t.gh == guestH_; }
     GuestExtent BoundExtent(const Surface& s) const;
@@ -413,6 +426,13 @@ private:
     void ReleaseOldTextures();
     void CountFps();
     void LogPerf();
+    // XBE_VK_CAPTURE_EVERY also saves the swapchain image as it goes to the screen (front_NNNNN_present.bmp): the copy is
+    // recorded after the present pass and read once that submission has run.
+    struct PresentCap { VkBuffer buf = VK_NULL_HANDLE; VkDeviceMemory mem = VK_NULL_HANDLE; bool coherent = true; };
+    bool PresentCaptureDue() const;
+    PresentCap RecordPresentCapture(VkImage image);
+    void SavePresentCapture(PresentCap& cap);
+    bool swapReadable_ = false;
     void PeriodicCapture(Target* front);
     void SavePipelineCache();
     void CapSaveColor(Target& t, const char* name);
@@ -518,6 +538,12 @@ VkInstance VulkanInstance() {
     std::vector<VkExtensionProperties> avail(count);
     vkEnumerateInstanceExtensionProperties(nullptr, &count, avail.data());
     for (auto& a : avail) if (!std::strcmp(a.extensionName, VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME)) add(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+    bool portability = false;
+#if defined(__APPLE__)
+    // MoltenVK is a portability driver: the loader lists its device only when the instance asks for such drivers.
+    for (auto& a : avail) if (!std::strcmp(a.extensionName, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) portability = true;
+    if (portability) add(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+#endif
     std::vector<const char*> layers;
     if (VkDebugEnabled()) {
         uint32_t lcount = 0; vkEnumerateInstanceLayerProperties(&lcount, nullptr);
@@ -535,6 +561,11 @@ VkInstance VulkanInstance() {
     appInfo.pApplicationName = "xbe-recomp"; appInfo.apiVersion = VK_API_VERSION_1_2;
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ci.pApplicationInfo = &appInfo; ci.enabledExtensionCount = uint32_t(exts.size()); ci.ppEnabledExtensionNames = exts.data();
+#if defined(__APPLE__)
+    if (portability) ci.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+#else
+    (void)portability;
+#endif
     ci.enabledLayerCount = uint32_t(layers.size()); ci.ppEnabledLayerNames = layers.data();
     VkDebugUtilsMessengerCreateInfoEXT msgCi{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
     if (VkDebugEnabled() && !layers.empty()) {
@@ -719,6 +750,7 @@ void VulkanBackend::DiscardRecordedLate() {
 void VulkanBackend::Submit(bool wait, VkSemaphore waitSem, VkSemaphore signalSem) {
     if (!recording_) { if (wait && device_) vkQueueWaitIdle(queue_); return; }
     Frame& f = Cur();
+    CloseDrawPass();
     // D7: every result is checked. On any failure the fence is left not pending and
     // submitCounter_ does not advance, so the next WaitFrame cannot block forever
     // on a fence that was reset but never submitted; the failure is logged loudly
@@ -928,6 +960,16 @@ bool VulkanBackend::CreateDeviceAndSwap() {
     anisotropy_ = feats.samplerAnisotropy; fillNonSolid_ = feats.fillModeNonSolid; bc_ = feats.textureCompressionBC;
     std::vector<const char*> exts;
     if (surface_) exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+#if defined(__APPLE__)
+    {   // The Vulkan specification requires that a device which offers VK_KHR_portability_subset, as MoltenVK does, has it enabled.
+        uint32_t ecount = 0; vkEnumerateDeviceExtensionProperties(physical_, nullptr, &ecount, nullptr);
+        std::vector<VkExtensionProperties> eavail(ecount); vkEnumerateDeviceExtensionProperties(physical_, nullptr, &ecount, eavail.data());
+        for (auto& e : eavail) if (!std::strcmp(e.extensionName, "VK_KHR_portability_subset")) exts.push_back("VK_KHR_portability_subset");
+        VkPhysicalDeviceProperties props; vkGetPhysicalDeviceProperties(physical_, &props);
+        LOGR("Vulkan adapter: %s (API %u.%u.%u, BC textures %d, %zu device extensions enabled)", props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
+             VK_API_VERSION_MINOR(props.apiVersion), VK_API_VERSION_PATCH(props.apiVersion), int(feats.textureCompressionBC), exts.size());
+    }
+#endif
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     qi.queueFamilyIndex = qfamily_; qi.queueCount = 1; qi.pQueuePriorities = &prio;
@@ -975,6 +1017,8 @@ bool VulkanBackend::CreateSwapchain() {
     VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     ci.surface = surface_; ci.minImageCount = imageCount; ci.imageFormat = chosen.format; ci.imageColorSpace = chosen.colorSpace;
     ci.imageExtent = swapExtent_; ci.imageArrayLayers = 1; ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    swapReadable_ = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+    if (swapReadable_) ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE; ci.preTransform = caps.currentTransform;
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR; ci.presentMode = mode; ci.clipped = VK_TRUE;
     if (vkCreateSwapchainKHR(device_, &ci, nullptr, &swapchain_) != VK_SUCCESS) { LOGE("vulkan: no swapchain"); return false; }
@@ -1557,10 +1601,16 @@ void VulkanBackend::BeginTargetPass(Target* rt, Target* ds, VkFramebuffer& fbOut
     vkCmdBeginRenderPass(Cmd(), &bi, VK_SUBPASS_CONTENTS_INLINE);
 }
 void VulkanBackend::EndPass() { vkCmdEndRenderPass(Cmd()); }
+void VulkanBackend::BeginDrawPass(Target* rt, Target* ds) {
+    VkImageView rtView = rt ? rt->res.view : VK_NULL_HANDLE, dsView = ds ? ds->res.view : VK_NULL_HANDLE;
+    if (drawPass_ && passRtView_ == rtView && passDsView_ == dsView) { g_vkPerf.passDraws++; return; }
+    VkFramebuffer fb; BeginTargetPass(rt, ds, fb);
+    drawPass_ = kKeepDrawPassOpen; passRtView_ = rtView; passDsView_ = dsView;
+}
 void VulkanBackend::SetViewportScissor(const State& s, GuestExtent size, uint32_t targetW, uint32_t targetH) {
     float W = float(targetW), H = float(targetH);
     VkViewport vp{0, H, W, -H, 0, 1};  // negative height: shaders emit D3D clip space
-    vkCmdSetViewport(Cmd(), 0, 1, &vp);
+    vkCmdSetViewport(PassCmd(), 0, 1, &vp);
     float sc = W / size.w;
     int32_t x0 = int32_t((s.viewport.x + size.dx) * sc), y0 = int32_t(s.viewport.y * sc);
     int32_t x1 = int32_t((s.viewport.x + s.viewport.w + size.dx) * sc), y1 = int32_t((s.viewport.y + s.viewport.h) * sc);
@@ -1569,7 +1619,7 @@ void VulkanBackend::SetViewportScissor(const State& s, GuestExtent size, uint32_
     int32_t cx0 = std::clamp<int32_t>(x0, 0, int32_t(W)), cy0 = std::clamp<int32_t>(y0, 0, int32_t(H));
     int32_t cx1 = std::clamp<int32_t>(x1, 0, int32_t(W)), cy1 = std::clamp<int32_t>(y1, 0, int32_t(H));
     VkRect2D rect{{cx0, cy0}, {uint32_t(std::max(0, cx1 - cx0)), uint32_t(std::max(0, cy1 - cy0))}};
-    vkCmdSetScissor(Cmd(), 0, 1, &rect);
+    vkCmdSetScissor(PassCmd(), 0, 1, &rect);
 }
 void VulkanBackend::DrawGeometry(const Assembled& a) {
     VkBuffer bufs[16]; VkDeviceSize offs[16]{};
@@ -1577,14 +1627,14 @@ void VulkanBackend::DrawGeometry(const Assembled& a) {
         Alloc vb = UploadAlloc(a.buffers[i].bytes, 16); if (!vb.cpu) return;
         std::memcpy(vb.cpu, a.buffers[i].src, a.buffers[i].bytes); bufs[i] = vb.buffer; offs[i] = vb.off;
     }
-    if (a.buffer_count) vkCmdBindVertexBuffers(Cmd(), 0, a.buffer_count, bufs, offs);
+    if (a.buffer_count) vkCmdBindVertexBuffers(PassCmd(), 0, a.buffer_count, bufs, offs);
     if (a.index_count) {
         uint32_t ibytes = a.index_count * (a.index16 ? 2 : 4);
         Alloc ib = UploadAlloc(ibytes, 4); if (!ib.cpu) return;
         std::memcpy(ib.cpu, a.index_src, ibytes);
-        vkCmdBindIndexBuffer(Cmd(), ib.buffer, ib.off, a.index16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(Cmd(), a.index_count, 1, 0, a.base_vertex, 0);
-    } else vkCmdDraw(Cmd(), a.draw_count, 1, 0, 0);
+        vkCmdBindIndexBuffer(PassCmd(), ib.buffer, ib.off, a.index16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(PassCmd(), a.index_count, 1, 0, a.base_vertex, 0);
+    } else vkCmdDraw(PassCmd(), a.draw_count, 1, 0, 0);
 }
 DrawShaders ClassifyShaders(const State& s, const Assembled& a, uint32_t count) {
     DrawShaders sh; sh.prog = (s.vs_handle & 1) && s.vs && !s.vs->program.empty();
@@ -1825,12 +1875,13 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     for (int i = 0; i < 4; i++) samplers[i] = StageSamplerFor(s, i, stages, clampCoords);
     VkDescriptorSet set = AllocDrawSet(vc.buffer, vc.off, dc.buffer, dc.off, stages, samplers);
     if (!set) { g_vkPerf.skipped++; g_vkPerf.nopipeline++; g_vkPerf.nopipeSet++; LOG_FIRST(16, "vulkan: draw skipped, no descriptor set: rt %08X present %llu", s.rt.data, (unsigned long long)presents_); return; }
-    VkFramebuffer fb; BeginTargetPass(boundRt_, boundDs_, fb);
-    vkCmdBindPipeline(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pso);
-    vkCmdBindDescriptorSets(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1, &set, 0, nullptr);
-    vkCmdSetBlendConstants(Cmd(), bf);
+    BeginDrawPass(boundRt_, boundDs_);
+    vkCmdBindPipeline(PassCmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pso);
+    vkCmdBindDescriptorSets(PassCmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout_, 0, 1, &set, 0, nullptr);
+    vkCmdSetBlendConstants(PassCmd(), bf);
     SetViewportScissor(s, size, boundRt_ ? boundRt_->w : boundDs_->w, boundRt_ ? boundRt_->h : boundDs_->h);
-    DrawGeometry(a); EndPass();
+    DrawGeometry(a);
+    if (!drawPass_) EndPass();
     if (cap_) std::fprintf(cap_, "%04u draw rt %08X ds %08X prim %u count %u vs %08X\n", capI_++, s.rt.data, boundDs_ ? s.zs.data : 0, prim, count, s.vs_handle);
 }
 // ---- Clear ----
@@ -2175,9 +2226,9 @@ void VulkanBackend::LogPerf() {
     VkPerf& p = g_vkPerf;
     double n = double(perfFrames_);
     double host = p.draw + p.present + p.clear + p.copy;
-    LOGI("perf: %.1f fps %.2f ms/frame | host %.2f (draw %.2f clear %.2f copy %.2f present %.2f) other %.2f",
+    LOGR("perf: %.1f fps %.2f ms/frame | host %.2f (draw %.2f clear %.2f copy %.2f present %.2f) other %.2f",
          n * 1000.0 / el, el / n, host / n, p.draw / n, p.clear / n, p.copy / n, p.present / n, (el - host) / n);
-    LOGI("perf: title thread per frame: recording %.2f ms, waiting %.2f ms (%.1f waits: read-back %.2f "
+    LOGR("perf: title thread per frame: recording %.2f ms, waiting %.2f ms (%.1f waits: read-back %.2f "
          "resource %.2f fence %.2f flush %.2f copy %.2f, next frame %.2f) | in XDK draws %.2f (of it sendstate %.2f) | read-backs waited for: %.1f lock, "
          "%.1f NOOVERWRITE",
          g_perf_capture_ns.exchange(0) / n / 1e6, g_perf_wait_ns.exchange(0) / n / 1e6,
@@ -2187,11 +2238,11 @@ void VulkanBackend::LogPerf() {
          g_perf_wait_kind_ns[5].exchange(0) / n / 1e6, g_perf_hle_ns.exchange(0) / n / 1e6,
          g_perf_sendstate_ns.exchange(0) / n / 1e6, g_perf_sync_block.exchange(0) / n,
          g_perf_sync_late.exchange(0) / n);
-    LOGI("perf: per frame %.0f draws (%.0f raw) %.0f skipped %.0f nopipeline (shader %.0f pso %.0f set %.0f) stalealloc %llu %.0fk verts %.1f MB upload %.1f overflow | "
-         "%.1f tex uploads %.2f MB, %.1f new tex, %.1f new targets, %.1f target uploads, %.1f read-backs | %llu shaders %llu psos this second | %.0f clears %.0f copies per frame",
+    LOGR("perf: per frame %.0f draws (%.0f raw) %.0f skipped %.0f nopipeline (shader %.0f pso %.0f set %.0f) stalealloc %llu %.0fk verts %.1f MB upload %.1f overflow | "
+         "%.1f tex uploads %.2f MB, %.1f new tex, %.1f new targets, %.1f target uploads, %.1f read-backs | %llu shaders %llu psos this second | %.0f clears %.0f copies per frame, %.0f draws joined an open pass",
          p.draws / n, p.raw / n, p.skipped / n, p.nopipeline / n, p.nopipeShader / n, p.nopipePso / n, p.nopipeSet / n, (unsigned long long)p.staleAlloc, p.verts / n / 1000.0, p.upload / n / 1048576.0, p.overflow / n,
          p.texups / n, p.texupBytes / n / 1048576.0, p.newtex / n, p.targets / n, p.rtups / n, p.syncs / n,
-         (unsigned long long)p.shaders, (unsigned long long)p.psos, p.clears / n, p.copies / n);
+         (unsigned long long)p.shaders, (unsigned long long)p.psos, p.clears / n, p.copies / n, p.passDraws / n);
     g_vkPerf = VkPerf{};
     perfT_ = VkPerfClock::now();
     perfFrames_ = 0;
@@ -2219,6 +2270,63 @@ void VulkanBackend::PeriodicCapture(Target* front) {
         }
     }
     LOGI("vulkan: periodic front capture %s (present %llu, guest %ux%u host %ux%u drawn=%d)", (dir / name).string().c_str(), (unsigned long long)presents_, front->gw, front->gh, front->w, front->h, int(front->drawn));
+}
+bool VulkanBackend::PresentCaptureDue() const {
+    static const uint32_t every = [] { const char* v = std::getenv("XBE_VK_CAPTURE_EVERY"); return v ? uint32_t(std::strtoul(v, nullptr, 10)) : 0u; }();
+    // SavePresentCapture reads four 8-bit channels for each pixel, so a swapchain of another format is not captured.
+    bool eightBit = swapFormat_ == VK_FORMAT_B8G8R8A8_UNORM || swapFormat_ == VK_FORMAT_B8G8R8A8_SRGB ||
+                    swapFormat_ == VK_FORMAT_R8G8B8A8_UNORM || swapFormat_ == VK_FORMAT_R8G8B8A8_SRGB;
+    return every && swapReadable_ && eightBit && !diag::CaptureDir().empty() && presents_ % every == 0;
+}
+VulkanBackend::PresentCap VulkanBackend::RecordPresentCapture(VkImage image) {
+    PresentCap cap;
+    VkBufferCreateInfo ci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; ci.size = uint64_t(bbW_) * bbH_ * 4; ci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (vkCreateBuffer(device_, &ci, nullptr, &cap.buf) != VK_SUCCESS) return {};
+    VkMemoryRequirements mr; vkGetBufferMemoryRequirements(device_, cap.buf, &mr);
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; ai.allocationSize = mr.size;
+    ai.memoryTypeIndex = FindHostMemory(mr.memoryTypeBits, cap.coherent);
+    if (ai.memoryTypeIndex == UINT32_MAX || vkAllocateMemory(device_, &ai, nullptr, &cap.mem) != VK_SUCCESS) { vkDestroyBuffer(device_, cap.buf, nullptr); return {}; }
+    if (vkBindBufferMemory(device_, cap.buf, cap.mem, 0) != VK_SUCCESS) { vkDestroyBuffer(device_, cap.buf, nullptr); vkFreeMemory(device_, cap.mem, nullptr); return {}; }
+    // the present pass left the image in PRESENT_SRC, and the presentation engine expects it back there
+    VkImageMemoryBarrier b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED; b.image = image; b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    b.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR; b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT; b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(Cmd(), VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    VkBufferImageCopy region{}; region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; region.imageSubresource.layerCount = 1; region.imageExtent = {bbW_, bbH_, 1};
+    vkCmdCopyImageToBuffer(Cmd(), image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, cap.buf, 1, &region);
+    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL; b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR; b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT; b.dstAccessMask = 0;
+    vkCmdPipelineBarrier(Cmd(), VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0, nullptr, 1, &b);
+    return cap;
+}
+void VulkanBackend::SavePresentCapture(PresentCap& cap) {
+    Frame& f = Cur();
+    if (f.fencePending) vkWaitForFences(device_, 1, &f.fence, VK_TRUE, UINT64_MAX);
+    void* p = nullptr;
+    if (vkMapMemory(device_, cap.mem, 0, VK_WHOLE_SIZE, 0, &p) == VK_SUCCESS && p) {
+        if (!cap.coherent) {
+            VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE}; range.memory = cap.mem; range.size = VK_WHOLE_SIZE;
+            vkInvalidateMappedMemoryRanges(device_, 1, &range);
+        }
+        std::vector<uint8_t> px(size_t(bbW_) * bbH_ * 4); std::memcpy(px.data(), p, px.size());
+        // a BMP row is blue, green, red, alpha: swap the channels of a swapchain that is not BGRA
+        if (swapFormat_ == VK_FORMAT_R8G8B8A8_UNORM || swapFormat_ == VK_FORMAT_R8G8B8A8_SRGB)
+            for (size_t i = 0; i < px.size(); i += 4) std::swap(px[i], px[i + 2]);
+        std::error_code ec;
+        std::filesystem::path dir = std::filesystem::weakly_canonical(app::ExeDir() / diag::CaptureDir(), ec);
+        std::filesystem::create_directories(dir, ec);
+        // written under a temporary name, so a reader never finds a file that is half written
+        char name[64]; std::snprintf(name, sizeof(name), "front_%05llu_present.bmp", (unsigned long long)presents_);
+        std::filesystem::path tmp = dir / (std::string(name) + ".tmp");
+        if (FILE* file = std::fopen(tmp.string().c_str(), "wb")) {
+            uint8_t hd[54] = {'B', 'M'}; auto put = [&](int o, uint32_t v) { std::memcpy(hd + o, &v, 4); };
+            put(2, 54 + uint32_t(px.size())); put(10, 54); put(14, 40); put(18, bbW_); put(22, uint32_t(-int32_t(bbH_))); hd[26] = 1; hd[28] = 32; put(34, uint32_t(px.size()));
+            std::fwrite(hd, 1, 54, file); std::fwrite(px.data(), 1, px.size(), file); std::fclose(file);
+            std::filesystem::rename(tmp, dir / name, ec);
+        }
+        vkUnmapMemory(device_, cap.mem);
+    }
+    vkDestroyBuffer(device_, cap.buf, nullptr); vkFreeMemory(device_, cap.mem, nullptr);
+    cap = {};
 }
 void VulkanBackend::Present(const Surface& front) {
     VkPerfScope perfPresent{g_vkPerf.present};
@@ -2281,6 +2389,8 @@ void VulkanBackend::Present(const Surface& front) {
     else LOG_FIRST(8, "vulkan: present with no guest front target, clearing swap image %u only", imageIndex);
     RenderUi(Cmd());
     vkCmdEndRenderPass(Cmd());
+    PresentCap presentCap;
+    if (haveSwap && PresentCaptureDue()) presentCap = RecordPresentCapture(swapImages_[imageIndex]);
     Submit(false, waitSem, haveSwap ? Cur().renderFinished : VK_NULL_HANDLE);
     if (haveSwap) {
         VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -2289,6 +2399,7 @@ void VulkanBackend::Present(const Surface& front) {
         if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) swapStale_ = true;
         else if (r != VK_SUCCESS) LOGW("vulkan: vkQueuePresentKHR failed %d (image %u)", int(r), imageIndex);
     }
+    if (presentCap.buf) SavePresentCapture(presentCap);
     if (swapStale_) { swapStale_ = false; ResizeSwapIfNeeded(true); }
     if (diag::Perf() && t && presents_ % 60 == 0) {
         float aspect = t->dx != 0 ? (float(t->gw) + t->dx * 2) / float(t->gh) : PresentSrcAspect(); float vh = std::min(float(bbH_), float(bbW_) / aspect), vw = vh * aspect;

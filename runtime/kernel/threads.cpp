@@ -11,6 +11,8 @@
 #include <windows.h>
 #else
 #include <pthread.h>
+
+#include "core/host.h"
 #endif
 
 namespace kernel {
@@ -91,7 +93,7 @@ void NameHostThread(const char* name) {
     static Fn set = reinterpret_cast<Fn>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription")));
     if (set) set(GetCurrentThread(), w);
 #else
-    pthread_setname_np(pthread_self(), name);
+    host::NameThread(name);
 #endif
 }
 

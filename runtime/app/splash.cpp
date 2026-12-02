@@ -29,6 +29,7 @@
 #include "app/app.h"
 #if !defined(_WIN32)
 #include "app/image_decode.h"
+#include "core/host.h"
 #endif
 #include "core/log.h"
 
@@ -112,16 +113,11 @@ std::string Narrow(const wchar_t* wide) {
 }
 
 // The --relaunched rule, as GetCommandLineW serves it on Windows:
-// /proc/self/cmdline is the same command line, NUL-separated.
+// host::CommandLine is the same command line, one string for each argument.
 bool Relaunched() {
-    FILE* f = std::fopen("/proc/self/cmdline", "rb");
-    if (!f) return false;
-    std::string cmd;
-    char buf[1024];
-    size_t n;
-    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) cmd.append(buf, n);
-    std::fclose(f);
-    return cmd.find("--relaunched") != std::string::npos;
+    for (const std::string& arg : host::CommandLine())
+        if (arg.find("--relaunched") != std::string::npos) return true;
+    return false;
 }
 
 void DestroySplashObjects() {

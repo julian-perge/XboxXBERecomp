@@ -203,6 +203,10 @@ function(add_xbe_image target xbe config partitions game_dir)
         ${XBE_SHADER_LIBS} ZLIB::ZLIB pthread dl)
     target_compile_definitions(${target} PRIVATE ${XBE_SHADER_DEFINES})
     target_include_directories(${target} SYSTEM PRIVATE ${XBE_SHADER_INCLUDES})
+    if(APPLE)
+    # app/main_sdl.cpp points SDL at this loader: SDL searches by file name, and Homebrew's lib folder is not searched
+    set_source_files_properties(${XBE_SDK_DIR}/runtime/app/main_sdl.cpp PROPERTIES COMPILE_DEFINITIONS "XBE_VULKAN_LIBRARY=\"${Vulkan_LIBRARY}\"")
+    endif()
     endif()
     # lld keeps the recompiled weak functions overridable by the host ones; the debug link writes the
     # PDB that names them in a Windows crash dump
@@ -212,6 +216,9 @@ function(add_xbe_image target xbe config partitions game_dir)
         message(FATAL_ERROR "the recompiled image links with lld-link; CMAKE_LINKER is ${CMAKE_LINKER}")
     endif()
     target_link_options(${target} PRIVATE /DEBUG)
+    elseif(APPLE)
+    # Apple's linker: a strong definition replaces a weak one of the same name here as well
+    target_link_options(${target} PRIVATE -g)
     else()
     target_link_options(${target} PRIVATE -fuse-ld=lld -g)
     endif()

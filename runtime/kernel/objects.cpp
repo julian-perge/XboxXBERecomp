@@ -11,7 +11,46 @@ namespace kernel {
 namespace {
 
 std::mutex g_dispatch;
+
+#if defined(__APPLE__)
+// On macOS each waiting thread sleeps on its own condition variable, and a signal wakes only the threads that wait
+// for the signalled object. The shared condition variable of the other hosts wakes every waiting thread on every
+// signal; with the seven threads of a title that took more than half of each frame on macOS.
+struct Waiter {
+    std::condition_variable cv;
+    const std::vector<ObjectRef>* objs = nullptr;
+};
+// This lock is always taken last, after g_dispatch or a thread's apc_lock.
+std::mutex g_waiters_lock;
+std::vector<Waiter*> g_waiters;
+
+// The argument is the object whose signal changed. A null argument wakes every waiter.
+void WakeWaiters(const Object* o) {
+    std::lock_guard<std::mutex> lock(g_waiters_lock);
+    for (Waiter* w : g_waiters)
+        if (!o || std::any_of(w->objs->begin(), w->objs->end(), [o](const ObjectRef& r) { return r.get() == o; }))
+            w->cv.notify_one();
+}
+
+// The caller's lock holds g_dispatch, so no signal can arrive between the caller's check of objs and the sleep.
+void SleepUntilSignal(std::unique_lock<std::mutex>& lock, const std::vector<ObjectRef>& objs, std::chrono::nanoseconds span) {
+    thread_local Waiter self;
+    self.objs = &objs;
+    {
+        std::lock_guard<std::mutex> wl(g_waiters_lock);
+        g_waiters.push_back(&self);
+    }
+    self.cv.wait_for(lock, span);
+    std::lock_guard<std::mutex> wl(g_waiters_lock);
+    g_waiters.erase(std::find(g_waiters.begin(), g_waiters.end(), &self));
+}
+#else
 std::condition_variable g_cv;
+void WakeWaiters(const Object*) { g_cv.notify_all(); }
+void SleepUntilSignal(std::unique_lock<std::mutex>& lock, const std::vector<ObjectRef>&, std::chrono::nanoseconds span) {
+    g_cv.wait_for(lock, span);
+}
+#endif
 
 std::mutex g_handles_lock;
 std::unordered_map<uint32_t, ObjectRef> g_handles;
@@ -32,7 +71,7 @@ std::unordered_map<std::string, std::weak_ptr<Object>> g_names;
 }  // namespace
 
 std::mutex& DispatchLock() { return g_dispatch; }
-void SignalChanged() { g_cv.notify_all(); }
+void SignalChanged() { WakeWaiters(nullptr); }
 
 uint32_t NewHandle(ObjectRef obj) {
     std::lock_guard<std::mutex> lock(g_handles_lock);
@@ -251,9 +290,9 @@ static uint32_t WaitFor(const std::vector<ObjectRef>& objs, bool wait_all, int64
             int64_t now = duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
             if (now >= deadline) return kTimeout;
             // bounded so alertable waits notice new APCs
-            g_cv.wait_for(lock, nanoseconds(std::min<int64_t>(deadline - now, 50000000)));
+            SleepUntilSignal(lock, objs, nanoseconds(std::min<int64_t>(deadline - now, 50000000)));
         } else {
-            g_cv.wait_for(lock, milliseconds(50));
+            SleepUntilSignal(lock, objs, milliseconds(50));
         }
     }
 }
@@ -269,7 +308,7 @@ int32_t SetEvent(Object& o) {
     std::lock_guard<std::mutex> lock(g_dispatch);
     int32_t old = o.signal;
     SetSignal(o, 1);
-    g_cv.notify_all();
+    WakeWaiters(&o);
     return old;
 }
 
@@ -285,7 +324,7 @@ int32_t PulseEvent(Object& o) {
     std::lock_guard<std::mutex> lock(g_dispatch);
     int32_t old = o.signal;
     SetSignal(o, 1);
-    g_cv.notify_all();
+    WakeWaiters(&o);
     return old;
 }
 
@@ -298,7 +337,7 @@ int32_t ReleaseSemaphore(Object& o, int32_t count, uint32_t& status) {
     }
     SetSignal(o, old + count);
     status = kSuccess;
-    g_cv.notify_all();
+    WakeWaiters(&o);
     return old;
 }
 
@@ -313,7 +352,7 @@ int32_t ReleaseMutant(Object& o, uint32_t& status) {
     if (--o.recursion == 0) {
         o.owner = 0;
         SetSignal(o, 1);
-        g_cv.notify_all();
+        WakeWaiters(&o);
     }
     status = kSuccess;
     return old;
@@ -397,7 +436,7 @@ static void TimerLoop() {
         {
             std::lock_guard<std::mutex> dl(g_dispatch);
             SetSignal(*e.timer, 1);
-            g_cv.notify_all();
+            WakeWaiters(e.timer.get());
         }
         if (e.dpc) QueueDpc(e.dpc, uint32_t(Now100ns()), uint32_t(Now100ns() >> 32));
         if (auto t = e.apc_thread.lock(); t && e.apc_routine)
