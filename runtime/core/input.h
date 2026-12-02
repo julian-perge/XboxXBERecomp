@@ -1,6 +1,10 @@
 #pragma once
 #include <cstdint>
 
+#ifndef _WIN32
+union SDL_Event;
+#endif
+
 namespace input {
 
 // the console controller's report, analog buttons are 0-255
@@ -12,6 +16,12 @@ struct Pad {
 };
 
 void Init();  // window thread, before boot; the game code window starts it earlier
+#ifndef _WIN32
+// window thread, each event of its loop: SDL's events are pumped there alone, so the plug and unplug notices come from it
+void OnEvent(const SDL_Event& e);
+// window thread, each turn of its loop: the next state of the XBE_VIRTUAL_PAD test controller
+void Tick();
+#endif
 uint16_t HeldOnAnyController();  // face buttons as XINPUT_GAMEPAD_A/B/X/Y masks, GameInfo::pad left out
 // the controller on that port, then GameInfo::pad
 Pad Poll(int port);

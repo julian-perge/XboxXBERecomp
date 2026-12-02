@@ -1,6 +1,7 @@
 // The boot splash: GameInfo::splash .bmp or .png beside the exe, centred in a borderless window. The game boots behind
 // it with its window hidden and waits at its first frame until the splash has been up kMinimum, since this boot takes
 // a fraction of a second. No file, or a relaunch: no splash.
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -10,6 +11,11 @@
 #include <windows.h>
 #include <wincodec.h>
 #include <wrl/client.h>
+#else
+#include <SDL3/SDL.h>
+
+#include <string>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -19,9 +25,15 @@
 #include <vector>
 
 #include "app/app.h"
+#ifndef _WIN32
+#include "app/image_decode.h"
+#include "core/host.h"
+#endif
 #include "core/log.h"
 
+#ifdef _WIN32
 using Microsoft::WRL::ComPtr;
+#endif
 
 namespace app {
 
@@ -29,10 +41,15 @@ namespace {
 
 constexpr auto kMinimum = std::chrono::seconds(1);
 
+#ifdef _WIN32
 HWND g_splash = nullptr;
+#else
+SDL_Window* g_splash = nullptr;
+#endif
 std::atomic<bool> g_waiting{false};
 std::chrono::steady_clock::time_point g_until;
 
+#ifdef _WIN32
 // premultiplied BGRA, as UpdateLayeredWindow wants it; a picture without alpha comes out opaque
 bool Read(const std::filesystem::path& path, std::vector<uint32_t>& pixels, UINT& w, UINT& h) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -58,9 +75,27 @@ bool Read(const std::filesystem::path& path, std::vector<uint32_t>& pixels, UINT
     }
     return true;
 }
+#else
+// SDL reads a .bmp itself, and the .png goes through image_decode.cpp
+SDL_Surface* Read(const std::filesystem::path& path) {
+    if (path.extension() == ".bmp") {
+        SDL_Surface* bmp = SDL_LoadBMP(path.string().c_str());
+        if (!bmp) LOGW("splash: %s could not be read (%s)", path.string().c_str(), SDL_GetError());
+        return bmp;
+    }
+    std::vector<uint8_t> rgba;
+    uint32_t w = 0, h = 0;
+    if (!DecodePng(path, rgba, w, h)) return nullptr;
+    SDL_Surface* wrapped = SDL_CreateSurfaceFrom(int(w), int(h), SDL_PIXELFORMAT_RGBA32, rgba.data(), int(w) * 4);
+    SDL_Surface* copy = wrapped ? SDL_DuplicateSurface(wrapped) : nullptr;
+    SDL_DestroySurface(wrapped);
+    return copy;
+}
+#endif
 
 }  // namespace
 
+#ifdef _WIN32
 bool OpenSplash() {
     if (std::wcsstr(GetCommandLineW(), L"--relaunched")) return false;
     std::vector<uint32_t> pixels;
@@ -114,6 +149,37 @@ bool OpenSplash() {
     LOGI("splash: %s, %ux%u", path.string().c_str(), w, h);
     return true;
 }
+#else
+bool OpenSplash() {
+    for (const std::string& arg : host::CommandLine())
+        if (arg == "--relaunched") return false;
+    SDL_Surface* picture = nullptr;
+    std::filesystem::path path;
+    for (const char* ext : {".bmp", ".png"}) {
+        std::error_code ec;
+        path = ExeDir() / (host::Utf8(kGame.splash) + ext);
+        if (std::filesystem::exists(path, ec) && (picture = Read(path))) break;
+    }
+    if (!picture) return false;
+
+    // centred on the primary screen at one image pixel per screen pixel
+    int w = picture->w, h = picture->h;
+    g_splash = SDL_CreateWindow(host::Utf8(kGame.title).c_str(), w, h, SDL_WINDOW_BORDERLESS);
+    SDL_Surface* screen = g_splash ? SDL_GetWindowSurface(g_splash) : nullptr;
+    bool shown = screen && SDL_BlitSurface(picture, nullptr, screen, nullptr) && SDL_UpdateWindowSurface(g_splash);
+    SDL_DestroySurface(picture);
+    if (!shown) {
+        LOGW("splash: no window for %s (%s)", path.string().c_str(), SDL_GetError());
+        CloseSplash();
+        return false;
+    }
+    SDL_RaiseWindow(g_splash);
+    g_until = std::chrono::steady_clock::now() + kMinimum;
+    g_waiting = true;
+    LOGI("splash: %s, %dx%d", path.string().c_str(), w, h);
+    return true;
+}
+#endif
 
 void SplashFirstFrame() {
     if (!g_waiting.exchange(false)) return;
@@ -122,7 +188,11 @@ void SplashFirstFrame() {
 }
 
 void CloseSplash() {
+#ifdef _WIN32
     if (g_splash) DestroyWindow(g_splash);
+#else
+    if (g_splash) SDL_DestroyWindow(g_splash);
+#endif
     g_splash = nullptr;
 }
 

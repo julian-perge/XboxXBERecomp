@@ -1,5 +1,6 @@
 // The game in assets: its files, or a disc image (.iso) with this executable's xbe on it. The xbe must be the one
 // this executable was recompiled from; another release's would run its own data under this code.
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -7,6 +8,12 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <SDL3/SDL.h>
+
+#include <cctype>
+#include <memory>
+#endif
 
 #include <algorithm>
 #include <cwctype>
@@ -14,6 +21,9 @@
 #include <string_view>
 
 #include "app/app.h"
+#ifndef _WIN32
+#include "core/host.h"
+#endif
 #include "core/log.h"
 #include "image_symbols.h"
 #include "kernel/crypto.h"
@@ -53,6 +63,21 @@ bool ReadHostFile(const fs::path& path, std::vector<uint8_t>& out) {
     out.assign(std::istreambuf_iterator<char>(f), {});
     return true;
 }
+
+#ifndef _WIN32
+// A disc names the file DEFAULT.XBE or default.xbe, and a file system that tells the two apart needs the name as it is
+// in the folder.
+fs::path FindXbe(const fs::path& assets) {
+    auto same = [](std::string a, std::string_view b) {
+        return std::equal(a.begin(), a.end(), b.begin(), b.end(),
+                          [](char x, char y) { return std::tolower(uint8_t(x)) == std::tolower(uint8_t(y)); });
+    };
+    std::error_code ec;
+    for (auto& e : fs::directory_iterator(assets, ec))
+        if (same(e.path().filename().string(), IMAGE_XBE)) return e.path();
+    return assets / IMAGE_XBE;
+}
+#endif
 
 }  // namespace
 
@@ -104,7 +129,11 @@ bool FindGame(GameFiles& game) {
     };
 
     std::vector<uint8_t> xbe;
+#ifdef _WIN32
     if (!assets.empty() && ReadHostFile(assets / IMAGE_XBE, xbe) && consider(assets, std::move(xbe), nullptr)) return true;
+#else
+    if (!assets.empty() && ReadHostFile(FindXbe(assets), xbe) && consider(assets, std::move(xbe), nullptr)) return true;
+#endif
     for (const fs::path& iso : isos) {
         auto disc = std::make_unique<kernel::Disc>();
         std::string error;
@@ -119,6 +148,7 @@ bool FindGame(GameFiles& game) {
         if (consider(iso, std::move(xbe), std::move(disc))) return true;
     }
 
+#ifdef _WIN32
     if (other_name.empty()) {
         MessageBoxW(nullptr, kGame.missing, kGame.short_title, MB_ICONERROR);
         return false;
@@ -127,6 +157,26 @@ bool FindGame(GameFiles& game) {
                         L" is a different release of the game than this build was made from, and will most likely "
                         L"crash.\n\nStart it anyway?";
     if (MessageBoxW(nullptr, text.c_str(), kGame.short_title, MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES) return false;
+#else
+    // The log carries both messages too: a start without a display shows no box.
+    std::string title = host::Utf8(kGame.short_title);
+    if (other_name.empty()) {
+        LOGE("game: %s", host::Utf8(kGame.missing).c_str());
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), host::Utf8(kGame.missing).c_str(), nullptr);
+        return false;
+    }
+    std::string text = other_name.filename().string() +
+                       " is a different release of the game than this build was made from, and will most likely "
+                       "crash.\n\nStart it anyway?";
+    const SDL_MessageBoxButtonData buttons[] = {
+        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "No"}, {0, 1, "Yes"}};
+    const SDL_MessageBoxData box{SDL_MESSAGEBOX_WARNING, nullptr, title.c_str(), text.c_str(), 2, buttons, nullptr};
+    int button = 0;
+    if (!SDL_ShowMessageBox(&box, &button) || button != 1) {
+        LOGE("game: %s is a different release, not started", other_name.filename().string().c_str());
+        return false;
+    }
+#endif
     game = std::move(other);
     kernel::MountDisc(std::move(other_disc));
     return true;

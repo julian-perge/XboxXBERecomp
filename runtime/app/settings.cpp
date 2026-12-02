@@ -1,4 +1,5 @@
 // the settings file beside the exe
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -6,6 +7,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <fstream>
@@ -15,6 +17,9 @@
 #include <toml++/toml.hpp>
 
 #include "app/app.h"
+#ifndef _WIN32
+#include "app/platform.h"
+#endif
 #include "audio/audio.h"
 #include "core/log.h"
 #include "gpu/backend.h"
@@ -43,8 +48,12 @@ std::filesystem::path File() { return ExeDir() / kGame.settings; }
 
 // Wine and Proton run Vulkan natively and Direct3D through a translation layer
 Renderer DefaultRenderer() {
+#ifdef _WIN32
     if (GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version")) return Renderer::Vulkan;
     return gpu::D3D12Supported() ? Renderer::D3D12 : Renderer::D3D11;
+#else
+    return Renderer::Vulkan;
+#endif
 }
 
 Settings& Get() {
@@ -70,6 +79,9 @@ void Load() {
     s.vsync = t["vsync"].value_or(s.vsync);
     s.aniso = t["anisotropic_filtering"].value_or(s.aniso);
     s.renderer = ParseRenderer(t, s.renderer);
+#ifndef _WIN32
+    s.renderer = Renderer::Vulkan;  // a settings file from Windows may name a Direct3D renderer
+#endif
     s.custom_textures = t["custom_textures"].value_or(s.custom_textures);
     s.dump_textures = t["dump_textures"].value_or(s.dump_textures);
     s.texture_dump_format = std::min(t["texture_dump_format"].value_or(s.texture_dump_format), 1u);
@@ -117,7 +129,12 @@ void Save() {
     std::ofstream f(tmp);
     f << Table() << "\n";
     f.close();
+#ifdef _WIN32
     if (f) MoveFileExW(tmp.c_str(), File().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+#else
+    std::error_code ec;
+    if (f) std::filesystem::rename(tmp, File(), ec);
+#endif
 }
 
 void LogSettings() {
@@ -130,6 +147,7 @@ void LogSettings() {
 }
 
 Mode Desktop() {
+#ifdef _WIN32
     HMONITOR mon = MonitorFromWindow(static_cast<HWND>(Window()), MONITOR_DEFAULTTOPRIMARY);
     MONITORINFOEXW mi{};
     mi.cbSize = sizeof(mi);
@@ -138,6 +156,10 @@ Mode Desktop() {
     if (GetMonitorInfoW(mon, &mi) && EnumDisplaySettingsW(mi.szDevice, ENUM_REGISTRY_SETTINGS, &dm))
         return {dm.dmPelsWidth, dm.dmPelsHeight};
     return {uint32_t(GetSystemMetrics(SM_CXSCREEN)), uint32_t(GetSystemMetrics(SM_CYSCREEN))};
+#else
+    platform::Size desk = platform::DesktopSize();
+    return {desk.width, desk.height};
+#endif
 }
 
 Mode Output() {
@@ -152,14 +174,23 @@ Mode CachedOutput() {
     struct Key {
         uint32_t width;
         uint32_t height;
+#ifdef _WIN32
         HMONITOR monitor;
+#else
+        uint64_t desktop;  // the window thread keeps the size of the window's display, which changes with the display
+#endif
         bool operator==(const Key&) const = default;
     };
     static std::mutex lock;
     static Key key{};
     static Mode mode{};
     const Settings& s = Get();
+#ifdef _WIN32
     Key now{s.width, s.height, MonitorFromWindow(static_cast<HWND>(Window()), MONITOR_DEFAULTTOPRIMARY)};
+#else
+    platform::Size desk = platform::DesktopSize();
+    Key now{s.width, s.height, uint64_t(desk.width) << 32 | desk.height};
+#endif
     std::lock_guard<std::mutex> guard(lock);
     if (!(now == key) || !mode.height) {
         key = now;
