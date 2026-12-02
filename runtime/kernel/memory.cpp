@@ -8,8 +8,18 @@
 
 #include "core/log.h"
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#if defined(__APPLE__)
+#include <fcntl.h>
+
+#include <cstdio>
+#endif
+#endif
 
 namespace mem {
 
@@ -17,6 +27,12 @@ static uint8_t* g_base = nullptr;
 static std::recursive_mutex g_lock;
 
 uint8_t* Base() { return g_base; }
+
+#if defined(__APPLE__)
+// Apple Silicon has 16 KB pages and the guest has 4 KB pages. A protection change covers whole host pages, so Commit
+// widens its range to host pages, and Decommit gives a host page back only when no guest page in it is committed.
+static const uint64_t g_host_page = uint64_t(sysconf(_SC_PAGESIZE));
+#endif
 
 // physical memory shows at 0x80000000 and again at 0xF0000000 (write combined view)
 static bool InPhysical(uint32_t va) {
@@ -26,6 +42,7 @@ static bool InPhysical(uint32_t va) {
 
 bool Init() {
     const uint64_t size = 1ull << 32;
+#ifdef _WIN32
     HANDLE ram = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, kPhysicalSize, nullptr);
     // a fixed base keeps crash dumps comparable between runs
     for (uint64_t hint : {0x100000000ull, 0x200000000ull, 0x300000000ull, 0ull}) {
@@ -49,6 +66,26 @@ bool Init() {
         UnmapViewOfFile(b + kContiguousBase);
         UnmapViewOfFile(b + kWriteCombineBase);
     }
+#else
+    void* p = mmap(reinterpret_cast<void*>(0x100000000ull), size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    g_base = p == MAP_FAILED ? nullptr : static_cast<uint8_t*>(p);
+#if defined(__APPLE__)
+    // macOS has no memfd_create. A POSIX shared memory object that is unlinked at once is the same anonymous file.
+    char name[32];
+    std::snprintf(name, sizeof(name), "/xbe-ram-%d", int(getpid()));
+    // A process with this id that was killed before its own unlink leaves the name behind.
+    shm_unlink(name);
+    int fd = g_base ? shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600) : -1;
+    if (fd >= 0) shm_unlink(name);
+#else
+    int fd = g_base ? memfd_create("ram", 0) : -1;
+#endif
+    if (fd < 0 || ftruncate(fd, kPhysicalSize) ||
+        mmap(g_base + kContiguousBase, kPhysicalSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) == MAP_FAILED ||
+        mmap(g_base + kWriteCombineBase, kPhysicalSize, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd, 0) == MAP_FAILED)
+        g_base = nullptr;
+    if (fd >= 0) close(fd);
+#endif
     if (!g_base) {
         LOGE("memory: could not reserve the 4 GB guest space");
         return false;
@@ -65,10 +102,23 @@ bool Commit(uint32_t va, uint32_t size) {
     uint32_t first = va & ~(kPage - 1);
     uint64_t end = (uint64_t(va) + size + kPage - 1) & ~uint64_t(kPage - 1);
     std::lock_guard<std::recursive_mutex> lock(g_lock);
+#ifdef _WIN32
     if (!VirtualAlloc(g_base + first, size_t(end - first), MEM_COMMIT, PAGE_READWRITE)) {
         LOGE("memory: commit %08X+%X failed", first, uint32_t(end - first));
         return false;
     }
+#elif defined(__APPLE__)
+    uint64_t host_first = first & ~(g_host_page - 1), host_end = (end + g_host_page - 1) & ~(g_host_page - 1);
+    if (mprotect(g_base + host_first, size_t(host_end - host_first), PROT_READ | PROT_WRITE)) {
+        LOGE("memory: commit %08X+%X failed", first, uint32_t(end - first));
+        return false;
+    }
+#else
+    if (mprotect(g_base + first, size_t(end - first), PROT_READ | PROT_WRITE)) {
+        LOGE("memory: commit %08X+%X failed", first, uint32_t(end - first));
+        return false;
+    }
+#endif
     for (uint64_t p = first; p < end; p += kPage) g_committed[size_t(p >> 12)] = 1;
     return true;
 }
@@ -78,7 +128,30 @@ void Decommit(uint32_t va, uint32_t size) {
     uint32_t first = va & ~(kPage - 1);
     uint64_t end = (uint64_t(va) + size + kPage - 1) & ~uint64_t(kPage - 1);
     std::lock_guard<std::recursive_mutex> lock(g_lock);
+#ifdef _WIN32
     VirtualFree(g_base + first, size_t(end - first), MEM_DECOMMIT);
+#elif defined(__APPLE__)
+    for (uint64_t p = first; p < end; p += kPage) g_committed[size_t(p >> 12)] = 0;
+    // A later commit must find zero pages, as on the console. MADV_DONTNEED does not promise that on macOS, so a
+    // host page with no committed guest page left is mapped afresh, and the guest pages of a shared host page are cleared.
+    uint64_t host_first = first & ~(g_host_page - 1), host_end = (end + g_host_page - 1) & ~(g_host_page - 1);
+    for (uint64_t h = host_first; h < host_end; h += g_host_page) {
+        bool in_use = false;
+        for (uint64_t p = h; p < h + g_host_page; p += kPage) in_use = in_use || g_committed[size_t(p >> 12)] != 0;
+        if (in_use) {
+            uint64_t lo = std::max<uint64_t>(h, first), hi = std::min<uint64_t>(h + g_host_page, end);
+            std::memset(g_base + lo, 0, size_t(hi - lo));
+        } else {
+            void* fresh = mmap(g_base + h, size_t(g_host_page), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+            if (fresh == MAP_FAILED)
+                LOGE("memory: decommit could not map %08llX afresh, its old data stays readable", static_cast<unsigned long long>(h));
+        }
+    }
+    return;
+#else
+    madvise(g_base + first, size_t(end - first), MADV_DONTNEED);
+    mprotect(g_base + first, size_t(end - first), PROT_NONE);
+#endif
     for (uint64_t p = first; p < end; p += kPage) g_committed[size_t(p >> 12)] = 0;
 }
 
