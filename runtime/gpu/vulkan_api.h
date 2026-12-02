@@ -1,5 +1,6 @@
 #pragma once
 // Vulkan through vulkan-1.dll, loaded at run time: a PC without it still starts on Direct3D
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -7,13 +8,27 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 #ifndef VK_NO_PROTOTYPES
 #define VK_NO_PROTOTYPES
 #endif
+#if defined(__APPLE__) && !defined(VK_ENABLE_BETA_EXTENSIONS)
+// VK_KHR_portability_subset, which tells what MoltenVK leaves out, is a beta extension of the headers.
+#define VK_ENABLE_BETA_EXTENSIONS
+#endif
 #include <vulkan/vulkan.h>
+#ifdef _WIN32
 #include <vulkan/vulkan_win32.h>
+#endif
 
 namespace gpu {
+
+// Off Windows SDL makes the window's surface, so no surface function of a platform is loaded.
+#ifdef _WIN32
+#define VK_PLATFORM_FUNCTIONS(X) X(vkCreateWin32SurfaceKHR)
+#else
+#define VK_PLATFORM_FUNCTIONS(X)
+#endif
 
 #define VK_GLOBAL_FUNCTIONS(X)              \
     X(vkCreateInstance)                     \
@@ -32,7 +47,7 @@ namespace gpu {
     X(vkEnumerateDeviceExtensionProperties)        \
     X(vkCreateDevice)                              \
     X(vkGetDeviceProcAddr)                         \
-    X(vkCreateWin32SurfaceKHR)                     \
+    VK_PLATFORM_FUNCTIONS(X)                       \
     X(vkDestroySurfaceKHR)                         \
     X(vkGetPhysicalDeviceSurfaceSupportKHR)        \
     X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR)   \

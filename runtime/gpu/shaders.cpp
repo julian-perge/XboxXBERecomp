@@ -1061,9 +1061,18 @@ std::string ReversedDepthHlsl(std::string s) {
     InsertAfter(s, "    o.pos = q;\n", "    o.pos.z = ReversedClip(wz, q.w);\n");
     // w and z rounded apart lose the near plane's offset to cancellation once the far plane is distant, so fixed
     // function takes w - z from one column; the matrix's own rounding then moves every surface alike
+#ifdef _WIN32
     InsertAfter(s, "    o.pos = cp;\n",
                 "    precise float wz = dot(ip, wvp._m03_m13_m23_m33 - wvp._m02_m12_m22_m32);\n"
                 "    o.pos.z = ReversedClip(wz, cp.w);\n");
+#else
+    // glslang's HLSL front end turns a swizzle that names a whole matrix column into the column's number, and the
+    // subtraction of two of them into invalid SPIR-V. The same elements one by one compile as written.
+    InsertAfter(s, "    o.pos = cp;\n",
+                "    precise float wz = dot(ip, float4(wvp[0][3], wvp[1][3], wvp[2][3], wvp[3][3]) -\n"
+                "                               float4(wvp[0][2], wvp[1][2], wvp[2][2], wvp[3][2]));\n"
+                "    o.pos.z = ReversedClip(wz, cp.w);\n");
+#endif
     return s;
 }
 

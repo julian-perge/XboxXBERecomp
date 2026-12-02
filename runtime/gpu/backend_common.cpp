@@ -1,17 +1,24 @@
 #include "gpu/backend_common.h"
 
+#ifdef _WIN32
 #include <d3d12.h>
 #include <wrl/client.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <cwchar>
 #include <vector>
+#if !defined(_WIN32)
+#include <ctime>
+#endif
 
 #include "app/app.h"
 #include "core/log.h"
+#ifdef _WIN32
 #include "gpu/ext.h"
+#endif
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 
@@ -19,7 +26,16 @@ namespace gpu {
 
 namespace {
 
+#ifdef _WIN32
 constexpr float kSdrWhiteUnit = 0.08f;  // Windows' SDR white level: 1000 is 80 nits
+#else
+// The capture code opens its files by this name, and paths are UTF-8 off Windows.
+FILE* _wfopen(const char* path, const wchar_t* mode) {
+    char narrow[8] = {};
+    for (size_t i = 0; i + 1 < sizeof(narrow) && mode[i]; i++) narrow[i] = char(mode[i]);
+    return fopen(path, narrow);
+}
+#endif
 
 constexpr uint32_t kFmtD16 = 0x2C;     // D3DFMT_D16
 constexpr uint32_t kFmtLinD16 = 0x30;  // D3DFMT_LIN_D16
@@ -760,10 +776,18 @@ void CaptureShader(CaptureLog& cap, const char* kind, uint64_t key, const std::s
 }  // namespace
 
 void StartCapture(CaptureLog& cap) {
+#ifdef _WIN32
     SYSTEMTIME tm;
     GetLocalTime(&tm);
     char stamp[32];
     snprintf(stamp, sizeof(stamp), "%02u%02u%02u", tm.wHour, tm.wMinute, tm.wSecond);
+#else
+    std::time_t now = std::time(nullptr);
+    std::tm tm{};
+    localtime_r(&now, &tm);
+    char stamp[32];
+    snprintf(stamp, sizeof(stamp), "%02d%02d%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
+#endif
     std::error_code ec;
     cap.dir = std::filesystem::weakly_canonical(app::ExeDir() / diag::CaptureDir() / stamp, ec);
     std::filesystem::create_directories(cap.dir, ec);
@@ -813,6 +837,7 @@ void WriteBmp(const CaptureLog& cap, const char* name, const std::vector<uint8_t
     fclose(f);
 }
 
+#ifdef _WIN32
 app::Renderer Renderer(app::Renderer setting) { return g_extension ? app::Renderer::D3D12 : setting; }
 
 std::unique_ptr<Backend> CreateRenderer(app::Renderer setting) {
@@ -884,5 +909,13 @@ float SdrWhiteNits(HMONITOR mon) {
     }
     return kDefaultPaperNits;
 }
+#else
+// Vulkan is the one renderer off Windows, whatever the settings file names.
+app::Renderer Renderer(app::Renderer) { return app::Renderer::Vulkan; }
+
+std::unique_ptr<Backend> CreateRenderer(app::Renderer) { return CreateVulkanBackend(); }
+
+bool D3D12Supported() { return false; }
+#endif
 
 }  // namespace gpu

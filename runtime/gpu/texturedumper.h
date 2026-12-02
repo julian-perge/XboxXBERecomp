@@ -2,7 +2,11 @@
 #include <cstdint>
 #include <vector>
 
+#ifdef _WIN32
 #include <dxgiformat.h>
+#else
+#include "gpu/win_types.h"
+#endif
 
 #include "gpu/texture.h"
 

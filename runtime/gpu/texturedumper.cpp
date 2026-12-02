@@ -1,5 +1,6 @@
 #include "gpu/texturedumper.h"
 
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -603,3 +604,22 @@ Lookup Take(uint64_t key, Image& out) {
 }
 
 }  // namespace gpu::texturedumper
+#else
+// Texture packs and dumps decode and encode their images with the Windows Imaging Component. Other hosts have none
+// yet: every texture is the game's own and nothing is dumped, whatever the settings say.
+namespace gpu::texturedumper {
+
+bool Update() { return false; }
+
+uint32_t Generation() { return 0; }
+
+bool Replacing() { return false; }
+
+uint64_t Key(const TextureDesc&, const FormatInfo&, const uint8_t*, const uint32_t*) { return 0; }
+
+void Dump(uint64_t, const TextureDesc&, const uint8_t*, const uint32_t*) {}
+
+Lookup Take(uint64_t, Image&) { return Lookup::None; }
+
+}  // namespace gpu::texturedumper
+#endif

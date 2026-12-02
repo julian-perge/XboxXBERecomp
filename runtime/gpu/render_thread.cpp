@@ -2,6 +2,7 @@
 // takes at call time (state changes, resource headers, indices, rects) and goes on; vertex, texture and surface memory
 // are read when the draw runs, as the console's GPU reads them after the call returns. The XDK's fences, busy checks
 // and locks wait for that.
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -9,7 +10,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
+#if defined(_WIN32) || defined(__SSE4_1__)
 #include <smmintrin.h>
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -25,6 +29,9 @@
 
 #include "app/app.h"
 #include "core/diag.h"
+#if !defined(_WIN32)
+#include "core/host.h"
+#endif
 #include "core/log.h"
 #include "gpu/backend.h"
 #include "gpu/simple_dirty.h"
@@ -83,6 +90,7 @@ std::vector<Range> StateRanges() {
     };
 }
 
+#if defined(_WIN32) || defined(__SSE4_1__)
 // equal bytes, 16 at a time: most of the state is compared on every draw
 bool Same(const uint8_t* a, const uint8_t* b, size_t n) {
     size_t i = 0;
@@ -93,6 +101,9 @@ bool Same(const uint8_t* a, const uint8_t* b, size_t n) {
     if (!_mm_testz_si128(diff, diff)) return false;
     return i == n || !std::memcmp(a + i, b + i, n - i);
 }
+#else
+bool Same(const uint8_t* a, const uint8_t* b, size_t n) { return !std::memcmp(a, b, n); }
+#endif
 
 using Clock = std::chrono::steady_clock;
 uint64_t Ns(Clock::time_point t) { return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t).count()); }
@@ -489,10 +500,14 @@ private:
     }
 
     void Run() {
+#ifdef _WIN32
         using SetDescription = HRESULT(WINAPI*)(HANDLE, PCWSTR);
         if (auto set = reinterpret_cast<SetDescription>(
                 reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription"))))
             set(GetCurrentThread(), L"render");
+#else
+        host::NameThread("render");
+#endif
         for (;;) {
             Batch* b;
             {

@@ -1,5 +1,6 @@
 #pragma once
 // HLSL to SPIR-V for the Vulkan renderer, with DXC's dxcompiler.dll beside the exe
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -9,6 +10,10 @@
 #include <windows.h>
 #include <d3dcommon.h>
 #include <wrl/client.h>
+#else
+// Microsoft ships DXC for Windows only: the other hosts compile with glslang's HLSL front end.
+#include "gpu/win_types.h"
+#endif
 
 #include <cstdint>
 #include <string>

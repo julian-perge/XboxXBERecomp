@@ -1,5 +1,9 @@
 #include "gpu/vulkan_api.h"
 
+#if !defined(_WIN32)
+#include <SDL3/SDL_vulkan.h>
+#endif
+
 namespace gpu {
 
 #define VK_DEFINE_FUNCTION(name) PFN_##name name = nullptr;
@@ -10,11 +14,16 @@ VK_DEVICE_FUNCTIONS(VK_DEFINE_FUNCTION)
 #undef VK_DEFINE_FUNCTION
 
 bool LoadVulkan() {
+#ifdef _WIN32
     // kept to the exit: a renderer swapped in later loads it again
     static HMODULE dll = LoadLibraryW(L"vulkan-1.dll");
     if (!dll) return false;
     auto proc = reinterpret_cast<void*>(GetProcAddress(dll, "vkGetInstanceProcAddr"));
     vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(proc);
+#else
+    // SDL loaded the Vulkan loader for the window, which the window thread made before any renderer starts.
+    vkGetInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(SDL_Vulkan_GetVkGetInstanceProcAddr());
+#endif
     if (!vkGetInstanceProcAddr) return false;
 #define VK_LOAD_GLOBAL(name) name = reinterpret_cast<PFN_##name>(vkGetInstanceProcAddr(nullptr, #name));
     VK_GLOBAL_FUNCTIONS(VK_LOAD_GLOBAL)

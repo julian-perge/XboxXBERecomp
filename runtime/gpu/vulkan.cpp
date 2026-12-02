@@ -18,9 +18,20 @@
 #include <unordered_map>
 #include <vector>
 
+#if !defined(_WIN32)
+#include <cstdlib>
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
+#endif
+
 #include <imgui.h>
 #include <backends/imgui_impl_vulkan.h>
+#ifdef _WIN32
 #include <backends/imgui_impl_win32.h>
+#else
+#include <backends/imgui_impl_sdl3.h>
+#endif
 
 #include "app/app.h"
 #include "core/diag.h"
@@ -68,6 +79,25 @@ constexpr VkColorComponentFlags kAllChannels =
 
 // Vulkan renderers started and not yet gone: VulkanSupported leaves the loaded functions to them
 std::atomic<int> g_started{0};
+
+#if !defined(_WIN32)
+// The window's size in pixels, under the name the renderer asks Windows by.
+void GetClientRect(HWND hwnd, RECT* rc) {
+    int w = 0;
+    int h = 0;
+    SDL_GetWindowSizeInPixels(static_cast<SDL_Window*>(hwnd), &w, &h);
+    *rc = {0, 0, w, h};
+}
+
+// XBE_CAPTURE_EVERY=N captures every Nth frame as F3 does, for test runs that nobody watches. 0 is off.
+uint64_t CaptureEvery() {
+    static const uint64_t every = [] {
+        const char* v = std::getenv("XBE_CAPTURE_EVERY");
+        return v ? std::strtoull(v, nullptr, 10) : 0ull;
+    }();
+    return every;
+}
+#endif
 
 VkFormat Vk(DXGI_FORMAT f) {
     switch (f) {
@@ -719,6 +749,10 @@ private:
     uint32_t custom_borders_max_ = 0;
     bool depth_linear_ = false;  // depth compares filter
     VkDeviceSize ubo_align_ = 256;
+#if !defined(_WIN32)
+    bool geometry_ = false;  // geometry shaders, which draw the points
+    bool lod_bias_ = true;   // samplers take a mip bias
+#endif
 
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
@@ -739,8 +773,10 @@ private:
     bool colorspace_ext_ = false;  // the instance can ask swap chains for HDR10
     // Windows HDR on the window's display: the swap chain is HDR10, SDR encoded as Windows shows it, rather than left
     // to the driver, whose SDR shows darker than Direct3D's
+#ifdef _WIN32
     ComPtr<IDXGIFactory4> factory_;
     HMONITOR hdr_mon_ = nullptr;
+#endif
     bool hdr_display_ = false;
     bool hdr_want_ = false;  // the swap chain was made for a display with Windows HDR on
     bool hdr_out_ = false;   // the swap chain is HDR10
@@ -752,6 +788,10 @@ private:
     std::vector<VkSemaphore> rendered_;  // per swap chain image, waited by its present
     uint32_t bb_w_ = 0;
     uint32_t bb_h_ = 0;
+#if !defined(_WIN32)
+    uint32_t window_w_ = 0;  // the window's size when the swap chain was made
+    uint32_t window_h_ = 0;
+#endif
     bool vsync_ = true;
     bool swap_stale_ = false;  // out of date or suboptimal: made again at the next present
     bool minimized_ = false;
@@ -842,7 +882,11 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     guest_h_ = height;
     HWND hwnd = static_cast<HWND>(app::Window());
     if (!LoadVulkan()) {
+#ifdef _WIN32
         LOGE("vulkan: vulkan-1.dll not found");
+#else
+        LOGE("vulkan: SDL has no Vulkan library loaded");
+#endif
         return false;
     }
     if (!CreateInstance() || !CreateSurface(hwnd) || !PickDevice() || !CreateDevice()) return false;
@@ -926,7 +970,17 @@ bool VulkanBackend::CreateInstance() {
     VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     ai.pApplicationName = app::kGame.log;
     ai.apiVersion = VK_API_VERSION_1_3;
+#ifdef _WIN32
     std::vector<const char*> extensions = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+#else
+    uint32_t sdl_count = 0;
+    const char* const* sdl_names = SDL_Vulkan_GetInstanceExtensions(&sdl_count);
+    if (!sdl_names) {
+        LOGE("vulkan: SDL names no surface extensions: %s", SDL_GetError());
+        return false;
+    }
+    std::vector<const char*> extensions(sdl_names, sdl_names + sdl_count);
+#endif
     uint32_t n = 0;
     vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
     std::vector<VkExtensionProperties> available(n);
@@ -935,6 +989,16 @@ bool VulkanBackend::CreateInstance() {
     if (colorspace_ext_) extensions.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ci.pApplicationInfo = &ai;
+#if defined(__APPLE__)
+    // MoltenVK implements a subset of Vulkan, and the loader lists such a driver only when it is asked to.
+    if (HasExtension(available, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
+        auto named = [](const char* e) { return !std::strcmp(e, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME); };
+        if (std::none_of(extensions.begin(), extensions.end(), named)) {
+            extensions.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+        }
+        ci.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    }
+#endif
     ci.enabledExtensionCount = uint32_t(extensions.size());
     ci.ppEnabledExtensionNames = extensions.data();
     if (vkCreateInstance(&ci, nullptr, &instance_) != VK_SUCCESS) {
@@ -947,6 +1011,7 @@ bool VulkanBackend::CreateInstance() {
 }
 
 bool VulkanBackend::CreateSurface(HWND hwnd) {
+#ifdef _WIN32
     VkWin32SurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
     si.hinstance = GetModuleHandleW(nullptr);
     si.hwnd = hwnd;
@@ -956,6 +1021,26 @@ bool VulkanBackend::CreateSurface(HWND hwnd) {
         return false;
     }
     return true;
+#else
+    // macOS lets only the main thread make the window's Metal layer, and the renderer starts on a thread of its own.
+    struct Call {
+        SDL_Window* window;
+        VkInstance instance;
+        VkSurfaceKHR surface = VK_NULL_HANDLE;
+        std::string error;
+    } call{static_cast<SDL_Window*>(hwnd), instance_};
+    auto make = [](void* p) {
+        auto* c = static_cast<Call*>(p);
+        if (!SDL_Vulkan_CreateSurface(c->window, c->instance, nullptr, &c->surface)) {
+            c->surface = VK_NULL_HANDLE;
+            c->error = SDL_GetError();
+        }
+    };
+    if (!SDL_RunOnMainThread(make, &call, true)) call.error = SDL_GetError();
+    surface_ = call.surface;
+    if (!surface_) LOGE("vulkan: no surface for the window: %s", call.error.c_str());
+    return surface_ != VK_NULL_HANDLE;
+#endif
 }
 
 // a graphics queue family that presents to the surface, -1 without one
@@ -991,8 +1076,13 @@ bool Usable(VkPhysicalDevice pd, const VkPhysicalDeviceProperties& p) {
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f13};
     VkPhysicalDeviceFeatures2 f{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f12};
     vkGetPhysicalDeviceFeatures2(pd, &f);
+#ifdef _WIN32
     return f.features.textureCompressionBC && f.features.geometryShader && f12.timelineSemaphore &&
            f13.dynamicRendering && f13.synchronization2;
+#else
+    // Metal has no geometry shaders, so a device without them is used and its point draws are left out.
+    return f.features.textureCompressionBC && f12.timelineSemaphore && f13.dynamicRendering && f13.synchronization2;
+#endif
 }
 
 // the dedicated GPU first on hybrid laptops, as Direct3D asks for the high performance one
@@ -1047,6 +1137,16 @@ bool VulkanBackend::CreateDevice() {
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT};
     VkPhysicalDeviceFeatures2 has{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     if (has_border) has.pNext = &border;
+#if defined(__APPLE__)
+    // MoltenVK wants its subset extension enabled, and the extension's features tell what Metal cannot do.
+    bool has_subset = HasExtension(ext, VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
+    VkPhysicalDevicePortabilitySubsetFeaturesKHR subset{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PORTABILITY_SUBSET_FEATURES_KHR};
+    if (has_subset) {
+        subset.pNext = has.pNext;
+        has.pNext = &subset;
+    }
+#endif
     vkGetPhysicalDeviceFeatures2(physical_, &has);
     custom_border_ = has_border && border.customBorderColors && border.customBorderColorWithoutFormat;
     if (custom_border_) {
@@ -1070,9 +1170,22 @@ bool VulkanBackend::CreateDevice() {
     want.f13.dynamicRendering = want.f13.synchronization2 = VK_TRUE;
     want.f12.timelineSemaphore = VK_TRUE;
     if (custom_border_) want.f13.pNext = &want_border;
+#if defined(__APPLE__)
+    if (has_subset) {
+        names.push_back(VK_KHR_PORTABILITY_SUBSET_EXTENSION_NAME);
+        lod_bias_ = subset.samplerMipLodBias;
+        subset.pNext = want.f13.pNext;
+        want.f13.pNext = &subset;
+    }
+#endif
     VkPhysicalDeviceFeatures& f = want.f.features;
     f.textureCompressionBC = VK_TRUE;
+#ifdef _WIN32
     f.geometryShader = VK_TRUE;
+#else
+    geometry_ = has.features.geometryShader;
+    f.geometryShader = geometry_;
+#endif
     f.samplerAnisotropy = aniso_;
     f.fillModeNonSolid = wireframe_;
     // vertices past a buffer's end read zero, as Direct3D's do
@@ -1102,6 +1215,9 @@ bool VulkanBackend::CreateDevice() {
     vkGetDeviceQueue(device_, family_, 0, &queue_);
     LOGR("Vulkan features: anisotropy %d, wireframe %d, robust buffers %d, border colours %d, depth filter %d, "
          "precise queries %d", aniso_, wireframe_, robust_, custom_border_, depth_linear_, precise_);
+#if !defined(_WIN32)
+    LOGR("Vulkan features: geometry shaders %d, sampler mip bias %d", geometry_, lod_bias_);
+#endif
     return true;
 }
 
@@ -1227,7 +1343,13 @@ bool VulkanBackend::InitUi() {
     ii.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
     ii.PipelineRenderingCreateInfo.pColorAttachmentFormats = &kSwapFormat;
     std::lock_guard lock(app::UiLock());
+#ifdef _WIN32
     if (!ImGui_ImplVulkan_LoadFunctions(UiFunction, this) || !ImGui_ImplVulkan_Init(&ii)) {
+#else
+    // The ImGui release whose SDL backend builds with SDL 3.4 also takes the instance's Vulkan version.
+    ii.ApiVersion = VK_API_VERSION_1_3;
+    if (!ImGui_ImplVulkan_LoadFunctions(ii.ApiVersion, UiFunction, this) || !ImGui_ImplVulkan_Init(&ii)) {
+#endif
         LOGE("vulkan: the overlay could not be set up");
         return false;
     }
@@ -2353,6 +2475,9 @@ VkSampler VulkanBackend::EnsureSampler(const SamplerDesc& d) {
     si.addressModeW = VkSamplerAddressMode(d.w);
     // the title can ask past the range the hardware takes
     si.mipLodBias = std::clamp(d.bias, -props_.limits.maxSamplerLodBias, props_.limits.maxSamplerLodBias);
+#if !defined(_WIN32)
+    if (!lod_bias_) si.mipLodBias = 0;
+#endif
     si.anisotropyEnable = d.aniso > 1 && aniso_;
     si.maxAnisotropy = std::min(float(d.aniso), props_.limits.maxSamplerAnisotropy);
     si.compareEnable = d.compare != 0;
@@ -2500,6 +2625,12 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     }
     g_perf.verts += a.vertex_count;
     g_perf.raw += a.vertices.empty();
+#if !defined(_WIN32)
+    if (a.topology == Topology::Points && !geometry_) {
+        LOG_FIRST(1, "vulkan: the device has no geometry shaders, points are not drawn");
+        return;
+    }
+#endif
     // a level's first frame may draw everything once: past the ring every upload would be a buffer of its own
     if (CurrentFrame().used > kUploadSize - kUploadReserve) Submit(true);
     if (!BindTargets(s)) return;
@@ -2705,8 +2836,13 @@ void VulkanBackend::CopyByDraw(Target& src_t, Target& dst_t, const CopyList& l) 
         float w = (r.x1 - r.x0) * dst_scale;
         float h = (r.y1 - r.y0) * dst_scale;
         // a Vulkan scissor starts inside the target
+#ifdef _WIN32
         RECT scissor{std::max(LONG(x), 0L), std::max(LONG(y), 0L), std::min(LONG(x + w), LONG(dst_t.w)),
                      std::min(LONG(y + h), LONG(dst_t.h))};
+#else
+        RECT scissor{std::max(LONG(x), LONG(0)), std::max(LONG(y), LONG(0)), std::min(LONG(x + w), LONG(dst_t.w)),
+                     std::min(LONG(y + h), LONG(dst_t.h))};
+#endif
         if (scissor.right <= scissor.left || scissor.bottom <= scissor.top) continue;
         SetViewport(x, y, w, h);
         SetScissor(scissor);
@@ -2812,6 +2948,7 @@ void VulkanBackend::FinishCapture(const Surface& front) {
 
 // a factory made before Windows HDR was switched no longer tells
 void VulkanBackend::DetectHdr() {
+#ifdef _WIN32
     HMONITOR mon = MonitorFromWindow(static_cast<HWND>(app::Window()), MONITOR_DEFAULTTONEAREST);
     if (factory_ && mon == hdr_mon_ && factory_->IsCurrent()) return;
     hdr_mon_ = mon;
@@ -2824,6 +2961,7 @@ void VulkanBackend::DetectHdr() {
     hdr_display_ = found && desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
     paper_nits_ = SdrWhiteNits(mon);
     LOGR("Display HDR: %s, SDR white %.0f nits", hdr_display_ ? "on" : "off", paper_nits_);
+#endif
 }
 
 void VulkanBackend::ResizeSwap() {
@@ -2834,7 +2972,12 @@ void VulkanBackend::ResizeSwap() {
     bool vsync = app::Get().vsync;
     minimized_ = !w || !h;
     if (minimized_) return;
+#ifdef _WIN32
     bool same = w == bb_w_ && h == bb_h_ && vsync == vsync_ && hdr_display_ == hdr_want_;
+#else
+    // The surface's extent can differ from SDL's pixel size, so a resize is a change of what SDL said last time.
+    bool same = w == window_w_ && h == window_h_ && vsync == vsync_;
+#endif
     if (swapchain_ && !swap_stale_ && same) return;
     CreateSwapChain(w, h, vsync, hdr_display_);
 }
@@ -2920,6 +3063,10 @@ bool VulkanBackend::CreateSwapChain(uint32_t w, uint32_t h, bool vsync, bool hdr
     }
     bb_w_ = extent.width;
     bb_h_ = extent.height;
+#if !defined(_WIN32)
+    window_w_ = w;
+    window_h_ = h;
+#endif
     vsync_ = vsync;
     hdr_want_ = hdr;
     hdr_out_ = hdr10;
@@ -3046,7 +3193,11 @@ void VulkanBackend::BlitFrame(Target& t) {
 void VulkanBackend::RenderUi() {
     std::lock_guard lock(app::UiLock());
     ImGui_ImplVulkan_NewFrame();
+#ifdef _WIN32
     ImGui_ImplWin32_NewFrame();
+#else
+    ImGui_ImplSDL3_NewFrame();
+#endif
     ImGui::NewFrame();
     if (app::kGame.ui) app::kGame.ui(fps_);
     ImGui::Render();
@@ -3101,6 +3252,9 @@ void VulkanBackend::CountFps() {
 
 void VulkanBackend::Present(const Surface& front) {
     PerfScope perf_present{g_perf.present};
+#if !defined(_WIN32)
+    if (CaptureEvery() && (presents_ + 1) % CaptureEvery() == 0) g_capture = true;
+#endif
     if (cap_.file) {
         FinishCapture(front);
     } else if (g_capture.exchange(false) && CaptureOn()) {
@@ -3340,6 +3494,13 @@ bool VulkanSupported() {
         ai.apiVersion = VK_API_VERSION_1_3;
         VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         ci.pApplicationInfo = &ai;
+#if defined(__APPLE__)
+        // As in CreateInstance: without the flag the loader hides MoltenVK.
+        const char* portability = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+        ci.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+        ci.enabledExtensionCount = 1;
+        ci.ppEnabledExtensionNames = &portability;
+#endif
         VkInstance instance = VK_NULL_HANDLE;
         if (vkCreateInstance(&ci, nullptr, &instance) != VK_SUCCESS) return false;
         LoadInstanceFunctions(instance);
