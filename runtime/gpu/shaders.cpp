@@ -729,20 +729,27 @@ PosLanes WrittenPosLanes(const Tok& k) {
     return {dot ? mac_lanes : 0, ilu_lanes | (dot ? 0 : mac_lanes)};
 }
 
-// clip z and w each from one dp4 or dph, z later only taken into the viewport: their w - z can be one dot
+// clip z and w each from one dp4 or dph, z later only taken into the viewport: their w - z can be one dot. A program
+// that never takes z into the viewport has its dp4 give the depth buffer's own units, and the epilogue's scale and
+// offset would be applied to a z that already has them.
 bool SeparableClipDepth(const std::vector<uint32_t>& prog) {
     int z = 0, w = 0;
+    bool scaled = false, offset = false;
     for (size_t n = 0; n + 4 <= prog.size(); n += 4) {
         Tok k{&prog[n]};
         PosLanes p = WrittenPosLanes(k);
         bool viewport = ReadsConstant(k, kViewportScaleConstant) || ReadsConstant(k, kViewportOffsetConstant);
         if ((p.dot & (kLaneZ | kLaneW)) == (kLaneZ | kLaneW) || (p.other & kLaneW)) return false;
         if ((p.other & kLaneZ) && !viewport) return false;
+        if (p.other & kLaneZ) {
+            scaled |= ReadsConstant(k, kViewportScaleConstant);
+            offset |= ReadsConstant(k, kViewportOffsetConstant);
+        }
         z += (p.dot & kLaneZ) != 0;
         w += (p.dot & kLaneW) != 0;
         if (k.f(3, 0, 1)) break;
     }
-    return z == 1 && w == 1;
+    return z == 1 && w == 1 && scaled && offset;
 }
 
 // at the dp4 or dph of clip z or w, the epilogue's copy of its vector and row
