@@ -102,7 +102,7 @@ std::string CpuName() {
     return brand.empty() ? "unknown" : brand;
 }
 #else
-// the distribution's own name for itself, PRETTY_NAME in /etc/os-release
+// PRETTY_NAME in /etc/os-release is the distribution's own name for itself.
 std::string OsVersion() {
     utsname u{};
     uname(&u);

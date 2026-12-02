@@ -176,11 +176,41 @@ Socket Find(uint32_t sock) {
     return it == g_sockets.end() ? Socket{} : it->second;
 }
 
+#ifdef _WIN32
 sockaddr_in GuestAddr(uint32_t va) {
     sockaddr_in a{};
     std::memcpy(&a, HostPtr(va), sizeof(a));
     return a;
 }
+#else
+// The guest's sockaddr_in has the Winsock layout: a 16-bit family, then the port, then the address. The macOS one
+// starts with a length byte and an 8-bit family, so the fields are copied one by one in both directions.
+constexpr uint16_t kGuestAfInet = 2;
+constexpr size_t kGuestAddrSize = 16;
+
+sockaddr_in GuestAddr(uint32_t va) {
+    const auto* g = static_cast<const uint8_t*>(HostPtr(va));
+    uint16_t family = 0;
+    std::memcpy(&family, g, 2);
+    sockaddr_in a{};
+#if defined(__APPLE__)
+    a.sin_len = sizeof(a);
+#endif
+    a.sin_family = family == kGuestAfInet ? sa_family_t(AF_INET) : sa_family_t(family);
+    std::memcpy(&a.sin_port, g + 2, 2);
+    std::memcpy(&a.sin_addr.s_addr, g + 4, 4);
+    return a;
+}
+
+void PutGuestAddr(uint32_t va, const sockaddr_in& a) {
+    uint8_t g[kGuestAddrSize] = {};
+    uint16_t family = a.sin_family == AF_INET ? kGuestAfInet : uint16_t(a.sin_family);
+    std::memcpy(g, &family, 2);
+    std::memcpy(g + 2, &a.sin_port, 2);
+    std::memcpy(g + 4, &a.sin_addr.s_addr, 4);
+    std::memcpy(HostPtr(va), g, sizeof(g));
+}
+#endif
 
 void Signal(uint32_t event) {
     if (!event) return;
@@ -230,7 +260,11 @@ int Recv(uint32_t sock, SOCKET s, const std::vector<Span>& spans, uint32_t from,
         g_public.push_back(peer);
         if (g_public.size() > kMaxPublic) g_public.erase(g_public.begin());
     }
+#ifdef _WIN32
     if (from) std::memcpy(HostPtr(from), &src, sizeof(src));
+#else
+    if (from) PutGuestAddr(from, src);
+#endif
     if (fromlen) W32(fromlen, sizeof(src));
     return done;
 }
@@ -541,7 +575,11 @@ HLE_STDCALL(getsockname, 3) {
     sockaddr_in me{};
     int len = sizeof(me);
     if (::getsockname(k.s, reinterpret_cast<sockaddr*>(&me), &len) != 0) return Fail(HostError());
+#ifdef _WIN32
     std::memcpy(HostPtr(a[1]), &me, sizeof(me));
+#else
+    PutGuestAddr(a[1], me);
+#endif
     W32(a[2], sizeof(me));
     return 0;
 }
@@ -573,7 +611,11 @@ HLE_STDCALL(connect, 3) {
     if (!Wait(k.s, true, 10000)) return Fail(WSAETIMEDOUT);
     int err = 0, len = sizeof(err);
     ::getsockopt(k.s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &len);
+#ifdef _WIN32
     return err ? Fail(err) : 0;
+#else
+    return err ? Fail(ws_error(err)) : 0;
+#endif
 }
 HLE_STDCALL(listen, 2) {
     Socket k = Find(a[0]);
@@ -588,7 +630,11 @@ HLE_STDCALL(accept, 3) {
         int len = sizeof(from);
         SOCKET s = ::accept(k.s, reinterpret_cast<sockaddr*>(&from), &len);
         if (s != INVALID_SOCKET) {
+#ifdef _WIN32
             if (a[1]) std::memcpy(HostPtr(a[1]), &from, sizeof(from));
+#else
+            if (a[1]) PutGuestAddr(a[1], from);
+#endif
             if (a[2]) W32(a[2], sizeof(from));
             LOGI("xnet: accept %X from %s", a[0], Addr(from).c_str());
             uint32_t id = AddSocket(s, false);

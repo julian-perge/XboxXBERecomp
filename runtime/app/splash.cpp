@@ -162,7 +162,7 @@ bool OpenSplash() {
     }
     if (!picture) return false;
 
-    // centred on the primary screen at one image pixel per screen pixel
+    // The splash is centred on the primary screen, with one image pixel to one screen pixel.
     int w = picture->w, h = picture->h;
     g_splash = SDL_CreateWindow(host::Utf8(kGame.title).c_str(), w, h, SDL_WINDOW_BORDERLESS);
     SDL_Surface* screen = g_splash ? SDL_GetWindowSurface(g_splash) : nullptr;

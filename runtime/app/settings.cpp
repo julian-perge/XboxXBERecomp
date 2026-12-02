@@ -80,7 +80,7 @@ void Load() {
     s.aniso = t["anisotropic_filtering"].value_or(s.aniso);
     s.renderer = ParseRenderer(t, s.renderer);
 #ifndef _WIN32
-    s.renderer = Renderer::Vulkan;  // a settings file from Windows may name a Direct3D renderer
+    s.renderer = Renderer::Vulkan;  // A settings file from Windows may name a Direct3D renderer.
 #endif
     s.custom_textures = t["custom_textures"].value_or(s.custom_textures);
     s.dump_textures = t["dump_textures"].value_or(s.dump_textures);

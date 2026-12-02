@@ -1,13 +1,7 @@
-// A real PNG decoder for the Linux boot splash, on top of zlib's inflate.
-// SDL3 alone loads BMP but not PNG and SDL3_image is not available, so the
-// PNG beside the exe is decoded here. Windows uses WIC (app/splash.cpp) and
-// this translation unit is empty there.
-//
-// Supported: bit depth 8; colour types 0 (greyscale), 2 (RGB), 3 (palette,
-// with tRNS), 4 (greyscale + alpha) and 6 (RGBA); all five scanline filters
-// (None, Sub, Up, Average, Paeth). Interlaced (Adam7) files and any other
-// bit depth are rejected explicitly, logged, and the caller runs with no
-// splash rather than a mis-decoded picture.
+// A PNG decoder for the boot splash off Windows, on top of zlib's inflate. SDL reads BMP files but not PNG files,
+// and the build does not link SDL_image. The decoder refuses a file that it cannot read in full, so the game starts
+// with no splash and never with a wrong picture. On Windows app/splash.cpp decodes with WIC, and this file compiles
+// to nothing.
 #if !defined(_WIN32)
 
 #include "app/image_decode.h"
@@ -27,7 +21,7 @@ namespace {
 // Splash pictures are a few hundred pixels across; these caps only exist so
 // a corrupt or hostile file is rejected before anything big is allocated.
 constexpr uint32_t kMaxSide = 16384;
-constexpr uint64_t kMaxPixels = uint64_t{1} << 25;  // 33.5M pixels, 128 MiB as RGBA
+constexpr uint64_t kMaxPixels = uint64_t{1} << 25;  // This many pixels are 128 MiB as RGBA.
 constexpr uint64_t kMaxFileBytes = uint64_t{64} << 20;
 
 uint32_t Be32(const uint8_t* p) {
@@ -77,9 +71,9 @@ bool DecodePng(const std::filesystem::path& path, std::vector<uint8_t>& rgba, ui
     uint32_t w = 0, h = 0;
     uint8_t bit_depth = 0, colour_type = 0, interlace = 0;
     bool have_ihdr = false, have_iend = false;
-    std::vector<uint8_t> palette;   // 3 bytes per entry
-    std::vector<uint8_t> trns;      // raw tRNS payload, interpreted per colour type below
-    std::vector<uint8_t> idat;      // concatenated IDAT payloads
+    std::vector<uint8_t> palette;
+    std::vector<uint8_t> trns;
+    std::vector<uint8_t> idat;
 
     size_t pos = 8;
     while (pos < file.size()) {
@@ -169,7 +163,8 @@ bool DecodePng(const std::filesystem::path& path, std::vector<uint8_t>& rgba, ui
     }
 
     const uint32_t channels = colour_type == 0 || colour_type == 3 ? 1 : colour_type == 4 ? 2 : colour_type == 2 ? 3 : 4;
-    const uint64_t row_bytes = uint64_t(w) * channels;  // 8-bit: one byte per sample
+    // The bit depth is always 8 here, so a sample is one byte.
+    const uint64_t row_bytes = uint64_t(w) * channels;
     const uint64_t raw_size = uint64_t(h) * (row_bytes + 1);
     size_t raw_bytes = size_t(raw_size);
     std::vector<uint8_t> raw(raw_bytes);
@@ -192,8 +187,7 @@ bool DecodePng(const std::filesystem::path& path, std::vector<uint8_t>& rgba, ui
         return false;
     }
 
-    // Undo the per-scanline filters in place. bpp is the filter's pixel unit:
-    // whole samples for truecolour/alpha, single bytes for grey and indices.
+    // A filter predicts a byte from the byte one pixel to its left, and bpp is that distance in bytes.
     const uint32_t bpp = channels;
     const size_t stride = size_t(row_bytes) + 1;
     for (uint32_t y = 0; y < h; y++) {
@@ -230,7 +224,7 @@ bool DecodePng(const std::filesystem::path& path, std::vector<uint8_t>& rgba, ui
         }
     }
 
-    // tRNS transparency for the colour types that carry no alpha channel.
+    // In a greyscale or RGB picture with no alpha channel, the tRNS chunk names the one colour that is transparent.
     uint16_t trns_grey = 0, trns_r = 0, trns_g = 0, trns_b = 0;
     bool trns_simple = false;
     if (colour_type == 0 && trns.size() >= 2) {

@@ -22,15 +22,56 @@ inline int WSAStartup(WORD, WSADATA*) { return 0; }
 enum { WSAEWOULDBLOCK = 10035, WSAECONNRESET = 10054, WSAEINVAL = 10022, WSAENOTSOCK = 10038, WSAEAFNOSUPPORT = 10047,
        WSAESOCKTNOSUPPORT = 10044, WSAETIMEDOUT = 10060, WSAHOST_NOT_FOUND = 11001, WSA_IO_PENDING = 997,
        WSA_IO_INCOMPLETE = 996, WSA_OPERATION_ABORTED = 995, WSAEINPROGRESS = 10036, WSAENOTCONN = 10057,
-       WSAECONNREFUSED = 10061, WSAEADDRINUSE = 10048, WSAEMSGSIZE = 10040 };
-inline int WSAGetLastError() {
-    switch (errno) {
-        case EAGAIN: case EINPROGRESS: return WSAEWOULDBLOCK;
-        case ECONNRESET: return WSAECONNRESET; case ENOTCONN: return WSAENOTCONN; case ECONNREFUSED: return WSAECONNREFUSED;
-        case EADDRINUSE: return WSAEADDRINUSE; case EINVAL: return WSAEINVAL; case EMSGSIZE: return WSAEMSGSIZE;
-        default: return 10000 + errno;
+       WSAECONNREFUSED = 10061, WSAEADDRINUSE = 10048, WSAEMSGSIZE = 10040, WSAEINTR = 10004, WSAEBADF = 10009,
+       WSAEACCES = 10013, WSAEFAULT = 10014, WSAEMFILE = 10024, WSAEALREADY = 10037, WSAEDESTADDRREQ = 10039,
+       WSAEPROTOTYPE = 10041, WSAENOPROTOOPT = 10042, WSAEPROTONOSUPPORT = 10043, WSAEOPNOTSUPP = 10045,
+       WSAEADDRNOTAVAIL = 10049, WSAENETDOWN = 10050, WSAENETUNREACH = 10051, WSAENETRESET = 10052,
+       WSAECONNABORTED = 10053, WSAENOBUFS = 10055, WSAEISCONN = 10056, WSAEHOSTUNREACH = 10065,
+       WSASYSCALLFAILURE = 10107 };
+// The errno numbers differ between hosts, so each one is mapped by name. An errno that Winsock has no code for
+// becomes WSASYSCALLFAILURE.
+inline int ws_error(int e) {
+    switch (e) {
+        case 0: return 0;
+        // A connect on a nonblocking socket that cannot finish at once fails with WSAEWOULDBLOCK in Winsock, and
+        // xdk/xnet.cpp waits for that code.
+        case EINPROGRESS: return WSAEWOULDBLOCK;
+        case EAGAIN: return WSAEWOULDBLOCK;
+#if EWOULDBLOCK != EAGAIN
+        case EWOULDBLOCK: return WSAEWOULDBLOCK;
+#endif
+        case EINTR: return WSAEINTR;
+        case EBADF: return WSAEBADF;
+        case EACCES: return WSAEACCES;
+        case EFAULT: return WSAEFAULT;
+        case EINVAL: return WSAEINVAL;
+        case EMFILE: return WSAEMFILE;
+        case EALREADY: return WSAEALREADY;
+        case ENOTSOCK: return WSAENOTSOCK;
+        case EDESTADDRREQ: return WSAEDESTADDRREQ;
+        case EMSGSIZE: return WSAEMSGSIZE;
+        case EPROTOTYPE: return WSAEPROTOTYPE;
+        case ENOPROTOOPT: return WSAENOPROTOOPT;
+        case EPROTONOSUPPORT: return WSAEPROTONOSUPPORT;
+        case EOPNOTSUPP: return WSAEOPNOTSUPP;
+        case EAFNOSUPPORT: return WSAEAFNOSUPPORT;
+        case EADDRINUSE: return WSAEADDRINUSE;
+        case EADDRNOTAVAIL: return WSAEADDRNOTAVAIL;
+        case ENETDOWN: return WSAENETDOWN;
+        case ENETUNREACH: return WSAENETUNREACH;
+        case ENETRESET: return WSAENETRESET;
+        case ECONNABORTED: return WSAECONNABORTED;
+        case ECONNRESET: return WSAECONNRESET;
+        case ENOBUFS: return WSAENOBUFS;
+        case EISCONN: return WSAEISCONN;
+        case ENOTCONN: return WSAENOTCONN;
+        case ETIMEDOUT: return WSAETIMEDOUT;
+        case ECONNREFUSED: return WSAECONNREFUSED;
+        case EHOSTUNREACH: return WSAEHOSTUNREACH;
+        default: return WSASYSCALLFAILURE;
     }
 }
+inline int WSAGetLastError() { return ws_error(errno); }
 inline int closesocket(SOCKET s) { return close(s); }
 // Winsock's FIONBIO and FIONREAD
 #undef FIONBIO
@@ -50,7 +91,8 @@ struct ws_fd_set { unsigned fd_count; SOCKET fd_array[64]; };
 #undef FD_SETSIZE
 #define FD_SETSIZE 64
 #define FD_ZERO(p) ((p)->fd_count = 0)
-#define FD_SET(s, p) ((p)->fd_array[(p)->fd_count++] = (s))
+inline void ws_fd_add(SOCKET s, ws_fd_set* p) { if (p->fd_count < FD_SETSIZE) p->fd_array[p->fd_count++] = s; }
+#define FD_SET(s, p) ws_fd_add((s), (p))
 inline bool ws_isset(SOCKET s, const ws_fd_set* p) { for (unsigned i = 0; i < p->fd_count; i++) if (p->fd_array[i] == s) return true; return false; }
 #define FD_ISSET(s, p) ws_isset((s), (p))
 inline int ws_select(int, ws_fd_set* r, ws_fd_set* w, ws_fd_set* e, timeval* tv) {

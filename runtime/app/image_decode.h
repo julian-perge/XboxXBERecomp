@@ -1,7 +1,5 @@
 #pragma once
-// PNG decoding for the Linux boot splash (app/splash.cpp). Windows decodes
-// through WIC and never needs this; the whole decoder therefore exists only
-// in the non-Windows build, where splash.cpp links zlib for inflate.
+// The PNG decoder for the boot splash off Windows (app/splash.cpp). Windows decodes with WIC and has no use for it.
 #if !defined(_WIN32)
 
 #include <cstdint>
@@ -10,11 +8,8 @@
 
 namespace app {
 
-// Decodes the splash PNG at `path` to straight (non-premultiplied) RGBA8.
-// Supported subset: bit depth 8, colour types 0 (greyscale), 2 (RGB),
-// 3 (palette, with tRNS), 4 (greyscale+alpha) and 6 (RGBA), all five filters,
-// non-interlaced only. Anything else is rejected with a logged reason and
-// false is returned (the caller then falls back to no splash).
+// Decodes the PNG at path to RGBA8 with alpha that is not premultiplied. For a file that it cannot read it logs the
+// reason and returns false.
 bool DecodePng(const std::filesystem::path& path, std::vector<uint8_t>& rgba, uint32_t& width, uint32_t& height);
 
 }  // namespace app

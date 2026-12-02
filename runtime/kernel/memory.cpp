@@ -28,10 +28,25 @@ static std::recursive_mutex g_lock;
 
 uint8_t* Base() { return g_base; }
 
+#if !defined(_WIN32)
+// The guest has 4 KB pages. Apple Silicon has 16 KB pages, and an arm64 Linux kernel can have 16 KB or 64 KB pages.
+// A protection change covers whole host pages, so Commit widens its range to host pages, and Decommit gives a host
+// page back only when no guest page in it is committed. With 4 KB host pages both work on the range as it is.
+static const uint64_t g_host_page = std::max<uint64_t>(uint64_t(sysconf(_SC_PAGESIZE)), kPage);
+
+// Gives whole host pages back, so that a later commit finds zero pages, as on the console.
+static void ReleaseHostPages(uint64_t first, uint64_t end) {
 #if defined(__APPLE__)
-// Apple Silicon has 16 KB pages and the guest has 4 KB pages. A protection change covers whole host pages, so Commit
-// widens its range to host pages, and Decommit gives a host page back only when no guest page in it is committed.
-static const uint64_t g_host_page = uint64_t(sysconf(_SC_PAGESIZE));
+    // MADV_DONTNEED does not promise zero pages on macOS, so the range is mapped afresh.
+    void* fresh = mmap(g_base + first, size_t(end - first), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+    if (fresh == MAP_FAILED)
+        LOGE("memory: decommit could not map %08llX+%llX afresh, its old data stays readable",
+             static_cast<unsigned long long>(first), static_cast<unsigned long long>(end - first));
+#else
+    madvise(g_base + first, size_t(end - first), MADV_DONTNEED);
+    mprotect(g_base + first, size_t(end - first), PROT_NONE);
+#endif
+}
 #endif
 
 // physical memory shows at 0x80000000 and again at 0xF0000000 (write combined view)
@@ -107,14 +122,9 @@ bool Commit(uint32_t va, uint32_t size) {
         LOGE("memory: commit %08X+%X failed", first, uint32_t(end - first));
         return false;
     }
-#elif defined(__APPLE__)
+#else
     uint64_t host_first = first & ~(g_host_page - 1), host_end = (end + g_host_page - 1) & ~(g_host_page - 1);
     if (mprotect(g_base + host_first, size_t(host_end - host_first), PROT_READ | PROT_WRITE)) {
-        LOGE("memory: commit %08X+%X failed", first, uint32_t(end - first));
-        return false;
-    }
-#else
-    if (mprotect(g_base + first, size_t(end - first), PROT_READ | PROT_WRITE)) {
         LOGE("memory: commit %08X+%X failed", first, uint32_t(end - first));
         return false;
     }
@@ -130,27 +140,24 @@ void Decommit(uint32_t va, uint32_t size) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
 #ifdef _WIN32
     VirtualFree(g_base + first, size_t(end - first), MEM_DECOMMIT);
-#elif defined(__APPLE__)
+#else
     for (uint64_t p = first; p < end; p += kPage) g_committed[size_t(p >> 12)] = 0;
-    // A later commit must find zero pages, as on the console. MADV_DONTNEED does not promise that on macOS, so a
-    // host page with no committed guest page left is mapped afresh, and the guest pages of a shared host page are cleared.
+    // A later commit must find zero pages, as on the console. Each run of host pages with no committed guest page
+    // left is given back in one call, and the guest pages of a shared host page are cleared. With 4 KB host pages
+    // the whole range is one run.
     uint64_t host_first = first & ~(g_host_page - 1), host_end = (end + g_host_page - 1) & ~(g_host_page - 1);
+    uint64_t run = host_first;
     for (uint64_t h = host_first; h < host_end; h += g_host_page) {
         bool in_use = false;
         for (uint64_t p = h; p < h + g_host_page; p += kPage) in_use = in_use || g_committed[size_t(p >> 12)] != 0;
-        if (in_use) {
-            uint64_t lo = std::max<uint64_t>(h, first), hi = std::min<uint64_t>(h + g_host_page, end);
-            std::memset(g_base + lo, 0, size_t(hi - lo));
-        } else {
-            void* fresh = mmap(g_base + h, size_t(g_host_page), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
-            if (fresh == MAP_FAILED)
-                LOGE("memory: decommit could not map %08llX afresh, its old data stays readable", static_cast<unsigned long long>(h));
-        }
+        if (!in_use) continue;
+        if (run < h) ReleaseHostPages(run, h);
+        run = h + g_host_page;
+        uint64_t lo = std::max<uint64_t>(h, first), hi = std::min<uint64_t>(h + g_host_page, end);
+        std::memset(g_base + lo, 0, size_t(hi - lo));
     }
+    if (run < host_end) ReleaseHostPages(run, host_end);
     return;
-#else
-    madvise(g_base + first, size_t(end - first), MADV_DONTNEED);
-    mprotect(g_base + first, size_t(end - first), PROT_NONE);
 #endif
     for (uint64_t p = first; p < end; p += kPage) g_committed[size_t(p >> 12)] = 0;
 }

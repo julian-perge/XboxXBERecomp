@@ -80,14 +80,10 @@ ComPtr<ID3DBlob> CompileSpirv(const std::string& src, const std::string& entry, 
 
 }  // namespace gpu
 #else
-// Off Windows glslang's HLSL front end stands in for DXC. What DXC is told on Windows, and what tells glslang the same:
-//   -T <profile>                   the stage, from the profile's first two letters
-//   -E <entry>                     setSourceEntryPoint
-//   -fspv-entrypoint-name=main     setEntryPoint
-//   -fspv-target-env=vulkan1.1     setEnvClient and setEnvTarget, SPIR-V 1.3
-//   -fvk-use-dx-position-w         setDxPositionW
-//   -fvk-b-shift, -t-shift, -s-shift   setShiftBinding, which only mapIO applies
-//   -HV 2018                       nothing: glslang reads one HLSL, where && and ?: take vectors as HLSL 2018 has them
+// Off Windows glslang's HLSL front end stands in for DXC, and each DXC argument of the Windows branch has a glslang
+// call below that does the same. The stage comes from the first two letters of the profile. The binding shifts take
+// effect only in mapIO. Nothing stands for -HV 2018, because glslang reads one HLSL, in which && and ?: take vectors
+// as they do in HLSL 2018.
 #include <cstring>
 #include <mutex>
 #include <string>

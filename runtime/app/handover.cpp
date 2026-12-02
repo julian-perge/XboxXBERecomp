@@ -47,12 +47,12 @@ bool StartHandover() {
     g_ready = OpenEventW(EVENT_MODIFY_STATE, FALSE, kernel::HandoverEvent(GetCurrentProcessId()).c_str());
     g_handing = g_ready != nullptr;
 #else
-    // the address that HandoverAddress in kernel/boot.cpp builds
+    // HandoverAddress in kernel/boot.cpp builds the same address.
     std::string name = host::Utf8(kernel::HandoverEvent(static_cast<unsigned long>(getpid())));
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
 #if defined(__linux__)
-    // an abstract name, which is no file and goes with the old instance
+    // An abstract name is no file, and it goes away with the old instance.
     if (name.size() + 1 >= sizeof(addr.sun_path)) return false;
     std::memcpy(addr.sun_path + 1, name.data(), name.size());
     socklen_t len = socklen_t(offsetof(sockaddr_un, sun_path) + 1 + name.size());
@@ -64,7 +64,7 @@ bool StartHandover() {
     std::memcpy(addr.sun_path, name.c_str(), name.size() + 1);
     socklen_t len = socklen_t(sizeof(addr));
 #endif
-    // no listener is the ordinary launch
+    // An ordinary launch finds no listener.
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd >= 0 && connect(fd, reinterpret_cast<const sockaddr*>(&addr), len) != 0) {
         close(fd);

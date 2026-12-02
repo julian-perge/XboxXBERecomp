@@ -46,7 +46,7 @@ std::atomic<uint32_t> g_desktop_w{0}, g_desktop_h{0};
 std::atomic<uint32_t> g_refresh{0};
 std::atomic<bool> g_focus{false};
 
-// the value behind an argument, "--name value" or "--name=value"
+// Returns the value of an argument that is given as "--name value" or "--name=value".
 const char* Argument(const char* name) {
     size_t n = std::strlen(name);
     for (size_t i = 1; i < g_args.size(); i++) {
@@ -79,7 +79,7 @@ void DumpThreads() {
         }
 }
 
-// window thread only
+// Only the window thread calls this.
 void CacheWindow() {
     int w = 0, h = 0;
     if (g_window) SDL_GetWindowSizeInPixels(g_window, &w, &h);
@@ -98,10 +98,11 @@ void CacheWindow() {
     g_refresh = mode && mode->refresh_rate > 1 ? uint32_t(std::lround(mode->refresh_rate)) : 0;
 }
 
-// window thread only
+// Only the window thread calls this.
 void ApplyNow() {
     const Settings& s = Get();
-    bool hidden = (SDL_GetWindowFlags(g_window) & SDL_WINDOW_HIDDEN) != 0;  // a window held back for a splash or handover stays so
+    // A window that is held back for a splash or a handover stays hidden.
+    bool hidden = (SDL_GetWindowFlags(g_window) & SDL_WINDOW_HIDDEN) != 0;
     SDL_DisplayID display = SDL_GetDisplayForWindow(g_window);
     if (s.display_mode == DisplayMode::Fullscreen) {
         // a size no mode of the display has, and no size, are the desktop's own mode
@@ -141,7 +142,7 @@ void OpenNow(bool apply) {
     CacheWindow();
 }
 
-// window thread; true ends the run
+// Only the window thread calls this. It returns true to end the run.
 bool OnEvent(const SDL_Event& e) {
     if (ImGui::GetCurrentContext()) {
         std::lock_guard lock(UiLock());
@@ -225,8 +226,6 @@ void Pace() {
 
 namespace platform {
 
-NativeWindow NativeHandle() { return g_window; }
-SDL_Window* SdlWindow() { return g_window; }
 Size ClientSize() { return {g_client_w, g_client_h}; }
 
 Size DesktopSize() {
@@ -236,22 +235,6 @@ Size DesktopSize() {
 }
 
 bool HasFocus() { return g_focus; }
-bool IsVisible() { return g_window && !(SDL_GetWindowFlags(g_window) & SDL_WINDOW_HIDDEN); }
-bool IsMinimized() { return g_window && (SDL_GetWindowFlags(g_window) & SDL_WINDOW_MINIMIZED); }
-
-void SetVisible(bool visible) {
-    if (visible) SDL_ShowWindow(g_window);
-    else SDL_HideWindow(g_window);
-}
-
-void Raise() { SDL_RaiseWindow(g_window); }
-
-void SetCursorVisible(bool visible) {
-    if (visible) SDL_ShowCursor();
-    else SDL_HideCursor();
-}
-
-bool CursorVisible() { return SDL_CursorVisible(); }
 
 }  // namespace platform
 
@@ -293,7 +276,8 @@ int main(int argc, char** argv) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, short_title.c_str(), "Vulkan was not found on this system.", nullptr);
         return 1;
     }
-    // relaunched: the previous instance's window (kernel::Relaunch), so this one opens on the same monitor
+    // A relaunched instance gets the previous instance's window rectangle from kernel::Relaunch, so it opens on the
+    // same monitor.
     SDL_Rect start{SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720};
     long left = 0, top = 0, right = 0, bottom = 0;
     if (const char* from = app::Argument("--window");
@@ -305,6 +289,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     SDL_SetWindowPosition(app::g_window, start.x, start.y);
+    // The renderer reads the cached size at its start, which can come before the window is shown.
+    app::CacheWindow();
     // behind a splash the window stays hidden until the game's first frame; handed over, it is set up hidden
     if (handover) {
         app::ApplyNow();

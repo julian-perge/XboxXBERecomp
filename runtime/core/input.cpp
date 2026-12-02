@@ -85,7 +85,7 @@ void AttachVirtualPad() {
     SDL_INIT_INTERFACE(&desc);
     desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
     desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
-    desc.nbuttons = SDL_GAMEPAD_BUTTON_DPAD_RIGHT + 1;  // the standard buttons, in SDL_GamepadButton order
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_DPAD_RIGHT + 1;  // These are the standard buttons in SDL_GamepadButton order.
     desc.name = "XBE virtual pad";
     SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
     g_virtual.joy = id ? SDL_OpenJoystick(id) : nullptr;

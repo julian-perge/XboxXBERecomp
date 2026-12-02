@@ -219,12 +219,19 @@ constexpr char kWindowArgument[] = "--window";
 // The window's place as "left,top,right,bottom" in screen coordinates, so the next instance opens on the same
 // monitor. Empty when there is no window or it is minimized.
 std::string WindowRect() {
-    auto* window = static_cast<SDL_Window*>(app::Window());
-    int x = 0, y = 0, w = 0, h = 0;
-    if (!window || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) || !SDL_GetWindowPosition(window, &x, &y) ||
-        !SDL_GetWindowSize(window, &w, &h))
-        return {};
-    return std::to_string(x) + "," + std::to_string(y) + "," + std::to_string(x + w) + "," + std::to_string(y + h);
+    auto read = [](void* out) {
+        auto* window = static_cast<SDL_Window*>(app::Window());
+        int x = 0, y = 0, w = 0, h = 0;
+        if (!window || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) || !SDL_GetWindowPosition(window, &x, &y) ||
+            !SDL_GetWindowSize(window, &w, &h))
+            return;
+        *static_cast<std::string*>(out) =
+            std::to_string(x) + "," + std::to_string(y) + "," + std::to_string(x + w) + "," + std::to_string(y + h);
+    };
+    // SDL's video calls belong to the window thread, and a guest thread asks here.
+    std::string rect;
+    SDL_RunOnMainThread(read, &rect, true);
+    return rect;
 }
 
 // The arguments of the next instance: this one's behind the new executable, with this window's place.
@@ -319,7 +326,7 @@ void Relaunch(const char* exe) {
     std::vector<char*> argv;
     for (std::string& a : args) argv.push_back(a.data());
     argv.push_back(nullptr);
-    // this process lives on through the handover: the new one binds the same ports
+    // This process lives on through the handover, and the new one binds the same ports.
     xnet::CloseSockets();
 
     // The handover socket carries the child's process id, which exists only after fork. The child waits on a pipe
@@ -391,8 +398,8 @@ void Relaunch(const char* exe) {
 
     bool reaped = false;
     if (listening) {
-        // this window stays up until the new instance shows its first frames (one byte on the connection), the
-        // child ends, or 15 s pass
+        // This window stays up until the new instance shows its first frames (one byte on the connection), the
+        // child ends, or 15 s pass.
         int conn = -1;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
         for (;;) {

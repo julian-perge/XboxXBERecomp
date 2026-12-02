@@ -1,4 +1,4 @@
-// mixer output through SDL audio, where there is no XAudio2
+// The mixer's output goes through SDL audio on the hosts that have no XAudio2.
 #include <SDL3/SDL.h>
 
 #include <algorithm>
@@ -20,13 +20,14 @@ namespace {
 constexpr float kCentreFold = 0.707f;
 constexpr float kBackFold = 0.707f;
 
-constexpr uint32_t kFrames = kRate / 100;  // 10 ms
-constexpr uint32_t kOutputs = 2;           // the device is opened as a stereo pair
+constexpr uint32_t kFrames = kRate / 100;
+constexpr uint32_t kOutputs = 2;
 constexpr int kBlockBytes = int(kFrames * kOutputs * sizeof(float));
 // A device may ask for more than one block at a time, a 2048 frame period is 42.7 ms. The limit only stops a runaway
 // request.
 constexpr int kMaxBlocks = 20;
-constexpr uint32_t kRetryBlocks = 100;  // a second between tries to open a device
+// One second of blocks passes between two tries to open a device.
+constexpr uint32_t kRetryBlocks = 100;
 
 std::atomic<uint32_t> g_mode{kOutputAuto};
 
@@ -83,7 +84,7 @@ bool Open(Output* o) {
 }
 
 void Close(Output* o) {
-    // taking the callback away waits for one that runs
+    // SDL waits for a running callback to end before it takes the callback away.
     SDL_SetAudioStreamGetCallback(o->stream, nullptr, nullptr);
     SDL_DestroyAudioStream(o->stream);
     o->stream = nullptr;
@@ -128,7 +129,10 @@ void StartOutput(std::function<void(float*, uint32_t)> render) {
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             // A device that went away with no other to move to stops pulling.
-            if (SDL_GetTicksNS() - o->last_pull_ns > 1'000'000'000ull) {
+            // The pull is read before the clock, and a pull newer than the clock reading is no lost device.
+            uint64_t last = o->last_pull_ns;
+            uint64_t now = SDL_GetTicksNS();
+            if (now > last && now - last > 1'000'000'000ull) {
                 LOGR("audio: output device lost, reopening");
                 Close(o);
                 Open(o);

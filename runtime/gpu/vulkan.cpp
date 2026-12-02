@@ -23,6 +23,8 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
+
+#include "app/platform.h"
 #endif
 
 #include <imgui.h>
@@ -81,12 +83,11 @@ constexpr VkColorComponentFlags kAllChannels =
 std::atomic<int> g_started{0};
 
 #if !defined(_WIN32)
-// The window's size in pixels, under the name the renderer asks Windows by.
-void GetClientRect(HWND hwnd, RECT* rc) {
-    int w = 0;
-    int h = 0;
-    SDL_GetWindowSizeInPixels(static_cast<SDL_Window*>(hwnd), &w, &h);
-    *rc = {0, 0, w, h};
+// The window's size in pixels, under the name the renderer asks Windows by. SDL's video calls belong to the window
+// thread, so the size comes from the copy that thread keeps.
+void GetClientRect(HWND, RECT* rc) {
+    app::platform::Size size = app::platform::ClientSize();
+    *rc = {0, 0, LONG(size.width), LONG(size.height)};
 }
 
 // XBE_CAPTURE_EVERY=N captures every Nth frame as F3 does, for test runs that nobody watches. 0 is off.
@@ -750,8 +751,8 @@ private:
     bool depth_linear_ = false;  // depth compares filter
     VkDeviceSize ubo_align_ = 256;
 #if !defined(_WIN32)
-    bool geometry_ = false;  // geometry shaders, which draw the points
-    bool lod_bias_ = true;   // samplers take a mip bias
+    bool geometry_ = false;  // The device has geometry shaders, which draw the points.
+    bool lod_bias_ = true;   // The device's samplers take a mip bias.
 #endif
 
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
@@ -789,7 +790,8 @@ private:
     uint32_t bb_w_ = 0;
     uint32_t bb_h_ = 0;
 #if !defined(_WIN32)
-    uint32_t window_w_ = 0;  // the window's size when the swap chain was made
+    // The window's size when the swap chain was made.
+    uint32_t window_w_ = 0;
     uint32_t window_h_ = 0;
 #endif
     bool vsync_ = true;
@@ -3495,11 +3497,18 @@ bool VulkanSupported() {
         VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
         ci.pApplicationInfo = &ai;
 #if defined(__APPLE__)
-        // As in CreateInstance: without the flag the loader hides MoltenVK.
+        // As in CreateInstance: without the flag the loader hides MoltenVK, and a loader without the extension
+        // refuses the flag.
         const char* portability = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
-        ci.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
-        ci.enabledExtensionCount = 1;
-        ci.ppEnabledExtensionNames = &portability;
+        uint32_t count = 0;
+        vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr);
+        std::vector<VkExtensionProperties> available(count);
+        vkEnumerateInstanceExtensionProperties(nullptr, &count, available.data());
+        if (HasExtension(available, portability)) {
+            ci.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+            ci.enabledExtensionCount = 1;
+            ci.ppEnabledExtensionNames = &portability;
+        }
 #endif
         VkInstance instance = VK_NULL_HANDLE;
         if (vkCreateInstance(&ci, nullptr, &instance) != VK_SUCCESS) return false;

@@ -113,12 +113,17 @@ void Spawn(std::function<void()> fn) {
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, 64u << 20);
     pthread_t th;
-    pthread_create(&th, &attr, [](void* p) -> void* {
+    int failed = pthread_create(&th, &attr, [](void* p) -> void* {
         std::unique_ptr<std::function<void()>> g(static_cast<std::function<void()>*>(p));
         (*g)();
         return nullptr;
     }, f);
-    pthread_detach(th);
+    if (failed) {
+        LOGE("thread: the host made no thread (%d), its code does not run", failed);
+        delete f;
+    } else {
+        pthread_detach(th);
+    }
     pthread_attr_destroy(&attr);
 #endif
 }
