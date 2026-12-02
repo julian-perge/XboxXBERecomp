@@ -113,7 +113,7 @@ std::string Narrow(const wchar_t* wide) {
 }
 
 // The --relaunched rule, as GetCommandLineW serves it on Windows:
-// /proc/self/cmdline is the same command line, NUL-separated.
+// host::CommandLine is the same command line, one string for each argument.
 bool Relaunched() {
     for (const std::string& arg : host::CommandLine())
         if (arg.find("--relaunched") != std::string::npos) return true;

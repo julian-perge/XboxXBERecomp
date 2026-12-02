@@ -362,7 +362,7 @@ private:
     void TransitionRaw(VkImage image, VkImageLayout& cur, VkImageLayout want, VkImageAspectFlags aspect);
     VkCommandBuffer Cmd() { EnsureRecording(); CloseDrawPass(); return Cur().cmd; }
     // On macOS one render pass holds every consecutive draw to the same targets. Apple GPUs render in tiles: each
-    // pass loads and stores its whole target, so one pass per draw costs about 60 ms a frame in a 2000-draw scene.
+    // pass loads and stores its whole target, so one pass per draw cost about 40 ms a frame in a 1900-draw scene on an M2 Pro (12.7 fps against 26.8 fps).
     // Draw records through PassCmd, which leaves the pass open. Every other command goes through Cmd, which ends it
     // first, and Submit ends it before the command buffer does.
 #if defined(__APPLE__)
@@ -538,10 +538,12 @@ VkInstance VulkanInstance() {
     std::vector<VkExtensionProperties> avail(count);
     vkEnumerateInstanceExtensionProperties(nullptr, &count, avail.data());
     for (auto& a : avail) if (!std::strcmp(a.extensionName, VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME)) add(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
-    // MoltenVK is a portability driver: the loader lists its device only when the instance asks for such drivers.
     bool portability = false;
+#if defined(__APPLE__)
+    // MoltenVK is a portability driver: the loader lists its device only when the instance asks for such drivers.
     for (auto& a : avail) if (!std::strcmp(a.extensionName, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) portability = true;
     if (portability) add(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+#endif
     std::vector<const char*> layers;
     if (VkDebugEnabled()) {
         uint32_t lcount = 0; vkEnumerateInstanceLayerProperties(&lcount, nullptr);
@@ -559,7 +561,11 @@ VkInstance VulkanInstance() {
     appInfo.pApplicationName = "xbe-recomp"; appInfo.apiVersion = VK_API_VERSION_1_2;
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ci.pApplicationInfo = &appInfo; ci.enabledExtensionCount = uint32_t(exts.size()); ci.ppEnabledExtensionNames = exts.data();
+#if defined(__APPLE__)
     if (portability) ci.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+#else
+    (void)portability;
+#endif
     ci.enabledLayerCount = uint32_t(layers.size()); ci.ppEnabledLayerNames = layers.data();
     VkDebugUtilsMessengerCreateInfoEXT msgCi{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
     if (VkDebugEnabled() && !layers.empty()) {
@@ -954,7 +960,8 @@ bool VulkanBackend::CreateDeviceAndSwap() {
     anisotropy_ = feats.samplerAnisotropy; fillNonSolid_ = feats.fillModeNonSolid; bc_ = feats.textureCompressionBC;
     std::vector<const char*> exts;
     if (surface_) exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-    {   // the specification requires a device that offers VK_KHR_portability_subset (MoltenVK) to have it enabled
+#if defined(__APPLE__)
+    {   // The Vulkan specification requires that a device which offers VK_KHR_portability_subset, as MoltenVK does, has it enabled.
         uint32_t ecount = 0; vkEnumerateDeviceExtensionProperties(physical_, nullptr, &ecount, nullptr);
         std::vector<VkExtensionProperties> eavail(ecount); vkEnumerateDeviceExtensionProperties(physical_, nullptr, &ecount, eavail.data());
         for (auto& e : eavail) if (!std::strcmp(e.extensionName, "VK_KHR_portability_subset")) exts.push_back("VK_KHR_portability_subset");
@@ -962,6 +969,7 @@ bool VulkanBackend::CreateDeviceAndSwap() {
         LOGR("Vulkan adapter: %s (API %u.%u.%u, BC textures %d, %zu device extensions enabled)", props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
              VK_API_VERSION_MINOR(props.apiVersion), VK_API_VERSION_PATCH(props.apiVersion), int(feats.textureCompressionBC), exts.size());
     }
+#endif
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     qi.queueFamilyIndex = qfamily_; qi.queueCount = 1; qi.pQueuePriorities = &prio;
@@ -2265,7 +2273,10 @@ void VulkanBackend::PeriodicCapture(Target* front) {
 }
 bool VulkanBackend::PresentCaptureDue() const {
     static const uint32_t every = [] { const char* v = std::getenv("XBE_VK_CAPTURE_EVERY"); return v ? uint32_t(std::strtoul(v, nullptr, 10)) : 0u; }();
-    return every && swapReadable_ && !diag::CaptureDir().empty() && presents_ % every == 0;
+    // SavePresentCapture reads four 8-bit channels for each pixel, so a swapchain of another format is not captured.
+    bool eightBit = swapFormat_ == VK_FORMAT_B8G8R8A8_UNORM || swapFormat_ == VK_FORMAT_B8G8R8A8_SRGB ||
+                    swapFormat_ == VK_FORMAT_R8G8B8A8_UNORM || swapFormat_ == VK_FORMAT_R8G8B8A8_SRGB;
+    return every && swapReadable_ && eightBit && !diag::CaptureDir().empty() && presents_ % every == 0;
 }
 VulkanBackend::PresentCap VulkanBackend::RecordPresentCapture(VkImage image) {
     PresentCap cap;

@@ -227,7 +227,11 @@ void Relaunch(const char* exe) {
 #else
     std::string path = host::ExePath();
     if (path.empty()) {
+#if defined(__APPLE__)
         LOGE("relaunch: cannot find own executable");
+#else
+        LOGE("relaunch: cannot find own executable (%s)", std::strerror(errno));
+#endif
         std::_Exit(0);
     }
     path = path.substr(0, path.find_last_of('/') + 1) + exe;
@@ -318,7 +322,8 @@ void Relaunch(const char* exe) {
     bool listening = false;
 #if defined(__APPLE__)
     std::string handover_file;
-    if (name.size() + 6 >= sizeof(sockaddr_un{}.sun_path)) {
+    const std::string handover_suffix = "-" + std::to_string(getuid());
+    if (name.size() + 6 + handover_suffix.size() >= sizeof(sockaddr_un{}.sun_path)) {
 #else
     if (name.size() + 1 >= sizeof(sockaddr_un{}.sun_path)) {
 #endif
@@ -334,11 +339,12 @@ void Relaunch(const char* exe) {
         addr.sun_family = AF_UNIX;
 #if defined(__APPLE__)
         // macOS has no abstract socket namespace. The name becomes a file in /tmp (app/handover.cpp builds the same
-        // path), removed before the bind and again when the wait below ends.
+        // path), removed before the bind and again when the wait below ends. The user id in the name keeps two
+        // users of one machine from blocking each other with a file that the other cannot remove.
         fcntl(listener, F_SETFD, FD_CLOEXEC);
         for (char& c : name)
             if (c == '/' || c == '\\') c = '_';
-        handover_file = "/tmp/" + name;
+        handover_file = "/tmp/" + name + handover_suffix;
         std::memcpy(addr.sun_path, handover_file.c_str(), handover_file.size() + 1);
         unlink(addr.sun_path);
         socklen_t len = socklen_t(sizeof(addr));
@@ -353,7 +359,7 @@ void Relaunch(const char* exe) {
             LOGE("relaunch: handover listen failed (%s)", std::strerror(errno));
         } else {
             listening = true;
-#if !defined(__APPLE__)  // macOS has no pidfd: a child that dies early is noticed only when the 15 s are up
+#if !defined(__APPLE__)  // macOS has no pidfd: the wait below asks for the child's state every 100 ms instead
             pidfd = int(::syscall(SYS_pidfd_open, child, 0u));
             if (pidfd < 0) LOGW("relaunch: pidfd failed (%s), child exit will not cut the wait short", std::strerror(errno));
 #endif
@@ -390,6 +396,9 @@ void Relaunch(const char* exe) {
             auto now = std::chrono::steady_clock::now();
             if (now >= deadline) break;
             int timeout_ms = int(std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+#if defined(__APPLE__)
+            if (timeout_ms > 100) timeout_ms = 100;
+#endif
             pollfd fds[2] = {{conn >= 0 ? conn : listener, POLLIN, 0}, {pidfd, POLLIN, 0}};
             int nfds = pidfd >= 0 ? 2 : 1;
             int ready = poll(fds, nfds, timeout_ms);
@@ -398,7 +407,15 @@ void Relaunch(const char* exe) {
                 LOGW("relaunch: handover wait failed (%s)", std::strerror(errno));
                 break;
             }
+#if defined(__APPLE__)
+            if (waitpid(child, nullptr, WNOHANG) == child) {
+                reaped = true;
+                break;
+            }
+            if (ready == 0) continue;  // the loop head ends the wait when the 15 s are up
+#else
             if (ready == 0) break;  // the 15 s are up
+#endif
             if (pidfd >= 0 && (fds[1].revents & (POLLIN | POLLERR | POLLHUP))) {
                 // pidfd readable means the child is a zombie: reap it.
                 reaped = waitpid(child, nullptr, 0) == child;

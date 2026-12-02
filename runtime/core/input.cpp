@@ -116,7 +116,7 @@ void ApplyVirtualPad(const std::string& line) {
         }
         constexpr const char* kAxes[] = {"lx", "ly", "rx", "ry", "lt", "rt"};
         for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; a++)
-            if (key == kAxes[a]) axes[a] = std::atoi(value.c_str());
+            if (key == kAxes[a]) axes[a] = std::clamp(std::atoi(value.c_str()), -32768, 32767);
     }
     for (int b = 0; b <= SDL_GAMEPAD_BUTTON_DPAD_RIGHT; b++) SDL_SetJoystickVirtualButton(g_virtual.joy, b, down[b]);
     for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; a++) {
@@ -154,6 +154,8 @@ void Tick() {
     bool got = std::fgets(buf, sizeof(buf), f) != nullptr;
     std::fclose(f);
     std::string line = got ? buf : "";
+    // A line without its line end is a file that the writer has not finished.
+    if (line.empty() || line.back() != '\n') return;
     while (!line.empty() && (line.back() == '\n' || line.back() == '\r' || line.back() == ' ')) line.pop_back();
     if (line.rfind("seq=", 0) != 0) return;
     long seq = std::atol(line.c_str() + 4);

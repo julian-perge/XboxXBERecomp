@@ -377,9 +377,15 @@ void SetCursorVisible(bool visible) {
 
 bool CursorVisible() { return SDL_CursorVisible(); }
 
+#if defined(__APPLE__)
+constexpr const char* kNoHdr = "HDR is not available on macOS";
+#else
+constexpr const char* kNoHdr = "HDR is not available on Linux";
+#endif
+
 HdrInfo QueryHdr() {
     // No HDR swap chain exists in the Vulkan build; say so, never pretend.
-    return {false, false, 0, "HDR is not available in the Vulkan build"};
+    return {false, false, 0, kNoHdr};
 }
 
 }  // namespace platform
@@ -431,7 +437,7 @@ int main(int argc, char** argv) {
     app::CacheClientSize();
     app::g_focus = SDL_GetKeyboardFocus() == app::g_window;
     // HDR is honestly off on this platform, from the start.
-    app::SetHdr({false, false, 0, "HDR is not available in the Vulkan build"});
+    app::SetHdr({false, false, 0, app::platform::kNoHdr});
 
     // Vulkan handshake: the backend owns the instance; SDL names the
     // extensions it needs, the backend creates it, SDL makes the surface.

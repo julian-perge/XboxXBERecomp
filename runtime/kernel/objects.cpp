@@ -20,10 +20,11 @@ struct Waiter {
     std::condition_variable cv;
     const std::vector<ObjectRef>* objs = nullptr;
 };
-std::mutex g_waiters_lock;  // taken last: after g_dispatch or a thread's apc_lock
+// This lock is always taken last, after g_dispatch or a thread's apc_lock.
+std::mutex g_waiters_lock;
 std::vector<Waiter*> g_waiters;
 
-// o is the object whose signal changed, or null to wake every waiter
+// The argument is the object whose signal changed. A null argument wakes every waiter.
 void WakeWaiters(const Object* o) {
     std::lock_guard<std::mutex> lock(g_waiters_lock);
     for (Waiter* w : g_waiters)
@@ -31,7 +32,7 @@ void WakeWaiters(const Object* o) {
             w->cv.notify_one();
 }
 
-// lock holds g_dispatch, so no signal can arrive between the caller's check of objs and the sleep
+// The caller's lock holds g_dispatch, so no signal can arrive between the caller's check of objs and the sleep.
 void SleepUntilSignal(std::unique_lock<std::mutex>& lock, const std::vector<ObjectRef>& objs, std::chrono::nanoseconds span) {
     thread_local Waiter self;
     self.objs = &objs;

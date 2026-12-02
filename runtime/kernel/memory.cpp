@@ -13,7 +13,7 @@
 #include <windows.h>
 #else
 #include <sys/mman.h>
-#include <unistd.h>  // ftruncate, on the memfd the 4 GiB guest space is mapped from
+#include <unistd.h>  // ftruncate, on the memory file the 4 GiB guest space is mapped from
 #if defined(__APPLE__)
 #include <fcntl.h>
 
@@ -73,6 +73,7 @@ bool Init() {
     // macOS has no memfd_create. A POSIX shared memory object that is unlinked at once is the same anonymous file.
     char name[32];
     std::snprintf(name, sizeof(name), "/xbe-ram-%d", int(getpid()));
+    shm_unlink(name);  // a process with this id that was killed before its own unlink leaves the name behind
     int fd = g_base ? shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600) : -1;
     if (fd >= 0) shm_unlink(name);
 #else
@@ -139,7 +140,8 @@ void Decommit(uint32_t va, uint32_t size) {
             uint64_t lo = std::max<uint64_t>(h, first), hi = std::min<uint64_t>(h + g_host_page, end);
             std::memset(g_base + lo, 0, size_t(hi - lo));
         } else {
-            mmap(g_base + h, size_t(g_host_page), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+            void* fresh = mmap(g_base + h, size_t(g_host_page), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
+            if (fresh == MAP_FAILED) LOGE("mem: decommit could not map %08llX afresh, its old data stays readable", static_cast<unsigned long long>(h));
         }
     }
     return;

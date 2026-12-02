@@ -195,7 +195,11 @@ void LogSystem() {
     LOGR("Path: %s", ExeDir().string().c_str());
     std::string exe = host::ExePath();
     if (exe.empty()) {
+#if defined(__APPLE__)
         LOGR("Exe: the path of the executable could not be read");
+#else
+        LOGR("Exe: /proc/self/exe could not be read");
+#endif
     } else {
         std::error_code ec;
         uintmax_t size = std::filesystem::file_size(exe, ec);

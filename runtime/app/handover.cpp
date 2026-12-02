@@ -82,7 +82,7 @@ bool StartHandover() {
     // macOS has no abstract socket namespace: kernel::Relaunch listens on this file in /tmp instead.
     for (char& c : name)
         if (c == '/' || c == '\\') c = '_';
-    name = "/tmp/" + name;
+    name = "/tmp/" + name + "-" + std::to_string(getuid());
 #endif
     if (name.size() + 1 >= sizeof(sockaddr_un{}.sun_path)) {
         LOGW("handover: socket name too long (%zu bytes), carrying on alone", name.size());
