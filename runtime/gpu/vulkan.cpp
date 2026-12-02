@@ -3186,7 +3186,13 @@ void VulkanBackend::BlitFrame(Target& t) {
     float h = float(bb_h_);
     float vw = std::min(w, h * aspect);
     float vh = vw / aspect;
-    float uv[4] = {0, 0, 1, 1};
+    // only the rows the title draws into: uv is origin and size
+    float v0 = 0.0f, dv = 1.0f;
+    if (app::kGame.picture_height && guest_h_) {
+        v0 = float(app::kGame.picture_top) / float(guest_h_);
+        dv = float(app::kGame.picture_height) / float(guest_h_);
+    }
+    float uv[4] = {0, v0, 1, dv};
     SetViewport((w - vw) / 2, (h - vh) / 2, vw, vh);
     SetScissor({0, 0, LONG(bb_w_), LONG(bb_h_)});
     Blit(t.img.view, uv, {.gamma = gamma_});
