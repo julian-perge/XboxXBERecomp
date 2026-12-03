@@ -216,7 +216,13 @@ function(add_xbe_image target xbe config partitions game_dir)
     target_link_options(${target} PRIVATE -fuse-ld=lld -g -Wl,/delayload:${target}.dll)
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_DXC_DIR}/dxcompiler.dll ${XBE_DXC_DIR}/dxil.dll
-                ${XBE_VCRUNTIME_DLLS} $<TARGET_FILE_DIR:${target}>)
+                $<TARGET_FILE_DIR:${target}>)
+    if(XBE_VCRUNTIME_DLLS)
+        # a target of its own and not a step of the link, so it also runs when only the pinned runtime package changed
+        add_custom_target(${target}_vcruntime ALL
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_VCRUNTIME_DLLS} $<TARGET_FILE_DIR:${target}>
+            VERBATIM)
+    endif()
 
     # without a C runtime: the executable passes on what the code calls
     add_library(${target}_code SHARED ${GEN_SOURCES})
