@@ -45,7 +45,7 @@ A game repository can build its Windows release on Linux. It needs a toolchain f
 - It builds `xbe_recomp` a second time for the host and runs that one on the XBE. `xbe_recomp.exe` is still built for the compiler folder.
 - It makes `code.lib` with `llvm-lib`.
 - It downloads `clang.exe` and `lld-link.exe` for the compiler folder from LLVM's Windows release. The version and the SHA-256 are pinned in the file. The host needs `zstd` and `tar` to unpack it.
-- It downloads `msvcp140.dll`, `vcruntime140.dll` and `vcruntime140_1.dll` from the package of the Visual Studio installer that holds them, with the address and the SHA-256 pinned in the file. It puts them beside the executables, and the first two in the compiler folder for `xbe_recomp.exe`.
+- It downloads `msvcp140.dll`, `vcruntime140.dll` and `vcruntime140_1.dll` from the package of the Visual Studio installer that holds them, with the address and the SHA-256 pinned in the file. It puts them beside the executables and in the compiler folder, where `xbe_recomp.exe` needs its own copies.
 
 `tools/windows-cross/Containerfile` is a Linux image with every tool this build needs.
 
