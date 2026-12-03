@@ -74,7 +74,8 @@ set(XBE_COMPILER_DIR ${CMAKE_BINARY_DIR}/compiler)
 get_filename_component(XBE_LLVM_BIN ${CMAKE_CXX_COMPILER} DIRECTORY)
 # A Windows host and a cross build (cmake/XbeWindowsCross.cmake) differ in the xbe_recomp the build runs, the program
 # that makes code.lib and the source of the compiler folder's programs. A cross build also puts the Visual C++ runtime
-# DLLs beside the executables. On a Windows host release.bat adds them when it packs the zip.
+# DLLs beside the executables and in the compiler folder. On a Windows host release.bat adds them in both places when
+# it packs the zip.
 if(WIN32 AND CMAKE_HOST_WIN32)
     set(XBE_RECOMP_RUN xbe_recomp)
     set(XBE_RECOMP_RUN_DEPENDS xbe_recomp)
@@ -86,9 +87,10 @@ elseif(WIN32)
     set(XBE_RECOMP_RUN ${XBE_HOST_RECOMP})
     set(XBE_RECOMP_RUN_DEPENDS xbe_host_tools ${XBE_HOST_RECOMP})
     set(XBE_MAKE_IMPORT_LIB ${XBE_LLVM_LIB})
-    # xbe_recomp.exe imports these two runtime DLLs, and Windows looks for them only beside the exe it starts
+    # xbe_recomp.exe imports msvcp140.dll and vcruntime140.dll, and msvcp140.dll imports vcruntime140_1.dll. On a PC
+    # without the Visual C++ redistributable, Windows finds them only beside the exe it starts.
     set(XBE_COMPILER_PROGRAMS ${XBE_LLVM_WINDOWS_DIR}/clang.exe ${XBE_LLVM_WINDOWS_DIR}/lld-link.exe
-        ${XBE_VCRUNTIME_DIR}/msvcp140.dll ${XBE_VCRUNTIME_DIR}/vcruntime140.dll)
+        ${XBE_VCRUNTIME_DLLS})
 endif()
 file(GLOB XBE_GAME_CONFIGS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/config/*.toml)
 set(XBE_COMPILER_HEADERS ${XBE_SDK_DIR}/runtime/cpu/x86_ops.h ${XBE_SDK_DIR}/runtime/cpu/x86_context.h)
