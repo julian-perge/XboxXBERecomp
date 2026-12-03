@@ -68,10 +68,28 @@ endif()
 endif()
 
 # What the game needs to build its code on the player's PC (runtime/app/game_code.cpp), beside the executables: the
-# recompiler, clang and lld from the toolchain building this, the game's configs, the XDK layouts they include and the
-# headers the generated code includes
+# recompiler, clang and lld from the toolchain building this (from LLVM's Windows release in a cross build), the game's
+# configs, the XDK layouts they include and the headers the generated code includes
 set(XBE_COMPILER_DIR ${CMAKE_BINARY_DIR}/compiler)
 get_filename_component(XBE_LLVM_BIN ${CMAKE_CXX_COMPILER} DIRECTORY)
+# A Windows host and a cross build (cmake/XbeWindowsCross.cmake) differ in the xbe_recomp the build runs, the program
+# that makes code.lib and the source of the compiler folder's programs. A cross build also puts the Visual C++ runtime
+# DLLs beside the executables. On a Windows host release.bat adds them when it packs the zip.
+if(WIN32 AND CMAKE_HOST_WIN32)
+    set(XBE_RECOMP_RUN xbe_recomp)
+    set(XBE_RECOMP_RUN_DEPENDS xbe_recomp)
+    set(XBE_MAKE_IMPORT_LIB ${XBE_LLVM_BIN}/lld-link.exe /lib)
+    set(XBE_COMPILER_PROGRAMS ${XBE_LLVM_BIN}/clang.exe ${XBE_LLVM_BIN}/lld-link.exe)
+    set(XBE_VCRUNTIME_DLLS)
+elseif(WIN32)
+    include(${CMAKE_CURRENT_LIST_DIR}/XbeWindowsCross.cmake)
+    set(XBE_RECOMP_RUN ${XBE_HOST_RECOMP})
+    set(XBE_RECOMP_RUN_DEPENDS xbe_host_tools ${XBE_HOST_RECOMP})
+    set(XBE_MAKE_IMPORT_LIB ${XBE_LLVM_LIB})
+    # xbe_recomp.exe imports these two runtime DLLs, and Windows looks for them only beside the exe it starts
+    set(XBE_COMPILER_PROGRAMS ${XBE_LLVM_WINDOWS_DIR}/clang.exe ${XBE_LLVM_WINDOWS_DIR}/lld-link.exe
+        ${XBE_VCRUNTIME_DIR}/msvcp140.dll ${XBE_VCRUNTIME_DIR}/vcruntime140.dll)
+endif()
 file(GLOB XBE_GAME_CONFIGS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/config/*.toml)
 set(XBE_COMPILER_HEADERS ${XBE_SDK_DIR}/runtime/cpu/x86_ops.h ${XBE_SDK_DIR}/runtime/cpu/x86_context.h)
 file(GLOB XBE_FREESTANDING_HEADERS CONFIGURE_DEPENDS ${XBE_SDK_DIR}/runtime/cpu/freestanding/*)
@@ -87,7 +105,7 @@ if(WIN32)
 add_custom_target(compiler_files ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory ${XBE_COMPILER_DIR}/config ${XBE_COMPILER_DIR}/include/cpu
             ${XBE_COMPILER_DIR}/include/freestanding
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_LLVM_BIN}/clang.exe ${XBE_LLVM_BIN}/lld-link.exe
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_COMPILER_PROGRAMS}
             ${XBE_SDK_DIR}/tools/LLVM-LICENSE.txt ${XBE_COMPILER_DIR}
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_GAME_CONFIGS} ${XBE_COMPILER_DIR}/config
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_COMPILER_HEADERS} ${XBE_COMPILER_DIR}/include/cpu
@@ -103,6 +121,10 @@ set_target_properties(xbe_recomp PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${XBE_COMPI
 target_include_directories(xbe_recomp PRIVATE ${XBE_SDK_DIR}/runtime ${XBE_SDK_DIR}/tools/recomp)
 target_compile_definitions(xbe_recomp PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(xbe_recomp PRIVATE Zydis tomlplusplus::tomlplusplus)
+if(WIN32 AND NOT CMAKE_HOST_WIN32)
+    # a cross build runs the host's xbe_recomp, so only the compiler folder asks for the Windows one
+    add_dependencies(compiler_files xbe_recomp)
+endif()
 
 # XDK signature scanner that writes a new title's config
 add_executable(xbe_symbols ${XBE_SDK_DIR}/tools/symbols/main.cpp)
@@ -166,10 +188,10 @@ function(add_xbe_image target xbe config partitions game_dir)
         OUTPUT ${GEN}/codegen.stamp
         BYPRODUCTS ${GEN_SOURCES} ${GEN}/x86_recomp_shared.h ${GEN}/image_symbols.h ${GEN}/hook_exports.h
                    ${GEN}/exports.def ${GEN}/imports.def ${GEN}/code.lib
-        COMMAND xbe_recomp config/${config} --xdk ${XBE_SDK_DIR}/xdk
-        COMMAND ${XBE_LLVM_BIN}/lld-link.exe /lib /machine:x64 /def:${GEN}/imports.def /out:${GEN}/code.lib
+        COMMAND ${XBE_RECOMP_RUN} config/${config} --xdk ${XBE_SDK_DIR}/xdk
+        COMMAND ${XBE_MAKE_IMPORT_LIB} /machine:x64 /def:${GEN}/imports.def /out:${GEN}/code.lib
         COMMAND ${CMAKE_COMMAND} -E touch ${GEN}/codegen.stamp
-        DEPENDS xbe_recomp ${configs} ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe}
+        DEPENDS ${XBE_RECOMP_RUN_DEPENDS} ${configs} ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe}
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         COMMENT "Recompiling ${xbe}"
         VERBATIM)
@@ -194,7 +216,7 @@ function(add_xbe_image target xbe config partitions game_dir)
     target_link_options(${target} PRIVATE -fuse-ld=lld -g -Wl,/delayload:${target}.dll)
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_DXC_DIR}/dxcompiler.dll ${XBE_DXC_DIR}/dxil.dll
-                $<TARGET_FILE_DIR:${target}>)
+                ${XBE_VCRUNTIME_DLLS} $<TARGET_FILE_DIR:${target}>)
 
     # without a C runtime: the executable passes on what the code calls
     add_library(${target}_code SHARED ${GEN_SOURCES})
