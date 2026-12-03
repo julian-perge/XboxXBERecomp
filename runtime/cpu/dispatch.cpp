@@ -62,6 +62,18 @@ struct Export {
 };
 Export g_exports[400];
 
+// tools/recomp/icall_misses.py reads icall-misses.txt beside the log and adds each target to [functions] of the image's
+// config, so the next build has a function there.
+void RecordMiss(uint32_t target, uint32_t ret) {
+    const std::string& log = logx::Path();
+    if (log.empty()) return;
+    auto path = std::filesystem::path(log).parent_path() / "icall-misses.txt";
+    if (FILE* f = std::fopen(path.string().c_str(), "a")) {
+        std::fprintf(f, "0x%X 0x%X\n", target, ret);
+        std::fclose(f);
+    }
+}
+
 }  // namespace
 
 // synthetic guest addresses for kernel functions reached through a pointer
@@ -166,7 +178,9 @@ void x86_icall(X86Context& ctx, uint8_t* base, uint32_t target) {
     }
     uint32_t ret = kernel::R32(ctx.esp);
     LOGE("indirect call to %08X has no recompiled function (return address %08X, esp %08X)", target, ret, ctx.esp);
-    LOGE("add 0x%X to [functions] in the image's config/*.toml and rebuild", target);
+    RecordMiss(target, ret);
+    LOGE("run sdk/tools/recomp/icall_misses.py, or add 0x%X to [functions] in the image's config/*.toml, and rebuild",
+         target);
     x86_trap(ctx, ret, "indirect call to unknown code");
 }
 
