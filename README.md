@@ -38,6 +38,17 @@ This tool was originally created for porting [Tom Clancy's Splinter Cell: Double
 5. Game hooks go in `src/game`. Define `X86_FUNC(sub_XXXXXXXX)` to replace a recompiled function, and call `__imp__sub_XXXXXXXX` to reach the original. `python sdk/tools/symbols/xbe2pe.py config/game.toml game.exe` writes a flat PE with the recompiled functions as exports for Ghidra.
 6. Run `build.bat`. One game repo can build several images, one config and `add_xbe_image` each; `--name` sets the config's `generated/<name>`, which is the folder argument of `add_xbe_image`.
 
+### Windows release from Linux
+
+A game repository can build its Windows release on Linux. It needs a toolchain file for clang, lld-link and an [xwin](https://github.com/Jake-Shadle/xwin) sysroot: `cmake/windows-cross.cmake` of [bustinout-recomp](https://github.com/julian-perge/bustinout-recomp) is one. `cmake/XbeWindowsCross.cmake` then gets what a Windows host has and a Linux host does not:
+
+- It builds `xbe_recomp` a second time for the host and runs that one on the XBE. `xbe_recomp.exe` is still built for the compiler folder.
+- It makes `code.lib` with `llvm-lib`.
+- It downloads `clang.exe` and `lld-link.exe` for the compiler folder from LLVM's Windows release. The version and the SHA-256 are pinned in the file. The host needs `zstd` and `tar` to unpack it.
+- It downloads `msvcp140.dll`, `vcruntime140.dll` and `vcruntime140_1.dll` from the package of the Visual Studio installer that holds them, with the address and the SHA-256 pinned in the file. It puts them beside the executables, and the first two in the compiler folder for `xbe_recomp.exe`.
+
+`tools/windows-cross/Containerfile` is a Linux image with every tool this build needs.
+
 A new XDK build needs `xdk/<build>/layout.toml` and signatures made from titles whose configs are complete: `xbe_symbols --sign config/a.toml [config/b.toml] --out sdk/xdk/<build>/signatures.toml`. Signatures are lengths and hashes of the functions with addresses masked, never library code.
 
 ## Features
