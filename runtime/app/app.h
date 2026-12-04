@@ -24,6 +24,13 @@ inline const char* RendererName(Renderer r) {
 }
 Renderer DefaultRenderer();  // Vulkan on Wine and Proton, Direct3D 12 where it runs, else Direct3D 11
 
+// the shape of the picture: Auto takes the output's own
+enum class Aspect : uint32_t { Auto, A4x3, A16x9, A16x10, A21x9, A32x9 };
+inline constexpr const char* kAspectNames[] = {"auto", "4:3", "16:9", "16:10", "21:9", "32:9"};  // by Aspect
+// HDR output, Direct3D 12 on Windows only: Auto is on while Windows runs the window's display in HDR
+enum class HdrMode : uint32_t { Off, Auto, On };
+inline constexpr const char* kHdrNames[] = {"off", "auto", "on"};  // by HdrMode
+
 struct Settings {
     DisplayMode display_mode = DisplayMode::Borderless;
     uint32_t width = 0, height = 0;  // 0 is the desktop mode
@@ -37,6 +44,11 @@ struct Settings {
     uint32_t texture_dump_format = 0;  // 0 PNG, 1 DDS
     uint32_t audio_output = 0;         // audio::kOutputAuto, Stereo, Surround or Mono
     std::string join_ip;                   // co-op: a host past the LAN the system link search also asks
+    Aspect aspect_ratio = Aspect::Auto;
+    bool ultrawide = true;           // a game that can (GameInfo::hor_plus) draws more world on a shape wider than 16:9
+    HdrMode hdr = HdrMode::Off;
+    uint32_t hdr_paper_white = 200;  // nits the game's white is shown at in HDR
+    uint32_t hdr_peak = 0;           // nits nothing goes past in HDR, 0 the display's own maximum
 };
 
 Settings& Get();
@@ -51,8 +63,30 @@ struct Mode {
 Mode Desktop();
 Mode Output();
 float RenderScale(uint32_t guest_height);
-// the output is 3:2 or wider: the console reports a widescreen TV and the frame is shown 16:9, else 4:3 as on a 4:3 TV
+// The chosen shape (aspect_ratio, for Auto the output's) is 3:2 or wider: the console reports a widescreen TV and the
+// title draws its 16:9 picture, else its 4:3 one. A title reads the flag when it starts, so a change of the setting
+// moves the bars at once and the title's own picture at its next start.
 bool Widescreen();
+// The shape the title is asked to draw when that is wider than its own 16:9 picture, else 0. It is on only when the
+// chosen shape is wider than 16:9, ultrawide is on and the game sets GameInfo::hor_plus. The frame target is then
+// AspectWiden() times as wide, with the console's frame in its middle at its own scale, and the game's hook has to
+// fill the new columns: it projects at HostAspect() and scales its own viewport fold by AspectWiden().
+float HostAspect();
+float AspectWiden();   // HostAspect() over 16:9, from 1 to 4: 1 while HostAspect() is 0
+// the shape the frame is presented at: HostAspect() when that is on, else 16:9 or 4:3 as Widescreen() says
+float TargetAspect();
+
+uint32_t PaperWhiteNits();  // hdr_paper_white inside 80 to 480 nits, the range Windows offers for SDR content in HDR
+uint32_t PeakNits();        // hdr_peak inside 80 to 10000 nits, or 0 for the display's own maximum
+// what the renderer made of the hdr setting, set at each swap chain and each change of the window's display
+struct HdrStatus {
+    bool active;                // the swap chain is HDR10
+    bool display_hdr;           // Windows runs the window's display in HDR
+    uint32_t display_max_nits;  // the display's peak as it reports it, 0 unknown
+    const char* why;            // never null: why HDR is off, or what limits it while on; "" when there is nothing to say
+};
+HdrStatus Hdr();
+void SetHdr(const HdrStatus& status);
 
 std::filesystem::path ExeDir();
 // the game in assets (game_files.cpp): its folder and this executable's xbe, from the extracted files or a disc
@@ -115,6 +149,9 @@ struct GameInfo {
     uint32_t picture_top = 0, picture_height = 0;
     // xbe file name, SHA-1: other releases the executable runs, each from its own [xbe] named config
     std::vector<std::pair<const char*, const char*>> releases;
+    // The game hooks its projection to app::HostAspect(). Without that hook a wider frame target shows nothing new at
+    // the sides, so the SDK widens the frame only for a game that sets this.
+    bool hor_plus = false;
 };
 extern const GameInfo kGame;
 

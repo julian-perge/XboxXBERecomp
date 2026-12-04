@@ -492,6 +492,7 @@ bool D3D11Backend::Init(uint32_t width, uint32_t height) {
     ready_ = ImGui_ImplDX11_Init(dev_.Get(), ctx_.Get());
     scale_ = app::RenderScale(guest_h_);
     texturedumper::Update();
+    app::SetHdr({false, false, 0, "the hdr setting needs the Direct3D 12 renderer"});
     LOGI("d3d11: %ux%u guest, %ux%u window, render scale %.3f", width, height, bb_w_, bb_h_, scale_);
     return true;
 }
@@ -1847,9 +1848,7 @@ void D3D11Backend::UploadGammaRamp() {
 }
 
 void D3D11Backend::BlitFrame(Target& t) {
-    // 16:9 when the console reports a widescreen display, else 4:3
-    bool wide = app::Widescreen();
-    float aspect = wide ? 16.0f / 9.0f : 4.0f / 3.0f;
+    float aspect = app::TargetAspect();
     float w = float(bb_w_);
     float h = float(bb_h_);
     float vw = std::min(w, h * aspect);

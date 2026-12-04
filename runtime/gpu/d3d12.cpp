@@ -341,8 +341,13 @@ private:
     // Present, in call order, each callee right after its caller; DrawFrame runs the two after it
     void FinishCapture(const Surface& front);
     void ResizeSwap();
+    void DetectHdr(HWND hwnd);
+    bool SetSwapBuffers(uint32_t w, uint32_t h, bool hdr);
+    void ReportHdr();
     void UploadGammaRamp();
     void DrawFrame(Target* t, uint32_t bi);
+    bool EnsureOutTargets();
+    void DrawHdrFrame(Target* t, D3D12_CPU_DESCRIPTOR_HANDLE rh);
     void BlitFrame(Target& t);
     void RenderUi();
     void ReleaseOldTextures();
@@ -425,6 +430,26 @@ private:
     ComPtr<ID3D12CommandQueue> queue_;
     ComPtr<IDXGISwapChain3> swap_;
     ComPtr<ID3D12Resource> bb_[kFrames];
+    // HDR output, the hdr setting: the swap chain is HDR10, and the frame and the panel go into it together at the
+    // paper white, each drawn first into a target of its own as into an SDR back buffer
+    ComPtr<IDXGIFactory4> outputs_;  // describes the displays as they are now, which factory_ stops doing at a change
+    HMONITOR hdr_mon_ = nullptr;
+    bool hdr_display_ = false;     // Windows runs the window's display in HDR
+    float display_max_nits_ = 0;   // 0 unknown
+    bool hdr_want_ = false;        // what the swap chain was last made for
+    bool hdr_ = false;             // the swap chain is HDR10
+    bool hdr_refused_ = false;     // it was asked to be and could not
+    bool hdr_space_set_ = false;   // the swap chain was given a colour space, so going back to SDR sets one too
+    bool hdr_told_ = false;        // app::Hdr() and the log have the state below
+    app::HdrMode hdr_told_mode_ = app::HdrMode::Off;
+    float hdr_told_white_ = 0;
+    struct Out {
+        ComPtr<ID3D12Resource> res;
+        D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        uint32_t view = 0;
+    };
+    Out out_[2];  // the frame and the panel at the swap chain's size
+    uint32_t out_w_ = 0, out_h_ = 0;
     ComPtr<ID3D12Fence> fence_;
     HANDLE event_ = nullptr;
     bool ready_ = false;  // Init got as far as ImGui's renderer
@@ -2246,16 +2271,86 @@ void D3D12Backend::ResizeSwap() {
     GetClientRect(hwnd, &rc);
     uint32_t w = std::max<LONG>(rc.right - rc.left, 1);
     uint32_t h = std::max<LONG>(rc.bottom - rc.top, 1);
-    if (w == bb_w_ && h == bb_h_) return;
-    Flush();
-    for (auto& f : frames_) {
-        if (f.fence) WaitFence(f.fence);
+    DetectHdr(hwnd);
+    app::HdrMode mode = app::Get().hdr;
+    bool hdr = mode == app::HdrMode::On || (mode == app::HdrMode::Auto && hdr_display_);
+    if (w != bb_w_ || h != bb_h_ || hdr != hdr_want_) {
+        Flush();
+        for (auto& f : frames_) {
+            if (f.fence) WaitFence(f.fence);
+        }
+        for (auto& b : bb_) b.Reset();
+        hdr_want_ = hdr;
+        hdr_ = hdr && SetSwapBuffers(w, h, true);
+        hdr_refused_ = hdr && !hdr_;
+        if (!hdr_) SetSwapBuffers(w, h, false);
+        CreateBackBufferViews();
+        bb_w_ = w;
+        bb_h_ = h;
+        hdr_told_ = false;
     }
-    for (auto& b : bb_) b.Reset();
-    swap_->ResizeBuffers(kFrames, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0);
-    CreateBackBufferViews();
-    bb_w_ = w;
-    bb_h_ = h;
+    ReportHdr();
+}
+
+// the window's display, asked again only after the window moved to another one or a display changed
+void D3D12Backend::DetectHdr(HWND hwnd) {
+    HMONITOR mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    if (outputs_ && mon == hdr_mon_ && outputs_->IsCurrent()) return;
+    hdr_mon_ = mon;
+    if (!outputs_ || !outputs_->IsCurrent()) {
+        outputs_.Reset();
+        CreateDXGIFactory2(0, IID_PPV_ARGS(&outputs_));
+    }
+    DXGI_OUTPUT_DESC1 desc{};
+    bool found = outputs_ && FindOutput(outputs_.Get(), mon, desc);
+    hdr_display_ = found && desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+    display_max_nits_ = found ? desc.MaxLuminance : 0;
+    hdr_told_ = false;
+}
+
+// the swap chain's buffers at w x h, HDR10 or the SDR ones of every run without HDR; false when HDR10 cannot be shown
+bool D3D12Backend::SetSwapBuffers(uint32_t w, uint32_t h, bool hdr) {
+    UINT flags = tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0;
+    DXGI_COLOR_SPACE_TYPE space =
+        hdr ? DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020 : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+    DXGI_FORMAT format = hdr ? kHdr10Format : DXGI_FORMAT_B8G8R8A8_UNORM;
+    if (FAILED(swap_->ResizeBuffers(kFrames, w, h, format, flags))) return false;
+    if (!hdr && !hdr_space_set_) return true;
+    UINT support = 0;
+    if (FAILED(swap_->CheckColorSpaceSupport(space, &support)) ||
+        !(support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) || FAILED(swap_->SetColorSpace1(space))) {
+        return false;
+    }
+    hdr_space_set_ = hdr;
+    return true;
+}
+
+// SDR white in nits in the HDR10 picture: the paper white inside the peak. On a display that Windows runs in SDR an
+// HDR10 picture's 80 nits are the display's white, so that is where a forced HDR picture keeps its white.
+static float HdrWhiteNits(bool display_hdr, float display_max_nits) {
+    if (!display_hdr) return 80.0f;
+    float white = float(app::PaperWhiteNits());
+    float peak = app::PeakNits() ? float(app::PeakNits()) : display_max_nits;
+    return peak > 0 ? std::min(white, peak) : white;
+}
+
+// what became of the hdr setting, to the game's panel and once to the log for each change
+void D3D12Backend::ReportHdr() {
+    app::HdrMode mode = app::Get().hdr;
+    float white = hdr_ ? HdrWhiteNits(hdr_display_, display_max_nits_) : 0;
+    if (hdr_told_ && mode == hdr_told_mode_ && white == hdr_told_white_) return;
+    hdr_told_ = true;
+    hdr_told_mode_ = mode;
+    hdr_told_white_ = white;
+    const char* why = "";
+    if (hdr_refused_) why = "the swap chain refused the HDR10 colour space";
+    else if (mode == app::HdrMode::Off) why = "hdr is off in the settings";
+    else if (!hdr_) why = "Windows runs this display in SDR";
+    else if (!hdr_display_) why = "forced on, but Windows runs this display in SDR";
+    app::SetHdr({hdr_, hdr_display_, uint32_t(std::lround(display_max_nits_)), why});
+    LOGR("d3d12: hdr = %s, swap chain %s, display HDR %s, display peak %.0f nits, white at %.0f nits%s%s",
+         app::kHdrNames[uint32_t(mode)], hdr_ ? "HDR10 (R10G10B10A2, ST.2084, BT.2020)" : "SDR (B8G8R8A8)",
+         hdr_display_ ? "on" : "off", display_max_nits_, white, *why ? ": " : "", why);
 }
 
 void D3D12Backend::FinishCapture(const Surface& front) {
@@ -2296,9 +2391,7 @@ void D3D12Backend::UploadGammaRamp() {
 }
 
 void D3D12Backend::BlitFrame(Target& t) {
-    // 16:9 when the console reports a widescreen display, else 4:3
-    bool wide = app::Widescreen();
-    float aspect = wide ? 16.0f / 9.0f : 4.0f / 3.0f;
+    float aspect = app::TargetAspect();
     float w = float(bb_w_);
     float h = float(bb_h_);
     float vw = std::min(w, h * aspect);
@@ -2338,11 +2431,67 @@ void D3D12Backend::DrawFrame(Target* t, uint32_t bi) {
     D3D12_CPU_DESCRIPTOR_HANDLE rh = Cpu(rtv_heap_.Get(), kRtvCount + bi, rtv_inc_);
     float black[4] = {0, 0, 0, 1};
     cl_->ClearRenderTargetView(rh, black, 0, nullptr);
+    if (hdr_) {
+        // without its targets an HDR10 back buffer stays black
+        if (EnsureOutTargets()) DrawHdrFrame(t, rh);
+        Transition(bb_[bi].Get(), bs, D3D12_RESOURCE_STATE_PRESENT);
+        return;
+    }
     cl_->OMSetRenderTargets(1, &rh, FALSE, nullptr);
     bound_rt_ = bound_ds_ = nullptr;
     if (t) BlitFrame(*t);
     RenderUi();
     Transition(bb_[bi].Get(), bs, D3D12_RESOURCE_STATE_PRESENT);
+}
+
+// the frame and the panel targets at the swap chain's size
+bool D3D12Backend::EnsureOutTargets() {
+    if (out_[1].res && out_w_ == bb_w_ && out_h_ == bb_h_) return true;
+    for (Out& o : out_) {
+        if (o.res) {
+            free_rtv_.push_back(o.view);
+            CurrentFrame().garbage.push_back(std::move(o.res));
+        }
+        if (free_rtv_.empty()) return false;
+        D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
+        D3D12_RESOURCE_DESC td = Texture2DDesc(kBgra, bb_w_, bb_h_);
+        td.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+        D3D12_CLEAR_VALUE cv{};
+        cv.Format = kBgra;
+        o.state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        if (FAILED(dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, o.state, &cv, IID_PPV_ARGS(&o.res)))) {
+            return false;
+        }
+        o.view = free_rtv_.back();
+        free_rtv_.pop_back();
+        dev_->CreateRenderTargetView(o.res.Get(), nullptr, Cpu(rtv_heap_.Get(), o.view, rtv_inc_));
+    }
+    out_w_ = bb_w_;
+    out_h_ = bb_h_;
+    return true;
+}
+
+// the frame and the panel each into a target of their own, then both into the back buffer at the HDR white
+void D3D12Backend::DrawHdrFrame(Target* t, D3D12_CPU_DESCRIPTOR_HANDLE rh) {
+    float clear[4] = {0, 0, 0, 0};
+    for (Out& o : out_) {
+        Transition(o.res.Get(), o.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+        cl_->ClearRenderTargetView(Cpu(rtv_heap_.Get(), o.view, rtv_inc_), clear, 0, nullptr);
+    }
+    D3D12_CPU_DESCRIPTOR_HANDLE frame = Cpu(rtv_heap_.Get(), out_[0].view, rtv_inc_);
+    D3D12_CPU_DESCRIPTOR_HANDLE panel = Cpu(rtv_heap_.Get(), out_[1].view, rtv_inc_);
+    cl_->OMSetRenderTargets(1, &frame, FALSE, nullptr);
+    bound_rt_ = bound_ds_ = nullptr;
+    if (t) BlitFrame(*t);
+    cl_->OMSetRenderTargets(1, &panel, FALSE, nullptr);
+    SetFullViewport(bb_w_, bb_h_);
+    RenderUi();
+    Begin();  // RenderUi leaves ImGui's descriptor heap and root signature bound
+    for (Out& o : out_) Transition(o.res.Get(), o.state, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    ID3D12Resource* const src[3] = {out_[0].res.Get(), out_[1].res.Get(), nullptr};
+    const DXGI_FORMAT fmt[3] = {kBgra, kBgra, kBgra};
+    float p[8] = {HdrWhiteNits(hdr_display_, display_max_nits_)};
+    Pass(kSdrHdr10Hlsl, "psmain", kHdr10Format, rh, bb_w_, bb_h_, src, fmt, p, -1);
 }
 
 void D3D12Backend::ReleaseOldTextures() {
