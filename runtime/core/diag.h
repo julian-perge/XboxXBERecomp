@@ -48,8 +48,6 @@ inline bool NoShaderCache() {
     return on;
 }
 
-// XBE_CAPTURE_PRESENT set and not 0: each frame capture of the Vulkan renderer also holds present.bmp, the picture as
-// the window gets it, with the bars of the chosen shape and the game's panels. final.bmp is the frame before that step.
 inline bool CapturePresent() {
     static const bool on = [] {
         const char* v = std::getenv("XBE_CAPTURE_PRESENT");
