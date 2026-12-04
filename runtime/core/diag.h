@@ -11,6 +11,21 @@ inline bool Perf() {
     return on;
 }
 
+// XBE_NO_STATE_DIRTY set: the render thread's recorder compares all draw state after the simple states with what it
+// sent on every draw, and a pixel shader constant marks all the simple states, as before the Direct3D layer marked
+// each write. It shows what the marks save.
+inline bool NoStateDirty() {
+    static const bool on = std::getenv("XBE_NO_STATE_DIRTY") != nullptr;
+    return on;
+}
+
+// XBE_STATE_VERIFY set: the recorder compares all draw state on every draw and logs a change that no mark covered,
+// which is a write to the state that did not mark it
+inline bool StateVerify() {
+    static const bool on = std::getenv("XBE_STATE_VERIFY") != nullptr;
+    return on;
+}
+
 // XBE_NO_SHADER_CACHE set and not 0: the Vulkan renderer neither reads nor writes shadercache/ beside the executable
 inline bool NoShaderCache() {
     static const bool on = [] {

@@ -79,7 +79,7 @@ size_t At(const State& s, const void* p) { return size_t(static_cast<const uint8
 std::vector<Range> StateRanges() {
     static const State s;
     return {
-        {At(s, &s.rs), At(s, &s.textures) - At(s, &s.rs)},  // simple goes by SendSimple
+        {At(s, &s.rs), At(s, &s.textures) - At(s, &s.rs)},  // simple is before it, always sent by its marks
         {At(s, &s.index_buffer), At(s, &s.vs) - At(s, &s.index_buffer)},
         {At(s, &s.vsc), At(s, &s.rt) - At(s, &s.vsc)},
         {At(s, &s.scissor_count), At(s, &s.transforms) - At(s, &s.scissor_count)},
@@ -88,6 +88,25 @@ std::vector<Range> StateRanges() {
         {At(s, &s.transforms[256]), sizeof(s.transforms[0])},
         {At(s, &s.material), sizeof(State) - At(s, &s.material)},
     };
+}
+
+// simple and those ranges, cut at the 64 byte blocks of g_state_dirty and sorted by offset, so the pieces of one block
+// are a run
+std::vector<Range> StatePieces() {
+    static_assert(sizeof(State::simple) % (kStateBlock * 64) == 0);
+    static const State s;
+    if (At(s, &s.simple) != 0) LOGE("render thread: State::simple is not State's first member, its marks are wrong");
+    std::vector<Range> ranges = StateRanges();
+    ranges.push_back({0, sizeof(State::simple)});
+    std::vector<Range> pieces;
+    for (const Range& r : ranges)
+        for (size_t off = r.off, end = r.off + r.len; off < end;) {
+            size_t to = std::min(end, (off / kStateBlock + 1) * kStateBlock);
+            pieces.push_back({off, to - off});
+            off = to;
+        }
+    std::sort(pieces.begin(), pieces.end(), [](const Range& a, const Range& b) { return a.off < b.off; });
+    return pieces;
 }
 
 #if defined(_WIN32) || defined(__SSE4_1__)
@@ -105,6 +124,8 @@ bool Same(const uint8_t* a, const uint8_t* b, size_t n) {
 bool Same(const uint8_t* a, const uint8_t* b, size_t n) { return !std::memcmp(a, b, n); }
 #endif
 
+constexpr uint32_t kUnmarkedLogs = 32;
+
 using Clock = std::chrono::steady_clock;
 uint64_t Ns(Clock::time_point t) { return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - t).count()); }
 
@@ -113,6 +134,18 @@ public:
     // live: inner follows the renderer setting and falls back to the others; renderer: the one inner is
     Threaded(std::unique_ptr<Backend> inner, bool live, app::Renderer renderer)
         : inner_(std::move(inner)), live_(live), renderer_(renderer), ranges_(StateRanges()) {
+        block_pieces_.resize(g_state_dirty.size() * 64);  // MarkAllState also sets the bits past the last block
+        for (uint32_t i = 0; i < pieces_.size(); i++) {
+            auto& [from, end] = block_pieces_[pieces_[i].off / kStateBlock];
+            if (from == end) from = i;
+            end = i + 1;
+        }
+        reported_.resize(pieces_.size());
+        if (diag::StateVerify())
+            LOGR("render thread: XBE_STATE_VERIFY, all draw state compared on every command, a change that no mark "
+                 "covered is logged");
+        else if (diag::NoStateDirty())
+            LOGR("render thread: XBE_NO_STATE_DIRTY, all draw state after the simple states compared on every command");
         ring_ = mem::AllocSystem(kHeaderRing, 64);
         cur_ = NewBatch();
         std::thread([this] { Run(); }).detach();
@@ -409,29 +442,61 @@ private:
             Delta(reinterpret_cast<const uint8_t*>(&sent_) + off, now + off, std::min<size_t>(64, end - off));
     }
 
-    // simple whole, or only the pieces the title marked when its Direct3D layer marks every write
-    void SendSimple(const State& s) {
-        static_assert(sizeof(State::simple) == sizeof(g_simple_dirty) * 8 * kSimplePiece * sizeof(uint32_t));
+    // The plain data of State: only the pieces in blocks the title marked when its Direct3D layer marks every write, or
+    // else all of it.
+    void SendPlain(const uint8_t* now) {
         if (!g_simple_tracked) {
-            DeltaRange({At(s, &s.simple), sizeof(s.simple)}, reinterpret_cast<const uint8_t*>(&s));
+            DeltaRange({0, sizeof(State::simple)}, now);
+            for (const Range& r : ranges_) DeltaRange(r, now);
             return;
         }
-        for (size_t w = 0; w < g_simple_dirty.size(); w++) {
-            for (uint64_t bits = g_simple_dirty[w]; bits; bits &= bits - 1) {
-                size_t first = (w * 64 + size_t(std::countr_zero(bits))) * kSimplePiece;
-                Delta(&sent_.simple[first], &s.simple[first], kSimplePiece * sizeof(uint32_t));
+        auto marks = g_state_dirty;
+        g_state_dirty.fill(0);
+        const uint8_t* sent = reinterpret_cast<const uint8_t*>(&sent_);
+        if (diag::StateVerify()) {
+            for (uint32_t i = 0; i < pieces_.size(); i++) {
+                size_t b = pieces_[i].off / kStateBlock;
+                if (!(marks[b / 64] >> (b % 64) & 1)) Unmarked(i, now);
+                Delta(sent + pieces_[i].off, now + pieces_[i].off, pieces_[i].len);
             }
-            g_simple_dirty[w] = 0;
+            return;
         }
+        // XBE_NO_STATE_DIRTY: marks count for simple alone, and the ranges after it are compared whole
+        size_t words = diag::NoStateDirty() ? sizeof(State::simple) / kStateBlock / 64 : marks.size();
+        for (size_t w = 0; w < words; w++)
+            for (uint64_t bits = marks[w]; bits; bits &= bits - 1) {
+                auto [from, end] = block_pieces_[w * 64 + size_t(std::countr_zero(bits))];
+                for (uint32_t i = from; i < end; i++)
+                    Delta(sent + pieces_[i].off, now + pieces_[i].off, pieces_[i].len);
+            }
+        if (diag::NoStateDirty())
+            for (const Range& r : ranges_) DeltaRange(r, now);
     }
 
-    // what changed since the last command, in 64 byte pieces
+    // XBE_STATE_VERIFY: a piece in a block without a mark differs from what was sent, so a write to State did not
+    // mark it. Each piece is named once, and at most kUnmarkedLogs of them.
+    void Unmarked(uint32_t i, const uint8_t* now) {
+        const Range& p = pieces_[i];
+        const uint8_t* sent = reinterpret_cast<const uint8_t*>(&sent_);
+        if (reported_[i] || unmarked_ >= kUnmarkedLogs || Same(sent + p.off, now + p.off, p.len)) return;
+        reported_[i] = 1;
+        unmarked_++;
+        size_t at = p.off;
+        while (sent[at] == now[at]) at++;
+        at &= ~size_t(3);
+        uint32_t was, is;
+        std::memcpy(&was, sent + at, 4);
+        std::memcpy(&is, now + at, 4);
+        LOGR("render thread: state bytes %zu to %zu changed with no mark, the dword at byte %zu %08X -> %08X", p.off,
+             p.off + p.len - 1, at, was, is);
+    }
+
+    // what changed since the last command, in pieces of at most 64 bytes
     void SendState(const State& s) {
         const uint8_t* now = reinterpret_cast<const uint8_t*>(&s);
         Cmd c{Op::State};
         size_t first = cur_->bytes.size();
-        SendSimple(s);
-        for (const Range& r : ranges_) DeltaRange(r, now);
+        SendPlain(now);
         std::array<uint32_t, 4> textures;
         for (size_t i = 0; i < 4; i++) textures[i] = Header(s.textures[i]);
         Delta(&sent_.textures, &textures, sizeof(textures));
@@ -570,6 +635,10 @@ private:
     app::Renderer renderer_;
     uint32_t width_ = 0, height_ = 0;  // the guest size Init had, for a renderer swapped in
     std::vector<Range> ranges_;
+    std::vector<Range> pieces_ = StatePieces();
+    std::vector<std::pair<uint32_t, uint32_t>> block_pieces_;  // the pieces of a block of State, [from, end)
+    std::vector<uint8_t> reported_;                            // XBE_STATE_VERIFY: pieces named
+    uint32_t unmarked_ = 0;
 
     // the title's thread
     struct HeaderCopy {
