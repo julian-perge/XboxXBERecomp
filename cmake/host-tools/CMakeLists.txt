@@ -1,5 +1,5 @@
-# xbe_recomp and xbe_symbols alone, for the machine that builds. A cross build of the Windows target configures this
-# folder as a project of its own (cmake/XbeWindowsCross.cmake), because its own xbe_recomp is a Windows program.
+# xbe_recomp and xbe_symbols alone, for the machine that builds. A cross build configures this folder as a project of
+# its own (cmake/XbeHostTools.cmake), because its own xbe_recomp is a program of the target.
 cmake_minimum_required(VERSION 3.25)
 project(xbe_host_tools LANGUAGES C CXX)
 
