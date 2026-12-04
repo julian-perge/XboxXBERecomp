@@ -164,6 +164,7 @@ struct DrawShaders {
 struct GuestExtent {
     uint32_t w;
     uint32_t h;
+    uint32_t pad = 0;  // the target's side columns, TargetBase::pad
 };
 
 // what the constants and the pixel shader read of a draw's four texture stages
@@ -172,6 +173,7 @@ struct StageInfo {
     bool rt[4] = {};            // stage samples a render target
     float k[4] = {1, 1, 1, 1};  // Extension::Sample's k
     float wide[4] = {};         // host texels per console texel of a target read into a smaller one, 0 otherwise
+    float sides[4] = {};        // SidesShare of the target the stage reads
 };
 
 // a smaller depth surface's console size, above the address bits
@@ -256,8 +258,21 @@ bool Changed(const TargetBase& t);
 bool LatchCpuWrite(TargetBase& t);
 std::vector<uint8_t> LatchCpuChanges(TargetBase& t);
 uint64_t TargetMapKey(uint32_t data, bool depth);
+// the side columns of a widened frame target (TargetBase::pad) for a surface of console size gw x gh: 0 unless the
+// surface has the frame's size and app::AspectWiden() is past 1
+uint32_t FramePad(uint32_t gw, uint32_t gh, uint32_t frame_w, uint32_t frame_h, float widen);
+// The vertex constants of a draw into a target of this size. With side columns the game's viewport scale
+// (GameInfo::hor_plus_scale) grows with the target, in copy; else they are the state's own.
+const decltype(State::vsc)& DrawVertexConstants(const State& s, GuestExtent size, decltype(State::vsc)& copy);
+// host pixels per console pixel
+inline float HostScale(const TargetBase& t) { return float(t.w) / float(t.gw + 2 * t.pad); }
+// the share of a target's width in its two side columns, 0 without them
+inline float SidesShare(uint32_t gw, uint32_t pad) { return float(2 * pad) / float(gw + 2 * pad); }
+// A console rect scaled to the target and clamped to it. On a target with side columns the rect moves in with the
+// console's frame, and an edge at the frame's own edge goes out to the target's.
 RECT ScaledRect(const TargetBase& t, int x0, int y0, int x1, int y1);
-RECT ViewportScissorRect(const State& s, uint32_t gw, float w, float h);
+// pad: the target's side columns, with the rule of ScaledRect
+RECT ViewportScissorRect(const State& s, uint32_t gw, uint32_t pad, float w, float h);
 
 // shaders and pipeline keys
 DrawShaders ClassifyShaders(const State& s, const Assembled& a, uint32_t count);

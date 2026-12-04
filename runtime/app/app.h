@@ -152,6 +152,11 @@ struct GameInfo {
     // The game hooks its projection to app::HostAspect(). Without that hook a wider frame target shows nothing new at
     // the sides, so the SDK widens the frame only for a game that sets this.
     bool hor_plus = false;
+    // The hardware register (the Direct3D register plus 96) of the vertex constant whose x is the viewport scale of
+    // the title's 3-D programs: 58 is the library's own c-38. A projection at HostAspect() puts the wider view into the
+    // same clip space, so for a draw into the widened frame the SDK multiplies this x by the frame's growth. A program
+    // that does not read the register, such as the title's 2-D one, keeps its size and only moves to the middle.
+    uint32_t hor_plus_scale = 58;
 };
 extern const GameInfo kGame;
 
