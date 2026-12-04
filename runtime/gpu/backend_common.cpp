@@ -475,6 +475,7 @@ void FillSurfaceConstants(const State& s, GuestExtent size, bool vertex_program,
     c.surf[0] = float(size.w) * (vertex_program ? s.super_x : 1.0f);
     c.surf[1] = float(size.h) * (vertex_program ? s.super_y : 1.0f);
     c.surf[2] = 1.0f / s.zscale;
+    c.sides[0] = SidesShare(size.w, size.pad);
     Color(s.rs[kRsFogColor], c.fog_color);
     c.misc[0] = float(SimpleState(s, kMAlphaRef) & 0xFF);
     c.misc[1] = SimpleState(s, kMAlphaTestEnable) ? float(CmpFunc(SimpleState(s, kMAlphaFunc)) - 1) : kAlphaTestAlways;
@@ -497,6 +498,7 @@ void FillTextureConstants(const State& s, const StageInfo& stages, float rt_shif
         TextureDesc d;
         if (s.textures[size_t(i)] && Describe(s.textures[size_t(i)], d)) FillTexelConstants(i, d, stages, c);
         if (stages.rt[i]) c.rtshift[i] = rt_shift;
+        c.rtsides[i] = stages.sides[i];
         const auto& t = s.tss[size_t(i)];
         c.bump[i][0] = Bits(t[kTssBumpEnvMat00]);
         c.bump[i][1] = Bits(t[kTssBumpEnvMat01]);
@@ -623,11 +625,35 @@ State SpriteStageZero(const State& s) {
     return moved;
 }
 
-// a guest rect scaled to the target and clamped to it
+uint32_t FramePad(uint32_t gw, uint32_t gh, uint32_t frame_w, uint32_t frame_h, float widen) {
+    if (widen <= 1.0f || gw != frame_w || gh != frame_h) return 0;
+    return uint32_t(std::lround(float(gw) * (widen - 1.0f) * 0.5f));
+}
+
+const decltype(State::vsc)& DrawVertexConstants(const State& s, GuestExtent size, decltype(State::vsc)& copy) {
+    uint32_t reg = app::kGame.hor_plus_scale;
+    if (!size.pad || reg >= s.vsc.size()) return s.vsc;
+    copy = s.vsc;
+    copy[reg][0] *= float(size.w + 2 * size.pad) / float(size.w);
+    return copy;
+}
+
+namespace {
+
+// console columns x0 to x1 of a target with side columns, in host pixels
+void PaddedColumns(uint32_t gw, uint32_t pad, float sc, float w, int x0, int x1, LONG& left, LONG& right) {
+    left = x0 <= 0 ? 0 : LONG((x0 + int(pad)) * sc);
+    right = x1 >= int(gw) ? LONG(w) : LONG((x1 + int(pad)) * sc);
+}
+
+}  // namespace
+
 RECT ScaledRect(const TargetBase& t, int x0, int y0, int x1, int y1) {
-    float sc = float(t.w) / t.gw;
-    return {std::clamp<LONG>(LONG(x0 * sc), 0, t.w), std::clamp<LONG>(LONG(y0 * sc), 0, t.h),
-            std::clamp<LONG>(LONG(x1 * sc), 0, t.w), std::clamp<LONG>(LONG(y1 * sc), 0, t.h)};
+    float sc = HostScale(t);
+    LONG left = LONG(x0 * sc), right = LONG(x1 * sc);
+    if (t.pad) PaddedColumns(t.gw, t.pad, sc, float(t.w), x0, x1, left, right);
+    return {std::clamp<LONG>(left, 0, t.w), std::clamp<LONG>(LONG(y0 * sc), 0, t.h),
+            std::clamp<LONG>(right, 0, t.w), std::clamp<LONG>(LONG(y1 * sc), 0, t.h)};
 }
 
 GuestRect ReadGuestRect(uint32_t rects, uint32_t i) {
@@ -731,16 +757,19 @@ float RenderTargetShift(const State& s, const DrawShaders& sh, float target_scal
 }
 
 // viewport covers the target, the guest viewport is in the shader; the scissor clips to it in w x h host pixels
-RECT ViewportScissorRect(const State& s, uint32_t gw, float w, float h) {
-    float sc = w / gw;
+RECT ViewportScissorRect(const State& s, uint32_t gw, uint32_t pad, float w, float h) {
+    float sc = w / (gw + 2 * pad);
     LONG x0 = LONG(s.viewport.x * sc);
     LONG y0 = LONG(s.viewport.y * sc);
     LONG x1 = LONG((s.viewport.x + s.viewport.w) * sc);
     LONG y1 = LONG((s.viewport.y + s.viewport.h) * sc);
+    if (pad) PaddedColumns(gw, pad, sc, w, int(s.viewport.x), int(s.viewport.x + s.viewport.w), x0, x1);
     if (s.scissor_count) {
-        x0 = std::max(x0, LONG(s.scissors[0] * sc));
+        LONG sx0 = LONG(s.scissors[0] * sc), sx1 = LONG(s.scissors[2] * sc);
+        if (pad) PaddedColumns(gw, pad, sc, w, int(s.scissors[0]), int(s.scissors[2]), sx0, sx1);
+        x0 = std::max(x0, sx0);
         y0 = std::max(y0, LONG(s.scissors[1] * sc));
-        x1 = std::min(x1, LONG(s.scissors[2] * sc));
+        x1 = std::min(x1, sx1);
         y1 = std::min(y1, LONG(s.scissors[3] * sc));
     }
     return {std::clamp<LONG>(x0, 0, LONG(w)), std::clamp<LONG>(y0, 0, LONG(h)), std::clamp<LONG>(x1, 0, LONG(w)),

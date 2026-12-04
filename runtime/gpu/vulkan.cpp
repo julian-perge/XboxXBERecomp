@@ -646,6 +646,7 @@ struct PassKey {
 struct ShrinkOptions {
     uint32_t taps = 1;
     float mul = 1;
+    float u0 = 0, du = 1;  // the columns of the source to take, over its width
 };
 
 // what a pipeline is made of past its shaders, the parts draws and passes differ in; gs: points drawn as quads
@@ -1018,6 +1019,7 @@ private:
     uint32_t guest_w_ = 640;
     uint32_t guest_h_ = 480;
     float scale_ = 1.0f;
+    float widen_ = 1.0f;  // app::AspectWiden() as the targets were made for it
 
     // surfaces locked without a wait: copies in flight, the newest finished one goes to guest memory
     struct Late {
@@ -1095,6 +1097,13 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     uint32_t w = uint32_t(std::max<LONG>(rc.right - rc.left, 1));
     uint32_t h = uint32_t(std::max<LONG>(rc.bottom - rc.top, 1));
     DetectHdr();
+#ifdef _WIN32
+    app::SetHdr({false, hdr_display_, 0, "the hdr setting needs the Direct3D 12 renderer"});
+    if (app::Get().hdr != app::HdrMode::Off) {
+        LOGR("vulkan: hdr = %s has no effect: the hdr setting needs the Direct3D 12 renderer",
+             app::kHdrNames[uint32_t(app::Get().hdr)]);
+    }
+#endif
     if (!CreateSwapChain(w, h, app::Get().vsync, hdr_display_) && !minimized_) return false;
     Begin();
     CreateQueries();
@@ -1102,6 +1111,7 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     CreateSamplers();
     if (!InitUi()) return false;
     scale_ = app::RenderScale(guest_h_);
+    widen_ = app::AspectWiden();
     texturedumper::Update();
     LOGR("vulkan: %ux%u guest, %ux%u window, render scale %.3f", width, height, bb_w_, bb_h_, scale_);
     started_ = true;
@@ -2223,7 +2233,8 @@ void VulkanBackend::ReleaseTarget(std::unordered_map<uint64_t, Target>::iterator
 
 // the host image of a new target at render scale, cleared as a new Direct3D target starts
 bool VulkanBackend::CreateTargetResource(Target& t) {
-    t.w = std::max(1u, uint32_t(std::lround(t.gw * scale_)));
+    t.pad = FramePad(t.gw, t.gh, guest_w_, guest_h_, widen_);
+    t.w = std::max(1u, uint32_t(std::lround((t.gw + 2 * t.pad) * scale_)));
     t.h = std::max(1u, uint32_t(std::lround(t.gh * scale_)));
     ImageDesc d{t.depth ? kDepthVk : Vk(t.fmt), t.w, t.h, t.depth ? kDepthUsage : kColorUsage};
     if (!CreateImage(d, t.img)) return false;
@@ -2305,6 +2316,8 @@ void VulkanBackend::UploadTarget(Target& t, const Surface& s) {
     Image tex;
     if (!CreatePixelTexture(px, pitch, d.width, d.height, tex)) return;
     SetBlitTarget(t.img);
+    // console pixels land between the side columns of a widened frame target
+    if (t.pad) SetViewport(t.pad * HostScale(t), 0, t.gw * HostScale(t), float(t.h));
     float uv[4] = {0, 0, 1, 1};
     Blit(tex.view, uv, {.alpha = true, .mul = 1 / t.range, .rtv = t.fmt, .over = over});
     Retire(tex);
@@ -2328,7 +2341,7 @@ VkImageView VulkanBackend::Feedback(Target& t) {
 float VulkanBackend::TargetScale() const {
     const Target* t = bound_rt_ ? bound_rt_ : bound_ds_;
     if (!t || !t->gw) return 1;
-    return float(t->w) / float(t->gw);
+    return HostScale(*t);
 }
 
 // a depth buffer drawn as colour into another depth buffer's memory: copied as depth
@@ -2435,7 +2448,8 @@ VkImageView VulkanBackend::BindTargetTexture(const State& s, int stage, const Te
     info.kind = kTex2D;
     // a pass shrinking it averages each tap over a console texel, else upscaled taps skip texels and ghost
     Target* rt = FindTarget(s.rt, false);
-    float k = float(t.w) / (t.gw * stages.k[stage]);
+    float k = HostScale(t) / stages.k[stage];
+    stages.sides[stage] = SidesShare(t.gw, t.pad);
     if (!t.depth && k > kUpscaledMin && rt && rt != &t && (t.gw > rt->gw || t.gh > rt->gh)) {
         stages.wide[stage] = k;
         info.flags |= kTexWide;
@@ -2755,13 +2769,15 @@ bool VulkanBackend::UploadConstants(const State& s, const DrawShaders& sh, const
     // With XBE_NO_DRAW_REUSE the constants of this draw are not kept for the next one. Every draw then uploads both
     // blocks and copies nothing more, as before the reuse.
     bool keep = !diag::NoDrawReuse();
+    decltype(State::vsc) widened;
+    const auto& vsc = DrawVertexConstants(s, size, widened);
     Alloc vc = last_vsc_at_, dc = last_dc_at_;
-    if (!vc.cpu || std::memcmp(last_vsc_.data(), s.vsc.data(), sizeof(s.vsc))) {
-        vc = Upload(sizeof(s.vsc), ubo_align_);
+    if (!vc.cpu || std::memcmp(last_vsc_.data(), vsc.data(), sizeof(vsc))) {
+        vc = Upload(sizeof(vsc), ubo_align_);
         if (!vc.cpu) return false;
-        std::memcpy(vc.cpu, s.vsc.data(), sizeof(s.vsc));
+        std::memcpy(vc.cpu, vsc.data(), sizeof(vsc));
         if (keep) {
-            std::memcpy(last_vsc_.data(), s.vsc.data(), sizeof(s.vsc));
+            std::memcpy(last_vsc_.data(), vsc.data(), sizeof(vsc));
             last_vsc_at_ = vc;
         }
     }
@@ -2891,7 +2907,7 @@ void VulkanBackend::SetViewportScissor(const State& s, uint32_t gw) {
     float W = float(bound_rt_ ? bound_rt_->w : bound_ds_->w);
     float H = float(bound_rt_ ? bound_rt_->h : bound_ds_->h);
     VkViewport vp{0, H, W, -H, 0, 1};  // y flipped, as SetViewport does
-    VkRect2D rect = Rect(ViewportScissorRect(s, gw, W, H));
+    VkRect2D rect = Rect(ViewportScissorRect(s, gw, (bound_rt_ ? bound_rt_ : bound_ds_)->pad, W, H));
     bool same = binds_.rasterizer && !std::memcmp(&vp, &binds_.viewport, sizeof(vp)) &&
                 !std::memcmp(&rect, &binds_.scissor, sizeof(rect));
     if (same) return;
@@ -3015,6 +3031,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     // constants, texture views and samplers, then the draw in its targets' instance
     GuestExtent size;
     SurfaceSize(bound_rt_ ? s.rt : s.zs, size.w, size.h);
+    size.pad = (bound_rt_ ? bound_rt_ : bound_ds_)->pad;
     DrawConstants c{};
     Bindings b{};
     if (!UploadConstants(s, sh, k, stages, size, c, b)) return;
@@ -3062,7 +3079,7 @@ void VulkanBackend::EndCountedDraw(uint32_t query) {
 float VulkanBackend::SamplesPerPixel() const {
     const Target* t = bound_rt_ ? bound_rt_ : bound_ds_;
     if (!t || !t->gw || !t->gh) return 1;
-    return float(t->w) * float(t->h) / (float(t->gw) * float(t->gh));
+    return float(t->w) * float(t->h) / (float(t->gw + 2 * t->pad) * float(t->gh));
 }
 
 // reports whose queries the GPU has finished, in order, written as the console's GPU writes them: time, count, then 0
@@ -3177,17 +3194,25 @@ void VulkanBackend::CopyByDraw(Target& src_t, Target& dst_t, const CopyList& l) 
     // the source in the guest pixels the rects use
     float gw = src_t.gw * l.kx;
     float gh = src_t.gh * l.ky;
-    float src_scale = float(src_t.w) / gw;
-    float dst_scale = float(dst_t.w) / dst_t.gw;
+    float src_scale = HostScale(src_t) / l.kx;
+    float dst_scale = HostScale(dst_t);
+    // the console's frame inside each target: a whole copy between two widened frames takes their side columns too
+    float src_sides = SidesShare(src_t.gw, src_t.pad);
+    float dst_pad = float(dst_t.pad);
     bool listed = l.count && l.src_rects;
+    if (!listed && src_t.pad && src_t.pad == dst_t.pad) {
+        gw += 2 * src_t.pad * l.kx;
+        src_sides = 0;
+        dst_pad = 0;
+    }
     uint32_t n = listed ? l.count : 1;
     for (uint32_t i = 0; i < n; i++) {
-        float whole_w = std::min(gw, float(dst_t.gw));
+        float whole_w = std::min(gw, float(dst_t.gw + 2 * dst_t.pad) - 2 * dst_pad);
         float whole_h = std::min(gh, float(dst_t.gh));
         DrawnRect r{.x0 = 0, .y0 = 0, .x1 = whole_w, .y1 = whole_h};
         if (listed) r = ReadDrawnRect(l.src_rects, l.dst_points, i);
         if (r.x1 <= r.x0 || r.y1 <= r.y0) continue;
-        float x = r.dx * dst_scale;
+        float x = (r.dx + dst_pad) * dst_scale;
         float y = r.dy * dst_scale;
         float w = (r.x1 - r.x0) * dst_scale;
         float h = (r.y1 - r.y0) * dst_scale;
@@ -3202,7 +3227,8 @@ void VulkanBackend::CopyByDraw(Target& src_t, Target& dst_t, const CopyList& l) 
         if (scissor.right <= scissor.left || scissor.bottom <= scissor.top) continue;
         SetViewport(x, y, w, h);
         SetScissor(scissor);
-        float uv[4] = {r.x0 / gw, r.y0 / gh, (r.x1 - r.x0) / gw, (r.y1 - r.y0) / gh};
+        float uv[4] = {r.x0 / gw * (1 - src_sides) + src_sides * 0.5f, r.y0 / gh, (r.x1 - r.x0) / gw * (1 - src_sides),
+                       (r.y1 - r.y0) / gh};
         uint32_t taps = uint32_t(std::ceil(std::max(src_scale / dst_scale, 1.0f) - kTapsSlack));
         Blit(src_t.img.view, uv, {.alpha = true, .taps = taps, .mul = 1 / dst_t.range, .rtv = dst_t.fmt});
     }
@@ -3214,28 +3240,32 @@ void VulkanBackend::CopyByRegion(Target& src_t, Target& dst_t, const CopyList& l
     Transition(src_t.img, kCopySource);
     Transition(dst_t.img, kCopyDest);
     EndRendering();
-    float dst_scale = float(dst_t.w) / dst_t.gw;
+    float dst_scale = HostScale(dst_t);
+    // host columns left of the console's frame in each target; a whole copy between two widened frames takes them too
+    uint32_t src_left = ScaleUnsigned(int32_t(src_t.pad), dst_scale);
+    uint32_t dst_left = ScaleUnsigned(int32_t(dst_t.pad), dst_scale);
     bool listed = l.count && l.src_rects;
+    if (!listed && src_t.pad == dst_t.pad) src_left = dst_left = 0;
     uint32_t n = listed ? l.count : 1;
     std::vector<VkImageCopy> regions;
     for (uint32_t i = 0; i < n; i++) {
-        uint32_t left = 0;
+        uint32_t left = src_left;
         uint32_t top = 0;
-        uint32_t right = std::min(src_t.w, dst_t.w);
+        uint32_t right = src_left + std::min(src_t.w - 2 * src_left, dst_t.w - 2 * dst_left);
         uint32_t bottom = std::min(src_t.h, dst_t.h);
-        uint32_t dx = 0;
+        uint32_t dx = dst_left;
         uint32_t dy = 0;
         if (listed) {
             GuestRect r = ReadGuestRect(l.src_rects, i);
-            left = ScaleUnsigned(r.left, dst_scale);
+            left = ScaleUnsigned(r.left, dst_scale) + src_left;
             top = ScaleUnsigned(r.top, dst_scale);
-            right = std::min(ScaleUnsigned(r.right, dst_scale), src_t.w);
+            right = std::min(ScaleUnsigned(r.right, dst_scale) + src_left, src_t.w);
             bottom = std::min(ScaleUnsigned(r.bottom, dst_scale), src_t.h);
-            dx = left;
+            dx = left - src_left + dst_left;
             dy = top;
             if (l.dst_points) {
                 GuestPoint p = ReadGuestPoint(l.dst_points, i);
-                dx = ScaleUnsigned(p.x, dst_scale);
+                dx = ScaleUnsigned(p.x, dst_scale) + dst_left;
                 dy = ScaleUnsigned(p.y, dst_scale);
             }
         }
@@ -3533,9 +3563,7 @@ void VulkanBackend::DrawHdr10Frame(Target* t, Image& bb) {
 }
 
 void VulkanBackend::BlitFrame(Target& t) {
-    // 16:9 when the console reports a widescreen display, else 4:3
-    bool wide = app::Widescreen();
-    float aspect = wide ? 16.0f / 9.0f : 4.0f / 3.0f;
+    float aspect = app::TargetAspect();
     float w = float(bb_w_);
     float h = float(bb_h_);
     float vw = std::min(w, h * aspect);
@@ -3660,9 +3688,11 @@ void VulkanBackend::WaitGpuFrame(uint64_t n) { WaitValue(present_value_[n % (kFr
 void VulkanBackend::ApplySettings() {
     if (texturedumper::Update()) ReleasePackTextures();
     float want = app::RenderScale(guest_h_);
-    if (std::fabs(want - scale_) <= 1e-4f) return;
+    float widen = app::AspectWiden();
+    if (std::fabs(want - scale_) <= 1e-4f && std::fabs(widen - widen_) <= 1e-4f) return;
     ReleaseTargets();
     scale_ = want;
+    widen_ = widen;
 }
 
 // filters src into down, a w x h BGRA image made on first use, left as a copy source
@@ -3671,7 +3701,7 @@ bool VulkanBackend::Shrink(Image& src, Image& down, uint32_t w, uint32_t h, cons
     if (!down.image && !CreateImage({kSwapFormat, w, h, kColorUsage}, down)) return false;
     Transition(src, kReadOnly);
     SetBlitTarget(down);
-    float uv[4] = {0, 0, 1, 1};
+    float uv[4] = {o.u0, 0, o.du, 1};
     Blit(src.view, uv, {.alpha = true, .taps = o.taps, .mul = o.mul});
     Transition(down, kCopySource);
     return true;
@@ -3679,7 +3709,11 @@ bool VulkanBackend::Shrink(Image& src, Image& down, uint32_t w, uint32_t h, cons
 
 // the target as a guest sized BGRA copy source: itself, or down holding it shrunk; null on failure
 Image* VulkanBackend::PrepareCopySource(Target& t, Image& down) {
-    if (t.w != t.gw || t.h != t.gh || t.fmt != kBgra) return Shrink(t.img, down, t.gw, t.gh, {}) ? &down : nullptr;
+    if (t.w != t.gw || t.h != t.gh || t.pad || t.fmt != kBgra) {
+        // the title reads the console's frame, without the side columns of a widened target
+        float sides = SidesShare(t.gw, t.pad);
+        return Shrink(t.img, down, t.gw, t.gh, {.u0 = sides * 0.5f, .du = 1 - sides}) ? &down : nullptr;
+    }
     Transition(t.img, kCopySource);
     return &t.img;
 }
@@ -3814,7 +3848,9 @@ void VulkanBackend::CapSave(Image& src, uint32_t w, uint32_t h, float mul, const
     Retire(down);
 }
 
-void VulkanBackend::CapSave(Target& t, const char* name) { CapSave(t.img, t.gw, t.gh, t.depth ? 1 : t.range, name); }
+void VulkanBackend::CapSave(Target& t, const char* name) {
+    CapSave(t.img, t.gw + 2 * t.pad, t.gh, t.depth ? 1 : t.range, name);
+}
 
 // the frame moves to another target: save the one it leaves
 void VulkanBackend::CapStep(const Surface& rt) {

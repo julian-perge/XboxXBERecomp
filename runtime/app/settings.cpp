@@ -42,6 +42,19 @@ Renderer ParseRenderer(const toml::table& t, Renderer fallback) {
     return fallback;
 }
 
+// by Aspect, Auto has none
+const float kAspects[] = {0.0f, 4.0f / 3.0f, 16.0f / 9.0f, 16.0f / 10.0f, 21.0f / 9.0f, 32.0f / 9.0f};
+constexpr float kWide = 16.0f / 9.0f;  // the title's own widescreen picture
+
+// the index of the name in names, or fallback for a name this build does not know
+template <size_t N>
+uint32_t ParseName(const toml::table& t, const char* key, const char* const (&names)[N], uint32_t fallback) {
+    std::string name = t[key].value_or(std::string());
+    for (uint32_t i = 0; i < N; i++)
+        if (name == names[i]) return i;
+    return fallback;
+}
+
 std::filesystem::path File() { return ExeDir() / kGame.settings; }
 
 }  // namespace
@@ -87,6 +100,11 @@ void Load() {
     s.texture_dump_format = std::min(t["texture_dump_format"].value_or(s.texture_dump_format), 1u);
     s.join_ip = t["join_ip"].value_or(s.join_ip);
     s.audio_output = std::min(t["audio_output"].value_or(s.audio_output), audio::kOutputMono);
+    s.aspect_ratio = Aspect(ParseName(t, "aspect_ratio", kAspectNames, uint32_t(s.aspect_ratio)));
+    s.ultrawide = t["ultrawide"].value_or(s.ultrawide);
+    s.hdr = HdrMode(ParseName(t, "hdr", kHdrNames, uint32_t(s.hdr)));
+    s.hdr_paper_white = t["hdr_paper_white"].value_or(s.hdr_paper_white);
+    s.hdr_peak = t["hdr_peak"].value_or(s.hdr_peak);
     for (const Option& o : kGame.options) {
         if (o.flag) *o.flag = t[o.key].value_or(*o.flag);
         else *o.value = t[o.key].value_or(*o.value);
@@ -111,7 +129,12 @@ toml::table Table() {
                   {"dump_textures", s.dump_textures},
                   {"texture_dump_format", int64_t(s.texture_dump_format)},
                   {"join_ip", s.join_ip},
-                  {"audio_output", int64_t(s.audio_output)}};
+                  {"audio_output", int64_t(s.audio_output)},
+                  {"aspect_ratio", kAspectNames[uint32_t(s.aspect_ratio)]},
+                  {"ultrawide", s.ultrawide},
+                  {"hdr", kHdrNames[uint32_t(s.hdr)]},
+                  {"hdr_paper_white", int64_t(s.hdr_paper_white)},
+                  {"hdr_peak", int64_t(s.hdr_peak)}};
     for (const Option& o : kGame.options) {
         if (o.flag) t.insert(o.key, *o.flag);
         else t.insert(o.key, int64_t(*o.value));
@@ -204,8 +227,61 @@ Mode CachedOutput() {
 
 // asked per frame and per HUD quad: CachedOutput costs a monitor lookup, the registry only on a change
 bool Widescreen() {
+    Aspect chosen = Get().aspect_ratio;
+    if (chosen != Aspect::Auto) return chosen != Aspect::A4x3;  // every other choice is 3:2 or wider
     Mode m = CachedOutput();
     return m.width * 2 >= m.height * 3;  // 3:2 or wider
+}
+
+float HostAspect() {
+    const Settings& s = Get();
+    if (!kGame.hor_plus || !s.ultrawide) return 0.0f;
+    float aspect = kAspects[uint32_t(s.aspect_ratio)];
+    if (s.aspect_ratio == Aspect::Auto) {
+        Mode m = CachedOutput();
+        aspect = m.height ? float(m.width) / float(m.height) : kWide;
+    }
+    // A 16:9 output can differ from 16/9 in the last bits, and a frame one column wider helps nobody.
+    return aspect > kWide * 1.01f ? std::min(aspect, kWide * 4.0f) : 0.0f;
+}
+
+float AspectWiden() {
+    float aspect = HostAspect();
+    return aspect > 0.0f ? aspect / kWide : 1.0f;
+}
+
+float TargetAspect() {
+    float aspect = HostAspect();
+    if (aspect > 0.0f) return aspect;
+    return Widescreen() ? kWide : 4.0f / 3.0f;
+}
+
+uint32_t PaperWhiteNits() { return std::clamp(Get().hdr_paper_white, 80u, 480u); }
+
+uint32_t PeakNits() {
+    uint32_t peak = Get().hdr_peak;
+    return peak ? std::clamp(peak, 80u, 10000u) : 0;
+}
+
+namespace {
+
+std::mutex g_hdr_lock;  // the renderer sets the status, the game's panel reads it
+#ifdef _WIN32
+HdrStatus g_hdr{false, false, 0, "the renderer has not started"};
+#else
+HdrStatus g_hdr{false, false, 0, "HDR output is on Windows only"};
+#endif
+
+}  // namespace
+
+HdrStatus Hdr() {
+    std::lock_guard<std::mutex> guard(g_hdr_lock);
+    return g_hdr;
+}
+
+void SetHdr(const HdrStatus& status) {
+    std::lock_guard<std::mutex> guard(g_hdr_lock);
+    g_hdr = status;
 }
 
 float RenderScale(uint32_t guest_height) {

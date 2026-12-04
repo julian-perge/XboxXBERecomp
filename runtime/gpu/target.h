@@ -15,6 +15,9 @@ namespace gpu {
 struct TargetBase {
     bool depth = false;
     uint32_t gw = 0, gh = 0, w = 0, h = 0;
+    // Console columns the host texture has at each side of the console's gw: the frame of a game that draws wider than
+    // 16:9 (app::AspectWiden). Console coordinates start pad columns in, and w covers gw + 2 * pad of them.
+    uint32_t pad = 0;
     uint32_t data = 0, bytes = 0;
     uint64_t epoch = 0, sig = 0;  // last lock seen, guest memory as last matched
     bool drawn = false;           // the GPU wrote it since the last readback
