@@ -164,6 +164,7 @@ struct ShrinkOptions {
     ID3D12Resource* into = nullptr;
     D3D12_RESOURCE_STATES into_state = D3D12_RESOURCE_STATE_COPY_SOURCE;
     float mul = 1;
+    float u0 = 0, du = 1;  // the columns of the source to take, over its width
 };
 
 // a draw's four texture stages: BindStageTexturesAndTargets fills them, the constants, views and samplers read them
@@ -260,6 +261,7 @@ private:
     void WaitFence(uint64_t value);
     void SetFullViewport(uint32_t w, uint32_t h);
     void SetBlitTarget(D3D12_CPU_DESCRIPTOR_HANDLE rtv, uint32_t w, uint32_t h);
+    void SetConsoleViewport(const Target& t);
     void Blit(ID3D12Resource* src, DXGI_FORMAT fmt, const float uvrect[4], bool gamma, bool alpha, uint32_t taps = 1,
               float mul = 1, DXGI_FORMAT rtv = kBgra) override {
         Blit(src, fmt, uvrect, BlitOptions{.gamma = gamma, .alpha = alpha, .taps = taps, .mul = mul, .rtv = rtv});
@@ -305,7 +307,7 @@ private:
     void FillPipelineDesc(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps, D3D12_GRAPHICS_PIPELINE_STATE_DESC& d) const;
     void ExpandPoints(D3D12_GRAPHICS_PIPELINE_STATE_DESC& d, bool sprite);
     float TargetScale() const;  // host pixels per console pixel of the bound target
-    uint8_t* UploadVertexConstants(const State& s);
+    uint8_t* UploadVertexConstants(const decltype(State::vsc)& vsc);
     void UploadConstants(const State& s, const DrawShaders& sh, const PsoKey& k, const DrawTextures& stages,
                          GuestExtent size, DrawConstants& c);
     void CaptureTextures(const State& s, const DrawTextures& stages);
@@ -516,6 +518,7 @@ private:
     uint32_t bb_w_ = 0;
     uint32_t bb_h_ = 0;
     float scale_ = 1.0f;
+    float widen_ = 1.0f;  // app::AspectWiden() as the targets were made for it
     // surfaces locked without a wait: copies in flight, the newest finished one goes to guest memory
     struct Late {
         ComPtr<ID3D12Resource> rb[kFrames];
@@ -721,6 +724,7 @@ void D3D12Backend::CreateGammaLut() {
 
 void D3D12Backend::LoadSettings() {
     scale_ = app::RenderScale(guest_h_);
+    widen_ = app::AspectWiden();
     texturedumper::Update();
     ext_ = g_extension.get();
     if (ext_) {
@@ -784,6 +788,14 @@ void D3D12Backend::SetBlitTarget(D3D12_CPU_DESCRIPTOR_HANDLE rtv, uint32_t w, ui
     SetFullViewport(w, h);
 }
 
+// after SetBlitTarget on t: a Blit of console pixels lands between the side columns of a widened frame target
+void D3D12Backend::SetConsoleViewport(const Target& t) {
+    if (!t.pad) return;
+    float sc = HostScale(t);
+    D3D12_VIEWPORT vp{t.pad * sc, 0, t.gw * sc, float(t.h), 0, 1};
+    cl_->RSSetViewports(1, &vp);
+}
+
 D3D12Backend::Alloc D3D12Backend::Upload(uint64_t size, uint64_t align) {
     Frame& f = CurrentFrame();
     g_perf.upload += size;
@@ -844,7 +856,8 @@ void D3D12Backend::ReleaseTarget(std::unordered_map<uint64_t, Target>::iterator 
 bool D3D12Backend::CreateTargetResource(Target& t, const Surface& s) {
     float sc = scale_;
     if (ext_) ext_->MakeTarget(s, t.depth, t.gw, t.gh, sc, t.fmt);
-    t.w = std::max(1u, uint32_t(std::lround(t.gw * sc)));
+    else t.pad = FramePad(t.gw, t.gh, guest_w_, guest_h_, widen_);
+    t.w = std::max(1u, uint32_t(std::lround((t.gw + 2 * t.pad) * sc)));
     t.h = std::max(1u, uint32_t(std::lround(t.gh * sc)));
     D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_DEFAULT};
     D3D12_RESOURCE_DESC td = Texture2DDesc(DXGI_FORMAT_UNKNOWN, t.w, t.h);
@@ -1084,6 +1097,7 @@ void D3D12Backend::UploadTarget(Target& t, const Surface& s) {
     ComPtr<ID3D12Resource> tex = CreatePixelTexture(px, pitch, d.width, d.height);
     Transition(t.res.Get(), t.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     SetBlitTarget(Cpu(rtv_heap_.Get(), t.view, rtv_inc_), t.w, t.h);
+    SetConsoleViewport(t);
     float uv[4] = {0, 0, 1, 1};
     float mul = 1 / t.range;
     Blit(tex.Get(), kBgra, uv, {.alpha = true, .mul = mul, .rtv = t.fmt, .over = over});
@@ -1368,7 +1382,7 @@ void D3D12Backend::ExpandPoints(D3D12_GRAPHICS_PIPELINE_STATE_DESC& d, bool spri
 float D3D12Backend::TargetScale() const {
     const Target* t = bound_rt_ ? bound_rt_ : bound_ds_;
     if (!t || !t->gw) return 1;
-    return float(t->w) / float(t->gw);
+    return HostScale(*t);
 }
 
 ID3D12PipelineState* D3D12Backend::EnsurePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps) {
@@ -1404,7 +1418,8 @@ ID3D12Resource* D3D12Backend::BindTargetTexture(const State& s, int stage, const
     info.kind = kTex2D;
     // a pass shrinking it averages each tap over a console texel, else upscaled taps skip texels and ghost
     Target* rt = FindTarget(s.rt, false);
-    float k = float(t.w) / (t.gw * stages.k[stage]);
+    float k = HostScale(t) / stages.k[stage];
+    stages.sides[stage] = SidesShare(t.gw, t.pad);
     if (!t.depth && box && k > kUpscaledMin && rt && rt != &t && (t.gw > rt->gw || t.gh > rt->gh)) {
         stages.wide[stage] = k;
         info.flags |= kTexWide;
@@ -1761,10 +1776,10 @@ void D3D12Backend::BuildPipelineKey(const State& s, const Assembled& a, uint64_t
 }
 
 // a fresh copy of the draw's vertex constants, kept as the last upload
-uint8_t* D3D12Backend::UploadVertexConstants(const State& s) {
-    Alloc vc = Upload(sizeof(s.vsc), 256);
-    std::memcpy(vc.cpu, s.vsc.data(), sizeof(s.vsc));
-    std::memcpy(last_vsc_.data(), s.vsc.data(), sizeof(s.vsc));
+uint8_t* D3D12Backend::UploadVertexConstants(const decltype(State::vsc)& vsc) {
+    Alloc vc = Upload(sizeof(vsc), 256);
+    std::memcpy(vc.cpu, vsc.data(), sizeof(vsc));
+    std::memcpy(last_vsc_.data(), vsc.data(), sizeof(vsc));
     last_vsc_gpu_ = vc.gpu;
     return vc.cpu;
 }
@@ -1772,8 +1787,10 @@ uint8_t* D3D12Backend::UploadVertexConstants(const State& s) {
 void D3D12Backend::UploadConstants(const State& s, const DrawShaders& sh, const PsoKey& k, const DrawTextures& stages,
                                    GuestExtent size, DrawConstants& c) {
     // the extension edits the uploaded copy, so its draws always get their own
-    bool same = !ext_ && last_vsc_gpu_ && !std::memcmp(last_vsc_.data(), s.vsc.data(), sizeof(s.vsc));
-    uint8_t* vsc = same ? nullptr : UploadVertexConstants(s);
+    decltype(State::vsc) widened;
+    const auto& constants = DrawVertexConstants(s, size, widened);
+    bool same = !ext_ && last_vsc_gpu_ && !std::memcmp(last_vsc_.data(), constants.data(), sizeof(constants));
+    uint8_t* vsc = same ? nullptr : UploadVertexConstants(constants);
     FillSurfaceConstants(s, size, sh.prog, c);
     // points: host pixels per console pixel, also keeps them off the far edge pull out of screen passes
     if (k.topo == uint32_t(Topology::Points)) c.surf[3] = TargetScale();
@@ -1858,7 +1875,7 @@ void D3D12Backend::SetViewportScissor(const State& s, uint32_t gw) {
     float W = float(bound_rt_ ? bound_rt_->w : bound_ds_->w);
     float H = float(bound_rt_ ? bound_rt_->h : bound_ds_->h);
     D3D12_VIEWPORT vp{0, 0, W, H, 0, 1};
-    D3D12_RECT rect = ViewportScissorRect(s, gw, W, H);
+    D3D12_RECT rect = ViewportScissorRect(s, gw, (bound_rt_ ? bound_rt_ : bound_ds_)->pad, W, H);
     bool same = binds_.rasterizer && !std::memcmp(&vp, &binds_.viewport, sizeof(vp)) &&
                 !std::memcmp(&rect, &binds_.scissor, sizeof(rect));
     if (same) return;
@@ -1968,7 +1985,7 @@ void D3D12Backend::EndCountedDraw(uint32_t query) {
 float D3D12Backend::SamplesPerPixel() const {
     const Target* t = bound_rt_ ? bound_rt_ : bound_ds_;
     if (!t || !t->gw || !t->gh) return 1;
-    float area = float(t->w) * float(t->h) / (float(t->gw) * float(t->gh));
+    float area = float(t->w) * float(t->h) / (float(t->gw + 2 * t->pad) * float(t->gh));
     return area * float(t->res->GetDesc().SampleDesc.Count);
 }
 
@@ -2043,6 +2060,7 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     // constants
     GuestExtent size;
     SurfaceSize(bound_rt_ ? s.rt : s.zs, size.w, size.h);
+    size.pad = (bound_rt_ ? bound_rt_ : bound_ds_)->pad;
     DrawConstants c{};
     UploadConstants(s, sh, k, stages, size, c);
     if (ext_) binds_ = {};
@@ -2164,18 +2182,26 @@ void D3D12Backend::CopyByDraw(const Target& src_t, ID3D12Resource* src_res, D3D1
     D3D12_CPU_DESCRIPTOR_HANDLE rh = Cpu(rtv_heap_.Get(), dst_t.view, rtv_inc_);
     cl_->OMSetRenderTargets(1, &rh, FALSE, nullptr);
     float gw = src_t.gw * l.kx, gh = src_t.gh * l.ky;  // the source in the guest pixels the rects use
-    float src_scale = float(src_t.w) / gw;
-    float dst_scale = float(dst_t.w) / dst_t.gw;
+    float src_scale = HostScale(src_t) / l.kx;
+    float dst_scale = HostScale(dst_t);
+    // the console's frame inside each target: a whole copy between two widened frames takes their side columns too
+    float src_sides = SidesShare(src_t.gw, src_t.pad);
+    float dst_pad = float(dst_t.pad);
     bool listed = l.count && l.src_rects;
+    if (!listed && src_t.pad && src_t.pad == dst_t.pad) {
+        gw += 2 * src_t.pad * l.kx;
+        src_sides = 0;
+        dst_pad = 0;
+    }
     uint32_t n = listed ? l.count : 1;
     for (uint32_t i = 0; i < n; i++) {
-        float whole_w = std::min(gw, float(dst_t.gw));
+        float whole_w = std::min(gw, float(dst_t.gw + 2 * dst_t.pad) - 2 * dst_pad);
         float whole_h = std::min(gh, float(dst_t.gh));
         DrawnRect r{.x0 = 0, .y0 = 0, .x1 = whole_w, .y1 = whole_h};
         if (listed) r = ReadDrawnRect(l.src_rects, l.dst_points, i);
         if (r.x1 <= r.x0 || r.y1 <= r.y0) continue;
-        D3D12_VIEWPORT vp{r.dx * dst_scale, r.dy * dst_scale, (r.x1 - r.x0) * dst_scale, (r.y1 - r.y0) * dst_scale,
-                          0, 1};
+        D3D12_VIEWPORT vp{(r.dx + dst_pad) * dst_scale, r.dy * dst_scale, (r.x1 - r.x0) * dst_scale,
+                          (r.y1 - r.y0) * dst_scale, 0, 1};
         LONG right = std::min(LONG(vp.TopLeftX + vp.Width), LONG(dst_t.w));
         LONG bottom = std::min(LONG(vp.TopLeftY + vp.Height), LONG(dst_t.h));
         D3D12_RECT scissor{LONG(vp.TopLeftX), LONG(vp.TopLeftY), right, bottom};
@@ -2183,7 +2209,8 @@ void D3D12Backend::CopyByDraw(const Target& src_t, ID3D12Resource* src_res, D3D1
         cl_->RSSetViewports(1, &vp);
         cl_->RSSetScissorRects(1, &scissor);
         binds_ = {};
-        float uv[4] = {r.x0 / gw, r.y0 / gh, (r.x1 - r.x0) / gw, (r.y1 - r.y0) / gh};
+        float uv[4] = {r.x0 / gw * (1 - src_sides) + src_sides * 0.5f, r.y0 / gh, (r.x1 - r.x0) / gw * (1 - src_sides),
+                       (r.y1 - r.y0) / gh};
         uint32_t taps = uint32_t(std::ceil(std::max(src_scale / dst_scale, 1.0f) - kTapsSlack));
         float mul = 1 / dst_t.range;
         BlitOptions o{.alpha = true, .taps = taps, .mul = mul, .rtv = dst_t.fmt};
@@ -2200,24 +2227,29 @@ void D3D12Backend::CopyByRegion(const Target& src_t, ID3D12Resource* src_res, D3
     Transition(dst_t.res.Get(), dst_t.state, D3D12_RESOURCE_STATE_COPY_DEST);
     D3D12_TEXTURE_COPY_LOCATION dl{dst_t.res.Get(), D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
     D3D12_TEXTURE_COPY_LOCATION sl{src_res, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
-    float dst_scale = float(dst_t.w) / dst_t.gw;
+    float dst_scale = HostScale(dst_t);
+    // host columns left of the console's frame in each target; a whole copy between two widened frames takes them too
+    uint32_t src_left = ScaleUnsigned(int32_t(src_t.pad), dst_scale);
+    uint32_t dst_left = ScaleUnsigned(int32_t(dst_t.pad), dst_scale);
     bool listed = l.count && l.src_rects;
+    if (!listed && src_t.pad == dst_t.pad) src_left = dst_left = 0;
     uint32_t n = listed ? l.count : 1;
     for (uint32_t i = 0; i < n; i++) {
-        D3D12_BOX b{0, 0, 0, std::min(src_t.w, dst_t.w), std::min(src_t.h, dst_t.h), 1};
-        uint32_t dx = 0;
+        D3D12_BOX b{src_left, 0, 0, src_left + std::min(src_t.w - 2 * src_left, dst_t.w - 2 * dst_left),
+                    std::min(src_t.h, dst_t.h), 1};
+        uint32_t dx = dst_left;
         uint32_t dy = 0;
         if (listed) {
             GuestRect r = ReadGuestRect(l.src_rects, i);
-            b.left = ScaleUnsigned(r.left, dst_scale);
+            b.left = ScaleUnsigned(r.left, dst_scale) + src_left;
             b.top = ScaleUnsigned(r.top, dst_scale);
-            b.right = std::min(ScaleUnsigned(r.right, dst_scale), src_t.w);
+            b.right = std::min(ScaleUnsigned(r.right, dst_scale) + src_left, src_t.w);
             b.bottom = std::min(ScaleUnsigned(r.bottom, dst_scale), src_t.h);
-            dx = b.left;
+            dx = b.left - src_left + dst_left;
             dy = b.top;
             if (l.dst_points) {
                 GuestPoint p = ReadGuestPoint(l.dst_points, i);
-                dx = ScaleUnsigned(p.x, dst_scale);
+                dx = ScaleUnsigned(p.x, dst_scale) + dst_left;
                 dy = ScaleUnsigned(p.y, dst_scale);
             }
         }
@@ -2580,12 +2612,14 @@ void D3D12Backend::WaitGpuFrame(uint64_t n) {
 void D3D12Backend::ApplySettings() {
     if (texturedumper::Update()) ReleasePackTextures();
     float want = app::RenderScale(guest_h_);
+    float widen = app::AspectWiden();
     bool remake = ext_ && ext_->Settings();
-    if (std::fabs(want - scale_) > 1e-4f || remake) {
+    if (std::fabs(want - scale_) > 1e-4f || std::fabs(widen - widen_) > 1e-4f || remake) {
         Flush();
         for (auto& [key, tg] : targets_) (tg.depth ? free_dsv_ : free_rtv_).push_back(tg.view);
         targets_.clear();
         scale_ = want;
+        widen_ = widen;
         if (ext_) ext_->Reset(*this);
         bound_rt_ = bound_ds_ = nullptr;
     }
@@ -2595,8 +2629,12 @@ void D3D12Backend::ApplySettings() {
 D3D12Backend::CopySource D3D12Backend::PrepareCopySource(Target& t, const ShrinkOptions& o) {
     Resolve(t);
     CopySource out{t.res.Get(), nullptr};
-    if (t.w != t.gw || t.h != t.gh || t.fmt != kBgra) {
-        out.down = Shrink(t.res.Get(), t.state, t.fmt, t.gw, t.gh, o);
+    if (t.w != t.gw || t.h != t.gh || t.pad || t.fmt != kBgra) {
+        // the title reads the console's frame, without the side columns of a widened target
+        ShrinkOptions frame = o;
+        frame.u0 = SidesShare(t.gw, t.pad) * 0.5f;
+        frame.du = 1 - SidesShare(t.gw, t.pad);
+        out.down = Shrink(t.res.Get(), t.state, t.fmt, t.gw, t.gh, frame);
         out.res = out.down.Get();
     } else {
         Transition(t.res.Get(), t.state, D3D12_RESOURCE_STATE_COPY_SOURCE);
@@ -2776,7 +2814,7 @@ ComPtr<ID3D12Resource> D3D12Backend::Shrink(ID3D12Resource* src, D3D12_RESOURCE_
     dev_->CreateRenderTargetView(down.Get(), nullptr, rh);
     Transition(src, st, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     SetBlitTarget(rh, w, h);
-    float uv[4] = {0, 0, 1, 1};
+    float uv[4] = {o.u0, 0, o.du, 1};
     Blit(src, fmt, uv, {.alpha = true, .taps = o.taps, .mul = o.mul});
     Transition(down.Get(), down_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
     return down;
@@ -2819,7 +2857,7 @@ void D3D12Backend::CapSave(const CapImage& img, const char* name) {
 void D3D12Backend::CapSave(Target& t, const char* name) {
     DXGI_FORMAT fmt = t.depth ? kDepthRead : t.fmt;
     float mul = t.depth ? 1 : t.range;
-    CapSave({.res = t.res.Get(), .state = &t.state, .fmt = fmt, .w = t.gw, .h = t.gh, .mul = mul}, name);
+    CapSave({.res = t.res.Get(), .state = &t.state, .fmt = fmt, .w = t.gw + 2 * t.pad, .h = t.gh, .mul = mul}, name);
 }
 
 // the frame moves to another target: save the one it leaves
@@ -2845,7 +2883,8 @@ void D3D12Backend::Capture(Target& t, const char* tag, float mul) {
     if (!cap_.file) return;
     char name[32];
     snprintf(name, sizeof(name), "%04u_%s_%08X", cap_.i, tag, t.data);
-    CapSave({.res = t.res.Get(), .state = &t.state, .fmt = t.fmt, .w = t.gw, .h = t.gh, .mul = mul}, name);
+    CapSave({.res = t.res.Get(), .state = &t.state, .fmt = t.fmt, .w = t.gw + 2 * t.pad, .h = t.gh, .mul = mul},
+            name);
 }
 
 void D3D12Backend::SetGamma(const uint8_t* ramp) {

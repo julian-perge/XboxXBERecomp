@@ -55,6 +55,8 @@ const char* kCommonTail = R"(    float4 spread[4];
     float4 lt[56];
     float4 rtshift;
     float4 zparams;
+    float4 sides;
+    float4 rtsides;
 };
 )";
 
@@ -228,7 +230,7 @@ const char* kVsEpilogue = R"(
     // surf.w set: a point, which stays put since pulled out it would leave the target
     if (surf.w == 0 && abs(p.x - (surf.x - 0.5)) < 1e-3) p.x = surf.x;
     if (surf.w == 0 && abs(p.y - (surf.y - 0.5)) < 1e-3) p.y = surf.y;
-    q.x = p.x * 2 / surf.x - 1;
+    q.x = (p.x * 2 / surf.x - 1) * (1 - sides.x);
     q.y = 1 - p.y * 2 / surf.y;
     q.z = p.z * surf.z;
     q.xyz *= p.w;
@@ -388,12 +390,14 @@ std::string DotInput(uint32_t map, uint32_t src) {
 }
 
 // stage i's coordinates as the title wrote them, over 0..1. The console draws half a pixel right and down of the
-// host unless a program writes positions raw: a render target is read where the console's offset puts it
+// host unless a program writes positions raw: a render target is read where the console's offset puts it, and
+// between its side columns where it has them
 std::string TexUv(const TexInfo& t, int i, const std::string& uv) {
     std::string n = "(" + uv + ")";
     if (t.rect) n += F(" / texsize[%d].xy", i);
     n += F(" + texsize[%d].zw", i);
     if (!(t.flags & kTexTarget)) return n;
+    n = "((" + n + F(") * float2(1 - rtsides[%d], 1) + float2(rtsides[%d] * 0.5, 0))", i, i);
     std::string step = "ddx(" + n + ") + ddy(" + n + ")";
     return n + F(" + rtshift[%d] * (", i) + step + ")";
 }
@@ -922,6 +926,7 @@ std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode,
     if (surf.w == 0 && abs(sp.x - (surf.x - 0.5)) < 1e-3) cp.x = cp.w;
     if (surf.w == 0 && abs(sp.y - (surf.y - 0.5)) < 1e-3) cp.y = -cp.w;
     o.pos = cp;
+    o.pos.x *= 1 - sides.x;
     o.d0 = saturate(oD0);
     o.d1 = saturate(oD1);
     o.b0 = o.d0;
@@ -1088,7 +1093,8 @@ std::string PointHlsl() {
     return Common() + R"(
 [maxvertexcount(4)]
 void main(point VOut v[1], inout TriangleStream<VOut> strip) {
-    float2 half_pixel = v[0].pos.w / surf.xy;  // in clip units, the target spans 2 across surf.xy pixels
+    // in clip units: the target spans 2 across surf.xy pixels, and across more where it has side columns
+    float2 half_pixel = v[0].pos.w / surf.xy * float2(1 - sides.x, 1);
     // a target is read half a host pixel back (surf.w host pixels per console pixel): left and top reach that far
     float2 back = (0.5 - 1e-3) * 2 * half_pixel / surf.w;
     for (int i = 0; i < 4; i++) {

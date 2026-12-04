@@ -69,8 +69,8 @@ float RenderScale(uint32_t guest_height);
 bool Widescreen();
 // The shape the title is asked to draw when that is wider than its own 16:9 picture, else 0. It is on only when the
 // chosen shape is wider than 16:9, ultrawide is on and the game sets GameInfo::hor_plus. The frame target is then
-// AspectWiden() times as wide, with the console's frame in its middle at its own scale, and the game's hook has to
-// fill the new columns: it projects at HostAspect() and scales its own viewport fold by AspectWiden().
+// AspectWiden() times as wide, with the console's frame in its middle at its own scale. The game's hook fills the new
+// columns: it projects at HostAspect(), and the SDK scales the viewport constant GameInfo::hor_plus_scale names.
 float HostAspect();
 float AspectWiden();   // HostAspect() over 16:9, from 1 to 4: 1 while HostAspect() is 0
 // the shape the frame is presented at: HostAspect() when that is on, else 16:9 or 4:3 as Widescreen() says
@@ -152,6 +152,11 @@ struct GameInfo {
     // The game hooks its projection to app::HostAspect(). Without that hook a wider frame target shows nothing new at
     // the sides, so the SDK widens the frame only for a game that sets this.
     bool hor_plus = false;
+    // The hardware register (the Direct3D register plus 96) of the vertex constant whose x is the viewport scale of
+    // the title's 3-D programs: 58 is the library's own c-38. A projection at HostAspect() puts the wider view into the
+    // same clip space, so for a draw into the widened frame the SDK multiplies this x by the frame's growth. A program
+    // that does not read the register, such as the title's 2-D one, keeps its size and only moves to the middle.
+    uint32_t hor_plus_scale = 58;
 };
 extern const GameInfo kGame;
 
