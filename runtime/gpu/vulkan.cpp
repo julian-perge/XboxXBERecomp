@@ -1099,6 +1099,10 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     DetectHdr();
 #ifdef _WIN32
     app::SetHdr({false, hdr_display_, 0, "the hdr setting needs the Direct3D 12 renderer"});
+    if (app::Get().hdr != app::HdrMode::Off) {
+        LOGR("vulkan: hdr = %s has no effect: the hdr setting needs the Direct3D 12 renderer",
+             app::kHdrNames[uint32_t(app::Get().hdr)]);
+    }
 #endif
     if (!CreateSwapChain(w, h, app::Get().vsync, hdr_display_) && !minimized_) return false;
     Begin();
