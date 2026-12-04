@@ -49,6 +49,16 @@ A game repository can build its Windows release on Linux. It needs a toolchain f
 
 `tools/windows-cross/Containerfile` is a Linux image with every tool this build needs.
 
+### macOS and Linux
+
+`add_xbe_image` makes the same two parts on macOS and Linux as on Windows: the executable, and the recompiled code as `<exe>.dylib` or `<exe>.so` beside it. A release leaves the library out. The executable builds it on the first start from the player's XBE (`runtime/app/game_code_sdl.cpp`) behind an SDL progress window. It keeps the finished objects when the build is stopped, and the next start carries on. A newer release that is unpacked over the game builds again what it changed.
+
+- The executable and the library share no symbol names, so a release executable holds no `sub_` symbol. `cmake/XbeBinding.cmake` reads the executable's objects with `nm` and writes the two ends of `runtime/cpu/x86_binding.h`: the overrides and hooks that the executable gives the library, and the recompiled functions that the executable calls.
+- Linux: the compiler folder holds `clang` and `ld.lld` from LLVM's Linux release. `cmake/XbeLinuxCompiler.cmake` downloads it with the version and the SHA-256 pinned, and the host needs `zstd` and `tar` to unpack it. `-DXBE_LLVM_LINUX_DIR=<folder>` uses a `clang` and an `ld.lld` that are already on the machine.
+- macOS: the compiler folder holds no compiler. The first start uses Apple's Command Line Tools, and asks macOS to install them (`xcode-select --install`) when they are missing. glslang and SPIRV-Tools are built from source and linked statically, so the executable loads no library from Homebrew. The Vulkan loader and MoltenVK still come from Homebrew at run time.
+- macOS: the game's `CMakeLists.txt` sets `CMAKE_OSX_DEPLOYMENT_TARGET` before `project()`. The build needs CMake 3.28.
+- A cross build (`CMAKE_CROSSCOMPILING`) runs an `xbe_recomp` that is built for the host (`cmake/XbeHostTools.cmake`), as the Windows cross build does.
+
 A new XDK build needs `xdk/<build>/layout.toml` and signatures made from titles whose configs are complete: `xbe_symbols --sign config/a.toml [config/b.toml] --out sdk/xdk/<build>/signatures.toml`. Signatures are lengths and hashes of the functions with addresses masked, never library code.
 
 ## Features
@@ -62,7 +72,7 @@ A new XDK build needs `xdk/<build>/layout.toml` and signatures made from titles 
 - **Instruction Hooks** - Adds `[[hook]]`, which calls a game function before or after any instruction, and can return from or jump within the function.
 - **Analysis Overrides** - Adds `[[function]]`, `[[switch]]` and `[xbe] data_ranges` to add functions, set switch targets and mark data the analysis gets wrong.
 - **Incremental Builds** - Only rewrites generated files when their content changes, keeping rebuilds fast.
-- **Game Code on the Player's PC** - Builds the recompiled code into `<exe>.dll` on the first start of a release, from the player's own XBE, with the bundled recompiler, Clang and LLD behind a progress window. A release ships no game code.
+- **Game Code on the Player's PC** - Builds the recompiled code into `<exe>.dll` on the first start of a release, from the player's own XBE, with the bundled recompiler, Clang and LLD behind a progress window. A release ships no game code. On Linux the library is `<exe>.so`. On macOS it is `<exe>.dylib`, built with Apple's Command Line Tools.
 - **XDK Signatures** - Finds the XDK functions and data in a new game automatically and writes its config.
 - **LTCG Libraries** - Supports games built with link time code generation, where library functions take their arguments in registers.
 

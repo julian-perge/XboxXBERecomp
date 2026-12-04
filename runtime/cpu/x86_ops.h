@@ -23,7 +23,7 @@ typedef double __attribute__((aligned(1), may_alias)) x86_f64u;
 
 // The recompiled code is built on the player's PC into a DLL beside the executable (app/game_code.cpp). The executable
 // exports the runtime and its overrides, which the DLL imports; a function with no override links to its body.
-#ifdef X86_GAME_CODE
+#if defined(X86_GAME_CODE) && defined(_WIN32)
 #define X86_HOST_API __declspec(dllimport)
 #define X86_HOST_EXPORT
 #define X86_WEAK_FUNC(name, impl) __pragma(comment(linker, "/alternatename:" #name "=" #impl))
@@ -33,13 +33,21 @@ extern "C" __attribute__((used)) inline int _fltused = 0;
 #elif defined(_WIN32)
 #define X86_HOST_API __declspec(dllexport)
 #define X86_HOST_EXPORT __declspec(dllexport)
-#else
-// Off Windows the recompiled code links into the executable. A recompiled function is a weak symbol there, so a host
-// function with the same name replaces it at link time.
+#elif defined(X86_GAME_CODE)
+// Off Windows the recompiled code is a shared library beside the executable, built on the player's machine too
+// (app/game_code_sdl.cpp). The two share no symbol names: cpu/x86_binding.h says how each reaches the other. A
+// recompiled function is a weak symbol in the library. For a function that the executable overrides, the library's
+// <exe>_host.cpp has a function of the same name that calls the override, and it replaces the weak one when the
+// library is linked. That file defines the runtime services below too.
 #define X86_HOST_API
 #define X86_HOST_EXPORT
 #define X86_WEAK_FUNC(name, impl) \
     extern "C" __attribute__((weak, noinline)) void name(X86Context& __restrict ctx, uint8_t* base) { impl(ctx, base); }
+#else
+// The executable off Windows. Its overrides are hidden, so a release, which is linked without local symbols, holds
+// no sub_ name: a package check then shows that it carries no recompiled function.
+#define X86_HOST_API
+#define X86_HOST_EXPORT __attribute__((visibility("hidden")))
 #endif
 
 #define X86_FUNC(name) extern "C" X86_HOST_EXPORT void name(X86Context& __restrict ctx, uint8_t* base)
@@ -70,7 +78,14 @@ extern "C" __attribute__((used)) inline int _fltused = 0;
 // runtime services, implemented in cpu/dispatch.cpp
 X86_HOST_API void x86_icall(X86Context& ctx, uint8_t* base, uint32_t target);
 // a jump to a C++ catch continuation unwinds the host stack to the frame that resumes there (esp as the CRT set it)
-struct X86Resume {
+#ifdef _WIN32
+#define X86_THROWN
+#else
+// The executable throws it and the game code library catches it. The two compare the type by its name only when it
+// has default visibility. As a hidden type each would have its own, and the catch would not match.
+#define X86_THROWN __attribute__((visibility("default")))
+#endif
+struct X86_THROWN X86Resume {
     uint32_t target, esp;
 };
 X86_HOST_API void x86_resume(X86Context& ctx, uint8_t* base, const X86Resume& r);

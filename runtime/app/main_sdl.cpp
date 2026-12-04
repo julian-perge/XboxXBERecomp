@@ -30,10 +30,6 @@
 #include "image_symbols.h"
 #include "kernel/kernel.h"
 
-namespace dispatch {
-bool Load(const std::filesystem::path& dll);  // cpu/dispatch.cpp
-}
-
 namespace app {
 
 namespace {
@@ -188,9 +184,6 @@ int Instance() {
     }();
     return n;
 }
-
-// the tables are linked into this executable: there is no library to build or to load
-bool PrepareGameCode(const GameFiles&) { return dispatch::Load({}); }
 
 void* Window() { return g_window; }
 

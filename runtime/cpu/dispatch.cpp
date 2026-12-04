@@ -6,6 +6,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <dlfcn.h>
 #endif
 
 #include <atomic>
@@ -18,6 +20,9 @@
 #include <vector>
 
 #include "core/log.h"
+#ifndef _WIN32
+#include "cpu/x86_binding.h"
+#endif
 #include "cpu/x86_ops.h"
 #include "kernel/kernel.h"
 #include "xdk/hle.h"
@@ -82,16 +87,43 @@ constexpr uint32_t kKernelThunkBase = 0xFE000000;
 namespace dispatch {
 
 #ifndef _WIN32
-// Off Windows the recompiled code is linked into the executable, so its tables are plain symbols and no file is loaded.
-bool Load(const std::filesystem::path&) {
-    g_mappings = X86FuncMappings;
-    g_continuations = X86Continuations;
+// the game code library, its tables and the two ends of cpu/x86_binding.h
+bool Load(const std::filesystem::path& library) {
+    void* m = dlopen(library.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!m) {
+        LOGE("game code: %s", dlerror());
+        return false;
+    }
+    auto find = [&](const char* name) {
+        void* p = dlsym(m, name);
+        if (!p) LOGE("game code: %s has no %s", library.string().c_str(), name);
+        return p;
+    };
+    g_mappings = static_cast<const X86FuncMapping*>(find("X86FuncMappings"));
+    g_continuations = static_cast<const uint32_t*>(find("X86Continuations"));
+    auto* lo = static_cast<const uint32_t*>(find("X86CodeBase"));
+    auto* hi = static_cast<const uint32_t*>(find("X86CodeEnd"));
+    auto* entry = static_cast<const uint32_t*>(find("X86EntryPoint"));
+    auto* binding = static_cast<const X86LibraryBinding*>(find("X86Binding"));
+    if (!g_mappings || !g_continuations || !lo || !hi || !entry || !binding) return false;
 #ifdef IMAGE_NAMED
-    hle::ResolveSymbols(X86Symbols);
+    auto* symbols = static_cast<const X86Symbol*>(find("X86Symbols"));
+    if (!symbols) return false;
+    hle::ResolveSymbols(symbols);
 #endif
-    g_lo = X86CodeBase;
-    g_hi = X86CodeEnd;
-    g_entry = X86EntryPoint;
+    const X86HostBinding& host = kX86HostBinding;
+    if (binding->id != host.id) {
+        LOGE("game code: %s was built for another executable (id %08X, this executable has %08X)",
+             library.string().c_str(), binding->id, host.id);
+        return false;
+    }
+    *binding->services = {x86_icall, x86_resume, x86_kernel, x86_trap, x86_priv, x86_trace, x86_rdtsc, x86_cpuid};
+    std::copy_n(host.overrides, host.override_count, binding->overrides);
+    std::copy_n(host.hooks, host.hook_count, binding->hooks);
+    std::copy_n(binding->imports, host.import_count, host.imports);
+    g_lo = *lo;
+    g_hi = *hi;
+    g_entry = *entry;
     return true;
 }
 #else
