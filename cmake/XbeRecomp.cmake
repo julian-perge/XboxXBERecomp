@@ -23,7 +23,12 @@ FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git G
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
 set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-set(SDL_RENDER OFF CACHE BOOL "" FORCE)
+if(WIN32)
+    set(SDL_RENDER OFF CACHE BOOL "" FORCE)
+else()
+    # the first-start window (runtime/app/game_code_sdl.cpp) draws through SDL's renderer
+    set(SDL_RENDER ON CACHE BOOL "" FORCE)
+endif()
 set(SDL_GPU OFF CACHE BOOL "" FORCE)
 set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
 # guest threads read the pads, which SDL's debug-only main thread checks reject
@@ -46,22 +51,69 @@ endif()
 else()
 # Microsoft's DXC release holds Windows binaries only. Off Windows the Vulkan renderer compiles its HLSL with glslang.
 FetchContent_MakeAvailable(zydis tomlplusplus imgui SDL3 vulkan_headers)
-find_library(XBE_GLSLANG glslang REQUIRED)
-find_library(XBE_SPIRV SPIRV REQUIRED)
-find_library(XBE_GLSLANG_RES glslang-default-resource-limits REQUIRED)
-find_path(XBE_GLSLANG_INCLUDE glslang/Public/ShaderLang.h REQUIRED)
-# A static glslang (Fedora) leaves its calls into SPIRV-Tools for the executable to resolve. A shared glslang
-# (Homebrew) carries that dependency itself.
-set(XBE_GLSLANG_DEPS)
-if(XBE_GLSLANG MATCHES "\\.a$")
-    find_library(XBE_SPIRV_TOOLS_OPT SPIRV-Tools-opt REQUIRED)
-    find_library(XBE_SPIRV_TOOLS SPIRV-Tools REQUIRED)
-    set(XBE_GLSLANG_DEPS ${XBE_SPIRV_TOOLS_OPT} ${XBE_SPIRV_TOOLS})
+if(APPLE)
+    # A build with no deployment target runs only on the macOS version of the machine that built it. project() reads
+    # the variable, so the game's CMakeLists.txt sets it before that call.
+    if(NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+        message(FATAL_ERROR "CMAKE_OSX_DEPLOYMENT_TARGET is not set. Set it before project(), for example "
+            "set(CMAKE_OSX_DEPLOYMENT_TARGET 12.0 CACHE STRING \"\").")
+    endif()
+    if(CMAKE_VERSION VERSION_LESS 3.28)
+        message(FATAL_ERROR "The macOS build needs CMake 3.28 or newer: it builds glslang with EXCLUDE_FROM_ALL of "
+            "FetchContent_Declare.")
+    endif()
+    # glslang and SPIRV-Tools from source, linked statically. Homebrew's glslang is a shared library that the executable
+    # would load from /opt/homebrew by its full path, and a cross build has no Homebrew. The SPIRV-Tools and
+    # SPIRV-Headers commits are those that known_good.json of this glslang release names.
+    set(SPIRV_SKIP_EXECUTABLES ON CACHE BOOL "" FORCE)
+    set(SPIRV_SKIP_TESTS ON CACHE BOOL "" FORCE)
+    set(SPIRV_WERROR OFF CACHE BOOL "" FORCE)
+    set(SPIRV_HEADERS_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+    set(SPIRV_HEADERS_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+    set(SKIP_SPIRV_TOOLS_INSTALL ON CACHE BOOL "" FORCE)
+    set(ENABLE_GLSLANG_BINARIES OFF CACHE BOOL "" FORCE)
+    set(GLSLANG_TESTS OFF CACHE BOOL "" FORCE)
+    set(GLSLANG_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+    set(BUILD_EXTERNAL OFF CACHE BOOL "" FORCE)
+    set(ENABLE_OPT ON CACHE BOOL "" FORCE)
+    set(ALLOW_EXTERNAL_SPIRV_TOOLS ON CACHE BOOL "" FORCE)
+    # EXCLUDE_FROM_ALL: only the libraries the executable links are built, not every target of the three projects.
+    FetchContent_Declare(spirv_headers GIT_REPOSITORY https://github.com/KhronosGroup/SPIRV-Headers.git
+        GIT_TAG fb1379425b16e58dcbdda7be0f8604a7f5cdce78 EXCLUDE_FROM_ALL)
+    FetchContent_Declare(spirv_tools GIT_REPOSITORY https://github.com/KhronosGroup/SPIRV-Tools.git
+        GIT_TAG bae21b0eccf2959ae63addd37723403a30eb1070 EXCLUDE_FROM_ALL)
+    FetchContent_Declare(glslang GIT_REPOSITORY https://github.com/KhronosGroup/glslang.git GIT_TAG 16.7.0
+        GIT_SHALLOW TRUE EXCLUDE_FROM_ALL)
+    FetchContent_MakeAvailable(spirv_headers spirv_tools glslang)
+    set(XBE_GLSLANG_LIBS glslang SPIRV glslang-default-resource-limits)
+    # an installed glslang has its SPIRV headers in glslang/SPIRV, where gpu/spirv.cpp includes them from
+    file(MAKE_DIRECTORY ${CMAKE_BINARY_DIR}/glslang-include/glslang)
+    file(CREATE_LINK ${glslang_SOURCE_DIR}/SPIRV ${CMAKE_BINARY_DIR}/glslang-include/glslang/SPIRV SYMBOLIC)
+    set(XBE_GLSLANG_INCLUDE ${glslang_SOURCE_DIR} ${CMAKE_BINARY_DIR}/glslang-include)
+    set(XBE_GLSLANG_DEPS)
+else()
+    find_library(XBE_GLSLANG glslang REQUIRED)
+    find_library(XBE_SPIRV SPIRV REQUIRED)
+    find_library(XBE_GLSLANG_RES glslang-default-resource-limits REQUIRED)
+    find_path(XBE_GLSLANG_INCLUDE glslang/Public/ShaderLang.h REQUIRED)
+    set(XBE_GLSLANG_LIBS ${XBE_GLSLANG} ${XBE_SPIRV} ${XBE_GLSLANG_RES})
+    # A static glslang (Fedora) leaves its calls into SPIRV-Tools for the executable to resolve.
+    set(XBE_GLSLANG_DEPS)
+    if(XBE_GLSLANG MATCHES "\\.a$")
+        find_library(XBE_SPIRV_TOOLS_OPT SPIRV-Tools-opt REQUIRED)
+        find_library(XBE_SPIRV_TOOLS SPIRV-Tools REQUIRED)
+        set(XBE_GLSLANG_DEPS ${XBE_SPIRV_TOOLS_OPT} ${XBE_SPIRV_TOOLS})
+    endif()
 endif()
 find_package(ZLIB REQUIRED)
 if(APPLE)
-    # SDL looks for the Vulkan loader by file name in the default library paths, and Homebrew's lib folder is not one
-    find_library(XBE_VULKAN_LOADER vulkan REQUIRED)
+    # SDL looks for the Vulkan loader by file name in the default library paths, and Homebrew's lib folder is not one.
+    # The executable does not link the loader: it opens this path at run time. A build machine without the loader, such
+    # as a cross build, takes the path that Homebrew gives it on an Apple Silicon Mac.
+    find_library(XBE_VULKAN_LOADER vulkan)
+    if(NOT XBE_VULKAN_LOADER)
+        set(XBE_VULKAN_LOADER /opt/homebrew/lib/libvulkan.dylib)
+    endif()
     set_source_files_properties(${XBE_SDK_DIR}/runtime/app/main_sdl.cpp PROPERTIES
         COMPILE_DEFINITIONS "XBE_VULKAN_LIBRARY=\"${XBE_VULKAN_LOADER}\"")
 endif()
@@ -69,7 +121,10 @@ endif()
 
 # What the game needs to build its code on the player's PC (runtime/app/game_code.cpp), beside the executables: the
 # recompiler, clang and lld from the toolchain building this (from LLVM's Windows release in a cross build), the game's
-# configs, the XDK layouts they include and the headers the generated code includes
+# configs, the XDK layouts they include and the headers the generated code includes. Off Windows
+# (runtime/app/game_code_sdl.cpp) the folder also holds how to compile and link the code and each executable's
+# <exe>_host.cpp. A Linux build puts clang and ld.lld of LLVM's Linux release in it. A macOS build puts no compiler in
+# it, because the player's Mac has Apple's Command Line Tools.
 set(XBE_COMPILER_DIR ${CMAKE_BINARY_DIR}/compiler)
 get_filename_component(XBE_LLVM_BIN ${CMAKE_CXX_COMPILER} DIRECTORY)
 # A Windows host and a cross build (cmake/XbeWindowsCross.cmake) differ in the xbe_recomp the build runs, the program
@@ -91,6 +146,57 @@ elseif(WIN32)
     # without the Visual C++ redistributable, Windows finds them only beside the exe it starts.
     set(XBE_COMPILER_PROGRAMS ${XBE_LLVM_WINDOWS_DIR}/clang.exe ${XBE_LLVM_WINDOWS_DIR}/lld-link.exe
         ${XBE_VCRUNTIME_DLLS})
+else()
+    # a cross build runs an xbe_recomp of the machine that builds, as the Windows cross build does
+    if(CMAKE_CROSSCOMPILING)
+        include(${CMAKE_CURRENT_LIST_DIR}/XbeHostTools.cmake)
+        set(XBE_RECOMP_RUN ${XBE_HOST_RECOMP})
+        set(XBE_RECOMP_RUN_DEPENDS xbe_host_tools ${XBE_HOST_RECOMP})
+    else()
+        set(XBE_RECOMP_RUN xbe_recomp)
+        set(XBE_RECOMP_RUN_DEPENDS xbe_recomp)
+    endif()
+    set(XBE_COPY_COMPILER_PROGRAMS)
+    # The game code library, here and on the player's machine: optimized, hidden but for the tables it exports, and
+    # compiled against the freestanding headers alone, so the player's machine needs no C or C++ headers.
+    set(XBE_CODE_COMPILE_OPTIONS -O2 -fno-strict-aliasing -fvisibility=hidden -nostdinc -nostdinc++ -w)
+    if(APPLE)
+        list(LENGTH CMAKE_OSX_ARCHITECTURES code_arch_count)
+        if(code_arch_count GREATER 1)
+            message(FATAL_ERROR "CMAKE_OSX_ARCHITECTURES names ${code_arch_count} architectures. The game code library "
+                "is built for one, so build each architecture on its own.")
+        endif()
+        if(CMAKE_OSX_ARCHITECTURES)
+            list(GET CMAKE_OSX_ARCHITECTURES 0 code_arch)
+        else()
+            set(code_arch ${CMAKE_SYSTEM_PROCESSOR})
+        endif()
+        set(code_target -arch ${code_arch} -mmacosx-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET})
+        set(XBE_CODE_LINK_OPTIONS)
+        set(code_link -dynamiclib ${code_target})
+    else()
+        include(${CMAKE_CURRENT_LIST_DIR}/XbeLinuxCompiler.cmake)
+        set(XBE_COPY_COMPILER_PROGRAMS COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_LLVM_LINUX_DIR}/clang
+            ${XBE_LLVM_LINUX_DIR}/ld.lld ${XBE_SDK_DIR}/tools/LLVM-LICENSE.txt ${XBE_COMPILER_DIR})
+        set(code_target)
+        # On 64-bit Arm clang calls helper functions for atomic operations, which are in a static library of the
+        # system's compiler that the player's machine does not have.
+        if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
+            list(APPEND XBE_CODE_COMPILE_OPTIONS -mno-outline-atomics)
+        endif()
+        # Without the C library: the player's machine has no files to link against. The library's calls into the C
+        # and C++ runtime resolve against the libraries the executable has loaded.
+        set(XBE_CODE_LINK_OPTIONS -nostdlib)
+        set(code_link -shared -nostdlib -fuse-ld=lld)
+    endif()
+    # The player's machine compiles with the flags of this build (the presets' -ffp-contract=off or -march=x86-64-v2),
+    # so the game computes there what it computes here. The two files are clang response files.
+    separate_arguments(code_build_flags NATIVE_COMMAND "${CMAKE_CXX_FLAGS}")
+    set(code_compile ${code_target} -std=c++20 ${code_build_flags} ${XBE_CODE_COMPILE_OPTIONS} -fPIC -DNDEBUG -DX86_GAME_CODE)
+    list(JOIN code_compile "\n" code_compile)
+    list(JOIN code_link "\n" code_link)
+    file(CONFIGURE OUTPUT ${XBE_COMPILER_DIR}/clang_compile.txt CONTENT "${code_compile}\n" @ONLY)
+    file(CONFIGURE OUTPUT ${XBE_COMPILER_DIR}/clang_link.txt CONTENT "${code_link}\n" @ONLY)
 endif()
 file(GLOB XBE_GAME_CONFIGS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/config/*.toml)
 set(XBE_COMPILER_HEADERS ${XBE_SDK_DIR}/runtime/cpu/x86_ops.h ${XBE_SDK_DIR}/runtime/cpu/x86_context.h)
@@ -114,6 +220,17 @@ add_custom_target(compiler_files ALL
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_FREESTANDING_HEADERS} ${XBE_COMPILER_DIR}/include/freestanding
     ${XBE_COPY_LAYOUTS}
     VERBATIM)
+else()
+add_custom_target(compiler_files ALL
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${XBE_COMPILER_DIR}/config ${XBE_COMPILER_DIR}/include/cpu
+            ${XBE_COMPILER_DIR}/include/freestanding
+    ${XBE_COPY_COMPILER_PROGRAMS}
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_GAME_CONFIGS} ${XBE_COMPILER_DIR}/config
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_COMPILER_HEADERS} ${XBE_SDK_DIR}/runtime/cpu/x86_binding.h
+            ${XBE_COMPILER_DIR}/include/cpu
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_FREESTANDING_HEADERS} ${XBE_COMPILER_DIR}/include/freestanding
+    ${XBE_COPY_LAYOUTS}
+    VERBATIM)
 endif()
 
 # x86 to C++ recompiler
@@ -123,8 +240,8 @@ set_target_properties(xbe_recomp PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${XBE_COMPI
 target_include_directories(xbe_recomp PRIVATE ${XBE_SDK_DIR}/runtime ${XBE_SDK_DIR}/tools/recomp)
 target_compile_definitions(xbe_recomp PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(xbe_recomp PRIVATE Zydis tomlplusplus::tomlplusplus)
-if(WIN32 AND NOT CMAKE_HOST_WIN32)
-    # a cross build runs the host's xbe_recomp, so only the compiler folder asks for the Windows one
+if(NOT CMAKE_HOST_WIN32)
+    # a cross build runs the host's xbe_recomp, so only the compiler folder asks for the one of the target
     add_dependencies(compiler_files xbe_recomp)
 endif()
 
@@ -146,12 +263,15 @@ if(WIN32)
         ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp
         ${imgui_SOURCE_DIR}/backends/imgui_impl_dx12.cpp)
 else()
-    list(APPEND XBE_IMGUI_SOURCES ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp)
+    list(APPEND XBE_IMGUI_SOURCES
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlrenderer3.cpp)
 endif()
 
 file(GLOB XBE_RUNTIME_SOURCES CONFIGURE_DEPENDS ${XBE_SDK_DIR}/runtime/*/*.cpp)
 # Sources of one host only. The SDL window, SDL audio and the PNG decoder of the splash stand in for the Win32 window,
-# XAudio2 and WIC. Direct3D and the first-start game code build (app/game_code.cpp) exist on Windows only.
+# XAudio2 and WIC, and app/game_code_sdl.cpp for the first-start game code build of app/game_code.cpp. Direct3D exists
+# on Windows only.
 set(XBE_WINDOWS_ONLY_SOURCES
     ${XBE_SDK_DIR}/runtime/app/main.cpp
     ${XBE_SDK_DIR}/runtime/app/game_code.cpp
@@ -160,6 +280,7 @@ set(XBE_WINDOWS_ONLY_SOURCES
     ${XBE_SDK_DIR}/runtime/gpu/d3d12.cpp)
 set(XBE_SDL_ONLY_SOURCES
     ${XBE_SDK_DIR}/runtime/app/main_sdl.cpp
+    ${XBE_SDK_DIR}/runtime/app/game_code_sdl.cpp
     ${XBE_SDK_DIR}/runtime/app/image_decode.cpp
     ${XBE_SDK_DIR}/runtime/audio/sdl_audio.cpp
     ${XBE_SDK_DIR}/runtime/core/host.cpp)
@@ -244,7 +365,11 @@ function(add_xbe_image target xbe config partitions game_dir)
         COMMAND ${CMAKE_COMMAND} -E rm -f $<TARGET_FILE_DIR:${target}_code>/${target}_built.txt)
 endfunction()
 else()
-# Off Windows: the same arguments, but the image's code links into the executable (no DLL and no first-start build).
+# Off Windows: the same arguments and the same split. The image's code goes to <target>.dylib (macOS) or <target>.so
+# beside the executable, which loads it with dlopen: built here from config/<config>, while a release leaves it out and
+# the executable builds it from the player's xbe (runtime/app/game_code_sdl.cpp, with the flags written above). The
+# executable and the library share no symbol names: cmake/XbeBinding.cmake writes how each reaches the other
+# (runtime/cpu/x86_binding.h).
 function(add_xbe_image target xbe config partitions game_dir)
     set(GEN ${CMAKE_CURRENT_SOURCE_DIR}/generated/${game_dir})
     set(GEN_SOURCES ${GEN}/x86_func_mapping.cpp)
@@ -256,15 +381,13 @@ function(add_xbe_image target xbe config partitions game_dir)
     add_custom_command(
         OUTPUT ${GEN}/codegen.stamp
         BYPRODUCTS ${GEN_SOURCES} ${GEN}/x86_recomp_shared.h ${GEN}/image_symbols.h ${GEN}/hook_exports.h
-        COMMAND xbe_recomp config/${config} --xdk ${XBE_SDK_DIR}/xdk
+        COMMAND ${XBE_RECOMP_RUN} config/${config} --xdk ${XBE_SDK_DIR}/xdk
         COMMAND ${CMAKE_COMMAND} -E touch ${GEN}/codegen.stamp
-        DEPENDS xbe_recomp ${configs} ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe}
+        DEPENDS ${XBE_RECOMP_RUN_DEPENDS} ${configs} ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe}
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         COMMENT "Recompiling ${xbe}"
         VERBATIM)
     add_custom_target(recompile_${target} DEPENDS ${GEN}/codegen.stamp)
-    set_source_files_properties(${GEN_SOURCES} PROPERTIES GENERATED TRUE
-        COMPILE_OPTIONS "-O2;-fno-strict-aliasing;-w")
     file(GLOB GAME_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/${game_dir}/*.cpp)
     # the xbe's SHA-1: the executable checks the game it finds is the release it was made from
     set(xbe_file ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe})
@@ -272,15 +395,61 @@ function(add_xbe_image target xbe config partitions game_dir)
     file(SHA1 ${xbe_file} xbe_sha1)
     set(XBE_HASH ${CMAKE_CURRENT_BINARY_DIR}/${target}_xbe.cpp)
     file(CONFIGURE OUTPUT ${XBE_HASH} CONTENT "extern const char kImageSha1[] = \"${xbe_sha1}\";\n")
-    add_executable(${target} ${XBE_RUNTIME_SOURCES} ${XBE_HOST_SOURCES} ${GAME_SOURCES} ${GEN_SOURCES} ${XBE_IMGUI_SOURCES} ${XBE_HASH})
-    add_dependencies(${target} recompile_${target})
-    target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${XBE_SDK_DIR}/runtime ${GEN})
-    target_include_directories(${target} SYSTEM PRIVATE ${imgui_SOURCE_DIR} ${XBE_GLSLANG_INCLUDE})
-    target_compile_options(${target} PRIVATE -fno-strict-aliasing)
-    target_compile_definitions(${target} PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
+
+    # The executable's own sources are compiled as objects first, because the binding is read from them.
+    add_library(${target}_host OBJECT ${XBE_RUNTIME_SOURCES} ${XBE_HOST_SOURCES} ${GAME_SOURCES} ${XBE_IMGUI_SOURCES} ${XBE_HASH})
+    add_dependencies(${target}_host recompile_${target})
+    target_include_directories(${target}_host PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${XBE_SDK_DIR}/runtime ${GEN})
+    target_include_directories(${target}_host SYSTEM PRIVATE ${imgui_SOURCE_DIR} ${XBE_GLSLANG_INCLUDE})
+    target_compile_options(${target}_host PRIVATE -fno-strict-aliasing)
+    target_compile_definitions(${target}_host PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
     # SDL3 plain, not LINK_ONLY: the window, the audio output and the Vulkan surface need its headers too
-    target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus Vulkan::Headers SDL3::SDL3-static
-        ${XBE_GLSLANG} ${XBE_SPIRV} ${XBE_GLSLANG_RES} ${XBE_GLSLANG_DEPS} ZLIB::ZLIB pthread dl)
-    target_link_options(${target} PRIVATE -g)
+    target_link_libraries(${target}_host PRIVATE tomlplusplus::tomlplusplus Vulkan::Headers SDL3::SDL3-static)
+    set(binding ${CMAKE_CURRENT_BINARY_DIR}/${target}_binding.cpp)
+    set(host_source ${XBE_COMPILER_DIR}/${target}_host.cpp)
+    set(objects ${CMAKE_CURRENT_BINARY_DIR}/${target}_objects.txt)
+    file(GENERATE OUTPUT ${objects} CONTENT "$<JOIN:$<TARGET_OBJECTS:${target}_host>,\n>\n")
+    # what the library is compiled from besides the generated code: the id of the binding changes with these too
+    set(code_inputs ${XBE_COMPILER_HEADERS} ${XBE_SDK_DIR}/runtime/cpu/x86_binding.h ${XBE_FREESTANDING_HEADERS}
+        ${XBE_COMPILER_DIR}/clang_compile.txt ${XBE_COMPILER_DIR}/clang_link.txt)
+    set(inputs ${CMAKE_CURRENT_BINARY_DIR}/${target}_inputs.txt)
+    list(JOIN code_inputs "\n" inputs_text)
+    file(CONFIGURE OUTPUT ${inputs} CONTENT "${inputs_text}\n" @ONLY)
+    add_custom_command(
+        OUTPUT ${binding} ${host_source}
+        COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DOBJECTS=${objects} -DINPUTS=${inputs}
+                -DSHARED_HEADER=${GEN}/x86_recomp_shared.h -DUNDERSCORE=${APPLE} -DEXE_SOURCE=${binding}
+                -DLIBRARY_SOURCE=${host_source} -P ${XBE_SDK_DIR}/cmake/XbeBinding.cmake
+        # the list of objects too: without a source the list is shorter, and no file that is left is newer
+        DEPENDS $<TARGET_OBJECTS:${target}_host> ${objects} ${inputs} ${code_inputs} ${GEN}/codegen.stamp
+                ${XBE_SDK_DIR}/cmake/XbeBinding.cmake
+        COMMENT "Binding ${target} to its game code"
+        VERBATIM)
+
+    add_executable(${target} $<TARGET_OBJECTS:${target}_host> ${binding})
+    add_dependencies(${target} compiler_files)
+    target_include_directories(${target} PRIVATE ${XBE_SDK_DIR}/runtime)
+    target_link_libraries(${target} PRIVATE SDL3::SDL3-static ${XBE_GLSLANG_LIBS} ${XBE_GLSLANG_DEPS} ZLIB::ZLIB pthread dl)
+    # A release has no local symbols. The overrides are hidden (X86_HOST_EXPORT), so no sub_ name is left in it.
+    if(APPLE)
+        target_link_options(${target} PRIVATE -g $<$<CONFIG:Release>:-Wl,-x>)
+    else()
+        target_link_options(${target} PRIVATE -g $<$<CONFIG:Release>:-Wl,--strip-all>)
+    endif()
+
+    add_library(${target}_code SHARED ${GEN_SOURCES} ${host_source})
+    # relinked after the executable: the executable takes a library without a stamp as current only when it is newer
+    set_target_properties(${target}_code PROPERTIES OUTPUT_NAME ${target} PREFIX "" CXX_EXTENSIONS OFF
+        LINK_DEPENDS $<TARGET_FILE:${target}>)
+    set_source_files_properties(${GEN_SOURCES} PROPERTIES GENERATED TRUE)
+    add_dependencies(${target}_code recompile_${target} ${target})
+    target_include_directories(${target}_code PRIVATE ${XBE_SDK_DIR}/runtime ${GEN})
+    target_include_directories(${target}_code SYSTEM PRIVATE ${XBE_SDK_DIR}/runtime/cpu/freestanding)
+    target_compile_definitions(${target}_code PRIVATE X86_GAME_CODE)
+    target_compile_options(${target}_code PRIVATE ${XBE_CODE_COMPILE_OPTIONS})
+    target_link_options(${target}_code PRIVATE ${XBE_CODE_LINK_OPTIONS})
+    # a stamp from an earlier build on the executable's first start would outrank this library
+    add_custom_command(TARGET ${target}_code POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E rm -f $<TARGET_FILE_DIR:${target}_code>/${target}_built.txt)
 endfunction()
 endif()

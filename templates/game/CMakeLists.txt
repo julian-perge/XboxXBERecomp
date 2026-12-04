@@ -1,6 +1,9 @@
 # Game Title (original Xbox), statically recompiled
 
 cmake_minimum_required(VERSION 3.25)
+# The oldest macOS the build runs on. project() reads it, so it is set first. Without it the build runs only on the
+# macOS version of the machine that built it.
+set(CMAKE_OSX_DEPLOYMENT_TARGET 12.0 CACHE STRING "")
 project(game LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
