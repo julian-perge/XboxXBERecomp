@@ -131,6 +131,12 @@ fs::path StampFile(const Image& image) { return ExeDir() / (image.exe + L"_built
 std::wstring Quote(const fs::path& path) { return L"\"" + path.wstring() + L"\""; }
 fs::path CompileLog() { return ExeDir() / "logs" / "compile.log"; }
 
+// the bytes of a file, none when it cannot be read
+std::vector<uint8_t> ReadBytes(const fs::path& path) {
+    std::ifstream f(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(f), {}};
+}
+
 // keeps the failed step for the message the player sees; false, to return
 bool RecordFailure(const std::wstring& what) {
     g_failure = what;
@@ -142,22 +148,45 @@ bool RecordFailure(const std::wstring& what) {
 struct Target {
     const Image* image = nullptr;
     std::vector<uint8_t> xbe;
-    std::string stamp;
+    std::string linked;  // the executable and the xbe
+    std::string stamp;   // those two and ObjectsKey
 };
 
-// a DLL serves the executable it was linked against and the xbe it was translated from
-bool StampFor(const Image& image, const std::vector<uint8_t>& xbe, std::string& stamp) {
-    WIN32_FILE_ATTRIBUTE_DATA exe{};
-    fs::path path = ExeDir() / (image.exe + L".exe");
-    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &exe)) return false;
-    uint64_t size = (uint64_t(exe.nFileSizeHigh) << 32) | exe.nFileSizeLow;
-    uint64_t time = (uint64_t(exe.ftLastWriteTime.dwHighDateTime) << 32) | exe.ftLastWriteTime.dwLowDateTime;
-    stamp = std::to_string(size) + " " + std::to_string(time) + " " + Sha1(xbe);
+// Names what every object is compiled from besides the files of its work folder: the flags, the headers of the
+// compiler folder and the compiler. File times cannot tell whether these changed, because a release that is unpacked
+// over an older one brings the times of the day it was packed, which can be before the day the objects were built.
+std::string ObjectsKey() {
+    std::vector<fs::path> inputs;
+    std::error_code ec;
+    for (auto& e : fs::recursive_directory_iterator(CompilerDir() / "include", ec))
+        if (e.is_regular_file(ec)) inputs.push_back(e.path());
+    std::sort(inputs.begin(), inputs.end());
+    std::vector<uint8_t> all;
+    for (const fs::path& input : inputs) {
+        std::string name = input.lexically_relative(CompilerDir()).generic_string();
+        std::vector<uint8_t> bytes = ReadBytes(input);
+        all.insert(all.end(), name.begin(), name.end());
+        all.insert(all.end(), bytes.begin(), bytes.end());
+    }
+    for (wchar_t c : std::wstring_view(kClangFlags)) all.push_back(uint8_t(c));
+    // the compiler by its size alone: a copy of the game's folder has other file times
+    return Sha1(all) + " clang " + std::to_string(fs::file_size(CompilerDir() / "clang.exe", ec));
+}
+
+// A DLL serves the executable it was linked against, the xbe it was translated from and the inputs its objects were
+// compiled from. The stamp names the first two by a SHA-1 of their content, then has ObjectsKey. The size and the time
+// of the executable are not used: a copy of the game's folder can change the time.
+bool StampFor(const Image& image, const std::string& key, Target& target) {
+    std::vector<uint8_t> exe = ReadBytes(ExeDir() / (image.exe + L".exe"));
+    if (exe.empty()) return false;
+    target.linked = Sha1(exe) + " " + Sha1(target.xbe);
+    target.stamp = target.linked + " " + key;
     return true;
 }
 
 // build.bat's DLL has no stamp: it is current when newer than the executable it was linked against and the game is
-// the release it was built from
+// the release it was built from. A stamped DLL is current when its stamp is the one of this start. A folder whose
+// compiler files were deleted cannot build, so it keeps the DLL it has for this executable and xbe.
 bool Current(const Target& target) {
     std::error_code ec;
     fs::file_time_type built = fs::last_write_time(CodeDll(*target.image), ec);
@@ -166,7 +195,9 @@ bool Current(const Target& target) {
     bool built_release = target.image->xbe != IMAGE_XBE || Sha1(target.xbe) == kImageSha1;
     if (!f) return built_release && built > fs::last_write_time(ExeDir() / (target.image->exe + L".exe"), ec);
     std::string line;
-    return std::getline(f, line) && line == target.stamp;
+    if (!std::getline(f, line)) return false;
+    if (fs::exists(CompilerDir() / "clang.exe", ec)) return line == target.stamp;
+    return line.starts_with(target.linked + " ");
 }
 
 // an image's xbe from the game in assets: the extracted file, else the mounted disc image
@@ -186,6 +217,7 @@ bool ReadXbe(const GameFiles& game, const char* name, std::vector<uint8_t>& out)
 
 std::vector<Target> StaleTargets(const GameFiles& game, std::vector<Image>& images) {
     std::vector<Target> stale;
+    std::string key = ObjectsKey();
     for (Image& image : images) {
         Target target{&image};
         if (!ReadXbe(game, image.xbe.c_str(), target.xbe)) {
@@ -193,7 +225,7 @@ std::vector<Target> StaleTargets(const GameFiles& game, std::vector<Image>& imag
             continue;
         }
         image.config = ConfigFor(image.xbe, target.xbe);
-        if (!StampFor(image, target.xbe, target.stamp) || Current(target)) continue;
+        if (!StampFor(image, key, target) || Current(target)) continue;
         stale.push_back(std::move(target));
     }
     return stale;
@@ -215,22 +247,29 @@ uint32_t PartitionCount(const Image& image) {
     }
 }
 
-// the newest of what every object of an image is built from besides its own source
-fs::file_time_type SharedInputsTime(const Image& image) {
+// deletes the objects of an image that were compiled from other inputs than these
+void KeepObjectsOf(const Image& image, const std::string& key) {
+    fs::path file = WorkDir(image) / "objects_key.txt";
+    std::string had;
+    std::getline(std::ifstream(file), had);
+    if (had == key) return;
     std::error_code ec;
-    fs::file_time_type newest = fs::last_write_time(WorkDir(image) / "x86_recomp_shared.h", ec);
-    newest = std::max(newest, fs::last_write_time(CompilerDir() / "clang.exe", ec));
-    for (auto& e : fs::recursive_directory_iterator(CompilerDir() / "include", ec))
-        newest = std::max(newest, e.last_write_time(ec));
-    return newest;
+    std::vector<fs::path> objects;
+    for (auto& e : fs::directory_iterator(WorkDir(image), ec))
+        if (e.path().extension() == ".obj") objects.push_back(e.path());
+    for (const fs::path& object : objects) fs::remove(object, ec);
+    // after the objects are gone: a start that is killed between the two finds the old key and deletes again
+    std::ofstream(file) << key << "\n";
 }
 
-// the image's sources whose object is missing or older than what it is built from
+// The image's sources whose object is missing, or older than its source or the generated header: xbe_recomp writes
+// those two only when their content changes.
 void AddJobs(const Image& image, std::vector<Job>& jobs) {
     fs::path work = WorkDir(image);
     std::vector<std::string> names{"x86_func_mapping"};
     for (uint32_t i = 0; i < PartitionCount(image); i++) names.push_back("x86_recomp." + std::to_string(i));
-    fs::file_time_type shared = SharedInputsTime(image);
+    std::error_code shared_ec;
+    fs::file_time_type shared = fs::last_write_time(work / "x86_recomp_shared.h", shared_ec);
     for (const std::string& name : names) {
         Job job{work / (name + ".cpp"), work / (name + ".obj")};
         std::error_code ec;
@@ -422,7 +461,11 @@ bool Build(std::vector<Target>& targets) {
     Processes run;
     if (!Translate(targets, run)) return false;
     std::vector<Job> jobs;
-    for (const Target& target : targets) AddJobs(*target.image, jobs);
+    std::string key = ObjectsKey();
+    for (const Target& target : targets) {
+        KeepObjectsOf(*target.image, key);
+        AddJobs(*target.image, jobs);
+    }
     if (!Compile(jobs, run)) return false;
     g_progress.stage = Stage::Linking;
     for (const Target& target : targets)
