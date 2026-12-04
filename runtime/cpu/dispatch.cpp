@@ -181,7 +181,10 @@ bool ApplyPseudoRelocations(HMODULE m, const std::filesystem::path& dll) {
         int64_t delta = int64_t(*reinterpret_cast<uintptr_t*>(base + r->sym) - uintptr_t(base + r->sym));
         uint32_t bits = r->flags & 0xFF;
         DWORD protect;
-        if (!VirtualProtect(target, bits / 8, PAGE_EXECUTE_READWRITE, &protect)) return false;
+        if (!VirtualProtect(target, bits / 8, PAGE_EXECUTE_READWRITE, &protect)) {
+            LOGE("game code: VirtualProtect failed on a pseudo relocation of %ls (error %lu)", dll.c_str(), GetLastError());
+            return false;
+        }
         if (bits == 64) {
             int64_t value;
             std::memcpy(&value, target, 8);
