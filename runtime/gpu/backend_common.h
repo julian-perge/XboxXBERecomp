@@ -35,7 +35,7 @@ namespace gpu {
 
 constexpr DXGI_FORMAT kBgra = DXGI_FORMAT_B8G8R8A8_UNORM;
 
-// perf diagnostic: where a frame's time goes, logged once a second with diag::Perf
+// perf diagnostic: where a frame's time goes, logged once a second with diag::Perf, in a release build too
 using PerfClock = std::chrono::steady_clock;
 double PerfMs(PerfClock::time_point t);
 
@@ -232,6 +232,10 @@ constexpr int kRampBlue = 512;
 
 // diagnostics
 bool CaptureOn();  // F3 captures only with diag::CaptureDir set
+// XBE_CAPTURE_EVERY=N: asks for a capture, as F3 does, when the frame after `presents` frames is an Nth one. For test
+// runs that nobody watches. 0 or unset is off. While the capture folder holds a file named pause, no frame is asked
+// for, so a test can measure frames that no capture slows down.
+void RequestTimedCapture(uint64_t presents);
 void LogPerf();    // once a second with diag::Perf
 
 // guest values

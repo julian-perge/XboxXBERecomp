@@ -92,15 +92,6 @@ void GetClientRect(HWND, RECT* rc) {
     app::platform::Size size = app::platform::ClientSize();
     *rc = {0, 0, LONG(size.width), LONG(size.height)};
 }
-
-// XBE_CAPTURE_EVERY=N captures every Nth frame as F3 does, for test runs that nobody watches. 0 is off.
-uint64_t CaptureEvery() {
-    static const uint64_t every = [] {
-        const char* v = std::getenv("XBE_CAPTURE_EVERY");
-        return v ? std::strtoull(v, nullptr, 10) : 0ull;
-    }();
-    return every;
-}
 #endif
 
 // The disk cache: shadercache/ beside the executable holds one SPIR-V file for each shader the renderer compiled, and
@@ -3538,9 +3529,7 @@ void VulkanBackend::CountFps() {
 
 void VulkanBackend::Present(const Surface& front) {
     PerfScope perf_present{g_perf.present};
-#if !defined(_WIN32)
-    if (CaptureEvery() && (presents_ + 1) % CaptureEvery() == 0) g_capture = true;
-#endif
+    RequestTimedCapture(presents_);
     if (cap_.file) {
         FinishCapture(front);
     } else if (g_capture.exchange(false) && CaptureOn()) {

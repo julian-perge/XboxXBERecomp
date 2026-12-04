@@ -1807,7 +1807,7 @@ void D3D11Backend::FinishCapture(const Surface& front) {
     fclose(cap_.file);
     cap_.file = nullptr;
     cap_tex_.clear();
-    LOGI("d3d11: frame captured to %s", cap_.dir.string().c_str());
+    LOGR("d3d11: frame captured to %s", cap_.dir.string().c_str());
 }
 
 void D3D11Backend::ResizeSwap() {
@@ -1918,6 +1918,7 @@ void D3D11Backend::CountFps() {
 
 void D3D11Backend::Present(const Surface& front) {
     PerfScope perf_present{g_perf.present};
+    RequestTimedCapture(presents_);
     if (cap_.file) {
         FinishCapture(front);
     } else if (g_capture.exchange(false) && CaptureOn()) {

@@ -5,7 +5,7 @@
 // diagnostics switched on by environment variables, read once
 namespace diag {
 
-// XBE_PERF set: perf log lines once a second and the read-backs named
+// XBE_PERF set: perf log lines once a second, in a release build too, and in a debug build the read-backs named
 inline bool Perf() {
     static const bool on = std::getenv("XBE_PERF") != nullptr;
     return on;
