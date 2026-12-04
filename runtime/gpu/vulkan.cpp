@@ -1095,6 +1095,9 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     uint32_t w = uint32_t(std::max<LONG>(rc.right - rc.left, 1));
     uint32_t h = uint32_t(std::max<LONG>(rc.bottom - rc.top, 1));
     DetectHdr();
+#ifdef _WIN32
+    app::SetHdr({false, hdr_display_, 0, "the hdr setting needs the Direct3D 12 renderer"});
+#endif
     if (!CreateSwapChain(w, h, app::Get().vsync, hdr_display_) && !minimized_) return false;
     Begin();
     CreateQueries();
@@ -3525,9 +3528,7 @@ void VulkanBackend::DrawHdr10Frame(Target* t, Image& bb) {
 }
 
 void VulkanBackend::BlitFrame(Target& t) {
-    // 16:9 when the console reports a widescreen display, else 4:3
-    bool wide = app::Widescreen();
-    float aspect = wide ? 16.0f / 9.0f : 4.0f / 3.0f;
+    float aspect = app::TargetAspect();
     float w = float(bb_w_);
     float h = float(bb_h_);
     float vw = std::min(w, h * aspect);
