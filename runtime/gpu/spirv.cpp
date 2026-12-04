@@ -9,6 +9,8 @@
 #include <windows.h>
 // IUnknown and IStream, which a lean windows.h leaves out
 #include <objidl.h>
+// CoTaskMemFree, for the commit name that DXC gives
+#include <objbase.h>
 #include <d3dcompiler.h>
 #include <dxcapi.h>
 #include <wrl/client.h>
@@ -36,7 +38,38 @@ DxcCreateInstanceProc Dxc() {
 
 std::wstring Wide(const std::string& s) { return std::wstring(s.begin(), s.end()); }
 
+// Raise this when a change to the arguments of CompileSpirv makes other modules, so that the disk cache drops the old ones.
+constexpr int kSettings = 1;
+
 }  // namespace
+
+std::string SpirvCompilerId() {
+    std::string id = "dxc";
+    ComPtr<IDxcCompiler3> compiler;
+    if (Dxc() && SUCCEEDED(Dxc()(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)))) {
+        // DXC gives only the major and minor version, which several of its releases share: the commit tells them apart
+        ComPtr<IDxcVersionInfo> version;
+        UINT32 major = 0;
+        UINT32 minor = 0;
+        if (SUCCEEDED(compiler.As(&version)) && SUCCEEDED(version->GetVersion(&major, &minor)))
+            id += " " + std::to_string(major) + "." + std::to_string(minor);
+        ComPtr<IDxcVersionInfo2> commit;
+        UINT32 count = 0;
+        char* name = nullptr;
+        if (SUCCEEDED(compiler.As(&commit)) && SUCCEEDED(commit->GetCommitInfo(&count, &name)) && name) {
+            id += " " + std::to_string(count) + " " + name;
+            CoTaskMemFree(name);
+        }
+    }
+    return id + " settings " + std::to_string(kSettings);
+}
+
+ComPtr<ID3DBlob> SpirvBlob(const void* data, size_t bytes) {
+    ComPtr<ID3DBlob> code;
+    if (FAILED(D3DCreateBlob(bytes, &code))) return nullptr;
+    std::memcpy(code->GetBufferPointer(), data, bytes);
+    return code;
+}
 
 ComPtr<ID3DBlob> CompileSpirv(const std::string& src, const std::string& entry, const std::string& profile,
                               std::string& errors) {
@@ -107,6 +140,9 @@ namespace {
 
 constexpr int kHlslVersion = 110;  // glslang wants a version number and ignores it for HLSL
 
+// Raise this when a change to the settings of CompileSpirv makes other modules, so that the disk cache drops the old ones.
+constexpr int kSettings = 1;
+
 bool Stage(const std::string& profile, EShLanguage& stage) {
     if (profile.starts_with("vs")) stage = EShLangVertex;
     else if (profile.starts_with("ps")) stage = EShLangFragment;
@@ -160,8 +196,18 @@ ComPtr<ID3DBlob> CompileSpirv(const std::string& src, const std::string& entry, 
         errors = "no SPIR-V out";
         return nullptr;
     }
-    ComPtr<ID3DBlob> code(new ID3DBlob(words.size() * sizeof(uint32_t)));
-    std::memcpy(code->GetBufferPointer(), words.data(), code->GetBufferSize());
+    return SpirvBlob(words.data(), words.size() * sizeof(uint32_t));
+}
+
+std::string SpirvCompilerId() {
+    glslang::Version v = glslang::GetVersion();
+    return "glslang " + std::to_string(v.major) + "." + std::to_string(v.minor) + "." + std::to_string(v.patch) +
+           (v.flavor ? v.flavor : "") + " settings " + std::to_string(kSettings);
+}
+
+ComPtr<ID3DBlob> SpirvBlob(const void* data, size_t bytes) {
+    ComPtr<ID3DBlob> code(new ID3DBlob(bytes));
+    std::memcpy(code->GetBufferPointer(), data, bytes);
     return code;
 }
 

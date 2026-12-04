@@ -109,6 +109,7 @@ A new XDK build needs `xdk/<build>/layout.toml` and signatures made from titles 
 - **System Link** - System Link can be played over LAN, or by directly connecting to a friend's IP address.
 - **Bink Movies** - Fixes Bink movies playing too fast above 30 FPS and crashing on fast reads, for games that use Bink.
 - **Crash Dumps** - Writes crash dumps to a `CrashDumps` folder beside the exe.
+- **Shader Cache** - The Vulkan renderer keeps its compiled shaders and its pipeline cache in a `shadercache` folder beside the exe, so the next start compiles none of them again. `XBE_NO_SHADER_CACHE=1` turns it off.
 
 ### Miscellaneous
 - **Boot Splash** - Place a `splash.png` (or `.bmp`) beside the exe to display a splash screen at launch.

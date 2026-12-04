@@ -11,6 +11,15 @@ inline bool Perf() {
     return on;
 }
 
+// XBE_NO_SHADER_CACHE set and not 0: the Vulkan renderer neither reads nor writes shadercache/ beside the executable
+inline bool NoShaderCache() {
+    static const bool on = [] {
+        const char* v = std::getenv("XBE_NO_SHADER_CACHE");
+        return v && *v && *v != '0';
+    }();
+    return on;
+}
+
 // XBE_CAPTURE_DIR: where F3 saves a frame, empty: F3 does not capture
 inline const std::filesystem::path& CaptureDir() {
     static const std::filesystem::path dir = [] {
