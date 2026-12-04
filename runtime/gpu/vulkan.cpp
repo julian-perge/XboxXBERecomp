@@ -9,9 +9,12 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -99,6 +102,153 @@ uint64_t CaptureEvery() {
     return every;
 }
 #endif
+
+// The disk cache: shadercache/ beside the executable holds one SPIR-V file for each shader the renderer compiled, and
+// the driver's pipeline cache in pipeline.bin, so that the next start compiles neither again. Each file starts with a
+// head that holds the size and a hash of the data after it. A file whose head does not match its data, such as a file
+// that was cut short, is read as no file, and the next write replaces it.
+namespace fs = std::filesystem;
+
+constexpr uint32_t kSpirvFileMagic = 0x31565053;  // "SPV1"
+constexpr uint32_t kSpirvMagic = 0x07230203;
+constexpr char kPipelineFileMagic[8] = {'X', 'B', 'E', 'P', 'I', 'P', 'E', '1'};
+// The pipeline cache is written once no new pipeline was made for this long, so that a scene that makes many
+// pipelines at once is written once, after it loaded.
+constexpr auto kPipelineQuiet = std::chrono::seconds(2);
+
+struct SpirvFileHead {
+    uint32_t magic;
+    uint32_t bytes;
+    uint64_t key;
+    uint64_t hash;
+};
+
+// Vulkan's own header at the start of the data names the device and the driver. This head adds the driver version
+// and the pointer size, which a driver can leave out of its cache UUID.
+struct PipelineFileHead {
+    char magic[8];
+    uint32_t vendor;
+    uint32_t device;
+    uint32_t driver;
+    uint32_t pointer_bytes;
+    uint8_t uuid[VK_UUID_SIZE];
+    uint64_t bytes;
+    uint64_t hash;
+};
+
+bool ReadWholeFile(const fs::path& path, std::vector<uint8_t>& out) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    out.assign(std::istreambuf_iterator<char>(f), {});
+    return !f.bad();
+}
+
+// The data goes to a temporary file that is then renamed over the old one, so that a second copy of the game that
+// reads the file at the same time gets the whole old file or the whole new one. When two copies write it, the last
+// rename wins.
+bool WriteWholeFile(const fs::path& path, const void* head, size_t head_bytes, const void* data, size_t bytes) {
+    static const uint64_t process = (uint64_t(std::random_device{}()) << 32) | std::random_device{}();
+    static std::atomic<uint64_t> serial{0};
+    std::error_code ec;
+    fs::create_directories(path.parent_path(), ec);
+    char tail[40];
+    std::snprintf(tail, sizeof(tail), ".%016llx.%llu.tmp", (unsigned long long)process,
+                  (unsigned long long)serial.fetch_add(1));
+    fs::path tmp = path;
+    tmp += tail;
+    bool ok;
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        f.write(static_cast<const char*>(head), std::streamsize(head_bytes));
+        f.write(static_cast<const char*>(data), std::streamsize(bytes));
+        f.close();
+        ok = !f.fail();
+    }
+    if (ok) fs::rename(tmp, path, ec);
+    if (!ok || ec) {
+        fs::remove(tmp, ec);
+        return false;
+    }
+    return true;
+}
+
+fs::path SpirvFile(const fs::path& dir, uint64_t key) {
+    char name[32];
+    std::snprintf(name, sizeof(name), "%016llx.spv", (unsigned long long)key);
+    return dir / "spirv" / name;
+}
+
+// null when the file is missing or does not hold the whole module of this key
+ComPtr<ID3DBlob> ReadSpirvFile(const fs::path& path, uint64_t key) {
+    std::vector<uint8_t> file;
+    if (!ReadWholeFile(path, file) || file.size() < sizeof(SpirvFileHead) + sizeof(uint32_t)) return nullptr;
+    SpirvFileHead head;
+    std::memcpy(&head, file.data(), sizeof(head));
+    const uint8_t* data = file.data() + sizeof(head);
+    size_t bytes = file.size() - sizeof(head);
+    uint32_t first;
+    std::memcpy(&first, data, sizeof(first));
+    if (head.magic != kSpirvFileMagic || head.key != key || head.bytes != bytes || bytes % 4 || first != kSpirvMagic ||
+        Hash(data, bytes) != head.hash)
+        return nullptr;
+    return SpirvBlob(data, bytes);
+}
+
+void WriteSpirvFile(const fs::path& path, uint64_t key, ID3DBlob* code) {
+    SpirvFileHead head{kSpirvFileMagic, uint32_t(code->GetBufferSize()), key,
+                       Hash(code->GetBufferPointer(), code->GetBufferSize())};
+    WriteWholeFile(path, &head, sizeof(head), code->GetBufferPointer(), code->GetBufferSize());
+}
+
+uint32_t LittleEndian32(const uint8_t* p) {
+    return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24;
+}
+
+PipelineFileHead PipelineHead(const VkPhysicalDeviceProperties& p) {
+    PipelineFileHead head{};
+    std::memcpy(head.magic, kPipelineFileMagic, sizeof(head.magic));
+    head.vendor = p.vendorID;
+    head.device = p.deviceID;
+    head.driver = p.driverVersion;
+    head.pointer_bytes = uint32_t(sizeof(void*));
+    std::memcpy(head.uuid, p.pipelineCacheUUID, VK_UUID_SIZE);
+    return head;
+}
+
+// The pipeline cache data in the file, or empty with the reason. Vulkan accepts only the whole data that
+// vkGetPipelineCacheData gave on the same device and driver, so the file is checked before the driver sees it.
+std::vector<uint8_t> ReadPipelineFile(const fs::path& path, const VkPhysicalDeviceProperties& p, const char*& why) {
+    std::vector<uint8_t> file;
+    if (!ReadWholeFile(path, file)) {
+        why = "none yet";
+        return {};
+    }
+    PipelineFileHead want = PipelineHead(p);
+    PipelineFileHead head;
+    if (file.size() < sizeof(head) + sizeof(VkPipelineCacheHeaderVersionOne)) {
+        why = "damaged";
+        return {};
+    }
+    std::memcpy(&head, file.data(), sizeof(head));
+    const uint8_t* data = file.data() + sizeof(head);
+    size_t bytes = file.size() - sizeof(head);
+    if (std::memcmp(head.magic, want.magic, sizeof(head.magic)) || head.bytes != bytes ||
+        Hash(data, bytes) != head.hash) {
+        why = "damaged";
+        return {};
+    }
+    // VkPipelineCacheHeaderVersionOne, its fields written least significant byte first
+    if (head.vendor != want.vendor || head.device != want.device || head.driver != want.driver ||
+        head.pointer_bytes != want.pointer_bytes || std::memcmp(head.uuid, want.uuid, VK_UUID_SIZE) ||
+        LittleEndian32(data) != 32 || LittleEndian32(data + 4) != VK_PIPELINE_CACHE_HEADER_VERSION_ONE ||
+        LittleEndian32(data + 8) != p.vendorID || LittleEndian32(data + 12) != p.deviceID ||
+        std::memcmp(data + 16, p.pipelineCacheUUID, VK_UUID_SIZE)) {
+        why = "made by another device or driver";
+        return {};
+    }
+    why = nullptr;
+    return std::vector<uint8_t>(data, data + bytes);
+}
 
 VkFormat Vk(DXGI_FORMAT f) {
     switch (f) {
@@ -618,6 +768,8 @@ private:
     // shaders and pipelines
     ID3DBlob* Compile(const std::string& src, const char* entry, const char* profile, uint64_t& hash);
     VkShaderModule EnsureModule(uint64_t hash, ID3DBlob* code);
+    void OpenShaderCache();
+    void SavePipelineCache();
     VkPipeline CreateGraphicsPipeline(const PipelineParts& p);
     VkPipeline EnsurePassPipeline(const PassKey& k);
     void DrawFullScreen(VkPipeline p, const void* constants, size_t bytes, const VkImageView views[kStages]);
@@ -817,6 +969,20 @@ private:
     std::unordered_map<uint64_t, VkPipeline> pass_pipelines_;  // null when a pass's shaders failed
     std::unordered_map<uint64_t, VkSampler> samplers_;
 
+    // the disk cache, empty and null with XBE_NO_SHADER_CACHE
+    fs::path cache_dir_;
+    uint64_t spirv_seed_ = 0;  // the hash of SpirvCompilerId, part of the key of each module on disk
+    VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
+    size_t pipeline_bytes_ = 0;  // the size of the pipeline cache data as last read or written
+    uint64_t new_pipelines_ = 0;  // pipelines made since the cache was last written
+    std::chrono::steady_clock::time_point last_pipeline_;
+    // since the start, for the log line of each write
+    uint64_t spirv_compiled_ = 0;
+    uint64_t spirv_read_ = 0;
+    uint64_t pipelines_made_ = 0;
+    double spirv_ms_ = 0;
+    double pipeline_ms_ = 0;
+
     std::unordered_map<uint64_t, Target> targets_;
     std::unordered_map<uint32_t, uint64_t> target_used_;  // target address to the frame it was last used
     std::array<UsedTarget, 4> recent_used_{};
@@ -893,6 +1059,7 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     }
     if (!CreateInstance() || !CreateSurface(hwnd) || !PickDevice() || !CreateDevice()) return false;
     memory_.Init(physical_, device_);
+    OpenShaderCache();
     if (!CreateLayouts() || !CreateFrames()) return false;
     // a minimized window gets its swap chain once it is back
     RECT rc;
@@ -943,6 +1110,8 @@ VulkanBackend::~VulkanBackend() {
         }
         vkDestroySemaphore(device_, timeline_, nullptr);
         vkDestroyQueryPool(device_, query_pool_, nullptr);
+        if (new_pipelines_) SavePipelineCache();
+        if (pipeline_cache_) vkDestroyPipelineCache(device_, pipeline_cache_, nullptr);
         for (auto& [h, p] : pipelines_) vkDestroyPipeline(device_, p, nullptr);
         for (auto& [h, p] : pass_pipelines_) vkDestroyPipeline(device_, p, nullptr);
         for (auto& [h, m] : modules_) vkDestroyShaderModule(device_, m, nullptr);
@@ -1340,6 +1509,7 @@ bool VulkanBackend::InitUi() {
     ii.MinImageCount = 2;
     ii.ImageCount = kFrames;
     ii.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
+    ii.PipelineCache = pipeline_cache_;
     ii.UseDynamicRendering = true;
     ii.PipelineRenderingCreateInfo = {VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     ii.PipelineRenderingCreateInfo.colorAttachmentCount = 1;
@@ -1704,13 +1874,29 @@ ID3DBlob* VulkanBackend::Compile(const std::string& src, const char* entry, cons
     auto it = blobs_.find(hash);
     if (it != blobs_.end()) return it->second.Get();
     PerfScope perf_compile{g_perf.compile};
-    g_perf.shaders++;
-    std::string errors;
-    ComPtr<ID3DBlob> code = CompileSpirv(src, entry, profile, errors);
-    if (!code) {
-        LOGE("vulkan: %s compile failed: %s", profile, errors.c_str());
-        LOGE("%s", src.c_str());
+    auto t = PerfClock::now();
+    fs::path file;
+    uint64_t key = Hash(&hash, sizeof(hash), spirv_seed_);
+    ComPtr<ID3DBlob> code;
+    if (!cache_dir_.empty()) {
+        file = SpirvFile(cache_dir_, key);
+        code = ReadSpirvFile(file, key);
     }
+    if (code) {
+        spirv_read_++;
+    } else {
+        g_perf.shaders++;
+        spirv_compiled_++;
+        std::string errors;
+        code = CompileSpirv(src, entry, profile, errors);
+        if (!code) {
+            LOGE("vulkan: %s compile failed: %s", profile, errors.c_str());
+            LOGE("%s", src.c_str());
+        } else if (!file.empty()) {
+            WriteSpirvFile(file, key, code.Get());
+        }
+    }
+    spirv_ms_ += PerfMs(t);
     blobs_[hash] = code;
     return code.Get();
 }
@@ -1765,8 +1951,78 @@ VkPipeline VulkanBackend::CreateGraphicsPipeline(const PipelineParts& p) {
     gi.pDynamicState = &dy;
     gi.layout = layout_;
     VkPipeline out = VK_NULL_HANDLE;
-    if (vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &gi, nullptr, &out) != VK_SUCCESS) out = VK_NULL_HANDLE;
+    auto t = PerfClock::now();
+    if (vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &gi, nullptr, &out) != VK_SUCCESS) out = VK_NULL_HANDLE;
+    double took = PerfMs(t);
+    g_perf.compile += took;
+    pipeline_ms_ += took;
+    pipelines_made_++;
+    new_pipelines_++;
+    last_pipeline_ = std::chrono::steady_clock::now();
     return out;
+}
+
+// Reads pipeline.bin into a new pipeline cache. With XBE_NO_SHADER_CACHE the renderer keeps nothing on disk and makes
+// its pipelines without a cache.
+void VulkanBackend::OpenShaderCache() {
+    if (diag::NoShaderCache()) {
+        LOGR("vulkan: shader cache off (XBE_NO_SHADER_CACHE)");
+        return;
+    }
+    cache_dir_ = app::ExeDir() / "shadercache";
+    std::string id = SpirvCompilerId();
+    spirv_seed_ = Hash(id.data(), id.size());
+    VkPhysicalDeviceProperties p;
+    vkGetPhysicalDeviceProperties(physical_, &p);
+    const char* why = nullptr;
+    std::vector<uint8_t> data = ReadPipelineFile(cache_dir_ / "pipeline.bin", p, why);
+    VkPipelineCacheCreateInfo ci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+    ci.initialDataSize = data.size();
+    ci.pInitialData = data.data();
+    VkResult made = vkCreatePipelineCache(device_, &ci, nullptr, &pipeline_cache_);
+    if (made != VK_SUCCESS && !data.empty()) {
+        why = "refused by the driver";
+        data.clear();
+        ci.initialDataSize = 0;
+        ci.pInitialData = nullptr;
+        made = vkCreatePipelineCache(device_, &ci, nullptr, &pipeline_cache_);
+    }
+    if (made != VK_SUCCESS) pipeline_cache_ = VK_NULL_HANDLE;
+    pipeline_bytes_ = data.size();
+    if (why)
+        LOGR("vulkan: shader cache in shadercache/ for %s, pipeline.bin not read: %s", id.c_str(), why);
+    else
+        LOGR("vulkan: shader cache in shadercache/ for %s, pipeline.bin of %zu bytes read", id.c_str(), data.size());
+}
+
+// Writes pipeline.bin when the size of the driver's cache data differs from the file's. A cache grows with each new
+// pipeline. MoltenVK gives the same pipelines back in another order, so a start that made only the pipelines it read
+// from the file has data of the same size and writes nothing.
+void VulkanBackend::SavePipelineCache() {
+    new_pipelines_ = 0;
+    size_t bytes = 0;
+    if (!pipeline_cache_ || vkGetPipelineCacheData(device_, pipeline_cache_, &bytes, nullptr) != VK_SUCCESS || !bytes)
+        return;
+    std::vector<uint8_t> data(bytes);
+    if (vkGetPipelineCacheData(device_, pipeline_cache_, &bytes, data.data()) != VK_SUCCESS) return;
+    data.resize(bytes);
+    const char* what = "unchanged";
+    if (bytes != pipeline_bytes_) {
+        VkPhysicalDeviceProperties p;
+        vkGetPhysicalDeviceProperties(physical_, &p);
+        PipelineFileHead head = PipelineHead(p);
+        head.bytes = bytes;
+        head.hash = Hash(data.data(), bytes);
+        what = "not written";
+        if (WriteWholeFile(cache_dir_ / "pipeline.bin", &head, sizeof(head), data.data(), bytes)) {
+            pipeline_bytes_ = bytes;
+            what = "written";
+        }
+    }
+    LOGR("vulkan: pipeline.bin of %zu bytes %s | since the start: %llu shaders compiled and %llu read from "
+         "shadercache/ in %.0f ms, %llu pipelines made in %.0f ms",
+         bytes, what, (unsigned long long)spirv_compiled_, (unsigned long long)spirv_read_, spirv_ms_,
+         (unsigned long long)pipelines_made_, pipeline_ms_);
 }
 
 uint64_t PassHash(const PassKey& k) {
@@ -3296,6 +3552,7 @@ void VulkanBackend::Present(const Surface& front) {
     ReleaseOldTextures();
     CountFps();
     if (diag::Perf()) LogPerf();
+    if (new_pipelines_ && std::chrono::steady_clock::now() - last_pipeline_ >= kPipelineQuiet) SavePipelineCache();
     ApplySettings();
 }
 
