@@ -253,12 +253,18 @@ bool CodeGen::Run() {
         shared += F("X86_HOST_API %s %s(X86Context& ctx, uint8_t* base);\n", returns ? "bool" : "void", name.c_str());
     WriteIfChanged(out_ / "x86_recomp_shared.h", shared);
 
-    // the executable exports the hooks under their C++ names (app/game_code.cpp includes this)
+    // the executable exports the hooks under their C++ names (app/game_code.cpp includes this), which differ between
+    // the MinGW ABI and the Microsoft one
     std::string hook_exports = "#pragma once\n";
+    if (!hooks.empty()) hook_exports += "#ifdef __MINGW32__\n";
+    for (auto& [name, returns] : hooks)
+        hook_exports += F("#pragma comment(linker, \"-export:_Z%zu%sR10X86ContextPh\")\n", name.size(), name.c_str());
+    if (!hooks.empty()) hook_exports += "#else\n";
     for (auto& [name, returns] : hooks) {
         const char* result = returns ? "_N" : "X";
         hook_exports += F("#pragma comment(linker, \"/EXPORT:?%s@@YA%sAEAUX86Context@@PEAE@Z\")\n", name.c_str(), result);
     }
+    if (!hooks.empty()) hook_exports += "#endif\n";
     WriteIfChanged(out_ / "hook_exports.h", hook_exports);
 
     // partition by instruction count so the files compile in similar time

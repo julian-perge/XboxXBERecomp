@@ -47,11 +47,24 @@ struct Image {
     fs::path config;
 };
 
+#ifdef __MINGW32__
+// as add_xbe_image compiles and links it in a MinGW build: without an entry point or a C runtime, and with the two
+// ends of the DLL's pseudo relocation list exported for cpu/dispatch.cpp
+constexpr wchar_t kClangFlags[] =
+    L"-target x86_64-w64-windows-gnu -fms-extensions -std=c++20 -O2 -march=x86-64-v2 "
+    L"-fno-strict-aliasing -DNDEBUG -DX86_GAME_CODE -nostdinc -nostdinc++ -w";
+constexpr wchar_t kLinker[] = L"ld.lld.exe";
+constexpr wchar_t kLinkFlags[] =
+    L"-m i386pep --shared --entry= --Xlink=-export:__RUNTIME_PSEUDO_RELOC_LIST__ "
+    L"--Xlink=-export:__RUNTIME_PSEUDO_RELOC_LIST_END__";
+#else
 // as CMakePresets.json and CMakeLists.txt compile it for build.bat
 constexpr wchar_t kClangFlags[] =
     L"-target x86_64-pc-windows-msvc -fms-compatibility-version=19.40 -std=c++20 -O2 -march=x86-64-v2 "
     L"-fno-strict-aliasing -DNDEBUG -DX86_GAME_CODE -nostdinc -nostdinc++ -w";
+constexpr wchar_t kLinker[] = L"lld-link.exe";
 constexpr wchar_t kLinkFlags[] = L"/dll /noentry /nodefaultlib /machine:x64 /opt:noicf";
+#endif
 constexpr uint64_t kJobMemory = 512ull << 20;  // a compiler's peak on the biggest file is about half of this
 constexpr uint64_t kDiskNeeded = 1ull << 30;    // both images' sources, objects and DLLs, with room to spare
 
@@ -170,7 +183,16 @@ std::string ObjectsKey() {
     }
     for (wchar_t c : std::wstring_view(kClangFlags)) all.push_back(uint8_t(c));
     // the compiler by its size alone: a copy of the game's folder has other file times
-    return Sha1(all) + " clang " + std::to_string(fs::file_size(CompilerDir() / "clang.exe", ec));
+    std::string key = Sha1(all) + " clang " + std::to_string(fs::file_size(CompilerDir() / "clang.exe", ec));
+#ifdef __MINGW32__
+    // MinGW's clang.exe is a small program that runs the compiler in the DLLs beside it
+    std::vector<fs::path> dlls;
+    for (auto& e : fs::directory_iterator(CompilerDir(), ec))
+        if (e.path().extension() == ".dll") dlls.push_back(e.path());
+    std::sort(dlls.begin(), dlls.end());
+    for (const fs::path& dll : dlls) key += " " + std::to_string(fs::file_size(dll, ec));
+#endif
+    return key;
 }
 
 // A DLL serves the executable it was linked against, the xbe it was translated from and the inputs its objects were
@@ -367,7 +389,11 @@ bool Translate(std::vector<Target>& targets, Processes& run) {
     if (!run.WaitAll(processes)) return false;
     bool ok = true;
     constexpr DWORD kDllNotFound = 0xC0000135;  // STATUS_DLL_NOT_FOUND, the process never started
+#ifdef __MINGW32__
+    const wchar_t* missing_runtime = L"xbe_recomp.exe is missing a DLL. Extract the whole release again, then start the game.";
+#else
     const wchar_t* missing_runtime = L"xbe_recomp.exe needs msvcp140.dll, vcruntime140.dll and vcruntime140_1.dll beside it in the compiler folder. Extract the whole release again, then start the game.";
+#endif
     for (size_t i = 0; i < processes.size(); i++) {
         DWORD code = Processes::ExitCode(processes[i]);
         const std::string& xbe = targets[i].image->xbe;
@@ -441,13 +467,17 @@ bool Compile(std::vector<Job>& jobs, Processes& run) {
 bool Link(const Target& target, Processes& run) {
     const Image& image = *target.image;
     fs::path work = WorkDir(image);
-    std::wstring command = Quote(CompilerDir() / "lld-link.exe") + L" " + kLinkFlags + L" /def:exports.def";
-    command += L" /implib:code.lib /out:" + Quote(CodeDll(image));
+    std::wstring command = Quote(CompilerDir() / kLinker) + L" " + kLinkFlags;
+#ifdef __MINGW32__
+    command += L" exports.def -o " + Quote(CodeDll(image));
+#else
+    command += L" /def:exports.def /implib:code.lib /out:" + Quote(CodeDll(image));
+#endif
     command += L" " + Quote(CompilerDir() / (image.exe + L".lib")) + L" x86_func_mapping.obj";
     for (uint32_t i = 0; i < PartitionCount(image); i++) command += L" x86_recomp." + std::to_wstring(i) + L".obj";
     std::wstring dll = CodeDll(image).filename().wstring();
     std::vector<HANDLE> process{run.Start(command, work)};
-    if (!process[0]) return RecordFailure(L"lld-link.exe could not be started.");
+    if (!process[0]) return RecordFailure(std::wstring(kLinker) + L" could not be started.");
     if (!run.WaitAll(process)) return false;
     if (!Processes::Succeeded(process[0])) {
         std::wstring hint = L" If the game is already running, close it, then start it again.";
@@ -475,7 +505,7 @@ bool Build(std::vector<Target>& targets) {
 
 // what stops a build before it starts, for the player to fix; empty when nothing does
 std::wstring Blocker(const std::vector<Target>& targets) {
-    for (const wchar_t* tool : {L"clang.exe", L"lld-link.exe", L"xbe_recomp.exe"}) {
+    for (const wchar_t* tool : {L"clang.exe", kLinker, L"xbe_recomp.exe"}) {
         std::error_code ec;
         if (!fs::exists(CompilerDir() / tool, ec))
             return L"The compiler folder is missing files. Extract the whole release again, then start the game.";

@@ -134,8 +134,12 @@ get_filename_component(XBE_LLVM_BIN ${CMAKE_CXX_COMPILER} DIRECTORY)
 if(WIN32 AND CMAKE_HOST_WIN32)
     set(XBE_RECOMP_RUN xbe_recomp)
     set(XBE_RECOMP_RUN_DEPENDS xbe_recomp)
-    set(XBE_MAKE_IMPORT_LIB ${XBE_LLVM_BIN}/lld-link.exe /lib)
-    set(XBE_COMPILER_PROGRAMS ${XBE_LLVM_BIN}/clang.exe ${XBE_LLVM_BIN}/lld-link.exe)
+    if(MINGW)
+        include(${CMAKE_CURRENT_LIST_DIR}/XbeMinGW.cmake)
+    else()
+        set(XBE_MAKE_IMPORT_LIB ${XBE_LLVM_BIN}/lld-link.exe /lib)
+        set(XBE_COMPILER_PROGRAMS ${XBE_LLVM_BIN}/clang.exe ${XBE_LLVM_BIN}/lld-link.exe)
+    endif()
     set(XBE_VCRUNTIME_DLLS)
 elseif(WIN32)
     include(${CMAKE_CURRENT_LIST_DIR}/XbeWindowsCross.cmake)
@@ -215,6 +219,7 @@ add_custom_target(compiler_files ALL
             ${XBE_COMPILER_DIR}/include/freestanding
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_COMPILER_PROGRAMS}
             ${XBE_SDK_DIR}/tools/LLVM-LICENSE.txt ${XBE_COMPILER_DIR}
+    ${XBE_COPY_COMPILER_PROGRAMS}
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_GAME_CONFIGS} ${XBE_COMPILER_DIR}/config
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_COMPILER_HEADERS} ${XBE_COMPILER_DIR}/include/cpu
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_FREESTANDING_HEADERS} ${XBE_COMPILER_DIR}/include/freestanding
@@ -250,6 +255,11 @@ add_executable(xbe_symbols ${XBE_SDK_DIR}/tools/symbols/main.cpp)
 target_include_directories(xbe_symbols PRIVATE ${XBE_SDK_DIR}/runtime)
 target_compile_definitions(xbe_symbols PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(xbe_symbols PRIVATE Zydis tomlplusplus::tomlplusplus)
+if(MINGW)
+    # MinGW's C++ runtime, libgcc and winpthread linked in, so the programs load no DLL of MSYS2
+    target_link_options(xbe_recomp PRIVATE -static)
+    target_link_options(xbe_symbols PRIVATE -static)
+endif()
 
 set(XBE_IMGUI_SOURCES
     ${imgui_SOURCE_DIR}/imgui.cpp
@@ -307,12 +317,17 @@ function(add_xbe_image target xbe config partitions game_dir)
         list(APPEND GEN_SOURCES ${GEN}/x86_recomp.${i}.cpp)
     endforeach()
     file(GLOB configs CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/config/*.toml ${XBE_SDK_DIR}/xdk/*/*.toml)
+    if(MINGW)
+        set(make_import_lib ${XBE_DLLTOOL} -m i386:x86-64 -d ${GEN}/imports.def -l ${GEN}/code.lib)
+    else()
+        set(make_import_lib ${XBE_MAKE_IMPORT_LIB} /machine:x64 /def:${GEN}/imports.def /out:${GEN}/code.lib)
+    endif()
     add_custom_command(
         OUTPUT ${GEN}/codegen.stamp
         BYPRODUCTS ${GEN_SOURCES} ${GEN}/x86_recomp_shared.h ${GEN}/image_symbols.h ${GEN}/hook_exports.h
                    ${GEN}/exports.def ${GEN}/imports.def ${GEN}/code.lib
         COMMAND ${XBE_RECOMP_RUN} config/${config} --xdk ${XBE_SDK_DIR}/xdk
-        COMMAND ${XBE_MAKE_IMPORT_LIB} /machine:x64 /def:${GEN}/imports.def /out:${GEN}/code.lib
+        COMMAND ${make_import_lib}
         COMMAND ${CMAKE_COMMAND} -E touch ${GEN}/codegen.stamp
         DEPENDS ${XBE_RECOMP_RUN_DEPENDS} ${configs} ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe}
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
@@ -334,9 +349,21 @@ function(add_xbe_image target xbe config partitions game_dir)
     target_include_directories(${target} SYSTEM PRIVATE ${imgui_SOURCE_DIR})
     target_compile_options(${target} PRIVATE -fno-strict-aliasing)
     target_compile_definitions(${target} PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
-    target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus Vulkan::Headers $<LINK_ONLY:SDL3::SDL3-static> d3d11 d3d12 dxgi dxguid d3dcompiler xaudio2 ole32 windowscodecs dbghelp winmm dwmapi ws2_32)
+    if(MINGW)
+        # MinGW names the import library of xaudio2_9.dll after the DLL, where the Windows SDK has xaudio2.lib. The
+        # executable's own import library is <target>.lib, the name app/game_code.cpp links the game code against.
+        # -fms-extensions lets clang read the #pragma comment(linker) lines of cpu/dispatch.cpp and hook_exports.h.
+        # -municode starts the program at wWinMain, as the Microsoft linker does on its own.
+        set(xaudio2 xaudio2_9)
+        set_target_properties(${target} PROPERTIES IMPORT_PREFIX "" IMPORT_SUFFIX ".lib")
+        target_compile_options(${target} PRIVATE -fms-extensions)
+        target_link_options(${target} PRIVATE -fuse-ld=lld -g -static -municode -Wl,--delayload=${target}.dll)
+    else()
+        set(xaudio2 xaudio2)
+        target_link_options(${target} PRIVATE -fuse-ld=lld -g -Wl,/delayload:${target}.dll)
+    endif()
+    target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus Vulkan::Headers $<LINK_ONLY:SDL3::SDL3-static> d3d11 d3d12 dxgi dxguid d3dcompiler ${xaudio2} ole32 windowscodecs dbghelp winmm dwmapi ws2_32)
     target_link_libraries(${target} PRIVATE ${GEN}/code.lib delayimp)
-    target_link_options(${target} PRIVATE -fuse-ld=lld -g -Wl,/delayload:${target}.dll)
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_DXC_DIR}/dxcompiler.dll ${XBE_DXC_DIR}/dxil.dll
                 $<TARGET_FILE_DIR:${target}>)
@@ -355,11 +382,21 @@ function(add_xbe_image target xbe config partitions game_dir)
     target_include_directories(${target}_code PRIVATE ${XBE_SDK_DIR}/runtime ${GEN})
     target_include_directories(${target}_code SYSTEM PRIVATE ${XBE_SDK_DIR}/runtime/cpu/freestanding)
     target_compile_definitions(${target}_code PRIVATE X86_GAME_CODE)
-    target_compile_options(${target}_code PRIVATE -fms-compatibility-version=19.40 -O2 -fno-strict-aliasing -nostdinc
-        -nostdinc++ -w)
     target_link_libraries(${target}_code PRIVATE ${target})
-    target_link_options(${target}_code PRIVATE -fuse-ld=lld -Wl,/noentry,/nodefaultlib,/opt:noicf
-        -Wl,/def:${GEN}/exports.def)
+    if(MINGW)
+        # as app/game_code.cpp builds it: no entry point, no C runtime, and the two ends of the pseudo relocation list
+        # exported for cpu/dispatch.cpp
+        set_target_properties(${target}_code PROPERTIES PREFIX "")
+        target_compile_options(${target}_code PRIVATE -fms-extensions -O2 -fno-strict-aliasing -nostdinc -nostdinc++ -w)
+        target_link_options(${target}_code PRIVATE -fuse-ld=lld -nostdlib -Wl,--entry=
+            -Wl,--Xlink=-export:__RUNTIME_PSEUDO_RELOC_LIST__ -Wl,--Xlink=-export:__RUNTIME_PSEUDO_RELOC_LIST_END__
+            ${GEN}/exports.def)
+    else()
+        target_compile_options(${target}_code PRIVATE -fms-compatibility-version=19.40 -O2 -fno-strict-aliasing -nostdinc
+            -nostdinc++ -w)
+        target_link_options(${target}_code PRIVATE -fuse-ld=lld -Wl,/noentry,/nodefaultlib,/opt:noicf
+            -Wl,/def:${GEN}/exports.def)
+    endif()
     # a stamp from an earlier build on the executable's first start would outrank this DLL
     add_custom_command(TARGET ${target}_code POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E rm -f $<TARGET_FILE_DIR:${target}_code>/${target}_built.txt)
