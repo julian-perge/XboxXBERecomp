@@ -11,6 +11,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
 #include <future>
 #include <optional>
 #include <thread>
@@ -46,6 +48,15 @@ struct DeviceWatch : IXAudio2EngineCallback {
     void STDMETHODCALLTYPE OnCriticalError(HRESULT) override { lost = true; }
 };
 DeviceWatch g_device;
+
+// XBE_MUTE set and not 0: no sound output, for a test run on a PC that somebody uses
+bool Muted() {
+    static const bool on = [] {
+        const char* v = std::getenv("XBE_MUTE");
+        return v && v[0] && std::strcmp(v, "0") != 0;
+    }();
+    return on;
+}
 
 constexpr uint32_t kFrames = kRate / 100;  // 10 ms
 constexpr uint32_t kRetryBlocks = 100;     // a second between tries to open a device
@@ -157,7 +168,7 @@ void ApplyMatrix(Output& out) {
     bool own_speakers = g_surround && HasSurround(mask);
     std::vector<float> m = own_speakers ? SurroundMatrix(mask, outputs) : FoldToStereo(outputs, g_mono);
     out.voice->SetOutputMatrix(out.master, kChannels, outputs, m.data());
-    LOGR("audio: %s output, %u device channels", OutputName(), outputs);
+    LOGR("audio: %s output, %u device channels%s", OutputName(), outputs, Muted() ? ", XBE_MUTE" : "");
 }
 
 void Close(Output& out) {
@@ -175,6 +186,8 @@ std::optional<Output> Open() {
     ok = ok && SUCCEEDED(out.xa->RegisterForCallbacks(&g_device));
     ok = ok && SUCCEEDED(out.xa->CreateMasteringVoice(&out.master));
     ok = ok && SUCCEEDED(out.xa->CreateSourceVoice(&out.voice, &wf.Format));
+    // The mixer keeps running at its rate, so a muted test run has the timing of a run with sound.
+    if (ok && Muted()) ok = SUCCEEDED(out.master->SetVolume(0.0f));
     if (!ok) {
         Close(out);
         return std::nullopt;

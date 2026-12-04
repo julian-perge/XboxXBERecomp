@@ -5,9 +5,31 @@
 // diagnostics switched on by environment variables, read once
 namespace diag {
 
-// XBE_PERF set: perf log lines once a second and the read-backs named
+// XBE_PERF set: perf log lines once a second, in a release build too, and in a debug build the read-backs named
 inline bool Perf() {
     static const bool on = std::getenv("XBE_PERF") != nullptr;
+    return on;
+}
+
+// XBE_NO_STATE_DIRTY set: the render thread's recorder compares all draw state after the simple states with what it
+// sent on every draw, and a pixel shader constant marks all the simple states, as before the Direct3D layer marked
+// each write. It shows what the marks save.
+inline bool NoStateDirty() {
+    static const bool on = std::getenv("XBE_NO_STATE_DIRTY") != nullptr;
+    return on;
+}
+
+// XBE_STATE_VERIFY set: the recorder compares all draw state on every draw and logs a change that no mark covered,
+// which is a write to the state that did not mark it
+inline bool StateVerify() {
+    static const bool on = std::getenv("XBE_STATE_VERIFY") != nullptr;
+    return on;
+}
+
+// XBE_NO_DRAW_REUSE set: the Vulkan and Direct3D 12 renderers set all the state of every draw and upload its constants
+// again, as if the draw before it had set nothing. It shows what the reuse between draws saves.
+inline bool NoDrawReuse() {
+    static const bool on = std::getenv("XBE_NO_DRAW_REUSE") != nullptr;
     return on;
 }
 

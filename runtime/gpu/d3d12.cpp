@@ -1974,6 +1974,11 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     }
     PerfScope perf_draw{g_perf.draw};
     g_perf.draws++;
+    if (diag::NoDrawReuse()) {
+        binds_ = {};
+        last_vsc_gpu_ = 0;
+        last_dc_gpu_ = 0;
+    }
     if (cap_.file) CapStep(s.rt);
     if (DepthCopy(s)) return;
     DrawEnd draw_end{ext_};
@@ -2265,7 +2270,7 @@ void D3D12Backend::FinishCapture(const Surface& front) {
     fclose(cap_.file);
     cap_.file = nullptr;
     cap_tex_.clear();
-    LOGI("d3d12: frame captured to %s", cap_.dir.string().c_str());
+    LOGR("d3d12: frame captured to %s", cap_.dir.string().c_str());
 }
 
 void D3D12Backend::UploadGammaRamp() {
@@ -2384,6 +2389,7 @@ void D3D12Backend::CountFps() {
 
 void D3D12Backend::Present(const Surface& front) {
     PerfScope perf_present{g_perf.present};
+    RequestTimedCapture(presents_);
     if (cap_.file) {
         FinishCapture(front);
     } else if (g_capture.exchange(false) && CaptureOn()) {
