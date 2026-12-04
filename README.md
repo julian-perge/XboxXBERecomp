@@ -115,7 +115,7 @@ A new XDK build needs `xdk/<build>/layout.toml` and signatures made from titles 
 
 ### Miscellaneous
 - **Boot Splash** - Place a `splash.png` (or `.bmp`) beside the exe to display a splash screen at launch.
-- **Diagnostics** - Logs frame timing with `XBE_PERF`, captures a frame with F3 when `XBE_CAPTURE_DIR` is set and enables the Direct3D 12 debug layer with `XBE_D3D12_DEBUG`. For test runs, `XBE_MUTE=1` turns the sound off and `XBE_CAPTURE_EVERY=N` captures every Nth frame, until the capture folder holds a file named `pause`. `XBE_NO_STATE_DIRTY` and `XBE_NO_DRAW_REUSE` each turn one speed-up off to measure it. With `XBE_PERF`, a file named `no_state_dirty` or `no_draw_reuse` in the capture folder does the same while the game runs, so one run measures both ways on the same frames. `XBE_STATE_VERIFY` logs a draw state write that the first speed-up would miss.
+- **Diagnostics** - Logs frame timing with `XBE_PERF`, captures a frame with F3 when `XBE_CAPTURE_DIR` is set and enables the Direct3D 12 debug layer with `XBE_D3D12_DEBUG`. For test runs, `XBE_MUTE=1` turns the sound off and `XBE_CAPTURE_EVERY=N` captures every Nth frame, until the capture folder holds a file named `pause`. With `XBE_CAPTURE_PRESENT=1` each capture of the Vulkan renderer also holds `present.bmp`, the picture as the window gets it, with the bars and the F1 panel. `XBE_NO_STATE_DIRTY` and `XBE_NO_DRAW_REUSE` each turn one speed-up off to measure it. With `XBE_PERF`, a file named `no_state_dirty` or `no_draw_reuse` in the capture folder does the same while the game runs, so one run measures both ways on the same frames. `XBE_STATE_VERIFY` logs a draw state write that the first speed-up would miss.
 
 ## Credits
 

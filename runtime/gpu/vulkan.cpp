@@ -1060,6 +1060,7 @@ private:
         uint32_t h;
     };
     std::vector<CapTex> cap_tex_;
+    bool cap_present_ = false;  // the capture that just ended waits for the next shown frame to write present.bmp
 
     Assembled asm_;  // kept between draws for its buffers
     DrawBinds binds_;
@@ -3333,6 +3334,7 @@ void VulkanBackend::FinishCapture(const Surface& front) {
     fclose(cap_.file);
     cap_.file = nullptr;
     cap_tex_.clear();
+    cap_present_ = diag::CapturePresent();
     LOGR("vulkan: frame captured to %s", cap_.dir.string().c_str());
 }
 
@@ -3520,6 +3522,7 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
     // what the image held is not kept
     bb.layout = VK_IMAGE_LAYOUT_UNDEFINED;
     if (hdr_out_) {
+        cap_present_ = false;  // present.bmp is not written for an HDR10 swap chain
         // without its targets an HDR10 swap chain image stays black
         if (EnsureOutTargets()) {
             DrawHdr10Frame(t, bb);
@@ -3529,13 +3532,27 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
         Transition(bb, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         return;
     }
-    BeginRendering(&bb, nullptr);
+    // A capture that wants present.bmp: the picture is drawn into an image the CPU can read, and the window gets a
+    // copy of that image.
+    Image shot;
+    bool save = cap_present_ && CreateImage({kSwapFormat, bb_w_, bb_h_, kColorUsage}, shot);
+    cap_present_ = false;
+    BeginRendering(save ? &shot : &bb, nullptr);
     VkClearAttachment black{VK_IMAGE_ASPECT_COLOR_BIT, 0, {}};
     black.clearValue.color.float32[3] = 1;
     VkClearRect all{{{0, 0}, {bb_w_, bb_h_}}, 0, 1};
     vkCmdClearAttachments(Cmd(), 1, &black, 1, &all);
     if (t) BlitFrame(*t);
     RenderUi();
+    if (save) {
+        std::vector<uint8_t> px;
+        if (ReadBack(shot, bb_w_, bb_h_, px)) WriteBmp(cap_, "present", px, bb_w_, bb_h_);
+        Transition(shot, kReadOnly);
+        SetBlitTarget(bb);
+        const float whole[4] = {0, 0, 1, 1};
+        Blit(shot.view, whole);
+        Retire(shot);
+    }
     Transition(bb, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
 }
 
