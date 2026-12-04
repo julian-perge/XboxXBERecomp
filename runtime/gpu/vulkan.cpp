@@ -172,6 +172,19 @@ bool WriteWholeFile(const fs::path& path, const void* head, size_t head_bytes, c
     return true;
 }
 
+// A game that ends between the write of a temporary file and its rename leaves the file behind, under a name that no
+// later start uses again. One that is older than any write takes is removed.
+void RemoveStaleTempFiles(const fs::path& dir) {
+    std::error_code ec;
+    auto now = fs::file_time_type::clock::now();
+    for (const fs::directory_entry& e : fs::directory_iterator(dir, ec)) {
+        std::error_code fec;
+        if (e.path().extension() == ".tmp" && e.is_regular_file(fec) &&
+            now - e.last_write_time(fec) > std::chrono::minutes(10))
+            fs::remove(e.path(), fec);
+    }
+}
+
 fs::path SpirvFile(const fs::path& dir, uint64_t key) {
     char name[32];
     std::snprintf(name, sizeof(name), "%016llx.spv", (unsigned long long)key);
@@ -975,6 +988,8 @@ private:
     VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
     size_t pipeline_bytes_ = 0;  // the size of the pipeline cache data as last read or written
     uint64_t new_pipelines_ = 0;  // pipelines made since the cache was last written
+    // The last write of pipeline.bin failed. The next try comes with the next new pipeline or at exit, not each frame.
+    bool pipeline_write_failed_ = false;
     std::chrono::steady_clock::time_point last_pipeline_;
     // since the start, for the log line of each write
     uint64_t spirv_compiled_ = 0;
@@ -1958,6 +1973,7 @@ VkPipeline VulkanBackend::CreateGraphicsPipeline(const PipelineParts& p) {
     pipeline_ms_ += took;
     pipelines_made_++;
     new_pipelines_++;
+    pipeline_write_failed_ = false;
     last_pipeline_ = std::chrono::steady_clock::now();
     return out;
 }
@@ -1970,6 +1986,8 @@ void VulkanBackend::OpenShaderCache() {
         return;
     }
     cache_dir_ = app::ExeDir() / "shadercache";
+    RemoveStaleTempFiles(cache_dir_);
+    RemoveStaleTempFiles(cache_dir_ / "spirv");
     std::string id = SpirvCompilerId();
     spirv_seed_ = Hash(id.data(), id.size());
     VkPhysicalDeviceProperties p;
@@ -1999,6 +2017,7 @@ void VulkanBackend::OpenShaderCache() {
 // pipeline. MoltenVK gives the same pipelines back in another order, so a start that made only the pipelines it read
 // from the file has data of the same size and writes nothing.
 void VulkanBackend::SavePipelineCache() {
+    uint64_t unsaved = new_pipelines_;
     new_pipelines_ = 0;
     size_t bytes = 0;
     if (!pipeline_cache_ || vkGetPipelineCacheData(device_, pipeline_cache_, &bytes, nullptr) != VK_SUCCESS || !bytes)
@@ -2017,6 +2036,9 @@ void VulkanBackend::SavePipelineCache() {
         if (WriteWholeFile(cache_dir_ / "pipeline.bin", &head, sizeof(head), data.data(), bytes)) {
             pipeline_bytes_ = bytes;
             what = "written";
+        } else {
+            new_pipelines_ = unsaved;
+            pipeline_write_failed_ = true;
         }
     }
     LOGR("vulkan: pipeline.bin of %zu bytes %s | since the start: %llu shaders compiled and %llu read from "
@@ -3552,7 +3574,8 @@ void VulkanBackend::Present(const Surface& front) {
     ReleaseOldTextures();
     CountFps();
     if (diag::Perf()) LogPerf();
-    if (new_pipelines_ && std::chrono::steady_clock::now() - last_pipeline_ >= kPipelineQuiet) SavePipelineCache();
+    if (new_pipelines_ && !pipeline_write_failed_ && std::chrono::steady_clock::now() - last_pipeline_ >= kPipelineQuiet)
+        SavePipelineCache();
     ApplySettings();
 }
 
