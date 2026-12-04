@@ -95,6 +95,8 @@ A new XDK build needs `xdk/<build>/layout.toml` and signatures made from titles 
 ### Graphics
 - **Direct3D 8** - Implements Direct3D 8 as the XDK does it, including immediate mode draws, palettes, gamma ramps and Direct3D code built into the game.
 - **Native Direct3D 12, Direct3D 11 and Vulkan Renderers** - Translates the Xbox's vertex programs, pixel combiners and fixed function pipeline to HLSL, with rendering on its own thread. The `renderer` setting picks one and switches it while the game runs. By default it is the best one for the PC, and one that fails falls back to the others.
+- **Picture Shape** - The `aspect_ratio` setting (`auto`, `4:3`, `16:9`, `16:10`, `21:9`, `32:9`) gives the shape the picture is made for, and `auto` takes the shape of the window. The picture is shown at 16:9, or at 4:3 for a 4:3 setting, with black bars where the window has another shape. A game that hooks its projection to `app::HostAspect()` and sets `GameInfo::hor_plus` draws a wider view on a display wider than 16:9, unless the `ultrawide` setting is off. `app::TargetAspect()` and `app::AspectWiden()` give the shape of the shown picture and its growth over 16:9.
+- **HDR Output** - The `hdr` setting (`off`, `auto`, `on`) makes the Direct3D 12 renderer present in HDR10 on Windows, with `hdr_paper_white` as the brightness of white in nits and `hdr_peak` as the brightest value, where 0 takes the display's own. `auto` turns it on when Windows runs the display in HDR. `app::Hdr()` tells whether HDR is on and why not.
 - **Renderer Extensions** - Allows a game to change render targets, add passes and add to the generated shaders through `gpu::Extension`, set with `gpu::SetExtension` from `GameInfo::init`.
 
 ### Audio
