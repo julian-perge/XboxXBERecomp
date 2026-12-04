@@ -227,7 +227,6 @@ def main():
         say(f"{'PASS' if ok else 'FAIL'}: {step}: {text}")
 
     with Mute():
-        before = State(stage)
         outcome = start(stage, name)
         first = State(stage)
         total = len(first.sources)
