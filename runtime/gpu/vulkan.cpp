@@ -2766,24 +2766,32 @@ bool VulkanBackend::UploadConstants(const State& s, const DrawShaders& sh, const
         FillTransformConstants(s, size, c);
         FillLightConstants(s, sh.fk, c);
     }
+    // With XBE_NO_DRAW_REUSE the constants of this draw are not kept for the next one. Every draw then uploads both
+    // blocks and copies nothing more, as before the reuse.
+    bool keep = !diag::NoDrawReuse();
     decltype(State::vsc) widened;
     const auto& vsc = DrawVertexConstants(s, size, widened);
-    if (!last_vsc_at_.cpu || std::memcmp(last_vsc_.data(), vsc.data(), sizeof(vsc))) {
-        Alloc vc = Upload(sizeof(vsc), ubo_align_);
+    Alloc vc = last_vsc_at_, dc = last_dc_at_;
+    if (!vc.cpu || std::memcmp(last_vsc_.data(), vsc.data(), sizeof(vsc))) {
+        vc = Upload(sizeof(vsc), ubo_align_);
         if (!vc.cpu) return false;
         std::memcpy(vc.cpu, vsc.data(), sizeof(vsc));
-        std::memcpy(last_vsc_.data(), vsc.data(), sizeof(vsc));
-        last_vsc_at_ = vc;
+        if (keep) {
+            std::memcpy(last_vsc_.data(), vsc.data(), sizeof(vsc));
+            last_vsc_at_ = vc;
+        }
     }
-    if (!last_dc_at_.cpu || std::memcmp(&last_dc_, &c, sizeof(c))) {
-        Alloc dc = Upload(sizeof(c), ubo_align_);
+    if (!dc.cpu || std::memcmp(&last_dc_, &c, sizeof(c))) {
+        dc = Upload(sizeof(c), ubo_align_);
         if (!dc.cpu) return false;
         std::memcpy(dc.cpu, &c, sizeof(c));
-        last_dc_ = c;
-        last_dc_at_ = dc;
+        if (keep) {
+            last_dc_ = c;
+            last_dc_at_ = dc;
+        }
     }
-    b.cb[0] = {last_vsc_at_.buffer, last_vsc_at_.offset, sizeof(s.vsc)};
-    b.cb[1] = {last_dc_at_.buffer, last_dc_at_.offset, sizeof(c)};
+    b.cb[0] = {vc.buffer, vc.offset, sizeof(s.vsc)};
+    b.cb[1] = {dc.buffer, dc.offset, sizeof(c)};
     return true;
 }
 

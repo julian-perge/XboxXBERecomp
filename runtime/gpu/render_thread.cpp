@@ -461,16 +461,23 @@ private:
             }
             return;
         }
-        // XBE_NO_STATE_DIRTY: marks count for simple alone, and the ranges after it are compared whole
-        size_t words = diag::NoStateDirty() ? sizeof(State::simple) / kStateBlock / 64 : marks.size();
-        for (size_t w = 0; w < words; w++)
+        if (diag::NoStateDirty()) {
+            // The code from before a mark covered more than simple, kept as it was so that the switch measures it:
+            // the marked blocks of simple, then every range after it whole.
+            for (size_t w = 0; w < sizeof(State::simple) / kStateBlock / 64; w++)
+                for (uint64_t bits = marks[w]; bits; bits &= bits - 1) {
+                    size_t off = (w * 64 + size_t(std::countr_zero(bits))) * kStateBlock;
+                    Delta(sent + off, now + off, kStateBlock);
+                }
+            for (const Range& r : ranges_) DeltaRange(r, now);
+            return;
+        }
+        for (size_t w = 0; w < marks.size(); w++)
             for (uint64_t bits = marks[w]; bits; bits &= bits - 1) {
                 auto [from, end] = block_pieces_[w * 64 + size_t(std::countr_zero(bits))];
                 for (uint32_t i = from; i < end; i++)
                     Delta(sent + pieces_[i].off, now + pieces_[i].off, pieces_[i].len);
             }
-        if (diag::NoStateDirty())
-            for (const Range& r : ranges_) DeltaRange(r, now);
     }
 
     // XBE_STATE_VERIFY: a piece in a block without a mark differs from what was sent, so a write to State did not

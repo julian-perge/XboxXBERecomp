@@ -1,8 +1,9 @@
 #pragma once
+#include <atomic>
 #include <cstdlib>
 #include <filesystem>
 
-// diagnostics switched on by environment variables, read once
+// diagnostics switched on by environment variables, read once but for NoStateDirty and NoDrawReuse
 namespace diag {
 
 // XBE_PERF set: perf log lines once a second, in a release build too, and in a debug build the read-backs named
@@ -13,11 +14,14 @@ inline bool Perf() {
 
 // XBE_NO_STATE_DIRTY set: the render thread's recorder compares all draw state after the simple states with what it
 // sent on every draw, and a pixel shader constant marks all the simple states, as before the Direct3D layer marked
-// each write. It shows what the marks save.
-inline bool NoStateDirty() {
-    static const bool on = std::getenv("XBE_NO_STATE_DIRTY") != nullptr;
+// each write. It shows what the marks save. A test can also turn it on and off while the game runs, to measure both
+// ways on the same frames: with XBE_PERF, it is on in each second that starts while the capture folder holds a file
+// named no_state_dirty (gpu::LogPerf).
+inline std::atomic<bool>& NoStateDirtySwitch() {
+    static std::atomic<bool> on{std::getenv("XBE_NO_STATE_DIRTY") != nullptr};
     return on;
 }
+inline bool NoStateDirty() { return NoStateDirtySwitch().load(std::memory_order_relaxed); }
 
 // XBE_STATE_VERIFY set: the recorder compares all draw state on every draw and logs a change that no mark covered,
 // which is a write to the state that did not mark it
@@ -27,11 +31,13 @@ inline bool StateVerify() {
 }
 
 // XBE_NO_DRAW_REUSE set: the Vulkan and Direct3D 12 renderers set all the state of every draw and upload its constants
-// again, as if the draw before it had set nothing. It shows what the reuse between draws saves.
-inline bool NoDrawReuse() {
-    static const bool on = std::getenv("XBE_NO_DRAW_REUSE") != nullptr;
+// again, as if the draw before it had set nothing. It shows what the reuse between draws saves. The file
+// no_draw_reuse in the capture folder turns it on and off like no_state_dirty.
+inline std::atomic<bool>& NoDrawReuseSwitch() {
+    static std::atomic<bool> on{std::getenv("XBE_NO_DRAW_REUSE") != nullptr};
     return on;
 }
+inline bool NoDrawReuse() { return NoDrawReuseSwitch().load(std::memory_order_relaxed); }
 
 // XBE_NO_SHADER_CACHE set and not 0: the Vulkan renderer neither reads nor writes shadercache/ beside the executable
 inline bool NoShaderCache() {

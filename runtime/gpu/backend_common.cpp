@@ -695,6 +695,22 @@ DrawnRect ReadDrawnRect(uint32_t src_rects, uint32_t dst_points, uint32_t i) {
 // a guest coordinate read as unsigned, times the host scale
 UINT ScaleUnsigned(int32_t v, float sc) { return UINT(uint32_t(v) * sc); }
 
+// The files that turn XBE_NO_STATE_DIRTY and XBE_NO_DRAW_REUSE on while the game runs. A switch that the environment
+// set stays on. The log names each change, so a test knows which seconds ran which way.
+static void ReadSpeedUpFiles() {
+    if (diag::CaptureDir().empty()) return;
+    static const bool env_state = diag::NoStateDirty(), env_reuse = diag::NoDrawReuse();
+    std::error_code ec;
+    std::filesystem::path dir = app::ExeDir() / diag::CaptureDir();
+    bool state = env_state || std::filesystem::exists(dir / "no_state_dirty", ec);
+    bool reuse = env_reuse || std::filesystem::exists(dir / "no_draw_reuse", ec);
+    if (state == diag::NoStateDirty() && reuse == diag::NoDrawReuse()) return;
+    diag::NoStateDirtySwitch() = state;
+    diag::NoDrawReuseSwitch() = reuse;
+    LOGR("perf: from here XBE_NO_STATE_DIRTY is %s and XBE_NO_DRAW_REUSE is %s", state ? "on" : "off",
+         reuse ? "on" : "off");
+}
+
 void LogPerf() {
     static PerfClock::time_point perf_start = PerfClock::now();
     static uint64_t perf_frames = 0;
@@ -726,6 +742,7 @@ void LogPerf() {
              p.sig_bytes / n / 1048576.0, p.texups / n, p.texup_bytes / n / 1048576.0, p.newtex / n,
              p.targets / n, p.rtups / n, p.shrinks / n, p.syncs / n, p.lates / n,
              (unsigned long long)p.shaders, (unsigned long long)p.psos);
+        ReadSpeedUpFiles();
         g_perf = Perf{};
         perf_start = PerfClock::now();
         perf_frames = 0;
