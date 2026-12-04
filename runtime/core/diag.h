@@ -26,6 +26,13 @@ inline bool StateVerify() {
     return on;
 }
 
+// XBE_NO_DRAW_REUSE set: the Vulkan and Direct3D 12 renderers set all the state of every draw and upload its constants
+// again, as if the draw before it had set nothing. It shows what the reuse between draws saves.
+inline bool NoDrawReuse() {
+    static const bool on = std::getenv("XBE_NO_DRAW_REUSE") != nullptr;
+    return on;
+}
+
 // XBE_NO_SHADER_CACHE set and not 0: the Vulkan renderer neither reads nor writes shadercache/ beside the executable
 inline bool NoShaderCache() {
     static const bool on = [] {

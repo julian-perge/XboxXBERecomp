@@ -598,6 +598,22 @@ struct Bindings {
     VkSampler samplers[kStages];
 };
 
+// what the last draw set on the command buffer, so the next one sets only what differs; anything else that sets them
+// clears it
+struct DrawBinds {
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    bool pushed = false;  // bindings is what the pushed descriptor set holds
+    Bindings bindings{};
+    bool rasterizer = false;  // viewport and scissor hold
+    VkViewport viewport{};
+    VkRect2D scissor{};
+    bool output = false;  // blend and stencil hold
+    float blend[4] = {};
+    uint32_t stencil = 0;
+    bool assembly = false;  // topology holds
+    VkPrimitiveTopology topology{};
+};
+
 // a sampler as a stage asks for it: filters, address modes, anisotropy, the comparison (+1, 0 for none), level range
 // and the border colour, which is left zero unless an address mode reads it
 struct SamplerDesc {
@@ -1044,6 +1060,12 @@ private:
     std::vector<CapTex> cap_tex_;
 
     Assembled asm_;  // kept between draws for its buffers
+    DrawBinds binds_;
+    // the constants last uploaded in this command buffer, reused while a draw's are the same; cpu null after a submit
+    decltype(State::vsc) last_vsc_{};
+    Alloc last_vsc_at_{};
+    DrawConstants last_dc_{};
+    Alloc last_dc_at_{};
     uint64_t presents_ = 0;
     double fps_ = 0;
     std::chrono::steady_clock::time_point fps_t_ = std::chrono::steady_clock::now();
@@ -1657,6 +1679,9 @@ Alloc VulkanBackend::Upload(uint64_t size, uint64_t align) {
 }
 
 void VulkanBackend::Begin() {
+    binds_ = {};
+    last_vsc_at_ = {};
+    last_dc_at_ = {};
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vkBeginCommandBuffer(CurrentFrame().upload, &bi);
@@ -1826,11 +1851,13 @@ void VulkanBackend::EndRendering() {
 void VulkanBackend::SetViewport(float x, float y, float w, float h) {
     VkViewport vp{x, y + h, w, -h, 0, 1};
     vkCmdSetViewport(Cmd(), 0, 1, &vp);
+    binds_.rasterizer = false;
 }
 
 void VulkanBackend::SetScissor(const RECT& r) {
     VkRect2D s = Rect(r);
     vkCmdSetScissor(Cmd(), 0, 1, &s);
+    binds_.rasterizer = false;
 }
 
 void VulkanBackend::SetFullViewport(uint32_t w, uint32_t h) {
@@ -1844,32 +1871,50 @@ void VulkanBackend::SetBlitTarget(Image& dst) {
     SetFullViewport(dst.w, dst.h);
 }
 
-// views left null read zero, samplers left null filter by point
+// Views left null read zero, samplers left null filter by point. The pushed set keeps a binding until it is written
+// again, so only the constants, the views and the samplers that differ from the last push are written.
 void VulkanBackend::PushBindings(const Bindings& b) {
+    Bindings now = b;
     VkDescriptorImageInfo views[kStages];
     VkDescriptorImageInfo samplers[kStages];
     for (uint32_t i = 0; i < kStages; i++) {
-        views[i] = {VK_NULL_HANDLE, b.views[i] ? b.views[i] : dummy_[kTex2D].view, kReadOnly};
-        samplers[i] = {b.samplers[i] ? b.samplers[i] : point_, VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
+        if (!now.views[i]) now.views[i] = dummy_[kTex2D].view;
+        if (!now.samplers[i]) now.samplers[i] = point_;
+        views[i] = {VK_NULL_HANDLE, now.views[i], kReadOnly};
+        samplers[i] = {now.samplers[i], VK_NULL_HANDLE, VK_IMAGE_LAYOUT_UNDEFINED};
     }
+    const Bindings& was = binds_.bindings;
     VkWriteDescriptorSet w[4] = {};
-    for (VkWriteDescriptorSet& x : w) x.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    uint32_t n = 0;
     for (uint32_t i = 0; i < 2; i++) {
-        w[i].dstBinding = i;
-        w[i].descriptorCount = 1;
-        w[i].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        w[i].pBufferInfo = &b.cb[i];
+        if (binds_.pushed && !std::memcmp(&now.cb[i], &was.cb[i], sizeof(now.cb[i]))) continue;
+        w[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[n].dstBinding = i;
+        w[n].descriptorCount = 1;
+        w[n].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        w[n].pBufferInfo = &now.cb[i];
+        n++;
     }
     // one write each fills the four consecutive bindings
-    w[2].dstBinding = kSpirvTextureBinding;
-    w[2].descriptorCount = kStages;
-    w[2].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-    w[2].pImageInfo = views;
-    w[3].dstBinding = kSpirvSamplerBinding;
-    w[3].descriptorCount = kStages;
-    w[3].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
-    w[3].pImageInfo = samplers;
-    vkCmdPushDescriptorSetKHR(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 4, w);
+    if (!binds_.pushed || std::memcmp(now.views, was.views, sizeof(now.views))) {
+        w[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[n].dstBinding = kSpirvTextureBinding;
+        w[n].descriptorCount = kStages;
+        w[n].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+        w[n].pImageInfo = views;
+        n++;
+    }
+    if (!binds_.pushed || std::memcmp(now.samplers, was.samplers, sizeof(now.samplers))) {
+        w[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[n].dstBinding = kSpirvSamplerBinding;
+        w[n].descriptorCount = kStages;
+        w[n].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+        w[n].pImageInfo = samplers;
+        n++;
+    }
+    if (n) vkCmdPushDescriptorSetKHR(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, n, w);
+    binds_.pushed = true;
+    binds_.bindings = now;
 }
 
 ID3DBlob* VulkanBackend::Compile(const std::string& src, const char* entry, const char* profile, uint64_t& hash) {
@@ -2092,6 +2137,7 @@ void VulkanBackend::DrawFullScreen(VkPipeline p, const void* constants, size_t b
     Alloc cb = Upload(kPassConstantBytes, ubo_align_);
     if (!cb.cpu) return;
     std::memcpy(cb.cpu, constants, bytes);
+    binds_ = {};  // a pass pipeline keeps none of a draw's state
     vkCmdBindPipeline(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, p);
     Bindings b{};
     b.cb[0] = b.cb[1] = {cb.buffer, cb.offset, kPassConstantBytes};
@@ -2706,13 +2752,22 @@ bool VulkanBackend::UploadConstants(const State& s, const DrawShaders& sh, const
         FillTransformConstants(s, size, c);
         FillLightConstants(s, sh.fk, c);
     }
-    Alloc vc = Upload(sizeof(s.vsc), ubo_align_);
-    Alloc dc = Upload(sizeof(c), ubo_align_);
-    if (!vc.cpu || !dc.cpu) return false;
-    std::memcpy(vc.cpu, s.vsc.data(), sizeof(s.vsc));
-    std::memcpy(dc.cpu, &c, sizeof(c));
-    b.cb[0] = {vc.buffer, vc.offset, sizeof(s.vsc)};
-    b.cb[1] = {dc.buffer, dc.offset, sizeof(c)};
+    if (!last_vsc_at_.cpu || std::memcmp(last_vsc_.data(), s.vsc.data(), sizeof(s.vsc))) {
+        Alloc vc = Upload(sizeof(s.vsc), ubo_align_);
+        if (!vc.cpu) return false;
+        std::memcpy(vc.cpu, s.vsc.data(), sizeof(s.vsc));
+        std::memcpy(last_vsc_.data(), s.vsc.data(), sizeof(s.vsc));
+        last_vsc_at_ = vc;
+    }
+    if (!last_dc_at_.cpu || std::memcmp(&last_dc_, &c, sizeof(c))) {
+        Alloc dc = Upload(sizeof(c), ubo_align_);
+        if (!dc.cpu) return false;
+        std::memcpy(dc.cpu, &c, sizeof(c));
+        last_dc_ = c;
+        last_dc_at_ = dc;
+    }
+    b.cb[0] = {last_vsc_at_.buffer, last_vsc_at_.offset, sizeof(s.vsc)};
+    b.cb[1] = {last_dc_at_.buffer, last_dc_at_.offset, sizeof(c)};
     return true;
 }
 
@@ -2827,15 +2882,28 @@ void VulkanBackend::SetTextureViewsAndSamplers(const State& s, const Assembled& 
 void VulkanBackend::SetViewportScissor(const State& s, uint32_t gw) {
     float W = float(bound_rt_ ? bound_rt_->w : bound_ds_->w);
     float H = float(bound_rt_ ? bound_rt_->h : bound_ds_->h);
-    SetViewport(0, 0, W, H);
-    SetScissor(ViewportScissorRect(s, gw, W, H));
+    VkViewport vp{0, H, W, -H, 0, 1};  // y flipped, as SetViewport does
+    VkRect2D rect = Rect(ViewportScissorRect(s, gw, W, H));
+    bool same = binds_.rasterizer && !std::memcmp(&vp, &binds_.viewport, sizeof(vp)) &&
+                !std::memcmp(&rect, &binds_.scissor, sizeof(rect));
+    if (same) return;
+    vkCmdSetViewport(Cmd(), 0, 1, &vp);
+    vkCmdSetScissor(Cmd(), 0, 1, &rect);
+    binds_.rasterizer = true;
+    binds_.viewport = vp;
+    binds_.scissor = rect;
 }
 
 void VulkanBackend::SetBlendFactorStencilRef(const State& s) {
     float bf[4];
     Color(SimpleState(s, kMBlendColor), bf);
+    uint32_t ref = SimpleState(s, kMStencilRef) & 0xFF;
+    if (binds_.output && !std::memcmp(bf, binds_.blend, sizeof(bf)) && ref == binds_.stencil) return;
     vkCmdSetBlendConstants(Cmd(), bf);
-    vkCmdSetStencilReference(Cmd(), VK_STENCIL_FACE_FRONT_AND_BACK, SimpleState(s, kMStencilRef) & 0xFF);
+    vkCmdSetStencilReference(Cmd(), VK_STENCIL_FACE_FRONT_AND_BACK, ref);
+    binds_.output = true;
+    std::memcpy(binds_.blend, bf, sizeof(bf));
+    binds_.stencil = ref;
 }
 
 void VulkanBackend::CaptureTextures(const State& s, const DrawTextures& stages) {
@@ -2867,7 +2935,10 @@ void VulkanBackend::DrawGeometry(const Assembled& a) {
         strides[i] = b.stride;
     }
     if (a.buffer_count) vkCmdBindVertexBuffers2(Cmd(), 0, a.buffer_count, bufs, offsets, nullptr, strides);
-    vkCmdSetPrimitiveTopology(Cmd(), Topology(a));
+    VkPrimitiveTopology topology = Topology(a);
+    if (!binds_.assembly || topology != binds_.topology) vkCmdSetPrimitiveTopology(Cmd(), topology);
+    binds_.assembly = true;
+    binds_.topology = topology;
     if (!a.index_count) {
         vkCmdDraw(Cmd(), a.draw_count, 1, 0, 0);
         return;
@@ -2887,6 +2958,11 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     }
     PerfScope perf_draw{g_perf.draw};
     g_perf.draws++;
+    if (diag::NoDrawReuse()) {
+        binds_ = {};
+        last_vsc_at_ = {};
+        last_dc_at_ = {};
+    }
     if (cap_.file) CapStep(s.rt);
     if (DepthCopy(s)) return;
     Assembled& a = asm_;
@@ -2942,7 +3018,8 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     }
     SetTextureViewsAndSamplers(s, a, stages, b);
     BeginRendering(bound_rt_ ? &bound_rt_->img : nullptr, bound_ds_ ? &bound_ds_->img : nullptr);
-    vkCmdBindPipeline(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    if (pipeline != binds_.pipeline) vkCmdBindPipeline(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+    binds_.pipeline = pipeline;
     PushBindings(b);
     SetViewportScissor(s, size.w);
     SetBlendFactorStencilRef(s);
@@ -3479,6 +3556,7 @@ void VulkanBackend::RenderUi() {
     if (app::kGame.ui) app::kGame.ui(fps_);
     ImGui::Render();
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), Cmd());
+    binds_ = {};
 }
 
 void VulkanBackend::PresentImage(uint32_t index) {

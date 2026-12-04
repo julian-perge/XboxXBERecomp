@@ -1974,6 +1974,11 @@ void D3D12Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
     }
     PerfScope perf_draw{g_perf.draw};
     g_perf.draws++;
+    if (diag::NoDrawReuse()) {
+        binds_ = {};
+        last_vsc_gpu_ = 0;
+        last_dc_gpu_ = 0;
+    }
     if (cap_.file) CapStep(s.rt);
     if (DepthCopy(s)) return;
     DrawEnd draw_end{ext_};
