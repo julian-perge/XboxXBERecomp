@@ -23,7 +23,16 @@ typedef double __attribute__((aligned(1), may_alias)) x86_f64u;
 
 // The recompiled code is built on the player's PC into a DLL beside the executable (app/game_code.cpp). The executable
 // exports the runtime and its overrides, which the DLL imports; a function with no override links to its body.
-#if defined(X86_GAME_CODE) && defined(_WIN32)
+#if defined(X86_GAME_CODE) && defined(__MINGW32__)
+// The MinGW form of the DLL below. A catch clause reads the vtable of the type_info class, which is data in the
+// executable's C++ runtime, so lld makes a runtime pseudo relocation for it. lld wants the MinGW function that applies
+// those, and the DLL has no C runtime to bring it: this empty one satisfies lld, and dispatch::Load applies the
+// relocations instead.
+#define X86_HOST_API __declspec(dllimport)
+#define X86_HOST_EXPORT
+#define X86_WEAK_FUNC(name, impl) __pragma(comment(linker, "/alternatename:" #name "=" #impl))
+extern "C" __attribute__((used)) inline void _pei386_runtime_relocator() {}
+#elif defined(X86_GAME_CODE) && defined(_WIN32)
 #define X86_HOST_API __declspec(dllimport)
 #define X86_HOST_EXPORT
 #define X86_WEAK_FUNC(name, impl) __pragma(comment(linker, "/alternatename:" #name "=" #impl))

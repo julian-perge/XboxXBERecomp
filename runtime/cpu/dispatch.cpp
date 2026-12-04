@@ -30,6 +30,33 @@
 #ifdef _WIN32
 #include <intrin.h>
 
+#ifdef __MINGW32__
+// The functions the game code DLL calls, which it has no runtime for. The C functions are passed on to ucrtbase.dll,
+// which every Windows 10 and later has. The C++ exception functions and the type_info vtable are the executable's own,
+// from the libstdc++ and libgcc it links statically.
+#pragma comment(linker, "-export:memcpy=ucrtbase.memcpy")
+#pragma comment(linker, "-export:memmove=ucrtbase.memmove")
+#pragma comment(linker, "-export:memset=ucrtbase.memset")
+#pragma comment(linker, "-export:sin=ucrtbase.sin")
+#pragma comment(linker, "-export:cos=ucrtbase.cos")
+#pragma comment(linker, "-export:tan=ucrtbase.tan")
+#pragma comment(linker, "-export:atan2=ucrtbase.atan2")
+#pragma comment(linker, "-export:fmod=ucrtbase.fmod")
+#pragma comment(linker, "-export:remainder=ucrtbase.remainder")
+#pragma comment(linker, "-export:sqrt=ucrtbase.sqrt")
+#pragma comment(linker, "-export:sqrtf=ucrtbase.sqrtf")
+#pragma comment(linker, "-export:log2=ucrtbase.log2")
+#pragma comment(linker, "-export:exp2=ucrtbase.exp2")
+#pragma comment(linker, "-export:ldexp=ucrtbase.ldexp")
+#pragma comment(linker, "-export:frexp=ucrtbase.frexp")
+#pragma comment(linker, "-export:__cxa_begin_catch")
+#pragma comment(linker, "-export:__cxa_end_catch")
+#pragma comment(linker, "-export:__cxa_rethrow")
+#pragma comment(linker, "-export:__gxx_personality_seh0")
+#pragma comment(linker, "-export:_Unwind_Resume")
+#pragma comment(linker, "-export:_ZSt9terminatev")
+#pragma comment(linker, "-export:_ZTVN10__cxxabiv117__class_type_infoE,data")
+#else
 // the C runtime functions the game code DLL calls, passed on to the DLLs that have them
 #pragma comment(linker, "/EXPORT:memcpy=vcruntime140.memcpy")
 #pragma comment(linker, "/EXPORT:memmove=vcruntime140.memmove")
@@ -48,6 +75,7 @@
 #pragma comment(linker, "/EXPORT:exp2=ucrtbase.exp2")
 #pragma comment(linker, "/EXPORT:ldexp=ucrtbase.ldexp")
 #pragma comment(linker, "/EXPORT:frexp=ucrtbase.frexp")
+#endif
 #endif
 
 namespace {
@@ -127,10 +155,65 @@ bool Load(const std::filesystem::path& library) {
     return true;
 }
 #else
+#ifdef __MINGW32__
+// The runtime pseudo relocations of a MinGW game code DLL, which cpu/x86_ops.h leaves to the executable, applied as
+// the MinGW runtime applies them to its own module. Each one names a word of the DLL and the import address table
+// entry of the data the word refers to. lld wrote the address of that entry into the word, so the distance from the
+// entry to the data the loader put in it is added. The DLL exports the two ends of the list (add_xbe_image).
+bool ApplyPseudoRelocations(HMODULE m, const std::filesystem::path& dll) {
+    struct Relocation {
+        uint32_t sym, target, flags;
+    };
+    auto* begin = reinterpret_cast<const uint32_t*>(GetProcAddress(m, "__RUNTIME_PSEUDO_RELOC_LIST__"));
+    auto* end = reinterpret_cast<const uint32_t*>(GetProcAddress(m, "__RUNTIME_PSEUDO_RELOC_LIST_END__"));
+    if (!begin || !end) {
+        LOGE("game code: %ls has no pseudo relocation list", dll.c_str());
+        return false;
+    }
+    if (end - begin < 3) return true;
+    if (begin[0] != 0 || begin[1] != 0 || begin[2] != 1) {
+        LOGE("game code: %ls has pseudo relocations of a version other than 2", dll.c_str());
+        return false;
+    }
+    uint8_t* base = reinterpret_cast<uint8_t*>(m);
+    for (auto* r = reinterpret_cast<const Relocation*>(begin + 3); reinterpret_cast<const uint32_t*>(r) < end; r++) {
+        uint8_t* target = base + r->target;
+        int64_t delta = int64_t(*reinterpret_cast<uintptr_t*>(base + r->sym) - uintptr_t(base + r->sym));
+        uint32_t bits = r->flags & 0xFF;
+        DWORD protect;
+        if (!VirtualProtect(target, bits / 8, PAGE_EXECUTE_READWRITE, &protect)) return false;
+        if (bits == 64) {
+            int64_t value;
+            std::memcpy(&value, target, 8);
+            value += delta;
+            std::memcpy(target, &value, 8);
+        } else if (bits == 32) {
+            int32_t value;
+            std::memcpy(&value, target, 4);
+            int64_t moved = int64_t(value) + delta;
+            if (moved < INT32_MIN || moved > INT32_MAX) {
+                LOGE("game code: a 32-bit pseudo relocation of %ls is out of range", dll.c_str());
+                return false;
+            }
+            value = int32_t(moved);
+            std::memcpy(target, &value, 4);
+        } else {
+            LOGE("game code: %ls has a %u-bit pseudo relocation", dll.c_str(), bits);
+            return false;
+        }
+        VirtualProtect(target, bits / 8, protect, &protect);
+    }
+    return true;
+}
+#endif
+
 // the game code DLL and its tables; data comes by name, as the delay loaded imports carry only functions
 bool Load(const std::filesystem::path& dll) {
     HMODULE m = LoadLibraryW(dll.c_str());
     if (!m) return false;
+#ifdef __MINGW32__
+    if (!ApplyPseudoRelocations(m, dll)) return false;
+#endif
     g_mappings = reinterpret_cast<const X86FuncMapping*>(GetProcAddress(m, "X86FuncMappings"));
     g_continuations = reinterpret_cast<const uint32_t*>(GetProcAddress(m, "X86Continuations"));
     auto* lo = reinterpret_cast<const uint32_t*>(GetProcAddress(m, "X86CodeBase"));

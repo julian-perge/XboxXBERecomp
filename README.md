@@ -49,6 +49,15 @@ A game repository can build its Windows release on Linux. It needs a toolchain f
 
 `tools/windows-cross/Containerfile` is a Linux image with every tool this build needs.
 
+### Windows with MinGW
+
+A game repository can also build for Windows with MinGW in MSYS2's UCRT64 shell, with nothing from Visual Studio. Install the tools with `pacman -S --needed git mingw-w64-ucrt-x86_64-{clang,lld,llvm-tools,cmake,ninja}` and configure with the `clang` and `clang++` of UCRT64. `add_xbe_image` and `cmake/XbeMinGW.cmake` then do what differs from a build for the Microsoft ABI:
+
+- `llvm-dlltool` makes `code.lib`. The executable delay loads `<exe>.dll` with `--delayload` and MinGW's `libdelayimp.a`.
+- The executables link MinGW's C++ runtime statically, so they load no DLL of MSYS2. The release needs no Visual C++ runtime DLLs.
+- The compiler folder holds the `clang.exe` and `ld.lld.exe` of UCRT64 and the DLLs of MSYS2 that they load, about 220 MB. The first start compiles for `x86_64-w64-windows-gnu`.
+- The game code DLL links without a C runtime, so the executable applies the DLL's runtime pseudo relocations after it loads it (`runtime/cpu/dispatch.cpp`). A catch clause of the recompiled code needs one, for the vtable of `type_info`.
+
 ### macOS and Linux
 
 `add_xbe_image` makes the same two parts on macOS and Linux as on Windows: the executable, and the recompiled code as `<exe>.dylib` or `<exe>.so` beside it. A release leaves the library out. The executable builds it on the first start from the player's XBE (`runtime/app/game_code_sdl.cpp`) behind an SDL progress window. It keeps the finished objects when the build is stopped, and the next start carries on. A newer release that is unpacked over the game builds again what it changed.
