@@ -23,7 +23,7 @@ typedef double __attribute__((aligned(1), may_alias)) x86_f64u;
 
 // The recompiled code is built on the player's PC into a DLL beside the executable (app/game_code.cpp). The executable
 // exports the runtime and its overrides, which the DLL imports; a function with no override links to its body.
-#ifdef X86_GAME_CODE
+#if defined(X86_GAME_CODE) && defined(_WIN32)
 #define X86_HOST_API __declspec(dllimport)
 #define X86_HOST_EXPORT
 #define X86_WEAK_FUNC(name, impl) __pragma(comment(linker, "/alternatename:" #name "=" #impl))
@@ -70,7 +70,14 @@ extern "C" __attribute__((used)) inline int _fltused = 0;
 // runtime services, implemented in cpu/dispatch.cpp
 X86_HOST_API void x86_icall(X86Context& ctx, uint8_t* base, uint32_t target);
 // a jump to a C++ catch continuation unwinds the host stack to the frame that resumes there (esp as the CRT set it)
-struct X86Resume {
+#ifdef _WIN32
+#define X86_THROWN
+#else
+// The executable throws it and the game code library catches it. The two compare the type by its name only when it
+// has default visibility. As a hidden type each would have its own, and the catch would not match.
+#define X86_THROWN __attribute__((visibility("default")))
+#endif
+struct X86_THROWN X86Resume {
     uint32_t target, esp;
 };
 X86_HOST_API void x86_resume(X86Context& ctx, uint8_t* base, const X86Resume& r);
