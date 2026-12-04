@@ -153,7 +153,10 @@ Mode Desktop() {
     mi.cbSize = sizeof(mi);
     DEVMODEW dm{};
     dm.dmSize = sizeof(dm);
-    if (GetMonitorInfoW(mon, &mi) && EnumDisplaySettingsW(mi.szDevice, ENUM_REGISTRY_SETTINGS, &dm))
+    // The display of Windows Sandbox has no mode in the registry: the call succeeds there and gives 0x0. The size of
+    // the primary screen stands in.
+    if (GetMonitorInfoW(mon, &mi) && EnumDisplaySettingsW(mi.szDevice, ENUM_REGISTRY_SETTINGS, &dm) &&
+        dm.dmPelsWidth && dm.dmPelsHeight)
         return {dm.dmPelsWidth, dm.dmPelsHeight};
     return {uint32_t(GetSystemMetrics(SM_CXSCREEN)), uint32_t(GetSystemMetrics(SM_CYSCREEN))};
 #else
