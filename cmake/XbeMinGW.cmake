@@ -7,6 +7,8 @@
 # copies the two programs to DESTINATION, and each DLL they load from their own folder, and the DLLs those load in
 # turn. A DLL that is not in that folder is a part of Windows.
 if(CMAKE_SCRIPT_MODE_FILE)
+    # a script starts with the policies of CMake 2.x, without if(IN_LIST)
+    cmake_minimum_required(VERSION 3.25)
     get_filename_component(bin ${CLANG} DIRECTORY)
     set(queue ${CLANG} ${LINKER})
     set(seen)
