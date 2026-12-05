@@ -855,11 +855,12 @@ def main():
     run_host(host, work, cases, args.seed)
 
     games = sorted({case.name.split("/")[1] for case in dumps})
-    where = (
-        f"from {', '.join(games)} in {args.dumps}"
-        if dumps
-        else f"NONE: {args.dumps} holds no .state file"
-    )
+    if dumps:
+        where = f"from {', '.join(games)} in {args.dumps}"
+    elif args.only:
+        where = "the pattern of --only names none"
+    else:
+        where = f"NONE: {args.dumps} holds no .state file"
     print(f"shader oracle: {len(cases)} states (dumped {len(dumps)} {where})")
     forms = {}
     for case in cases:
