@@ -50,3 +50,86 @@ When you fix a known issue, remove its `[[known]]` entry in the same change. A d
 ### Vendored files
 
 `x86_oracle/third_party/xboxrecomp` holds unchanged files of sp00nznet/xboxrecomp at commit 37b61d5 with their licence: the conformance case list (`tools/conformance/cases.py`) and the package of the fuzz generator (`tools/diff`).
+
+## Shader oracle
+
+```
+uv run tests/shader_oracle/run.py
+```
+
+It checks the HLSL that `runtime/gpu/shaders.cpp` generates for NV2A vertex programs and register combiners against the CPU evaluators of sp00nznet/xboxrecomp (`nv2a_vsh_interp.c` and `nv2a_combiner.c`).
+Run it before you merge a change in `runtime/gpu/shaders.cpp`.
+It runs on Windows only, because it runs the HLSL on WARP, the software driver of Direct3D 11. It needs `uv`, `clang` and `clang++` on PATH (MSYS2 UCRT64).
+The first run builds the host into `out/shader_oracle`. A run takes about 40 seconds without dumped states and about 2.5 minutes with the 2450 dumped states of the two games.
+
+What it runs:
+
+- The states in `shader_oracle/cases`. Each is a hand-written state that shows one edge.
+- The dumped states of the games, when the dumps folder has them (see "Dumped states").
+- 400 pixel states and 200 vertex states of the fuzz generators in `run.py` with seed 1.
+
+A state is a text file. A vertex state holds the program words, the 192 constants, the input registers with their formats and the raw bytes of up to 8 vertices. A pixel state holds the fields of `PixelKey` (the combiner registers, the texture modes, the fixed-function words) and the combiner factors.
+
+How it works: `host.cpp` is compiled against `runtime/gpu/shaders.cpp` of this checkout and the two evaluators. For a vertex state it compiles `VertexProgramHlsl`, draws the vertices through the input layout of the dumped formats and reads the outputs back with stream output. For a pixel state it compiles `PixelHlsl`, draws 48 samples (all inputs 0, all 1, all 128/255, then random 8-bit values from the seed) into a float target with 1x1 textures and reads the colours back. The evaluators get the same inputs. `run.py` compares the two results.
+
+It compares, with an absolute and relative tolerance of 1e-4: `oPos` (ours taken back from clip space to screen space), `oD0`, `oD1`, the fog value and `oT0` to `oT3` of each vertex, and the colour of each pixel with ours clamped to 0..1.
+
+It does not compare:
+
+- A vertex or pixel for which the reference gives infinity or NaN.
+- `oB0`, `oB1` and `oPts`. The reference has them, the host does not read them back.
+- The fixed-function vertex pipeline. Only vertex programs are dumped.
+- Texture sampling. The test gives each stage one texel and gives the reference the result of each stage: (0,0,0,1) for no texture, the coordinates for pass-through, the texel for a sampling mode. The dot-product and bump modes are not checked.
+- Alpha kill, the alpha test, shadow compare, fog blending without a final combiner and the wide and render-target texture flags. The host turns them off.
+- A pixel state that is not programmable. It is skipped, and the output says how many.
+
+The output gives the count of vertex instruction forms that ran (102 with the dumps of 2026-12-05, 37 of them in the dumps). A form is the MAC and ILU operation of one instruction, such as `mac mad + ilu rcp`. A green run proves only the forms it ran.
+
+### Dumped states
+
+The dumps are game data. They are not in the repo. The default folder is `~/.local/share/xbe-shader-oracle/dumps` (`--dumps` or `XBE_SHADER_DUMPS` change it). Without dumps the run says `dumped 0 NONE` and checks only the cases and the fuzz states.
+
+To make them:
+
+1. In a worktree of the game repo, apply the capture patch to the SDK and build: `git -C sdk apply <this checkout>/tests/shader_oracle/capture_state.patch`, then `build.bat`. Do not commit the patch there. It makes `CaptureShaders` write a `.state` file beside each shader of a captured frame.
+2. Run the walk of the game with frame captures, with the sound off: `tools/check_windows.sh household vulkan` in bustinout-recomp, `tools/check_windows.sh city vulkan` in urbz-recomp.
+3. Collect: `uv run tests/shader_oracle/run.py --collect <game worktree>/out/check --game bustinout` (or `--game urbz`). The walk keeps only the newest 12 captured frames, so run this command each few seconds while the walk runs. It copies each new state once, named by its hash.
+
+On 2026-12-05 the two walks gave 609 states of Bustin' Out and 1841 of The Urbz: 2361 vertex programs and 89 pixel states, all 89 programmable.
+
+### Where the reference is not the NV2A
+
+xemu (commit 04ff7fb, `hw/xbox/nv2a/pgraph/glsl/vsh-prog.c`) and the NV_vertex_program1_1 specification decide these. Ours follows them.
+
+- RCC clamps to 2^64. The reference has 1.884467e19, a typing error. `REFERENCE_CORRECTIONS` in `run.py` corrects the copy that the host is built from. The vendored file stays unchanged.
+- A write to `oFog` puts the first lanes of the result into the lanes of the mask. The reference writes lane by lane. The fuzz writes `oFog` only with the mask x, where both agree.
+- In an instruction with a MAC and an ILU operation, the MAC cannot write R1. The reference lets it. The fuzz does not make such a write.
+- MUX on the low bit of `r0.a` is defined only for an 8-bit `r0.a`. The fuzz uses it only in stage 0.
+
+The fuzz gives a scalar ILU operation a constant operand that is not zero. The edges at zero are in `shader_oracle/cases`.
+
+### Result
+
+`PASS` and exit code 0 mean that every mismatch is in `shader_oracle/known_mismatches.toml`. `FAIL` and exit code 1 mean that a mismatch is new or that a state did not run. For a new mismatch the script prints the state file, the inputs and both results. It also finds the place: for a vertex the first instruction after which a register or an output differs, for a pixel the first combiner stage, or the final combiner, or the texture stages.
+
+| Option | Use |
+| --- | --- |
+| `--only <pattern>` | Run only the states whose name matches the pattern (`case/*`, `dump/urbz/*`, `fuzz/vertex_0039`), and print the known mismatches in full |
+| `--seed N`, `--fuzz-pixel N`, `--fuzz-vertex N` | Change the fuzz run |
+| `--dumps <folder>` | Read the dumped states from this folder |
+| `--collect <folder> --game <name>` | Copy the states of a capture folder into the dumps folder |
+| `--show N` | Examples to print for each mismatch (default 2) |
+| `--localize N` | States for which the script finds the place (default 60). A state past this limit gets the key `not localized` and counts as new |
+| `--tolerance X` | Absolute and relative tolerance (default 1e-4) |
+
+### When a mismatch is new
+
+1. Find which side is wrong. xemu and the NV_vertex_program and NV_register_combiners specifications decide. The reference is wrong in some cases.
+2. Ours is wrong: fix it, or open an issue and add a `[[known]]` entry with the issue number. `keys` are patterns for the keys that the output prints (`vertex:mac add + ilu rcp to oT0`, `vertex:unwritten oD1.a`, `pixel:stage.rgb.sum`). `states` limits the entry to states with those names. Add a state to `shader_oracle/cases` that shows it without the dumps.
+3. The reference is wrong: add a correction to `REFERENCE_CORRECTIONS` with the source, or keep the fuzz away from the case and write it down above.
+
+When you fix a known issue, remove its `[[known]]` entry in the same change. A default run prints a note for each known entry that did not occur.
+
+### Vendored files
+
+`shader_oracle/third_party/xboxrecomp` holds unchanged files of sp00nznet/xboxrecomp at commit 37b61d5 with their licence: the register combiner evaluator and the vertex program interpreter (`src/kernel`).
