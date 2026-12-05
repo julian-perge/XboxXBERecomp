@@ -51,6 +51,7 @@ ROTATES = {"rol", "ror"}
 CARRY_ROTATES = {"rcl", "rcr"}
 DOUBLE_SHIFTS = {"shld", "shrd"}
 BIT_TESTS = {"bt", "bts", "btr", "btc"}
+COPIES_OF_UNCOMPARED_STATE = {"fnstsw", "pushfd", "lahf"}
 X87_EFLAGS_COMPARES = {"fcomi", "fcomip", "fucomi", "fucomip", "fcompi", "fucompi"}
 X87_CONDITION_SETTERS = {"fxam": 0x4500, "ftst": 0x4500, "fprem": 0x4500, "fprem1": 0x4500}
 X87_CONDITION_SETTERS |= dict.fromkeys(("fsin", "fcos", "fsincos", "fptan"), 0x0400)
@@ -120,13 +121,11 @@ def die(message):
     sys.exit(f"x86 oracle: {message}")
 
 
-def sh(command, cwd=None, quiet=True):
-    result = subprocess.run(command, cwd=cwd, capture_output=True, text=True, check=False)
+def sh(command):
+    result = subprocess.run(command, capture_output=True, text=True, check=False)
     if result.returncode:
         sys.stderr.write(result.stdout + result.stderr)
         die(f"command failed with exit code {result.returncode}: {' '.join(map(str, command))}")
-    if not quiet:
-        sys.stderr.write(result.stderr)
     return result.stdout
 
 
@@ -995,7 +994,7 @@ def execute(tools, work, snippets, jobs):
 def prefix_snippets(snippet, run):
     out = []
     for count in range(1, len(snippet.insns)):
-        if snippet.insns[count - 1].mnemonic in ("fnstsw", "pushfd", "lahf"):
+        if snippet.insns[count - 1].mnemonic in COPIES_OF_UNCOMPARED_STATE:
             continue
         cut = snippet.insns[count].address
         code = snippet.code[:cut] + b"\x90" * (len(snippet.code) - cut)
@@ -1027,10 +1026,7 @@ def localize(tools, work, oracle, mismatches, jobs):
     for mismatch in mismatches:
         real = [i for i, insn in enumerate(mismatch.snippet.insns) if insn.mnemonic != "nop"]
         mismatch.insn_index = real[-1]
-        if (
-            mismatch.run.got.status in ("unimplemented", "trap")
-            and mismatch.run.got.fault_offset >= 0
-        ):
+        if mismatch.run.got.fault_offset >= 0:
             at = [
                 i
                 for i, insn in enumerate(mismatch.snippet.insns)

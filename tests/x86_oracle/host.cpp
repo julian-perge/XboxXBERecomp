@@ -64,7 +64,7 @@ std::vector<uint8_t> HexBytes(const std::string& s) {
     std::exit(2);
 }
 
-}  // namespace
+}
 
 void x86_icall(X86Context&, uint8_t*, uint32_t target) { g_icalls.push_back(target); }
 void x86_resume(X86Context&, uint8_t*, const X86Resume& r) { throw Trap{r.target, "resume"}; }
