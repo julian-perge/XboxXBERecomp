@@ -1,0 +1,88 @@
+diff --git a/runtime/gpu/backend_common.cpp b/runtime/gpu/backend_common.cpp
+index 1c3d2f8..ecde581 100644
+--- a/runtime/gpu/backend_common.cpp
++++ b/runtime/gpu/backend_common.cpp
+@@ -871,7 +871,83 @@ void EndDrawLine(CaptureLog& cap, const State& s, const Assembled& a, uint32_t c
+     fputc('\n', cap.file);
+ }
+ 
++namespace {
++
++constexpr uint32_t kStateVertices = 8;
++constexpr size_t kStateInputBytes = 16;
++
++FILE* OpenState(const CaptureLog& cap, const char* kind, uint64_t key) {
++    char name[48];
++    snprintf(name, sizeof(name), "%s_%016llX.state", kind, (unsigned long long)key);
++    return _wfopen((cap.dir / name).c_str(), L"w");
++}
++
++void StateWords(FILE* f, const char* name, const uint32_t* words, size_t count) {
++    fprintf(f, "%s", name);
++    for (size_t i = 0; i < count; i++) fprintf(f, " %X", words[i]);
++    fputc('\n', f);
++}
++
++void StateFloats(FILE* f, const char* name, const float* values, size_t count) {
++    fprintf(f, "%s", name);
++    for (size_t i = 0; i < count; i++) {
++        uint32_t bits;
++        std::memcpy(&bits, &values[i], sizeof(bits));
++        fprintf(f, " %X", bits);
++    }
++    fputc('\n', f);
++}
++
++void CaptureVertexState(const CaptureLog& cap, const State& s, const Assembled& a, const DrawShaders& sh) {
++    if (!sh.prog || !s.vs) return;
++    FILE* f = OpenState(cap, "vs", sh.vkey);
++    if (!f) return;
++    fprintf(f, "kind vertex\nregs %X\ndecode %X %X\n", a.regs, uint32_t(a.decode >> 32), uint32_t(a.decode));
++    StateWords(f, "program", s.vs->program.data(), s.vs->program.size());
++    StateFloats(f, "constants", &s.vsc[0][0], kVsConstants * 4);
++    uint32_t n = std::min(a.vertex_count, kStateVertices);
++    for (uint32_t i = 0; i < n; i++) {
++        uint32_t v = uint32_t(uint64_t(i) * a.vertex_count / n);
++        for (uint32_t r = 0; r < 16; r++) {
++            if (!((a.regs >> r) & 1)) continue;
++            const VertexElement& e = a.elements[r];
++            const VertexBuffer& b = a.buffers[e.buffer];
++            size_t at = size_t(v) * b.stride + e.offset;
++            if (!b.src || at >= b.bytes) continue;
++            fprintf(f, "input %X %X %X ", i, r, e.format);
++            for (size_t k = 0; k < std::min(kStateInputBytes, b.bytes - at); k++) fprintf(f, "%02X", b.src[at + k]);
++            fputc('\n', f);
++        }
++    }
++    fclose(f);
++}
++
++void CapturePixelState(const CaptureLog& cap, const State& s, const DrawShaders& sh, const PixelKey& pk) {
++    FILE* f = OpenState(cap, "ps", sh.pkey);
++    if (!f) return;
++    fprintf(f, "kind pixel\nprogrammable %X\ncount %X\n", pk.programmable, pk.count);
++    StateWords(f, "rgb_in", pk.rgb_in, 8);
++    StateWords(f, "a_in", pk.a_in, 8);
++    StateWords(f, "rgb_out", pk.rgb_out, 8);
++    StateWords(f, "a_out", pk.a_out, 8);
++    fprintf(f, "final %X %X\ntexture_modes %X\ndot_mapping %X\ninput_texture %X\ncompare_mode %X\ntextures",
++            pk.final_abcd, pk.final_efg, pk.tex_modes, pk.dot_mapping, pk.input_texture, pk.compare_mode);
++    for (const TexInfo& t : pk.tex) fprintf(f, " %X %X %X %X", t.kind, t.rect, t.shadow, t.flags);
++    fputc('\n', f);
++    StateWords(f, "fixed", &pk.ff[0][0], 36);
++    fprintf(f, "flags %X %X %X %X %X %X\n", pk.alphakill, pk.flat, pk.two_sided, pk.proj, pk.quad, pk.alphatest);
++    DrawConstants c{};
++    FillCombinerConstants(s, c);
++    StateFloats(f, "factors", &c.pc[0][0], std::size(c.pc) * 4);
++    fprintf(f, "specular %X\n", s.rs[kRsSpecularEnable] ? 1 : 0);
++    fclose(f);
++}
++
++}  // namespace
++
+ void CaptureShaders(CaptureLog& cap, const State& s, const Assembled& a, const DrawShaders& sh, const PixelKey& pk) {
++    if (!cap.shaders.count(sh.vkey)) CaptureVertexState(cap, s, a, sh);
++    if (!cap.shaders.count(sh.pkey)) CapturePixelState(cap, s, sh, pk);
+     std::string src = ReversedDepthHlsl(VertexHlsl(s, a, sh));
+     CaptureShader(cap, "vs", sh.vkey, sh.quad ? QuadHlsl(std::move(src)) : src);
+     CaptureShader(cap, "ps", sh.pkey, PixelHlsl(pk));
