@@ -161,11 +161,15 @@ Mode Desktop() {
 Mode Output() {
     const Settings& s = Get();
     if (s.display_mode != DisplayMode::Borderless && s.width && s.height) return {s.width, s.height};
+#ifndef _WIN32
+    platform::Size client = platform::ClientSize();
+    if (s.display_mode == DisplayMode::Borderless && client.width && client.height) return {client.width, client.height};
+#endif
     return Desktop();
 }
 
 // Output for every frame: the desktop mode lookup reads the registry, so it runs again only when the resolution
-// setting or the window's monitor changes
+// setting, the display mode or the window's monitor changes
 Mode CachedOutput() {
     struct Key {
         uint32_t width;
@@ -175,6 +179,7 @@ Mode CachedOutput() {
         HMONITOR monitor;
 #else
         uint64_t desktop;  // the window thread keeps the size of the window's display, which changes with the display
+        uint64_t client;
 #endif
         bool operator==(const Key&) const = default;
     };
@@ -186,7 +191,9 @@ Mode CachedOutput() {
     Key now{s.width, s.height, s.display_mode, MonitorFromWindow(static_cast<HWND>(Window()), MONITOR_DEFAULTTOPRIMARY)};
 #else
     platform::Size desk = platform::DesktopSize();
-    Key now{s.width, s.height, s.display_mode, uint64_t(desk.width) << 32 | desk.height};
+    platform::Size client = platform::ClientSize();
+    Key now{s.width, s.height, s.display_mode, uint64_t(desk.width) << 32 | desk.height,
+            uint64_t(client.width) << 32 | client.height};
 #endif
     std::lock_guard<std::mutex> guard(lock);
     if (!(now == key) || !mode.height) {
