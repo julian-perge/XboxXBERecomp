@@ -10,6 +10,7 @@
 #endif
 
 #include <algorithm>
+#include <charconv>
 #include <fstream>
 #include <mutex>
 #include <sstream>
@@ -17,6 +18,7 @@
 #include <toml++/toml.hpp>
 
 #include "app/app.h"
+#include "app/setting_list.h"
 #ifndef _WIN32
 #include "app/platform.h"
 #endif
@@ -28,7 +30,6 @@ namespace app {
 
 namespace {
 
-const char* kModes[] = {"fullscreen", "borderless", "windowed"};
 // by Renderer
 const char* kRenderers[] = {"d3d11", "d3d12", "vulkan"};
 
@@ -45,15 +46,6 @@ Renderer ParseRenderer(const toml::table& t, Renderer fallback) {
 // by Aspect, Auto has none
 const float kAspects[] = {0.0f, 4.0f / 3.0f, 16.0f / 9.0f, 16.0f / 10.0f, 21.0f / 9.0f, 32.0f / 9.0f};
 constexpr float kWide = 16.0f / 9.0f;  // the title's own widescreen picture
-
-// the index of the name in names, or fallback for a name this build does not know
-template <size_t N>
-uint32_t ParseName(const toml::table& t, const char* key, const char* const (&names)[N], uint32_t fallback) {
-    std::string name = t[key].value_or(std::string());
-    for (uint32_t i = 0; i < N; i++)
-        if (name == names[i]) return i;
-    return fallback;
-}
 
 std::filesystem::path File() { return ExeDir() / kGame.settings; }
 
@@ -76,68 +68,46 @@ Settings& Get() {
 
 void Load() {
     Settings& s = Get();
+    SettingList& list = Registry();
     toml::table t;
     try {
         t = toml::parse_file(File().string());
     } catch (...) {
         return;
     }
-    std::string mode = t["display_mode"].value_or(std::string(kModes[uint32_t(s.display_mode)]));
-    for (uint32_t i = 0; i < 3; i++)
-        if (mode == kModes[i]) s.display_mode = DisplayMode(i);
-    s.width = t["width"].value_or(s.width);
-    s.height = t["height"].value_or(s.height);
-    s.render_percent = t["render_percent"].value_or(s.render_percent);
-    s.fps_cap = t["fps_cap"].value_or(s.fps_cap);
-    s.vsync = t["vsync"].value_or(s.vsync);
-    s.aniso = t["anisotropic_filtering"].value_or(s.aniso);
     s.renderer = ParseRenderer(t, s.renderer);
+    for (SettingDef& def : list.settings) {
+        if (!def.in_file || !def.set) continue;
+        const toml::node* node = t.get(def.key);
+        if (!node) continue;
+        if (auto b = node->value_exact<bool>()) def.set(*b ? "true" : "false");
+        else if (auto n = node->value_exact<int64_t>()) def.set(std::to_string(*n));
+        else if (auto str = node->value_exact<std::string>()) def.set(*str);
+    }
 #ifndef _WIN32
     s.renderer = Renderer::Vulkan;  // A settings file from Windows may name a Direct3D renderer.
 #endif
-    s.custom_textures = t["custom_textures"].value_or(s.custom_textures);
-    s.dump_textures = t["dump_textures"].value_or(s.dump_textures);
-    s.texture_dump_format = std::min(t["texture_dump_format"].value_or(s.texture_dump_format), 1u);
-    s.join_ip = t["join_ip"].value_or(s.join_ip);
-    s.audio_output = std::min(t["audio_output"].value_or(s.audio_output), audio::kOutputMono);
-    s.aspect_ratio = Aspect(ParseName(t, "aspect_ratio", kAspectNames, uint32_t(s.aspect_ratio)));
-    s.ultrawide = t["ultrawide"].value_or(s.ultrawide);
-    s.hdr = HdrMode(ParseName(t, "hdr", kHdrNames, uint32_t(s.hdr)));
-    s.hdr_paper_white = t["hdr_paper_white"].value_or(s.hdr_paper_white);
-    s.hdr_peak = t["hdr_peak"].value_or(s.hdr_peak);
-    for (const Option& o : kGame.options) {
-        if (o.flag) *o.flag = t[o.key].value_or(*o.flag);
-        else *o.value = t[o.key].value_or(*o.value);
-    }
     if (kGame.load) kGame.load(&t);
     audio::SetOutputMode(s.audio_output);
+}
+
+bool SettingsFileExists() {
+    std::error_code ec;
+    return std::filesystem::exists(File(), ec);
 }
 
 namespace {
 
 toml::table Table() {
-    const Settings& s = Get();
-    toml::table t{{"display_mode", kModes[uint32_t(s.display_mode)]},
-                  {"width", int64_t(s.width)},
-                  {"height", int64_t(s.height)},
-                  {"render_percent", int64_t(s.render_percent)},
-                  {"fps_cap", int64_t(s.fps_cap)},
-                  {"vsync", s.vsync},
-                  {"anisotropic_filtering", int64_t(s.aniso)},
-                  {"renderer", kRenderers[uint32_t(s.renderer)]},
-                  {"custom_textures", s.custom_textures},
-                  {"dump_textures", s.dump_textures},
-                  {"texture_dump_format", int64_t(s.texture_dump_format)},
-                  {"join_ip", s.join_ip},
-                  {"audio_output", int64_t(s.audio_output)},
-                  {"aspect_ratio", kAspectNames[uint32_t(s.aspect_ratio)]},
-                  {"ultrawide", s.ultrawide},
-                  {"hdr", kHdrNames[uint32_t(s.hdr)]},
-                  {"hdr_paper_white", int64_t(s.hdr_paper_white)},
-                  {"hdr_peak", int64_t(s.hdr_peak)}};
-    for (const Option& o : kGame.options) {
-        if (o.flag) t.insert(o.key, *o.flag);
-        else t.insert(o.key, int64_t(*o.value));
+    toml::table t;
+    for (const SettingDef& def : Registry().settings) {
+        if (!def.in_file || !def.get) continue;
+        std::string value = def.get();
+        int64_t n = 0;
+        bool number = def.kind == SettingKind::Number || (def.kind == SettingKind::Choice && def.numeric);
+        if (def.kind == SettingKind::Toggle) t.insert(def.key, value == "true");
+        else if (number && std::from_chars(value.data(), value.data() + value.size(), n).ec == std::errc()) t.insert(def.key, n);
+        else t.insert(def.key, value);
     }
     if (kGame.save) kGame.save(&t);
     return t;

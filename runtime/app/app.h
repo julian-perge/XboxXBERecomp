@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -49,11 +50,14 @@ struct Settings {
     HdrMode hdr = HdrMode::Off;
     uint32_t hdr_paper_white = 200;  // nits the game's white is shown at in HDR
     uint32_t hdr_peak = 0;           // nits nothing goes past in HDR, 0 the display's own maximum
+    bool skip_launcher = false;
+    std::string disc;
 };
 
 Settings& Get();
 void Load();
 void Save();
+bool SettingsFileExists();
 void LogSettings();  // every setting, as the settings file has them
 void LogSystem();    // the machine and the settings, at a run's start
 void ApplyDisplay();  // any thread
@@ -89,6 +93,13 @@ HdrStatus Hdr();
 void SetHdr(const HdrStatus& status);
 
 std::filesystem::path ExeDir();
+inline std::filesystem::path PathFromUtf8(const std::string& text) {
+    return std::filesystem::path(std::u8string(text.begin(), text.end()));
+}
+inline std::string Utf8Path(const std::filesystem::path& path) {
+    std::u8string text = path.u8string();
+    return std::string(text.begin(), text.end());
+}
 // the game in assets (game_files.cpp): its folder and this executable's xbe, from the extracted files or a disc
 // image (.iso), which it mounts as D:; false after telling the player what is missing
 struct GameFiles {
@@ -96,10 +107,56 @@ struct GameFiles {
     std::vector<uint8_t> xbe;
 };
 bool FindGame(GameFiles& game);
+
+enum class DiscState { Ready, OtherRelease, NoXbe, NotADisc, Missing };
+struct DiscCheck {
+    std::filesystem::path path;
+    DiscState state = DiscState::Missing;
+    bool image = false;
+    std::string sha1;
+    std::string title;
+    std::string why;
+};
+DiscCheck CheckDisc(const std::filesystem::path& path);
+bool HasXbe(const std::filesystem::path& dir);
+std::vector<DiscCheck> FindDiscs();
+bool OpenGame(const std::filesystem::path& path, GameFiles& game);
+// A file of a disc that is not mounted, for the launcher's pictures.
+class DiscFiles {
+public:
+    explicit DiscFiles(const std::filesystem::path& path);
+    ~DiscFiles();
+    DiscFiles(const DiscFiles&) = delete;
+    DiscFiles& operator=(const DiscFiles&) = delete;
+    // A path inside the disc, with \ or / between folders, in any case.
+    bool Read(std::string_view path, std::vector<uint8_t>& out) const;
+    const std::filesystem::path& Path() const { return path_; }
+
+private:
+    std::filesystem::path path_;
+    struct Image;
+    Image* image_ = nullptr;
+};
 std::string Sha1(const std::vector<uint8_t>& data);  // lower case hex
 // the recompiled code, <exe>.dll, built from the game in assets when missing or out of date (game_code.cpp) and
 // loaded; false after telling the player why the game cannot start, or when they chose not to start it yet
 bool PrepareGameCode(const GameFiles& game);
+enum class CodeState { Idle, Running, Ready, Failed, Stopped };
+struct CodeProgress {
+    CodeState state = CodeState::Idle;
+    float fraction = 0.0f;
+    std::string stage;
+    std::string time_left;
+    std::string failure;
+    uint64_t compiler_bytes = 0;
+};
+bool GameCodeStale(const GameFiles& game);
+void StartGameCode(const GameFiles& game);
+CodeProgress GameCodeProgress();
+void StopGameCode();
+void EndGameCode(bool delete_compiler);
+enum class LaunchResult { Play, Skipped, Quit };
+LaunchResult RunLauncher(GameFiles& game, bool relaunched);
 int Instance();  // --instance N on the command line, 0 without: a second copy on this PC for system link tests
 void* Window();  // HWND
 // boot splash: GameInfo::splash .bmp or .png beside the exe, up before the game window
@@ -114,6 +171,22 @@ void FinishHandover();  // any thread but the window thread's: opens the game wi
 
 // held around ImGui: the window thread's messages and the renderer's frame
 std::recursive_mutex& UiLock();
+
+class SettingList;
+// RGBA, 8 bits a channel, rows top down.
+struct Picture {
+    uint32_t width = 0, height = 0;
+    std::vector<uint8_t> rgba;
+};
+// What a game adds to the SDK's launcher. Its look comes from the files of its launcher folder, which the build puts
+// into the executable (add_xbe_image): skin.rcss after the SDK's style sheet, its pictures, and fonts (.ttf, .otf).
+// A launcher folder beside the executable takes the place of both while a skin is made.
+struct Launcher {
+    // Adds the game's settings and presets, and can change or hide the SDK's.
+    void (*settings)(SettingList& list) = nullptr;
+    // Makes the picture a skin names "disc:<name>" from the player's disc. False when it has none of that name.
+    bool (*picture)(const char* name, const DiscFiles& disc, Picture& out) = nullptr;
+};
 
 // what the game repo defines once
 struct Option {  // a setting in the settings file, flag or value
@@ -157,6 +230,8 @@ struct GameInfo {
     // same clip space, so for a draw into the widened frame the SDK multiplies this x by the frame's growth. A program
     // that does not read the register, such as the title's 2-D one, keeps its size and only moves to the middle.
     uint32_t hor_plus_scale = 58;
+    // The launcher shows before each start while this is set and the player has not turned it off.
+    const Launcher* launcher = nullptr;
 };
 extern const GameInfo kGame;
 

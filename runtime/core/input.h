@@ -1,9 +1,7 @@
 #pragma once
 #include <cstdint>
 
-#ifndef _WIN32
 union SDL_Event;
-#endif
 
 namespace input {
 
@@ -16,9 +14,9 @@ struct Pad {
 };
 
 void Init();  // window thread, before boot; the game code window starts it earlier
-#ifndef _WIN32
 // window thread, each event of its loop: SDL's events are pumped there alone, so the plug and unplug notices come from it
 void OnEvent(const SDL_Event& e);
+#ifndef _WIN32
 // window thread, each turn of its loop: the next state of the XBE_VIRTUAL_PAD test controller
 void Tick();
 #endif

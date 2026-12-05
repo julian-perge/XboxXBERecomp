@@ -23,12 +23,8 @@ FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git G
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
 set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-if(WIN32)
-    set(SDL_RENDER OFF CACHE BOOL "" FORCE)
-else()
-    # the first-start window (runtime/app/game_code_sdl.cpp) draws through SDL's renderer
-    set(SDL_RENDER ON CACHE BOOL "" FORCE)
-endif()
+# the launcher (runtime/launcher) and the first-start window off Windows draw through SDL's renderer
+set(SDL_RENDER ON CACHE BOOL "" FORCE)
 set(SDL_GPU OFF CACHE BOOL "" FORCE)
 set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
 # guest threads read the pads, which SDL's debug-only main thread checks reject
@@ -42,6 +38,22 @@ FetchContent_Declare(dxc
     URL https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/dxc_2025_07_14.zip
     URL_HASH SHA256=9ad895a6b039e3a8f8c22a1009f866800b840a74b50db9218d13319e215ea8a4
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+# The launcher: RmlUi on SDL's renderer, its fonts through FreeType. FreeType is built here without the libraries it can
+# use for compressed fonts, and RmlUi finds it through the alias below.
+set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_PNG ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
+FetchContent_Declare(freetype GIT_REPOSITORY https://github.com/freetype/freetype.git GIT_TAG VER-2-14-3 GIT_SHALLOW TRUE)
+set(RMLUI_SAMPLES OFF CACHE BOOL "" FORCE)
+set(RMLUI_FONT_ENGINE freetype CACHE STRING "" FORCE)
+set(RMLUI_LUA_BINDINGS OFF CACHE BOOL "" FORCE)
+set(RMLUI_SVG_PLUGIN OFF CACHE BOOL "" FORCE)
+set(RMLUI_LOTTIE_PLUGIN OFF CACHE BOOL "" FORCE)
+set(RMLUI_HARFBUZZ_SAMPLE OFF CACHE BOOL "" FORCE)
+set(RMLUI_THIRDPARTY_CONTAINERS ON CACHE BOOL "" FORCE)
+FetchContent_Declare(rmlui GIT_REPOSITORY https://github.com/mikke89/RmlUi.git GIT_TAG 6.3 GIT_SHALLOW TRUE)
 if(WIN32)
 FetchContent_MakeAvailable(zydis tomlplusplus imgui SDL3 vulkan_headers dxc)
 # the shader compiler the Vulkan renderer runs, dxcompiler.dll and dxil.dll: the release's unless XBE_DXC_DIR says
@@ -51,6 +63,49 @@ endif()
 else()
 # Microsoft's DXC release holds Windows binaries only. Off Windows the Vulkan renderer compiles its HLSL with glslang.
 FetchContent_MakeAvailable(zydis tomlplusplus imgui SDL3 vulkan_headers)
+endif()
+set(XBE_SHARED_LIBS ${BUILD_SHARED_LIBS})
+set(BUILD_SHARED_LIBS OFF)
+set(CMAKE_DISABLE_FIND_PACKAGE_Freetype TRUE)
+FetchContent_MakeAvailable(freetype)
+if(NOT TARGET Freetype::Freetype)
+    add_library(Freetype::Freetype ALIAS freetype)
+endif()
+FetchContent_MakeAvailable(rmlui)
+set(BUILD_SHARED_LIBS ${XBE_SHARED_LIBS})
+# stb_image and stb_image_write decode the skin's pictures and save the test screenshots. The Barlow fonts are the
+# launcher's own type. Each file is pinned by its hash.
+set(XBE_LAUNCHER_DOWNLOADS ${CMAKE_BINARY_DIR}/_deps/launcher)
+set(stb_url https://raw.githubusercontent.com/nothings/stb/6b5799bae8a1fe3792691ef4b72ae26434c3e799)
+set(fonts_url https://raw.githubusercontent.com/google/fonts/4662aa00aa3cbe69de11428b65ead922c2ab9683/ofl)
+foreach(download
+        "${stb_url}/stb_image.h|stb/stb_image.h|dfc2aadda6295f67f677587773f25e5bf8c8ad427ed0db7c518525c91e72e020"
+        "${stb_url}/stb_image_write.h|stb/stb_image_write.h|5d89edc8bffd848f3e138b2a1dbec67aadbed591894bde16ade7c83dc233af9b"
+        "${fonts_url}/barlow/Barlow-Regular.ttf|fonts/Barlow-Regular.ttf|95aa02c7c43096e0dd44d787ba6216864a67157e402adab59b35572e0c1577ea"
+        "${fonts_url}/barlow/Barlow-SemiBold.ttf|fonts/Barlow-SemiBold.ttf|86577cb32f8abe3673db53ca0f4221e6856751a4f6730c867e00f720f8bb1fc5"
+        "${fonts_url}/barlow/Barlow-Bold.ttf|fonts/Barlow-Bold.ttf|84e6a4d61e7c3e21f3c50ea6a4f7e5303a3467864c038be6ea3759bab8d547f9"
+        "${fonts_url}/barlowcondensed/BarlowCondensed-SemiBold.ttf|fonts/BarlowCondensed-SemiBold.ttf|7b619d14bc2327509a9ef32b0890f709626f7ecc9ff61191c2a4314c5499d2d9"
+        "${fonts_url}/barlowcondensed/BarlowCondensed-Bold.ttf|fonts/BarlowCondensed-Bold.ttf|e476562ec9c1e16cf16475895b511f08c804f438cc9a9f80a44ea50a0eeb5b65"
+        "${fonts_url}/barlow/OFL.txt|fonts/OFL.txt|186d750eb496a4c17a76385f82be6aea2ac1cf2de074a811d63786cf374ea73f")
+    string(REPLACE "|" ";" parts "${download}")
+    list(GET parts 0 url)
+    list(GET parts 1 name)
+    list(GET parts 2 hash)
+    set(path ${XBE_LAUNCHER_DOWNLOADS}/${name})
+    if(EXISTS ${path})
+        file(SHA256 ${path} have)
+    endif()
+    if(NOT EXISTS ${path} OR NOT have STREQUAL hash)
+        file(DOWNLOAD ${url} ${path} EXPECTED_HASH SHA256=${hash} TLS_VERIFY ON)
+    endif()
+    unset(have)
+endforeach()
+set(XBE_LAUNCHER_FONTS
+    ${XBE_LAUNCHER_DOWNLOADS}/fonts/Barlow-Regular.ttf ${XBE_LAUNCHER_DOWNLOADS}/fonts/Barlow-SemiBold.ttf
+    ${XBE_LAUNCHER_DOWNLOADS}/fonts/Barlow-Bold.ttf ${XBE_LAUNCHER_DOWNLOADS}/fonts/BarlowCondensed-SemiBold.ttf
+    ${XBE_LAUNCHER_DOWNLOADS}/fonts/BarlowCondensed-Bold.ttf)
+file(GLOB XBE_LAUNCHER_SKIN CONFIGURE_DEPENDS ${XBE_SDK_DIR}/runtime/launcher/skin/*)
+if(NOT WIN32)
 if(APPLE)
     # A build with no deployment target runs only on the macOS version of the machine that built it. project() reads
     # the variable, so the game's CMakeLists.txt sets it before that call.
@@ -299,8 +354,44 @@ if(WIN32)
 else()
     list(REMOVE_ITEM XBE_RUNTIME_SOURCES ${XBE_WINDOWS_ONLY_SOURCES})
 endif()
-# SDL's headers go to the input code alone (it is linked LINK_ONLY)
-set_source_files_properties(${XBE_SDK_DIR}/runtime/core/input.cpp PROPERTIES INCLUDE_DIRECTORIES "${sdl3_SOURCE_DIR}/include")
+# SDL's headers go to the input code and the launcher alone (it is linked LINK_ONLY)
+set(XBE_LAUNCHER_SOURCES ${rmlui_SOURCE_DIR}/Backends/RmlUi_Platform_SDL.cpp)
+file(GLOB XBE_LAUNCHER_OWN_SOURCES CONFIGURE_DEPENDS ${XBE_SDK_DIR}/runtime/launcher/*.cpp)
+set_source_files_properties(${XBE_SDK_DIR}/runtime/core/input.cpp ${XBE_LAUNCHER_OWN_SOURCES} ${XBE_LAUNCHER_SOURCES}
+    PROPERTIES INCLUDE_DIRECTORIES "${sdl3_SOURCE_DIR}/include")
+set_source_files_properties(${XBE_LAUNCHER_OWN_SOURCES} ${XBE_LAUNCHER_SOURCES} PROPERTIES
+    COMPILE_DEFINITIONS RMLUI_SDL_VERSION_MAJOR=3)
+
+# The launcher's files go into the executable: the SDK's skin and fonts as sdk/<name>, and the game's launcher folder as
+# game/<name>, which a file of the same name in <exe folder>/launcher replaces at run time.
+function(xbe_launcher_files target)
+    set(out ${CMAKE_CURRENT_BINARY_DIR}/${target}_launcher_files.cpp)
+    file(GLOB_RECURSE game_files CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/launcher/*)
+    set(entries)
+    foreach(f ${XBE_LAUNCHER_SKIN})
+        get_filename_component(name ${f} NAME)
+        list(APPEND entries "sdk/${name}=${f}")
+    endforeach()
+    foreach(f ${XBE_LAUNCHER_FONTS})
+        get_filename_component(name ${f} NAME)
+        list(APPEND entries "sdk/fonts/${name}=${f}")
+    endforeach()
+    foreach(f ${game_files})
+        file(RELATIVE_PATH name ${CMAKE_CURRENT_SOURCE_DIR}/launcher ${f})
+        list(APPEND entries "game/${name}=${f}")
+    endforeach()
+    set(list_file ${CMAKE_CURRENT_BINARY_DIR}/${target}_launcher_files.txt)
+    list(JOIN entries "\n" entries_text)
+    file(CONFIGURE OUTPUT ${list_file} CONTENT "${entries_text}\n" @ONLY)
+    add_custom_command(
+        OUTPUT ${out}
+        COMMAND ${CMAKE_COMMAND} -DLIST=${list_file} -DOUTPUT=${out} -P ${XBE_SDK_DIR}/cmake/XbeLauncherFiles.cmake
+        DEPENDS ${list_file} ${XBE_LAUNCHER_SKIN} ${XBE_LAUNCHER_FONTS} ${game_files}
+                ${XBE_SDK_DIR}/cmake/XbeLauncherFiles.cmake
+        COMMENT "Embedding the launcher files of ${target}"
+        VERBATIM)
+    set(${target}_LAUNCHER_FILES ${out} PARENT_SCOPE)
+endfunction()
 
 # One executable per recompiled image: the SDK runtime, XBE_HOST_SOURCES shared by every image of the game, and
 # src/<game_dir> hooks only this image has. The image's code goes to <target>.dll beside it, which the executable delay
@@ -341,12 +432,15 @@ function(add_xbe_image target xbe config partitions game_dir)
     file(SHA1 ${xbe_file} xbe_sha1)
     set(XBE_HASH ${CMAKE_CURRENT_BINARY_DIR}/${target}_xbe.cpp)
     file(CONFIGURE OUTPUT ${XBE_HASH} CONTENT "extern const char kImageSha1[] = \"${xbe_sha1}\";\n")
-    add_executable(${target} WIN32 ${XBE_RUNTIME_SOURCES} ${XBE_HOST_SOURCES} ${GAME_SOURCES} ${XBE_IMGUI_SOURCES} ${XBE_HASH})
+    xbe_launcher_files(${target})
+    add_executable(${target} WIN32 ${XBE_RUNTIME_SOURCES} ${XBE_HOST_SOURCES} ${GAME_SOURCES} ${XBE_IMGUI_SOURCES} ${XBE_HASH}
+        ${XBE_LAUNCHER_SOURCES} ${${target}_LAUNCHER_FILES})
     add_dependencies(${target} recompile_${target} compiler_files)
     # the import library of what the executable exports to its DLL goes to the compiler folder
     set_target_properties(${target} PROPERTIES ENABLE_EXPORTS ON ARCHIVE_OUTPUT_DIRECTORY ${XBE_COMPILER_DIR})
     target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${XBE_SDK_DIR}/runtime ${GEN})
-    target_include_directories(${target} SYSTEM PRIVATE ${imgui_SOURCE_DIR})
+    target_include_directories(${target} SYSTEM PRIVATE ${imgui_SOURCE_DIR} ${XBE_LAUNCHER_DOWNLOADS}/stb
+        ${rmlui_SOURCE_DIR}/Backends)
     target_compile_options(${target} PRIVATE -fno-strict-aliasing)
     target_compile_definitions(${target} PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
     if(MINGW)
@@ -363,7 +457,7 @@ function(add_xbe_image target xbe config partitions game_dir)
         target_link_options(${target} PRIVATE -fuse-ld=lld -g -Wl,/delayload:${target}.dll)
     endif()
     target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus Vulkan::Headers $<LINK_ONLY:SDL3::SDL3-static> d3d11 d3d12 dxgi dxguid d3dcompiler ${xaudio2} ole32 windowscodecs dbghelp winmm dwmapi ws2_32)
-    target_link_libraries(${target} PRIVATE ${GEN}/code.lib delayimp)
+    target_link_libraries(${target} PRIVATE ${GEN}/code.lib delayimp RmlUi::Core freetype)
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_DXC_DIR}/dxcompiler.dll ${XBE_DXC_DIR}/dxil.dll
                 $<TARGET_FILE_DIR:${target}>)
@@ -434,14 +528,17 @@ function(add_xbe_image target xbe config partitions game_dir)
     file(CONFIGURE OUTPUT ${XBE_HASH} CONTENT "extern const char kImageSha1[] = \"${xbe_sha1}\";\n")
 
     # The executable's own sources are compiled as objects first, because the binding is read from them.
-    add_library(${target}_host OBJECT ${XBE_RUNTIME_SOURCES} ${XBE_HOST_SOURCES} ${GAME_SOURCES} ${XBE_IMGUI_SOURCES} ${XBE_HASH})
+    xbe_launcher_files(${target})
+    add_library(${target}_host OBJECT ${XBE_RUNTIME_SOURCES} ${XBE_HOST_SOURCES} ${GAME_SOURCES} ${XBE_IMGUI_SOURCES} ${XBE_HASH}
+        ${XBE_LAUNCHER_SOURCES} ${${target}_LAUNCHER_FILES})
     add_dependencies(${target}_host recompile_${target})
     target_include_directories(${target}_host PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${XBE_SDK_DIR}/runtime ${GEN})
-    target_include_directories(${target}_host SYSTEM PRIVATE ${imgui_SOURCE_DIR} ${XBE_GLSLANG_INCLUDE})
+    target_include_directories(${target}_host SYSTEM PRIVATE ${imgui_SOURCE_DIR} ${XBE_GLSLANG_INCLUDE}
+        ${XBE_LAUNCHER_DOWNLOADS}/stb ${rmlui_SOURCE_DIR}/Backends)
     target_compile_options(${target}_host PRIVATE -fno-strict-aliasing)
     target_compile_definitions(${target}_host PRIVATE IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
     # SDL3 plain, not LINK_ONLY: the window, the audio output and the Vulkan surface need its headers too
-    target_link_libraries(${target}_host PRIVATE tomlplusplus::tomlplusplus Vulkan::Headers SDL3::SDL3-static)
+    target_link_libraries(${target}_host PRIVATE tomlplusplus::tomlplusplus Vulkan::Headers SDL3::SDL3-static RmlUi::Core)
     set(binding ${CMAKE_CURRENT_BINARY_DIR}/${target}_binding.cpp)
     set(host_source ${XBE_COMPILER_DIR}/${target}_host.cpp)
     set(objects ${CMAKE_CURRENT_BINARY_DIR}/${target}_objects.txt)
@@ -466,7 +563,11 @@ function(add_xbe_image target xbe config partitions game_dir)
     add_executable(${target} $<TARGET_OBJECTS:${target}_host> ${binding})
     add_dependencies(${target} compiler_files)
     target_include_directories(${target} PRIVATE ${XBE_SDK_DIR}/runtime)
-    target_link_libraries(${target} PRIVATE SDL3::SDL3-static ${XBE_GLSLANG_LIBS} ${XBE_GLSLANG_DEPS} ZLIB::ZLIB pthread dl)
+    target_link_libraries(${target} PRIVATE SDL3::SDL3-static RmlUi::Core freetype ${XBE_GLSLANG_LIBS} ${XBE_GLSLANG_DEPS}
+        ZLIB::ZLIB pthread dl)
+    if(APPLE)
+        target_link_libraries(${target} PRIVATE "-framework CoreGraphics")
+    endif()
     # A release has no local symbols. The overrides are hidden (X86_HOST_EXPORT), so no sub_ name is left in it.
     if(APPLE)
         target_link_options(${target} PRIVATE -g $<$<CONFIG:Release>:-Wl,-x>)

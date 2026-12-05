@@ -23,7 +23,7 @@ This tool was originally created for porting [Tom Clancy's Splinter Cell: Double
    list(FILTER XBE_HOST_SOURCES EXCLUDE REGEX "/src/game/")
    add_xbe_image(MyGame default.xbe game.toml 128 game)
    ```
-- Build with Clang and Ninja (`clang++`, `-fuse-ld=lld`). Zydis, toml++, Dear ImGui and SDL3 are fetched by CMake.
+- Build with Clang and Ninja (`clang++`, `-fuse-ld=lld`). Zydis, toml++, Dear ImGui, SDL3, RmlUi and FreeType are fetched by CMake. The launcher's stb headers and Barlow fonts are downloaded with their SHA-256 pinned.
 
 ## Game Setup
 
@@ -69,6 +69,26 @@ A game repository can also build for Windows with MinGW in MSYS2's UCRT64 shell,
 - A cross build (`CMAKE_CROSSCOMPILING`) runs an `xbe_recomp` that is built for the host (`cmake/XbeHostTools.cmake`), as the Windows cross build does.
 
 A new XDK build needs `xdk/<build>/layout.toml` and signatures made from titles whose configs are complete: `xbe_symbols --sign config/a.toml [config/b.toml] --out sdk/xdk/<build>/signatures.toml`. Signatures are lengths and hashes of the functions with addresses masked, never library code.
+
+## Launcher
+
+The launcher opens before the game. The player sets the game up there: a preset or each setting, and the game disc. PLAY writes `settings.toml` and starts the game. On the first start PLAY builds the game code first, and the launcher shows the progress. The F1 panel in the game stays for changes while the game runs.
+
+- **Settings registry.** `runtime/app/setting_list.h` lists every setting once: its key in `settings.toml`, its page, group, label and help, its kind (on/off, a choice, a number, a size, text or a path) and the variable it is bound to. `app::Load` and `app::Save` read and write the file through it, and the launcher makes its pages from it. A setting that cannot change on this system shows the reason and is locked.
+- **Presets.** Recommended, Original Xbox and Steam Deck set many settings at once. The home page shows "Custom" when no preset matches. The first start, with no `settings.toml`, applies Recommended, or Steam Deck on a Steam Deck.
+- **Game disc.** The home page shows the chosen disc with its title and its picture from the XBE. The disc page lists the discs found beside the game, opens the system's file and folder dialogs, and has a folder browser for a controller. A disc can also be dropped on the window. PLAY is off when no disc is chosen or the disc cannot run, and says why. A disc of another release asks before it starts.
+- **One focus.** Keyboard, mouse and controller move the same focus. The bar at the bottom shows the buttons of the device used last, with the labels of the controller type.
+- **Skip the launcher.** The `skip_launcher` setting starts the game at once. Hold Shift, or Back on a controller, at the start to see the launcher anyway.
+
+A game turns the launcher on with `GameInfo::launcher`, a `app::Launcher`:
+
+- `settings(SettingList&)` adds the game's settings and presets (`app::Toggle`, `app::Number`, `app::Choice` and `SettingList::Add`), adds values to the SDK's presets with `AddPreset` of the same name, and hides SDK settings with `Hide`.
+- `picture(name, disc, out)` makes the picture that the skin names `disc:<name>`, from the files of the player's disc. The SDK's own `disc:title_image` is the XBE's title image.
+- The files of the game's `launcher` folder go into the executable. `skin.rcss` is read after the SDK's style sheet (`runtime/launcher/skin`), so it can change any rule. Pictures and fonts (`.ttf`, `.otf`) in the folder can be used from it. A `launcher` folder beside the executable takes the place of both while a skin is made.
+
+`--launcher` opens the launcher in a game that has it off. `XBE_SKIP_LAUNCHER=1` skips it.
+
+The launcher has a test mode: `--launcher-script <file>` (or `XBE_LAUNCHER_SCRIPT`) runs one command a line and attaches an SDL virtual controller. The commands are `key <SDL key name>`, `pad <SDL gamepad button name>`, `mouse <x> <y>`, `click <x> <y>` or `click #<id or action>`, `wheel <steps>`, `wait <ms>`, `shot <name>`, `expect <query> <value>`, `disc <path>` (or `none`), `log <text>` and `quit`. Points are in the 1280 by 720 layout. The queries are `page`, `focus`, `preset`, `play`, `play-why`, `disc`, `disc-state`, `dialog`, `build`, `device` and `setting:<key>`. Each `expect` logs a PASS or FAIL line. Shots are PNG files beside the script, or in `XBE_LAUNCHER_SHOTS`.
 
 ## Features
 

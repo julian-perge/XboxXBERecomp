@@ -253,7 +253,9 @@ int main(int argc, char** argv) {
     else app::LogSystem();
 
     app::GameFiles game;
-    if (!app::FindGame(game)) return 1;
+    app::LaunchResult launch = app::RunLauncher(game, relaunched);
+    if (launch == app::LaunchResult::Quit) return 0;
+    if (launch == app::LaunchResult::Skipped && !app::FindGame(game)) return 1;
     if (!app::PrepareGameCode(game)) return 1;
 
     bool splash = app::OpenSplash(), handover = app::StartHandover();

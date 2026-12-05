@@ -1148,4 +1148,84 @@ bool PrepareGameCode(const GameFiles& game) {
     return false;
 }
 
+namespace {
+
+struct LauncherBuild {
+    std::thread worker;
+    std::atomic<CodeState> state{CodeState::Idle};
+    std::vector<Image> images;
+    std::vector<Target> stale;
+} g_launcher_build;
+
+}  // namespace
+
+bool GameCodeStale(const GameFiles& game) {
+    std::vector<Image> images = Images();
+    return !StaleTargets(game, images).empty();
+}
+
+void StartGameCode(const GameFiles& game) {
+    LauncherBuild& b = g_launcher_build;
+    if (b.worker.joinable()) b.worker.join();
+    g_progress.stage = Stage::Translating;
+    g_progress.bytes_done = g_progress.bytes_total = 0;
+    g_progress.files_done = g_progress.files_total = 0;
+    g_progress.cancel = false;
+    g_failure.clear();
+    b.state = CodeState::Running;
+    b.worker = std::thread([&b, &game] {
+        host::NameThread("game code");
+        std::error_code ec;
+        fs::create_directories(ExeDir() / "logs", ec);
+        int lock = open((ExeDir() / "logs" / "game_code.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        if (lock >= 0)
+            while (flock(lock, LOCK_EX | LOCK_NB) != 0 && (errno == EWOULDBLOCK || errno == EINTR)) {
+                if (g_progress.cancel) {
+                    close(lock);
+                    b.state = CodeState::Stopped;
+                    return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+        b.images = Images();
+        b.stale = StaleTargets(game, b.images);
+        for (const Target& target : b.stale)
+            LOGR("Game code: building %s%s behind the launcher", target.image->exe.c_str(), kLibrarySuffix);
+        bool ok = true;
+        if (!b.stale.empty()) {
+            if (std::string blocker = Blocker(b.stale); !blocker.empty()) ok = RecordFailure(blocker);
+            else ok = Build(b.stale);
+        }
+        if (ok) {
+            g_progress.stage = Stage::Ready;
+            g_compiler_bytes = CompilerBytes();
+        }
+        if (lock >= 0) close(lock);
+        b.state = ok ? CodeState::Ready : g_progress.cancel ? CodeState::Stopped : CodeState::Failed;
+    });
+}
+
+CodeProgress GameCodeProgress() {
+    CodeProgress p;
+    p.state = g_launcher_build.state;
+    p.fraction = Fraction();
+    p.stage = p.state == CodeState::Ready ? "The game is ready." : StageText();
+    p.time_left = TimeLeftText();
+    if (p.state == CodeState::Failed) {
+        p.failure = g_failure;
+        if (std::string tail = CompileLogTail(); !tail.empty()) p.failure += "\n\n" + tail;
+    }
+    if (p.state == CodeState::Ready) p.compiler_bytes = g_compiler_bytes;
+    return p;
+}
+
+void StopGameCode() { g_progress.cancel = true; }
+
+void EndGameCode(bool delete_compiler) {
+    LauncherBuild& b = g_launcher_build;
+    if (b.worker.joinable()) b.worker.join();
+    if (delete_compiler && b.state == CodeState::Ready) DeleteCompiler();
+    b.state = CodeState::Idle;
+}
+
 }  // namespace app
