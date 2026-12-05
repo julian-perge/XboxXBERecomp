@@ -1,0 +1,104 @@
+[[oracle_defect]]
+reason = "Unicorn 2.1.4 rounds the FPREM1 quotient half away from zero. The x87 rounds half to even, as IEEE 754 remainder does: a Ryzen 9 3950X gives fprem1(7.5, 3) = 1.5."
+runs = [
+    "conformance/fpu_fprem1_completion [a=7.5 b=3.0]",
+    "conformance/fpu_fprem1_completion [a=-7.5 b=3.0]",
+    "conformance/fpu_fprem1_completion [a=7.5 b=-3.0]",
+]
+
+[[oracle_defect]]
+reason = "Unicorn 2.1.4 treats an infinite FSIN, FCOS, FPTAN or FSINCOS operand as out of range (ST0 kept, C2 set). The x87 gives the default NaN with C2 clear: a Ryzen 9 3950X gives fsin(inf) = NaN, C2 = 0."
+runs = [
+    "conformance/fpu_sincos_pair [a=inf b=1.0]",
+    "conformance/fpu_sincos_pair [a=-inf b=1.0]",
+    "conformance/fpu_ptan [a=inf b=1.0]",
+    "conformance/fpu_ptan [a=-inf b=1.0]",
+    "conformance/fpu_sincos_pushes [a=inf b=1.0]",
+    "conformance/fpu_sincos_pushes [a=-inf b=1.0]",
+    "conformance/fpu_sin_c2_status [a=inf b=1.0]",
+    "conformance/fpu_sin_c2_status [a=-inf b=1.0]",
+    "conformance/fpu_sin_c2_sahf [a=inf b=1.0]",
+    "conformance/fpu_sin_c2_sahf [a=-inf b=1.0]",
+]
+
+[[oracle_defect]]
+reason = "Unicorn 2.1.4 does not pop for FYL2X when ST0 is zero and sets C2. The x87 gives ST1 = -infinity and pops: a Ryzen 9 3950X gives fyl2x(x=0, y=1) = -inf with one register left."
+runs = [
+    "local/fyl2x [a=0.0 b=1.0]",
+    "local/fyl2x [a=-0.0 b=1.0]",
+]
+
+[[oracle_defect]]
+reason = "Unicorn 2.1.4 leaves OF and SF as they were after FCOMI, FCOMIP, FUCOMI and FUCOMIP. The x87 clears them: a Ryzen 9 3950X gives OF = 0 and SF = 0 after fucomi with both set before."
+instructions = ["fcomi", "fcompi", "fcomip", "fucomi", "fucompi", "fucomip"]
+flags = ["of", "sf"]
+
+[[oracle_defect]]
+reason = "Unicorn 2.1.4 computes SF and PF of LOCK NEG from the value before the negation. A Ryzen 9 3950X gives SF = 0 and PF = 0 for lock neg of the byte 0x90, Unicorn gives SF = 1 and PF = 1."
+instructions = ["lock neg"]
+flags = ["sf", "pf"]
+
+[[oracle_defect]]
+reason = "Unicorn 2.1.4 changes CF, PF, SF and OF in CMPXCHG8B: after add al, 0x80 with al = 0x80 (OF = 1) a failed cmpxchg8b leaves OF = 0. The instruction changes only ZF (Intel SDM volume 2, CMPXCHG8B, Flags Affected)."
+instructions = ["cmpxchg8b", "lock cmpxchg8b"]
+flags = ["cf", "pf", "sf", "of"]
+
+[[known]]
+issue = 44
+summary = "rcl and rcr never write OF"
+keys = ["rcl *:of", "rcr *:of"]
+
+[[known]]
+issue = 45
+summary = "shld and shrd with 16-bit operands are not implemented"
+keys = ["shld ?16,r16,*:unimplemented", "shrd ?16,r16,*:unimplemented"]
+
+[[known]]
+issue = 46
+summary = "fucomp st(i) compares ST0 with itself"
+keys = ["fucomp st:x87.condition"]
+
+[[known]]
+issue = 47
+summary = "fild and fistp of a 64-bit integer lose the bits above 2^53"
+keys = ["fistp m64:mem"]
+
+[[known]]
+issue = 48
+summary = "80-bit x87 values lose their low 11 mantissa bits"
+keys = ["fstp m80:mem"]
+snippets = ["local/fldpi_fstp_m80"]
+
+[[known]]
+issue = 49
+summary = "fsin, fcos, fsincos and fptan compute a result for an operand outside the x87 range"
+keys = ["fsin:x87.*", "fcos:x87.*", "fsincos:x87.*", "fptan:x87.*"]
+snippets = [
+    "conformance/fpu_sincos_pair",
+    "conformance/fpu_ptan",
+    "conformance/fpu_sincos_pushes",
+    "conformance/fpu_sin_c2_*",
+]
+
+[[known]]
+issue = 50
+summary = "fprem and fprem1 do not write the quotient bits C0, C3 and C1"
+keys = ["fprem:x87.condition", "fprem1:x87.condition"]
+
+[[known]]
+issue = 51
+summary = "fxtract of zero gives the exponent -1, the CPU gives minus infinity"
+keys = ["fxtract:x87.st"]
+snippets = ["local/fxtract"]
+
+[[known]]
+issue = 52
+summary = "x87 arithmetic ignores the rounding control of the control word"
+keys = ["*"]
+snippets = ["local/x87_round_*"]
+
+[[known]]
+issue = 53
+summary = "cvtss2si ignores the rounding control of MXCSR"
+keys = ["cvtss2si *"]
+snippets = ["local/mxcsr_round_down_cvtss2si"]
