@@ -1,0 +1,23 @@
+# cmake -DLIST=<file of name=path lines> -DOUTPUT=<cpp> -P XbeLauncherFiles.cmake: the launcher's files as byte arrays
+file(STRINGS ${LIST} entries)
+set(arrays "")
+set(table "")
+set(index 0)
+foreach(entry ${entries})
+    string(FIND "${entry}" "=" eq)
+    string(SUBSTRING "${entry}" 0 ${eq} name)
+    math(EXPR from "${eq} + 1")
+    string(SUBSTRING "${entry}" ${from} -1 path)
+    file(READ ${path} hex HEX)
+    string(LENGTH "${hex}" length)
+    math(EXPR size "${length} / 2")
+    string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," bytes "${hex}")
+    string(APPEND arrays "const unsigned char kFile${index}[] = {${bytes}0};\n")
+    string(APPEND table "    {\"${name}\", kFile${index}, ${size}},\n")
+    math(EXPR index "${index} + 1")
+endforeach()
+file(WRITE ${OUTPUT}.tmp "#include \"launcher/embedded.h\"\n\nnamespace launcher {\n\nnamespace {\n${arrays}}  // namespace\n\n"
+    "const EmbeddedFile kEmbeddedFiles[] = {\n${table}    {\"\", nullptr, 0},\n};\n"
+    "const size_t kEmbeddedFileCount = ${index};\n\n}  // namespace launcher\n")
+file(COPY_FILE ${OUTPUT}.tmp ${OUTPUT} ONLY_IF_DIFFERENT)
+file(REMOVE ${OUTPUT}.tmp)

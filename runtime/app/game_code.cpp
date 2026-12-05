@@ -843,4 +843,91 @@ bool PrepareGameCode(const GameFiles& game) {
     return false;
 }
 
+namespace {
+
+struct LauncherBuild {
+    std::thread worker;
+    std::atomic<CodeState> state{CodeState::Idle};
+    std::vector<Image> images;
+    std::vector<Target> stale;
+    std::wstring blocker;
+} g_launcher_build;
+
+std::string Narrow(const std::wstring& wide) {
+    int length = WideCharToMultiByte(CP_UTF8, 0, wide.data(), int(wide.size()), nullptr, 0, nullptr, nullptr);
+    std::string text(size_t(std::max(length, 0)), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), int(wide.size()), text.data(), length, nullptr, nullptr);
+    return text;
+}
+
+}  // namespace
+
+bool GameCodeStale(const GameFiles& game) {
+    std::vector<Image> images = Images();
+    return !StaleTargets(game, images).empty();
+}
+
+void StartGameCode(const GameFiles& game) {
+    LauncherBuild& b = g_launcher_build;
+    if (b.worker.joinable()) b.worker.join();
+    g_progress.stage = Stage::Translating;
+    g_progress.bytes_done = g_progress.bytes_total = 0;
+    g_progress.files_done = g_progress.files_total = 0;
+    g_progress.cancel = false;
+    g_failure.clear();
+    b.state = CodeState::Running;
+    b.worker = std::thread([&b, &game] {
+        std::wstring mutex_name = std::wstring(kGame.name) + L"-GameCode";
+        HANDLE lock = CreateMutexW(nullptr, FALSE, mutex_name.c_str());
+        DWORD wait = WAIT_TIMEOUT;
+        while (wait == WAIT_TIMEOUT && !g_progress.cancel) wait = WaitForSingleObject(lock, 100);
+        bool locked = wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED;
+        if (!locked && g_progress.cancel) {
+            CloseHandle(lock);
+            b.state = CodeState::Stopped;
+            return;
+        }
+        SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+        b.images = Images();
+        b.stale = StaleTargets(game, b.images);
+        for (const Target& target : b.stale) LOGR("Game code: building %ls.dll behind the launcher", target.image->exe.c_str());
+        bool ok = true;
+        if (!b.stale.empty()) {
+            if (std::wstring blocker = Blocker(b.stale); !blocker.empty()) ok = RecordFailure(blocker);
+            else ok = Build(b.stale);
+        }
+        if (ok) {
+            g_progress.stage = Stage::Ready;
+            g_compiler_bytes = CompilerBytes();
+        }
+        SetThreadExecutionState(ES_CONTINUOUS);
+        if (locked) ReleaseMutex(lock);
+        CloseHandle(lock);
+        b.state = ok ? CodeState::Ready : g_progress.cancel ? CodeState::Stopped : CodeState::Failed;
+    });
+}
+
+CodeProgress GameCodeProgress() {
+    CodeProgress p;
+    p.state = g_launcher_build.state;
+    p.fraction = Fraction();
+    p.stage = p.state == CodeState::Ready ? "The game is ready." : Narrow(StageText());
+    p.time_left = Narrow(TimeLeftText());
+    if (p.state == CodeState::Failed) {
+        p.failure = Narrow(g_failure);
+        if (std::wstring tail = CompileLogTail(); !tail.empty()) p.failure += "\n\n" + Narrow(tail);
+    }
+    if (p.state == CodeState::Ready) p.compiler_bytes = g_compiler_bytes;
+    return p;
+}
+
+void StopGameCode() { g_progress.cancel = true; }
+
+void EndGameCode(bool delete_compiler) {
+    LauncherBuild& b = g_launcher_build;
+    if (b.worker.joinable()) b.worker.join();
+    if (delete_compiler && b.state == CodeState::Ready) DeleteCompiler();
+    b.state = CodeState::Idle;
+}
+
 }  // namespace app

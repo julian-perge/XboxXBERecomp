@@ -133,7 +133,6 @@ void ApplyVirtualPad(const std::string& line) {
 
 }  // namespace
 
-#ifndef _WIN32
 void OnEvent(const SDL_Event& e) {
     if (e.type != SDL_EVENT_GAMEPAD_ADDED && e.type != SDL_EVENT_GAMEPAD_REMOVED) return;
     std::lock_guard lock(g_lock);
@@ -142,6 +141,7 @@ void OnEvent(const SDL_Event& e) {
     else RemovePad(e.gdevice.which);
 }
 
+#ifndef _WIN32
 void Tick() {
     if (!g_virtual.joy) return;
     uint64_t now = SDL_GetTicks();

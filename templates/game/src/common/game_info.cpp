@@ -1,5 +1,11 @@
 #include "app/app.h"
 
+namespace {
+
+const app::Launcher kLauncher{};
+
+}  // namespace
+
 // what the runtime asks of the game; strings must be set, hooks may stay null
 const app::GameInfo app::kGame = {
     .title = L"Game Title",               // window and splash
@@ -20,4 +26,5 @@ const app::GameInfo app::kGame = {
     .ui = nullptr,                        // ImGui drawing each frame
     .pad = nullptr,                       // changes a polled pad
     .rumble = nullptr,                    // changes a rumble before it is set
+    .launcher = &kLauncher,               // the launcher before the game: the game's settings, presets and pictures
 };
