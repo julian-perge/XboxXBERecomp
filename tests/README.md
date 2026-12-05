@@ -119,7 +119,7 @@ The fuzz gives a scalar ILU operation a constant operand that is not zero. The e
 | `--dumps <folder>` | Read the dumped states from this folder |
 | `--collect <folder> --game <name>` | Copy the states of a capture folder into the dumps folder |
 | `--show N` | Examples to print for each mismatch (default 2) |
-| `--localize N` | States for which the script finds the place (default 60) |
+| `--localize N` | States for which the script finds the place (default 60). A state past this limit gets the key `not localized` and counts as new |
 | `--tolerance X` | Absolute and relative tolerance (default 1e-4) |
 
 ### When a mismatch is new
