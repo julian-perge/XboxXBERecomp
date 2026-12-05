@@ -795,6 +795,9 @@ struct Window {
     float width = 520.0f, height = 130.0f;
     float pixels_per_point = 1.0f;  // mouse positions arrive in points
     int captured = -1;
+#ifdef __APPLE__
+    bool below_install_dialog = false;
+#endif
 };
 
 enum class Align { Left, Centre, Right };
@@ -914,6 +917,9 @@ ImFont* LoadFont(float pixels) {
 bool OpenWindow(Window& w) {
     // the close button asks first, and the last window's close must not also arrive as the quit that asks nothing
     SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
+#ifdef __APPLE__
+    SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+#endif
     float content = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
     if (content <= 0.0f) content = 1.0f;
     std::string title = host::Utf8(kGame.title);
@@ -940,6 +946,20 @@ bool OpenWindow(Window& w) {
     return true;
 }
 
+#ifdef __APPLE__
+void KeepClearOfInstallDialog(Window& w) {
+    bool waiting = g_progress.stage == Stage::Tools;
+    if (waiting == w.below_install_dialog) return;
+    w.below_install_dialog = waiting;
+    SDL_Rect usable{};
+    int height = 0;
+    bool measured = SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable) &&
+                    SDL_GetWindowSize(w.window, nullptr, &height);
+    int top = waiting && measured ? usable.y + usable.h - height : SDL_WINDOWPOS_CENTERED;
+    SDL_SetWindowPosition(w.window, SDL_WINDOWPOS_CENTERED, top);
+}
+#endif
+
 void CloseWindow(Window& w) {
     if (w.renderer) {
         ImGui_ImplSDLRenderer3_Shutdown();
@@ -948,6 +968,9 @@ void CloseWindow(Window& w) {
     }
     if (w.window) SDL_DestroyWindow(w.window);
     SDL_ResetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE);
+#ifdef __APPLE__
+    SDL_ResetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH);
+#endif
     w = {};
 }
 
@@ -1088,7 +1111,12 @@ bool BuildWithWindow(std::vector<Target>& targets) {
             if (window) SDL_FlashWindow(w.window, SDL_FLASH_UNTIL_FOCUSED);
             else g_start = leave = true;
         }
-        if (window) Draw(w);
+        if (window) {
+#ifdef __APPLE__
+            KeepClearOfInstallDialog(w);
+#endif
+            Draw(w);
+        }
     }
     worker.join();
     bool ok = done == 1;
