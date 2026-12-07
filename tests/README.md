@@ -12,20 +12,22 @@ uv run tests/x86_oracle/run.py
 It checks the x86 translation of `xbe_recomp` against [Unicorn](https://www.unicorn-engine.org), a second x86 implementation.
 Run it before you merge a change in `tools/recomp` or `runtime/cpu`.
 It needs `uv`, `clang`, `cmake` and `ninja` on PATH.
-The first run builds `xbe_recomp` from this checkout into `out/x86_oracle`, which takes about 1 minute. A later run takes about 40 seconds on a 16-core PC.
+The first run builds `xbe_recomp` from this checkout into `out/x86_oracle`, which takes about 1 minute. A later run takes about 40 seconds on a 16-core PC and about 50 seconds on an M2 Pro.
+
+The result depends on the host CPU, because the translated code runs on it. Run the oracle on an x86-64 host and on an arm64 host before you merge.
 
 What it runs:
 
-- The conformance cases of sp00nznet/xboxrecomp (`tools/conformance/cases.py`), each with its boundary inputs.
-- 200 cases of their fuzz generator (`tools/diff/fuzz.py`) with seed 1.
-- The cases of this folder (`X87_CASES` and `local_cases` in `run.py`).
+- The conformance cases of sp00nznet/xboxrecomp (`x86_oracle/third_party/xboxrecomp/tools/conformance/cases.py`), each with its boundary inputs.
+- 200 cases of their fuzz generator (`x86_oracle/third_party/xboxrecomp/tools/diff/fuzz.py`) with seed 1.
+- The cases of this folder (`local_cases` in `run.py`): x87 cases, `shld` and `shrd` with 16-bit operands, atomic instructions on an operand that crosses a 16-byte boundary, and SSE and x87 operations that are invalid and make the default NaN.
 - 3000 cases of `fuzz_wide.py` with seed 1, each with three machine states. This generator covers what theirs does not: every operand width, memory operands, `bt` and its family, narrow `div` and `idiv`, `shld` and `shrd`, string instructions, the `lock` prefix, flag consumers after each flag producer, x87 with `fxch`, SSE and MMX.
 
 How it works: all snippets go into one XBE. `xbe_recomp` translates it, and the output is compiled with `host.cpp` against `runtime/cpu/x86_ops.h`, with the compiler flags of a game build. Unicorn runs the same bytes from the same machine state. The script then compares the eight registers, CF, PF, ZF, SF, OF and DF, the x87 stack top, the x87 registers and the condition bits C3, C2 and C0, the MMX registers, the XMM registers, and each memory byte that changed.
 
 It does not compare: AF, a flag that the instruction leaves undefined, the x87 exception flags, the x87 tags, C1, and the status bits of MXCSR. A fuzz snippet stops before an instruction that reads an undefined flag.
 
-The output gives the count of instruction forms that ran (937 with the defaults). A form is a mnemonic with its operand kinds, such as `rcl r32,imm`. Look at this number when you change a generator: a green run proves only the forms it ran.
+The output gives the count of instruction forms that ran (939 with the defaults). A form is a mnemonic with its operand kinds, such as `rcl r32,imm`. Look at this number when you change a generator: a green run proves only the forms it ran.
 
 ### Result
 
@@ -42,14 +44,14 @@ The output gives the count of instruction forms that ran (937 with the defaults)
 ### When a mismatch is new
 
 1. Find which side is wrong. The Intel manual or a native run on an x86 PC decides. Unicorn is wrong in some cases.
-2. `xbe_recomp` is wrong: fix it, or open an issue and add a `[[known]]` entry with the issue number. `keys` are patterns for `<instruction form>:<field>`. `snippets` limits the entry to snippets with those names.
+2. `xbe_recomp` is wrong: fix it, or open an issue and add a `[[known]]` entry with the issue number. `keys` are patterns for `<instruction form>:<field>`. `snippets` limits the entry to snippets with those names. `platform` (`arm64` or `x86-64`) limits the entry to hosts with that CPU: on another host the entry is not read, so it hides nothing there and prints no note. `sign_bits_only = true` limits the entry to a mismatch in the XMM registers or in memory where the two sides differ in nothing but sign bits (bit 31 of an XMM lane, bit 7 of a memory byte).
 3. Unicorn is wrong: add an `[[oracle_defect]]` entry with the reason. `runs` names runs to skip. `instructions` with `flags` names flags that are not compared after those instructions.
 
 When you fix a known issue, remove its `[[known]]` entry in the same change. A default run prints a note for each known entry that did not occur.
 
 ### Vendored files
 
-`x86_oracle/third_party/xboxrecomp` holds unchanged files of sp00nznet/xboxrecomp at commit 37b61d5 with their licence: the conformance case list (`tools/conformance/cases.py`) and the package of the fuzz generator (`tools/diff`).
+`x86_oracle/third_party/xboxrecomp` holds unchanged files of sp00nznet/xboxrecomp at commit 37b61d5 with their licence: the conformance case list (`x86_oracle/third_party/xboxrecomp/tools/conformance/cases.py`) and the package of the fuzz generator (`x86_oracle/third_party/xboxrecomp/tools/diff`).
 
 ## Shader oracle
 
