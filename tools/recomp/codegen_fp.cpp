@@ -257,15 +257,15 @@ bool CodeGen::EmitSse(uint32_t va, const ZydisDecodedInstruction& in, const Zydi
         const char* expr;
     };
     static const Bin bins[] = {
-        {ZYDIS_MNEMONIC_ADDPS, ZYDIS_MNEMONIC_ADDSS, "a + b"},
-        {ZYDIS_MNEMONIC_SUBPS, ZYDIS_MNEMONIC_SUBSS, "a - b"},
-        {ZYDIS_MNEMONIC_MULPS, ZYDIS_MNEMONIC_MULSS, "a * b"},
-        {ZYDIS_MNEMONIC_DIVPS, ZYDIS_MNEMONIC_DIVSS, "a / b"},
+        {ZYDIS_MNEMONIC_ADDPS, ZYDIS_MNEMONIC_ADDSS, "sse_invalid(a + b, a, b)"},
+        {ZYDIS_MNEMONIC_SUBPS, ZYDIS_MNEMONIC_SUBSS, "sse_invalid(a - b, a, b)"},
+        {ZYDIS_MNEMONIC_MULPS, ZYDIS_MNEMONIC_MULSS, "sse_invalid(a * b, a, b)"},
+        {ZYDIS_MNEMONIC_DIVPS, ZYDIS_MNEMONIC_DIVSS, "sse_invalid(a / b, a, b)"},
         {ZYDIS_MNEMONIC_MINPS, ZYDIS_MNEMONIC_MINSS, "sse_min(a, b)"},
         {ZYDIS_MNEMONIC_MAXPS, ZYDIS_MNEMONIC_MAXSS, "sse_max(a, b)"},
-        {ZYDIS_MNEMONIC_SQRTPS, ZYDIS_MNEMONIC_SQRTSS, "std::sqrt(b)"},
+        {ZYDIS_MNEMONIC_SQRTPS, ZYDIS_MNEMONIC_SQRTSS, "sse_invalid(std::sqrt(b), b, b)"},
         {ZYDIS_MNEMONIC_RCPPS, ZYDIS_MNEMONIC_RCPSS, "1.0f / b"},
-        {ZYDIS_MNEMONIC_RSQRTPS, ZYDIS_MNEMONIC_RSQRTSS, "1.0f / std::sqrt(b)"},
+        {ZYDIS_MNEMONIC_RSQRTPS, ZYDIS_MNEMONIC_RSQRTSS, "sse_invalid(1.0f / std::sqrt(b), b, b)"},
     };
     for (auto& b : bins) {
         if (m == b.ps) {

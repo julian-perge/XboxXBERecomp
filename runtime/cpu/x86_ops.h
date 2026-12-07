@@ -275,6 +275,20 @@ inline uint32_t x87_examine(X86Context& ctx) {
     return 0;
 }
 
+#if defined(__x86_64__) || defined(_M_X64) || defined(X86_NAN_FIXUP_OFF)
+inline float sse_invalid(float r, float, float) { return r; }
+#else
+inline float sse_invalid(float r, float a, float b) {
+    if (__builtin_expect(r != r, 0) && a == a && b == b) {
+        uint32_t u;
+        std::memcpy(&u, &r, 4);
+        u |= 0x80000000u;
+        std::memcpy(&r, &u, 4);
+    }
+    return r;
+}
+#endif
+
 inline float sse_min(float a, float b) { return a < b ? a : b; }
 inline float sse_max(float a, float b) { return a > b ? a : b; }
 
