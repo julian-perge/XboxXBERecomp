@@ -604,6 +604,9 @@ SPLIT_ATOMIC_CASES = {
     "split_xchg_m32": [f"mov {SPLIT32}, eax", f"xchg {SPLIT32}, ecx"],
     "split_xchg_m16": [f"mov {SPLIT16}, ax", f"xchg {SPLIT16}, cx"],
     "split_lock_xadd_m32": [f"mov {SPLIT32}, eax", f"lock xadd {SPLIT32}, ecx"],
+    "split_lock_xadd_m16": [f"mov {SPLIT16}, ax", f"lock xadd {SPLIT16}, cx"],
+    "split_lock_cmpxchg_m16_equal": [f"mov {SPLIT16}, ax", f"lock cmpxchg {SPLIT16}, cx"],
+    "split_lock_bts_m16": [f"mov {SPLIT16}, ax", f"lock bts {SPLIT16}, 9"],
     "split_cmpxchg_m32_equal": [f"mov {SPLIT32}, eax", f"cmpxchg {SPLIT32}, ecx"],
     "split_lock_cmpxchg_m32_differs": [
         f"mov {SPLIT32}, ecx",
@@ -636,11 +639,17 @@ SPLIT_PAIRS = [
     (0x7FFFFFFF, 0x7FFFFFFF),
 ]
 INVALID_SSE_INPUTS = {
-    "addps": ((math.inf, -math.inf, 1.0, 2.0), (-math.inf, math.inf, 1.0, 1.0)),
-    "subps": ((math.inf, -math.inf, 1.0, 2.0), (math.inf, -math.inf, 1.0, 1.0)),
-    "mulps": ((0.0, math.inf, -math.inf, 3.0), (math.inf, 0.0, -0.0, 2.0)),
-    "divps": ((0.0, math.inf, -0.0, 1.0), (0.0, math.inf, -0.0, 2.0)),
-    "sqrtps": ((4.0, 4.0, 4.0, 4.0), (-1.0, -0.5, 4.0, -math.inf)),
+    "addps": (
+        (math.inf, -math.inf, math.inf, -math.inf),
+        (-math.inf, math.inf, -math.inf, math.inf),
+    ),
+    "subps": (
+        (math.inf, -math.inf, math.inf, -math.inf),
+        (math.inf, -math.inf, math.inf, -math.inf),
+    ),
+    "mulps": ((0.0, math.inf, -math.inf, -0.0), (math.inf, 0.0, -0.0, math.inf)),
+    "divps": ((0.0, math.inf, -0.0, -math.inf), (0.0, math.inf, -0.0, math.inf)),
+    "sqrtps": ((4.0, 4.0, 4.0, 4.0), (-1.0, -0.5, -4.0, -math.inf)),
     "divss": ((0.0, 1.0, 2.0, 3.0), (0.0, 1.0, 2.0, 3.0)),
     "sqrtss": ((4.0, 1.0, 2.0, 3.0), (-2.0, 1.0, 2.0, 3.0)),
 }
@@ -1212,13 +1221,33 @@ def load_known():
             wrong_flags.setdefault(mnemonic, set()).update(entry["flags"])
     host = host_platform()
     known = []
+    platforms = sorted(set(HOST_PLATFORMS.values()))
     for entry in data.get("known", []):
-        only_on = entry.get("platform", host)
-        if only_on not in HOST_PLATFORMS.values():
-            die(f"known #{entry['issue']} names the platform {only_on!r}, which is not one of them")
-        if only_on == host:
+        only_on = entry.get("platform")
+        if only_on is not None and only_on not in platforms:
+            die(
+                f"known #{entry['issue']} names the platform {only_on!r}: "
+                f"the platforms are {' and '.join(platforms)}"
+            )
+        if only_on in (None, host):
             known.append(entry)
     return known, wrong_runs, wrong_flags
+
+
+def differs_in_sign_bits_only(mismatch, field_name):
+    shown = mismatch.evidence or mismatch.run
+    expect, got = shown.expect, shown.got
+    if field_name == "xmm":
+        return all(
+            ((e ^ g) >> (32 * lane)) & 0xFFFFFFFF in (0, 0x80000000)
+            for e, g in zip(expect.xmm, got.xmm, strict=True)
+            for lane in range(4)
+        )
+    if field_name == "mem":
+        return expect.dirty.keys() == got.dirty.keys() and all(
+            value ^ got.dirty[address] in (0, 0x80) for address, value in expect.dirty.items()
+        )
+    return False
 
 
 def known_entry(known, key, mismatch):
@@ -1227,6 +1256,9 @@ def known_entry(known, key, mismatch):
         if names and not any(
             fnmatch.fnmatchcase(mismatch.snippet.name, pattern) for pattern in names
         ):
+            continue
+        field_name = key.rsplit(":", 1)[1]
+        if entry.get("sign_bits_only") and not differs_in_sign_bits_only(mismatch, field_name):
             continue
         if any(fnmatch.fnmatchcase(key, pattern) for pattern in entry["keys"]):
             return entry

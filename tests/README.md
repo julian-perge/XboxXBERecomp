@@ -44,7 +44,7 @@ The output gives the count of instruction forms that ran (939 with the defaults)
 ### When a mismatch is new
 
 1. Find which side is wrong. The Intel manual or a native run on an x86 PC decides. Unicorn is wrong in some cases.
-2. `xbe_recomp` is wrong: fix it, or open an issue and add a `[[known]]` entry with the issue number. `keys` are patterns for `<instruction form>:<field>`. `snippets` limits the entry to snippets with those names. `platform` (`arm64` or `x86-64`) limits the entry to hosts with that CPU: on another host the entry is not read, so it hides nothing there and prints no note.
+2. `xbe_recomp` is wrong: fix it, or open an issue and add a `[[known]]` entry with the issue number. `keys` are patterns for `<instruction form>:<field>`. `snippets` limits the entry to snippets with those names. `platform` (`arm64` or `x86-64`) limits the entry to hosts with that CPU: on another host the entry is not read, so it hides nothing there and prints no note. `sign_bits_only = true` limits the entry to a mismatch in the XMM registers or in memory where the two sides differ in nothing but sign bits (bit 31 of an XMM lane, bit 7 of a memory byte).
 3. Unicorn is wrong: add an `[[oracle_defect]]` entry with the reason. `runs` names runs to skip. `instructions` with `flags` names flags that are not compared after those instructions.
 
 When you fix a known issue, remove its `[[known]]` entry in the same change. A default run prints a note for each known entry that did not occur.
