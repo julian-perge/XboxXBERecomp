@@ -635,6 +635,40 @@ SPLIT_PAIRS = [
     (0x00000000, 0x80000000),
     (0x7FFFFFFF, 0x7FFFFFFF),
 ]
+INVALID_SSE_INPUTS = {
+    "addps": ((math.inf, -math.inf, 1.0, 2.0), (-math.inf, math.inf, 1.0, 1.0)),
+    "subps": ((math.inf, -math.inf, 1.0, 2.0), (math.inf, -math.inf, 1.0, 1.0)),
+    "mulps": ((0.0, math.inf, -math.inf, 3.0), (math.inf, 0.0, -0.0, 2.0)),
+    "divps": ((0.0, math.inf, -0.0, 1.0), (0.0, math.inf, -0.0, 2.0)),
+    "sqrtps": ((4.0, 4.0, 4.0, 4.0), (-1.0, -0.5, 4.0, -math.inf)),
+    "divss": ((0.0, 1.0, 2.0, 3.0), (0.0, 1.0, 2.0, 3.0)),
+    "sqrtss": ((4.0, 1.0, 2.0, 3.0), (-2.0, 1.0, 2.0, 3.0)),
+}
+INVALID_X87_CASES = {
+    "invalid_fdiv": (["fdiv qword ptr [eax+16]"], [(0.0, 0.0), (math.inf, math.inf)]),
+    "invalid_fmul": (["fmul qword ptr [eax+16]"], [(0.0, math.inf), (-math.inf, 0.0)]),
+    "invalid_fsub": (["fsub qword ptr [eax+16]"], [(math.inf, math.inf)]),
+    "invalid_fsqrt": (["fsqrt"], [(-1.0, 1.0), (-math.inf, 1.0)]),
+}
+
+
+def invalid_operation_cases():
+    out = []
+    for name, inputs in INVALID_SSE_INPUTS.items():
+        store = "movss dword ptr" if name.endswith("ss") else "movups xmmword ptr"
+        asm = [
+            "movups xmm0, xmmword ptr [eax]",
+            "movups xmm1, xmmword ptr [eax+16]",
+            f"{name} xmm0, xmm1",
+            f"{store} [eax+40], xmm0",
+        ]
+        out.append({"name": "invalid_" + name, "asm": asm, "kind": "sse", "inputs": [inputs]})
+    for name, (operation, inputs) in INVALID_X87_CASES.items():
+        for width in ("dword", "qword"):
+            asm = ["fld qword ptr [eax]", *operation, f"fstp {width} ptr [eax+40]"]
+            case = {"name": f"{name}_{width}", "asm": asm, "kind": "fpu", "inputs": inputs}
+            out.append(case)
+    return [{**case, "name": "local/" + case["name"], "tol": 0.0} for case in out]
 
 
 def local_cases():
@@ -646,6 +680,7 @@ def local_cases():
         {"name": "local/" + name, "asm": asm, "tol": 0.0, "kind": "gpr", "inputs": SPLIT_PAIRS}
         for name, asm in SPLIT_ATOMIC_CASES.items()
     ]
+    out += invalid_operation_cases()
     for double_shift in ("shld", "shrd"):
         for count in ("1", "4", "15", "cl"):
             asm = ["mov edx, eax", "mov eax, ecx", f"{double_shift} dx, ax, {count}"]
@@ -778,12 +813,16 @@ def build_xbe(snippets):
     return bytes(header) + bytes(text)
 
 
+HOST_PLATFORMS = {"amd64": "x86-64", "x86_64": "x86-64", "arm64": "arm64", "aarch64": "arm64"}
+
+
+def host_platform():
+    machine = platform.machine().lower()
+    return HOST_PLATFORMS.get(machine, machine)
+
+
 def host_arch_flags():
-    return (
-        ["-march=x86-64-v2"]
-        if platform.machine().lower() in ("amd64", "x86_64")
-        else ["-ffp-contract=off"]
-    )
+    return ["-march=x86-64-v2"] if host_platform() == "x86-64" else ["-ffp-contract=off"]
 
 
 def build_recompiler(work):
@@ -1171,7 +1210,15 @@ def load_known():
         wrong_runs |= set(entry.get("runs", []))
         for mnemonic in entry.get("instructions", []):
             wrong_flags.setdefault(mnemonic, set()).update(entry["flags"])
-    return data.get("known", []), wrong_runs, wrong_flags
+    host = host_platform()
+    known = []
+    for entry in data.get("known", []):
+        only_on = entry.get("platform", host)
+        if only_on not in HOST_PLATFORMS.values():
+            die(f"known #{entry['issue']} names the platform {only_on!r}, which is not one of them")
+        if only_on == host:
+            known.append(entry)
+    return known, wrong_runs, wrong_flags
 
 
 def known_entry(known, key, mismatch):
@@ -1308,7 +1355,7 @@ def main():
             by_key.setdefault(key, []).append(mismatch)
             entry = known_entry(known, key, mismatch)
             if entry:
-                hits.setdefault(entry["issue"], {}).setdefault(key, []).append(mismatch)
+                hits.setdefault(id(entry), {}).setdefault(key, []).append(mismatch)
             else:
                 new.setdefault(key, []).append(mismatch)
 
@@ -1351,7 +1398,7 @@ def main():
         print("skipped: " + line)
     narrowed = bool(args.case or args.only)
     for entry in known:
-        keys = hits.get(entry["issue"])
+        keys = hits.get(id(entry))
         if keys:
             runs = len({id(m.run) for group in keys.values() for m in group})
             print(f"known #{entry['issue']} ({entry['summary']}): {runs} runs, {len(keys)} keys")
