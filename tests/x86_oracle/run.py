@@ -594,10 +594,57 @@ WORD_PAIRS = [
 ]
 
 
+SPLIT16 = "word ptr [0x810f]"
+SPLIT32 = "dword ptr [0x810e]"
+SPLIT64 = "qword ptr [0x81bc]"
+SPLIT64_HALVES = ("dword ptr [0x81bc]", "dword ptr [0x81c0]")
+SPLIT_ATOMIC_CASES = {
+    "split_lock_add_m32": [f"mov {SPLIT32}, eax", f"lock add {SPLIT32}, ecx"],
+    "split_lock_inc_m16": [f"mov {SPLIT16}, ax", f"lock inc {SPLIT16}"],
+    "split_xchg_m32": [f"mov {SPLIT32}, eax", f"xchg {SPLIT32}, ecx"],
+    "split_xchg_m16": [f"mov {SPLIT16}, ax", f"xchg {SPLIT16}, cx"],
+    "split_lock_xadd_m32": [f"mov {SPLIT32}, eax", f"lock xadd {SPLIT32}, ecx"],
+    "split_cmpxchg_m32_equal": [f"mov {SPLIT32}, eax", f"cmpxchg {SPLIT32}, ecx"],
+    "split_lock_cmpxchg_m32_differs": [
+        f"mov {SPLIT32}, ecx",
+        "not eax",
+        f"lock cmpxchg {SPLIT32}, edx",
+    ],
+    "split_lock_bts_m32": [f"mov {SPLIT32}, eax", f"lock bts {SPLIT32}, 5"],
+    "split_lock_btr_m32": [f"mov {SPLIT32}, eax", f"lock btr {SPLIT32}, 31"],
+    "split_lock_btc_m32": [f"mov {SPLIT32}, eax", f"lock btc {SPLIT32}, 16"],
+    "split_cmpxchg8b_equal": [
+        f"mov {SPLIT64_HALVES[0]}, eax",
+        f"mov {SPLIT64_HALVES[1]}, ecx",
+        "mov edx, ecx",
+        "mov ebx, eax",
+        "not ebx",
+        f"cmpxchg8b {SPLIT64}",
+    ],
+    "split_lock_cmpxchg8b_differs": [
+        f"mov {SPLIT64_HALVES[0]}, ecx",
+        f"mov {SPLIT64_HALVES[1]}, eax",
+        "mov edx, 0x55555555",
+        "mov ebx, 0x11111111",
+        f"lock cmpxchg8b {SPLIT64}",
+    ],
+}
+SPLIT_PAIRS = [
+    (0x12345678, 0x9ABCDEF0),
+    (0xFFFFFFFF, 0x00000001),
+    (0x00000000, 0x80000000),
+    (0x7FFFFFFF, 0x7FFFFFFF),
+]
+
+
 def local_cases():
     out = [
         {"name": "local/" + name, "asm": asm, "tol": tol, "kind": "fpu", "inputs": X87_PAIRS}
         for name, (asm, tol) in X87_CASES.items()
+    ]
+    out += [
+        {"name": "local/" + name, "asm": asm, "tol": 0.0, "kind": "gpr", "inputs": SPLIT_PAIRS}
+        for name, asm in SPLIT_ATOMIC_CASES.items()
     ]
     for double_shift in ("shld", "shrd"):
         for count in ("1", "4", "15", "cl"):

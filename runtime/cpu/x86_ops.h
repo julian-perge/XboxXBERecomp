@@ -106,6 +106,79 @@ X86_HOST_API uint32_t x86_trace(X86Context& ctx, uint32_t va, uint32_t ret);
 X86_HOST_API uint64_t x86_rdtsc();
 X86_HOST_API void x86_cpuid(X86Context& ctx);
 
+// An arm64 CPU faults on an atomic access that crosses a 16-byte boundary, and one without FEAT_LSE2 faults on each
+// atomic access whose address is not a multiple of its size, where x86 runs both (issue #10).
+#if defined(__x86_64__) || defined(_M_X64)
+inline bool x86_atomic_faults(const void*, size_t) { return false; }
+#elif defined(__APPLE__)
+inline bool x86_atomic_faults(const void* p, size_t size) { return (uintptr_t(p) & 15) + size > 16; }
+#else
+inline bool x86_atomic_faults(const void* p, size_t size) { return (uintptr_t(p) & (size - 1)) != 0; }
+#endif
+
+inline bool x86_split_lock_held;
+struct X86SplitLock {
+    X86SplitLock() {
+        while (__atomic_test_and_set(&x86_split_lock_held, __ATOMIC_ACQUIRE)) {}
+    }
+    ~X86SplitLock() { __atomic_clear(&x86_split_lock_held, __ATOMIC_RELEASE); }
+};
+
+template <typename T, typename F>
+inline T x86_split_update(T* p, F next) {
+    X86SplitLock lock;
+    T old;
+    std::memcpy(&old, p, sizeof(T));
+    T now = next(old);
+    std::memcpy(p, &now, sizeof(T));
+    return old;
+}
+
+template <typename T>
+inline T x86_atomic_load(T* p) {
+    if (x86_atomic_faults(p, sizeof(T))) {
+        X86SplitLock lock;
+        T v;
+        std::memcpy(&v, p, sizeof(T));
+        return v;
+    }
+    return __atomic_load_n(p, __ATOMIC_SEQ_CST);
+}
+template <typename T>
+inline bool x86_atomic_cas(T* p, T* expected, T desired) {
+    if (x86_atomic_faults(p, sizeof(T))) {
+        T want = *expected;
+        *expected = x86_split_update(p, [want, desired](T a) { return a == want ? desired : a; });
+        return *expected == want;
+    }
+    return __atomic_compare_exchange_n(p, expected, desired, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+template <typename T>
+inline T x86_atomic_exchange(T* p, T v) {
+    if (x86_atomic_faults(p, sizeof(T))) return x86_split_update(p, [v](T) { return v; });
+    return __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST);
+}
+template <typename T>
+inline T x86_atomic_fetch_add(T* p, T v) {
+    if (x86_atomic_faults(p, sizeof(T))) return x86_split_update(p, [v](T a) { return T(a + v); });
+    return __atomic_fetch_add(p, v, __ATOMIC_SEQ_CST);
+}
+template <typename T>
+inline T x86_atomic_fetch_or(T* p, T v) {
+    if (x86_atomic_faults(p, sizeof(T))) return x86_split_update(p, [v](T a) { return T(a | v); });
+    return __atomic_fetch_or(p, v, __ATOMIC_SEQ_CST);
+}
+template <typename T>
+inline T x86_atomic_fetch_and(T* p, T v) {
+    if (x86_atomic_faults(p, sizeof(T))) return x86_split_update(p, [v](T a) { return T(a & v); });
+    return __atomic_fetch_and(p, v, __ATOMIC_SEQ_CST);
+}
+template <typename T>
+inline T x86_atomic_fetch_xor(T* p, T v) {
+    if (x86_atomic_faults(p, sizeof(T))) return x86_split_update(p, [v](T a) { return T(a ^ v); });
+    return __atomic_fetch_xor(p, v, __ATOMIC_SEQ_CST);
+}
+
 inline void x87_push(X86Context& ctx, double v) {
     ctx.top = (ctx.top - 1) & 7;
     ctx.st[ctx.top] = v;
