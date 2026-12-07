@@ -277,15 +277,30 @@ inline uint32_t x87_examine(X86Context& ctx) {
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(X86_NAN_FIXUP_OFF)
 inline float sse_invalid(float r, float, float) { return r; }
+inline void sse_invalid4(X86Xmm&, const X86Xmm&, const X86Xmm&) {}
 #else
-inline float sse_invalid(float r, float a, float b) {
-    if (__builtin_expect(r != r, 0) && a == a && b == b) {
+__attribute__((noinline, cold)) inline float sse_invalid_sign(float r, float a, float b) {
+    if (a == a && b == b) {
         uint32_t u;
         std::memcpy(&u, &r, 4);
         u |= 0x80000000u;
         std::memcpy(&r, &u, 4);
     }
     return r;
+}
+inline float sse_invalid(float r, float a, float b) {
+    if (__builtin_expect(r != r, 0)) return sse_invalid_sign(r, a, b);
+    return r;
+}
+__attribute__((noinline, cold)) inline void sse_invalid4_sign(X86Xmm& r, const X86Xmm& a, const X86Xmm& b) {
+    for (int i = 0; i < 4; i++) r.f[i] = sse_invalid(r.f[i], a.f[i], b.f[i]);
+}
+inline void sse_invalid4(X86Xmm& r, const X86Xmm& a, const X86Xmm& b) {
+    typedef uint32_t Lanes __attribute__((vector_size(16)));
+    typedef float FloatLanes __attribute__((vector_size(16), aligned(4)));
+    FloatLanes v = *(const FloatLanes*)r.f;
+    Lanes ordered = (Lanes)(v == v);
+    if (__builtin_expect(__builtin_reduce_and(ordered) == 0, 0)) sse_invalid4_sign(r, a, b);
 }
 #endif
 

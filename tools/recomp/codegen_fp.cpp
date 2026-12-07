@@ -255,26 +255,30 @@ bool CodeGen::EmitSse(uint32_t va, const ZydisDecodedInstruction& in, const Zydi
     struct Bin {
         ZydisMnemonic ps, ss;
         const char* expr;
+        const char* scalar_operands;
+        const char* packed_operands;
     };
     static const Bin bins[] = {
-        {ZYDIS_MNEMONIC_ADDPS, ZYDIS_MNEMONIC_ADDSS, "sse_invalid(a + b, a, b)"},
-        {ZYDIS_MNEMONIC_SUBPS, ZYDIS_MNEMONIC_SUBSS, "sse_invalid(a - b, a, b)"},
-        {ZYDIS_MNEMONIC_MULPS, ZYDIS_MNEMONIC_MULSS, "sse_invalid(a * b, a, b)"},
-        {ZYDIS_MNEMONIC_DIVPS, ZYDIS_MNEMONIC_DIVSS, "sse_invalid(a / b, a, b)"},
-        {ZYDIS_MNEMONIC_MINPS, ZYDIS_MNEMONIC_MINSS, "sse_min(a, b)"},
-        {ZYDIS_MNEMONIC_MAXPS, ZYDIS_MNEMONIC_MAXSS, "sse_max(a, b)"},
-        {ZYDIS_MNEMONIC_SQRTPS, ZYDIS_MNEMONIC_SQRTSS, "sse_invalid(std::sqrt(b), b, b)"},
-        {ZYDIS_MNEMONIC_RCPPS, ZYDIS_MNEMONIC_RCPSS, "1.0f / b"},
-        {ZYDIS_MNEMONIC_RSQRTPS, ZYDIS_MNEMONIC_RSQRTSS, "sse_invalid(1.0f / std::sqrt(b), b, b)"},
+        {ZYDIS_MNEMONIC_ADDPS, ZYDIS_MNEMONIC_ADDSS, "a + b", "a, b", "a0, v"},
+        {ZYDIS_MNEMONIC_SUBPS, ZYDIS_MNEMONIC_SUBSS, "a - b", "a, b", "a0, v"},
+        {ZYDIS_MNEMONIC_MULPS, ZYDIS_MNEMONIC_MULSS, "a * b", "a, b", "a0, v"},
+        {ZYDIS_MNEMONIC_DIVPS, ZYDIS_MNEMONIC_DIVSS, "a / b", "a, b", "a0, v"},
+        {ZYDIS_MNEMONIC_MINPS, ZYDIS_MNEMONIC_MINSS, "sse_min(a, b)", nullptr, nullptr},
+        {ZYDIS_MNEMONIC_MAXPS, ZYDIS_MNEMONIC_MAXSS, "sse_max(a, b)", nullptr, nullptr},
+        {ZYDIS_MNEMONIC_SQRTPS, ZYDIS_MNEMONIC_SQRTSS, "std::sqrt(b)", "b, b", "v, v"},
+        {ZYDIS_MNEMONIC_RCPPS, ZYDIS_MNEMONIC_RCPSS, "1.0f / b", nullptr, nullptr},
+        {ZYDIS_MNEMONIC_RSQRTPS, ZYDIS_MNEMONIC_RSQRTSS, "1.0f / std::sqrt(b)", "b, b", "v, v"},
     };
     for (auto& b : bins) {
         if (m == b.ps) {
-            emit(F("X86Xmm v = %s; for (int i = 0; i < 4; i++) { float a = ctx.xmm[%d].f[i], b = v.f[i]; (void)a; ctx.xmm[%d].f[i] = %s; }",
-                   src128().c_str(), d, d, b.expr));
+            std::string fix = b.packed_operands ? F(" sse_invalid4(ctx.xmm[%d], %s);", d, b.packed_operands) : "";
+            emit(F("X86Xmm v = %s, a0 = ctx.xmm[%d]; for (int i = 0; i < 4; i++) { float a = a0.f[i], b = v.f[i]; (void)a; ctx.xmm[%d].f[i] = %s; }%s",
+                   src128().c_str(), d, d, b.expr, fix.c_str()));
             return true;
         }
         if (m == b.ss) {
-            emit(F("float a = ctx.xmm[%d].f[0], b = %s; (void)a; ctx.xmm[%d].f[0] = %s;", d, srcf0().c_str(), d, b.expr));
+            std::string value = b.scalar_operands ? F("sse_invalid(%s, %s)", b.expr, b.scalar_operands) : b.expr;
+            emit(F("float a = ctx.xmm[%d].f[0], b = %s; (void)a; ctx.xmm[%d].f[0] = %s;", d, srcf0().c_str(), d, value.c_str()));
             return true;
         }
     }
