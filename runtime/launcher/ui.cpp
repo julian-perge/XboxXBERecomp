@@ -800,8 +800,8 @@ void Ui::LoadDiscArt() {
         Rml::SharedPtr<Rml::StyleSheetContainer> rules;
         if (disc_style_) rules = Rml::Factory::InstanceStyleSheetString(rcss);
         disc_style_ = rules != nullptr;
-        doc_->SetStyleSheetContainer(
-            base_sheet_->CombineStyleSheetContainer(rules ? *rules : Rml::StyleSheetContainer()));
+        const Rml::StyleSheetContainer no_rules;
+        doc_->SetStyleSheetContainer(base_sheet_->CombineStyleSheetContainer(rules ? *rules : no_rules));
         if (disc_style_) LOGR("launcher: disc style on, %zu bytes", rcss.size());
         else LOGR("launcher: disc style off");
     }
