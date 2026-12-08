@@ -17,10 +17,11 @@ the sdk submodule. The round takes ~/tmp/timing.lock once and runs, in order:
 2. Bustin' Out: build, household vulkan, household d3d12, display, launcher
 3. The Urbz: build, display, launcher. Its ab runs walk to the rooftop in vulkan and d3d12 and print
    the PASS lines of city, so city runs only with --urbz-city
-4. 4 ab runs: each game in vulkan and d3d12, with --still --draws N --seconds 15 --windows 2
-   (N is 2078 in Bustin' Out and 743 in The Urbz). Each run measures with frame cap and vsync,
-   then turns them off in the same game and measures again (--then-uncapped), so the 8
-   measurements of XboxXBERecomp#40 need 4 walks
+4. the 8 measurements of XboxXBERecomp#40: each game in vulkan and d3d12, with and without frame
+   cap and vsync, with --still --draws N --seconds 15 --windows 2 (N is 2078 in Bustin' Out and
+   743 in The Urbz). The Urbz pauses its rooftop, so one start measures with the cap and then
+   without it (--then-uncapped). The first message of the Bustin' Out household closes during a
+   second pass, so Bustin' Out starts the game again for the uncapped measurement
 
 A failed step runs again, up to --retries more times (default 1). A failed build stops the round,
 and the Bustin' Out ab runs do not start when its household vulkan step, which makes their save,
@@ -55,11 +56,12 @@ class GameInfo(NamedTuple):
     scene: str
     draws: int
     evidence: str
+    paused_scene: bool
 
 
 GAMES = {
-    "bustinout": GameInfo("Bustin' Out", "household", 2078, "SIMSBO_EVIDENCE_DIR"),
-    "urbz": GameInfo("The Urbz", "city", 743, "URBZ_EVIDENCE_DIR"),
+    "bustinout": GameInfo("Bustin' Out", "household", 2078, "SIMSBO_EVIDENCE_DIR", False),
+    "urbz": GameInfo("The Urbz", "city", 743, "URBZ_EVIDENCE_DIR", True),
 }
 REFERENCE_AT_F6F205A = {
     ("bustinout", "vulkan"): {"state": (1.58, 0.86), "draw": (4.33, 3.30), "fps": (197, 258)},
@@ -74,7 +76,7 @@ class Step:
     key: str
     game: str
     command: list[str]
-    label: str = ""
+    labels: tuple[str, ...] = ()
     seconds: float = 0.0
     waited: float = 0.0
     skipped: str = ""
@@ -250,7 +252,6 @@ def ab_numbers(path: Path) -> AbNumbers | None:
 
 
 def numbers_table(out: Path, steps: list[Step]) -> tuple[list[str], bool]:
-    passed = {s.key for s in steps if s.passed}
     lines = [
         (
             "| game, renderer | capped run | SendState ms, old -> new | at f6f205a"
@@ -265,8 +266,9 @@ def numbers_table(out: Path, steps: list[Step]) -> tuple[list[str], bool]:
             ref = REFERENCE_AT_F6F205A[(game, renderer)]
             runs = {}
             for capping in CAPPINGS:
-                numbers = ab_numbers(out / game / f"ab-round-{renderer}-{capping}.json")
-                ok = f"{game} ab {renderer}" in passed
+                label = f"round-{renderer}-{capping}"
+                numbers = ab_numbers(out / game / f"ab-{label}.json")
+                ok = any(s.passed for s in steps if s.game == game and label in s.labels)
                 if numbers is not None and numbers.passed is not None:
                     ok = numbers.passed
                 runs[capping] = (ok, numbers)
@@ -363,11 +365,17 @@ def plan(args: argparse.Namespace) -> list[Step]:
         steps += [Step(f"{game} {m}", game, ["tools/check_windows.sh", *m.split()]) for m in modes]
     for game, info in GAMES.items():
         for renderer in RENDERERS:
-            label = f"round-{renderer}"
-            command = ["tools/check_windows.sh", "ab", renderer, f"{label}-capped", "--still"]
-            command += ["--then-uncapped", f"{label}-uncapped"]
-            command += ["--draws", str(info.draws), "--seconds", "15", "--windows", "2"]
-            steps.append(Step(f"{game} ab {renderer}", game, command, label))
+            ab = ["tools/check_windows.sh", "ab", renderer]
+            options = ["--still", "--draws", str(info.draws), "--seconds", "15", "--windows", "2"]
+            capped, uncapped = (f"round-{renderer}-{capping}" for capping in CAPPINGS)
+            if info.paused_scene:
+                command = [*ab, capped, *options, "--then-uncapped", uncapped]
+                steps.append(Step(f"{game} ab {renderer}", game, command, (capped, uncapped)))
+                continue
+            for label, extra in ((capped, []), (uncapped, ["--uncapped"])):
+                command = [*ab, label, *options, *extra]
+                key = f"{game} ab {renderer} {label.rsplit('-', 1)[1]}"
+                steps.append(Step(key, game, command, (label,)))
     if args.only:
         steps = [s for s in steps if any(s.key.startswith(o) for o in args.only)]
     return steps
@@ -412,10 +420,10 @@ def run_check(
         "PATH": str(Path(shell).parent) + os.pathsep + os.environ.get("PATH", ""),
     }
     for attempt in range(1 + args.retries):
-        if step.label:
+        if step.labels:
             step.waited += wait_quiet()
-            for capping in CAPPINGS:
-                (out / step.game / f"ab-{step.label}-{capping}.json").unlink(missing_ok=True)
+            for label in step.labels:
+                (out / step.game / f"ab-{label}.json").unlink(missing_ok=True)
         start = time.time()
         target = out / f"{slug}-try{attempt + 1}.txt"
         code, text = run_logged([shell, *step.command], repos[step.game], target, env)
@@ -460,7 +468,7 @@ def main() -> int:
             if "build" in failed:
                 step.skipped = "the build failed"
                 continue
-            if step.label and step.game == "bustinout" and "bustinout household vulkan" in failed:
+            if step.labels and step.game == "bustinout" and "bustinout household vulkan" in failed:
                 step.skipped = "household vulkan, which makes the save of ab, failed"
                 continue
             step_start = time.time()
