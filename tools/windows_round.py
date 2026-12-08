@@ -29,6 +29,7 @@ The exit code is 0 when each step passed.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -114,7 +115,7 @@ def pid_runs(pid: int) -> bool:
         text=True,
         check=False,
     )
-    return f'"{pid}"' in out.stdout
+    return out.returncode != 0 or f'"{pid}"' in out.stdout
 
 
 def take_lock() -> float:
@@ -125,11 +126,13 @@ def take_lock() -> float:
             fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
             holder = LOCK.read_text(errors="replace").strip() if LOCK.exists() else ""
-            found = re.search(r"pid (\d+)", holder)
+            found = re.match(r"windows_round\.py, pid (\d+),", holder)
             pid = int(found.group(1)) if found else 0
             if pid and not pid_runs(pid):
-                say(f"removing the lock of pid {pid}, which no longer runs: {holder}")
-                LOCK.unlink(missing_ok=True)
+                with contextlib.suppress(OSError):
+                    if LOCK.read_text(errors="replace").strip() == holder:
+                        say(f"removing the lock of pid {pid}, which no longer runs: {holder}")
+                        LOCK.unlink()
                 continue
             if holder != told:
                 say(f"waiting for {LOCK}: {holder}")
@@ -171,39 +174,58 @@ def ninja_of(build: Path) -> str | None:
     return None
 
 
-def clean_build(repo: Path, out: Path, full: bool, clean: bool) -> tuple[int, str]:
-    build = repo / "out" / "build" / "release"
-    start = time.time()
-    if clean and full:
+class BuildResult(NamedTuple):
+    code: int
+    detail: str
+    cleaned: bool
+
+
+def clean(build: Path, full: bool) -> str:
+    if full:
         subprocess.run(
             ["cmd", "/c", "rmdir", "/s", "/q", str(build)], check=False, capture_output=True
         )
         if build.exists():
-            return 1, f"{build} is still there after rmdir: a program holds a file in it"
-    elif clean and (build / "CMakeCache.txt").exists():
-        ninja = ninja_of(build)
-        if ninja is None:
-            return 1, f"no CMAKE_MAKE_PROGRAM in {build / 'CMakeCache.txt'}"
-        done = subprocess.run(
-            [ninja, "-C", str(build), "-t", "clean"], check=False, capture_output=True
-        )
-        if done.returncode:
-            return (
-                done.returncode,
-                f"ninja -t clean failed: {done.stdout.decode(errors='replace')[-300:]}",
-            )
+            return f"{build} is still there after rmdir: a program holds a file in it"
+        return ""
+    if not (build / "CMakeCache.txt").exists():
+        return ""
+    ninja = ninja_of(build)
+    if ninja is None:
+        return f"no CMAKE_MAKE_PROGRAM in {build / 'CMakeCache.txt'}"
+    done = subprocess.run(
+        [ninja, "-C", str(build), "-t", "clean"], check=False, capture_output=True
+    )
+    if done.returncode:
+        return f"ninja -t clean failed: {done.stdout.decode(errors='replace')[-300:]}"
+    return ""
+
+
+def clean_build(repo: Path, out: Path, full: bool, cleaning: bool) -> BuildResult:
+    build = repo / "out" / "build" / "release"
+    start = time.time()
+    if cleaning and (why := clean(build, full)):
+        return BuildResult(1, why, cleaned=False)
     cleaned = time.time() - start
     start = time.time()
     code, text = run_logged(
         ["cmd", "/c", str(repo / "build.bat")], repo, out, {**os.environ, "CI": "1"}
     )
-    return (
+    return BuildResult(
         code,
         (
             f"clean {cleaned:.0f} s, build.bat {time.time() - start:.0f} s, exit {code}: "
             f"{last_line(text)}"
         ),
+        cleaned=True,
     )
+
+
+def safe_clean_build(repo: Path, out: Path, full: bool, cleaning: bool) -> BuildResult:
+    try:
+        return clean_build(repo, out, full, cleaning)
+    except (OSError, subprocess.SubprocessError) as error:
+        return BuildResult(1, f"{type(error).__name__}: {error}", cleaned=not cleaning)
 
 
 def ab_numbers(path: Path) -> AbNumbers | None:
@@ -349,25 +371,27 @@ def run_build(
     step: Step, slug: str, repos: dict[str, Path], out: Path, args: argparse.Namespace
 ) -> None:
     todo = list(GAMES)
-    results: dict[str, tuple[int, str]] = {}
+    unclean = set(GAMES)
+    results: dict[str, BuildResult] = {}
     for attempt in range(1 + args.retries):
         with ThreadPoolExecutor(len(todo)) as pool:
             jobs = {
                 g: pool.submit(
-                    clean_build,
+                    safe_clean_build,
                     repos[g],
                     out / f"{slug}-{g}-try{attempt + 1}.txt",
                     args.full_clean,
-                    attempt == 0,
+                    g in unclean,
                 )
                 for g in todo
             }
             results.update({g: j.result() for g, j in jobs.items()})
-        code = max(results[g][0] for g in GAMES)
-        detail = "; ".join(f"{GAMES[g].name}: {results[g][1]}" for g in GAMES)
+        unclean = {g for g in unclean if not results[g].cleaned}
+        code = max(results[g].code for g in GAMES)
+        detail = "; ".join(f"{GAMES[g].name}: {results[g].detail}" for g in GAMES)
         step.attempts.append((code, detail))
         say(f"build: attempt {attempt + 1}, {detail}")
-        todo = [g for g in GAMES if results[g][0]]
+        todo = [g for g in GAMES if results[g].code]
         if not todo:
             return
 
@@ -439,7 +463,9 @@ def main() -> int:
                 run_check(step, slug, repos, out, args)
             step.seconds = time.time() - step_start - step.waited
     finally:
-        LOCK.unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            if f"pid {os.getpid()}," in LOCK.read_text(errors="replace"):
+                LOCK.unlink()
         write_summary(out, steps, start, lock_wait, args)
     ok = all(s.passed for s in steps)
     say(
