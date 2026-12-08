@@ -193,7 +193,7 @@ size_t Files::Length(Rml::FileHandle file) { return reinterpret_cast<OpenFile*>(
 
 bool System::LogMessage(Rml::Log::Type type, const Rml::String& message) {
     if (type == Rml::Log::LT_ERROR || type == Rml::Log::LT_ASSERT) LOGE("launcher: rmlui: %s", message.c_str());
-    else if (type == Rml::Log::LT_WARNING) LOGW("launcher: rmlui: %s", message.c_str());
+    else if (type == Rml::Log::LT_WARNING) LOGR("launcher: rmlui: warning: %s", message.c_str());
     else LOGI("launcher: rmlui: %s", message.c_str());
     return true;
 }
