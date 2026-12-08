@@ -697,11 +697,32 @@ UINT ScaleUnsigned(int32_t v, float sc) { return UINT(uint32_t(v) * sc); }
 
 // The files that turn XBE_NO_STATE_DIRTY and XBE_NO_DRAW_REUSE on while the game runs. A switch that the environment
 // set stays on. The log names each change, so a test knows which seconds ran which way.
+static void ReadUncappedFile(const std::filesystem::path& dir) {
+    static bool uncapped = false;
+    static uint32_t fps_cap = 0;
+    static bool vsync = true;
+    std::error_code ec;
+    if (std::filesystem::exists(dir / "uncapped", ec) == uncapped) return;
+    uncapped = !uncapped;
+    app::Settings& s = app::Get();
+    if (uncapped) {
+        fps_cap = s.fps_cap;
+        vsync = s.vsync;
+        s.fps_cap = 0;
+        s.vsync = false;
+    } else {
+        s.fps_cap = fps_cap;
+        s.vsync = vsync;
+    }
+    LOGR("perf: from here the frame cap is %u and vsync is %s", s.fps_cap, s.vsync ? "on" : "off");
+}
+
 static void ReadSpeedUpFiles() {
     if (diag::CaptureDir().empty()) return;
     static const bool env_state = diag::NoStateDirty(), env_reuse = diag::NoDrawReuse();
     std::error_code ec;
     std::filesystem::path dir = app::ExeDir() / diag::CaptureDir();
+    ReadUncappedFile(dir);
     bool state = env_state || std::filesystem::exists(dir / "no_state_dirty", ec);
     bool reuse = env_reuse || std::filesystem::exists(dir / "no_draw_reuse", ec);
     if (state == diag::NoStateDirty() && reuse == diag::NoDrawReuse()) return;

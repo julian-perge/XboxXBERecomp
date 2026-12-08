@@ -17,8 +17,10 @@ the sdk submodule. The round takes ~/tmp/timing.lock once and runs, in order:
 2. Bustin' Out: build, household vulkan, household d3d12, display, launcher
 3. The Urbz: build, display, launcher. Its ab runs walk to the rooftop in vulkan and d3d12 and print
    the PASS lines of city, so city runs only with --urbz-city
-4. the 8 ab runs: each game, vulkan and d3d12, with and without frame cap and vsync, with
-   --still --draws N --seconds 15 --windows 2 (N is 2078 in Bustin' Out and 743 in The Urbz)
+4. 4 ab runs: each game in vulkan and d3d12, with --still --draws N --seconds 15 --windows 2
+   (N is 2078 in Bustin' Out and 743 in The Urbz). Each run measures with frame cap and vsync,
+   then turns them off in the same game and measures again (--then-uncapped), so the 8
+   measurements of XboxXBERecomp#40 need 4 walks
 
 A failed step runs again, up to --retries more times (default 1). A failed build stops the round,
 and the Bustin' Out ab runs do not start when its household vulkan step, which makes their save,
@@ -44,6 +46,7 @@ from typing import NamedTuple
 LOCK = Path.home() / "tmp" / "timing.lock"
 GAME_PROCESSES = ("Urbz.exe", "SimsBustinOut.exe")
 RENDERERS = ("vulkan", "d3d12")
+CAPPINGS = ("capped", "uncapped")
 MS_TOLERANCE = 0.15
 
 
@@ -259,8 +262,8 @@ def numbers_table(out: Path, steps: list[Step]) -> tuple[list[str], bool]:
         for renderer in RENDERERS:
             ref = REFERENCE_AT_F6F205A[(game, renderer)]
             runs = {}
-            for capping in ("capped", "uncapped"):
-                ok = f"{game} ab {renderer} {capping}" in passed
+            for capping in CAPPINGS:
+                ok = f"{game} ab {renderer}" in passed
                 numbers = ab_numbers(out / game / f"ab-round-{renderer}-{capping}.json")
                 runs[capping] = (ok, numbers)
             ok, capped = runs["capped"]
@@ -355,13 +358,12 @@ def plan(args: argparse.Namespace) -> list[Step]:
         modes += ["display", "launcher"]
         steps += [Step(f"{game} {m}", game, ["tools/check_windows.sh", *m.split()]) for m in modes]
     for game, info in GAMES.items():
-        for capping in ("capped", "uncapped"):
-            for renderer in RENDERERS:
-                label = f"round-{renderer}-{capping}"
-                command = ["tools/check_windows.sh", "ab", renderer, label, "--still"]
-                command += ["--draws", str(info.draws), "--seconds", "15", "--windows", "2"]
-                command += ["--uncapped"] if capping == "uncapped" else []
-                steps.append(Step(f"{game} ab {renderer} {capping}", game, command, label))
+        for renderer in RENDERERS:
+            label = f"round-{renderer}"
+            command = ["tools/check_windows.sh", "ab", renderer, f"{label}-capped", "--still"]
+            command += ["--then-uncapped", f"{label}-uncapped"]
+            command += ["--draws", str(info.draws), "--seconds", "15", "--windows", "2"]
+            steps.append(Step(f"{game} ab {renderer}", game, command, label))
     if args.only:
         steps = [s for s in steps if any(s.key.startswith(o) for o in args.only)]
     return steps
@@ -408,7 +410,8 @@ def run_check(
     for attempt in range(1 + args.retries):
         if step.label:
             step.waited += wait_quiet()
-            (out / step.game / f"ab-{step.label}.json").unlink(missing_ok=True)
+            for capping in CAPPINGS:
+                (out / step.game / f"ab-{step.label}-{capping}.json").unlink(missing_ok=True)
         start = time.time()
         target = out / f"{slug}-try{attempt + 1}.txt"
         code, text = run_logged([shell, *step.command], repos[step.game], target, env)
