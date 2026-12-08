@@ -93,6 +93,7 @@ class AbNumbers:
     fps: tuple[float, float]
     scaled: bool
     draw_lines_changed: int
+    passed: bool | None
 
 
 def say(text: str) -> None:
@@ -242,6 +243,7 @@ def ab_numbers(path: Path) -> AbNumbers | None:
             fps=(data["median"]["old"]["fps"], data["median"]["new"]["fps"]),
             scaled="median_at_reference_draws" in data,
             draw_lines_changed=max(data["frames"]["draw_lines_changed"]),
+            passed=data.get("passed"),
         )
     except OSError, ValueError, KeyError, TypeError:
         return None
@@ -263,8 +265,10 @@ def numbers_table(out: Path, steps: list[Step]) -> tuple[list[str], bool]:
             ref = REFERENCE_AT_F6F205A[(game, renderer)]
             runs = {}
             for capping in CAPPINGS:
-                ok = f"{game} ab {renderer}" in passed
                 numbers = ab_numbers(out / game / f"ab-round-{renderer}-{capping}.json")
+                ok = f"{game} ab {renderer}" in passed
+                if numbers is not None and numbers.passed is not None:
+                    ok = numbers.passed
                 runs[capping] = (ok, numbers)
             ok, capped = runs["capped"]
             if capped is None or not ok:

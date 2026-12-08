@@ -695,8 +695,6 @@ DrawnRect ReadDrawnRect(uint32_t src_rects, uint32_t dst_points, uint32_t i) {
 // a guest coordinate read as unsigned, times the host scale
 UINT ScaleUnsigned(int32_t v, float sc) { return UINT(uint32_t(v) * sc); }
 
-// The files that turn XBE_NO_STATE_DIRTY and XBE_NO_DRAW_REUSE on while the game runs. A switch that the environment
-// set stays on. The log names each change, so a test knows which seconds ran which way.
 static void ReadUncappedFile(const std::filesystem::path& dir) {
     static bool uncapped = false;
     static uint32_t fps_cap = 0;
@@ -717,6 +715,8 @@ static void ReadUncappedFile(const std::filesystem::path& dir) {
     LOGR("perf: from here the frame cap is %u and vsync is %s", s.fps_cap, s.vsync ? "on" : "off");
 }
 
+// The files that turn XBE_NO_STATE_DIRTY and XBE_NO_DRAW_REUSE on while the game runs. A switch that the environment
+// set stays on. The log names each change, so a test knows which seconds ran which way.
 static void ReadSpeedUpFiles() {
     if (diag::CaptureDir().empty()) return;
     static const bool env_state = diag::NoStateDirty(), env_reuse = diag::NoDrawReuse();
