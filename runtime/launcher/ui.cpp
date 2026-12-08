@@ -301,7 +301,7 @@ bool Ui::Open() {
     render_->pictures = [this](const std::string& name, Picture& out) {
         bool made = DiscPicture(name, out);
         if (made) LOGR("launcher: picture disc:%s, %u by %u", name.c_str(), out.width, out.height);
-        else LOGW("launcher: picture disc:%s is not on the disc", name.c_str());
+        else LOGW("launcher: no picture disc:%s", name.c_str());
         return made;
     };
     Rml::SetRenderInterface(render_.get());
@@ -787,19 +787,18 @@ void Ui::LoadDiscArt() {
     }
     disc_art_ = disc_files_ != nullptr;
     Rml::ReleaseTextures();
+    const bool had_rules = disc_style_;
+    Rml::SharedPtr<Rml::StyleSheetContainer> rules;
     std::string rcss;
-    disc_style_ = false;
-    if (disc_files_) {
+    if (disc_files_ && doc_ && base_sheet_) {
         std::vector<uint8_t> file;
         if (launcher::ReadFile("disc.rcss", file)) rcss.assign(file.begin(), file.end());
-        disc_style_ = !rcss.empty();
-        if (kGame.launcher && kGame.launcher->style)
-            disc_style_ = kGame.launcher->style(*disc_files_, rcss) && !rcss.empty();
+        bool wanted = !rcss.empty();
+        if (kGame.launcher && kGame.launcher->style) wanted = kGame.launcher->style(*disc_files_, rcss) && !rcss.empty();
+        if (wanted) rules = Rml::Factory::InstanceStyleSheetString(rcss);
     }
-    if (doc_ && base_sheet_) {
-        Rml::SharedPtr<Rml::StyleSheetContainer> rules;
-        if (disc_style_) rules = Rml::Factory::InstanceStyleSheetString(rcss);
-        disc_style_ = rules != nullptr;
+    disc_style_ = rules != nullptr;
+    if (doc_ && base_sheet_ && (had_rules || disc_style_)) {
         const Rml::StyleSheetContainer no_rules;
         doc_->SetStyleSheetContainer(base_sheet_->CombineStyleSheetContainer(rules ? *rules : no_rules));
         if (disc_style_) LOGR("launcher: disc style on, %zu bytes", rcss.size());
@@ -1479,6 +1478,7 @@ LaunchResult Ui::Run(launcher::Script* script) {
 void Ui::Close() {
     if (doc_) doc_->Close();
     if (context_) Rml::RemoveContext("launcher");
+    base_sheet_.reset();
     Rml::Shutdown();
     context_ = nullptr;
     doc_ = nullptr;

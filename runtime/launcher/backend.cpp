@@ -118,6 +118,13 @@ Rml::TextureHandle Renderer::LoadTexture(Rml::Vector2i& dimensions, const Rml::S
     bool ok = false;
     if (source.rfind("disc:", 0) == 0) {
         ok = pictures && pictures(source.substr(5), picture);
+        // RmlUi 6.3 never loads a source again after one failure, also not after Rml::ReleaseTextures
+        // (FileTextureDatabase::EnsureLoaded, https://github.com/mikke89/RmlUi/blob/6.3/Source/Core/TextureDatabase.cpp).
+        if (!ok || !picture.width || !picture.height) {
+            picture.width = picture.height = 1;
+            picture.rgba.assign(4, 0);
+            ok = true;
+        }
     } else {
         std::vector<uint8_t> bytes;
         ok = ReadFile(source, bytes) && DecodeImage(bytes, picture);

@@ -83,10 +83,10 @@ The launcher opens before the game. The player sets the game up there: a preset 
 A game turns the launcher on with `GameInfo::launcher`, a `app::Launcher`:
 
 - `settings(SettingList&)` adds the game's settings and presets (`app::Toggle`, `app::Number`, `app::Choice` and `SettingList::Add`), adds values to the SDK's presets with `AddPreset` of the same name, and hides SDK settings with `Hide`.
-- `picture(name, disc, out)` makes the picture that the skin names `disc:<name>`, from the files of the player's disc. The SDK's own `disc:title_image` is the XBE's title image.
+- `picture(name, disc, out)` makes the picture that the skin names `disc:<name>`, from the files of the player's disc. The SDK's own `disc:title_image` is the XBE's title image. A picture that the disc does not have is drawn as nothing, and the log names it.
 - The files of the game's `launcher` folder go into the executable. `skin.rcss` is read after the SDK's style sheet (`runtime/launcher/skin`), so it can change any rule. Pictures and fonts (`.ttf`, `.otf`) in the folder can be used from it. A `launcher` folder beside the executable takes the place of both while a skin is made.
 - `disc.rcss` in that folder holds the rules that need the player's disc, such as a rule with a `disc:<name>` picture. The launcher reads it after `skin.rcss`, and only while a disc that can start is chosen. With no disc the launcher keeps the look of `skin.rcss`.
-- `style(disc, rcss)` gets the text of `disc.rcss` and can change it before the launcher reads it. A game uses it to put in what it reads from the disc, such as colours measured from a picture. The launcher calls it again each time the disc changes.
+- `style(disc, rcss)` gets the text of `disc.rcss`, or empty text when the skin has no such file, and can change it before the launcher reads it. A game uses it to put in what it reads from the disc, such as colours measured from a picture. When it returns false the launcher uses no disc rules. The launcher calls it each time a disc that can start is chosen, and waits for it, so it must be quick.
 
 `--launcher` opens the launcher in a game that has it off. `XBE_SKIP_LAUNCHER=1` skips it.
 
