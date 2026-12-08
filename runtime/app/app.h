@@ -179,13 +179,19 @@ struct Picture {
     std::vector<uint8_t> rgba;
 };
 // What a game adds to the SDK's launcher. Its look comes from the files of its launcher folder, which the build puts
-// into the executable (add_xbe_image): skin.rcss after the SDK's style sheet, its pictures, and fonts (.ttf, .otf).
-// A launcher folder beside the executable takes the place of both while a skin is made.
+// into the executable (add_xbe_image): skin.rcss after the SDK's style sheet, disc.rcss after that while a disc that
+// can start is chosen, its pictures, and fonts (.ttf, .otf). A launcher folder beside the executable takes the place
+// of both while a skin is made.
 struct Launcher {
     // Adds the game's settings and presets, and can change or hide the SDK's.
     void (*settings)(SettingList& list) = nullptr;
     // Makes the picture a skin names "disc:<name>" from the player's disc. False when it has none of that name.
     bool (*picture)(const char* name, const DiscFiles& disc, Picture& out) = nullptr;
+    // Changes the rules of disc.rcss for the chosen disc: rcss comes in as the text of that file, empty when the skin
+    // has none, and goes out as the rules the launcher uses. A game puts in what it reads from the disc, such as
+    // colours. False: no rules for this disc. The launcher calls it in its window thread each time a disc that can
+    // start is chosen, and waits for it.
+    bool (*style)(const DiscFiles& disc, std::string& rcss) = nullptr;
 };
 
 // what the game repo defines once

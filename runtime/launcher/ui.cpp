@@ -236,6 +236,7 @@ private:
     void UpdateBuild();
     void ChooseDisc(const DiscCheck& check, bool by_player);
     void LoadDiscArt();
+    bool DiscPicture(const std::string& name, Picture& out) const;
     bool PlayAllowed(std::string& why) const;
     void Play(bool confirmed = false);
     void OpenDialog(const std::string& title, const std::string& text, std::vector<DialogButton> buttons,
@@ -272,6 +273,8 @@ private:
     std::vector<uint8_t> disc_xbe_;
     std::unique_ptr<DiscFiles> disc_files_;
     bool disc_art_ = false;
+    bool disc_style_ = false;
+    Rml::SharedPtr<Rml::StyleSheetContainer> base_sheet_;
     fs::path browse_dir_;
     std::vector<std::pair<fs::path, bool>> browse_entries_;
     bool browse_roots_ = false;
@@ -296,10 +299,10 @@ bool Ui::Open() {
     render_ = std::make_unique<launcher::Renderer>(renderer_);
     system_ = std::make_unique<launcher::System>(window_);
     render_->pictures = [this](const std::string& name, Picture& out) {
-        if (name == "title_image") return launcher::DecodeTitleImage(disc_xbe_, out);
-        if (kGame.launcher && kGame.launcher->picture && disc_files_)
-            return kGame.launcher->picture(name.c_str(), *disc_files_, out);
-        return false;
+        bool made = DiscPicture(name, out);
+        if (made) LOGR("launcher: picture disc:%s, %u by %u", name.c_str(), out.width, out.height);
+        else LOGW("launcher: no picture disc:%s", name.c_str());
+        return made;
     };
     Rml::SetRenderInterface(render_.get());
     Rml::SetSystemInterface(system_.get());
@@ -324,6 +327,8 @@ bool Ui::Open() {
         LOGE("launcher: launcher.rml did not load");
         return false;
     }
+    if (const Rml::StyleSheetContainer* sheet = doc_->GetStyleSheetContainer())
+        base_sheet_ = sheet->CombineStyleSheetContainer(Rml::StyleSheetContainer());
     doc_->AddEventListener(Rml::EventId::Click, this);
     doc_->AddEventListener(Rml::EventId::Mouseover, this);
     doc_->Show();
@@ -782,12 +787,36 @@ void Ui::LoadDiscArt() {
     }
     disc_art_ = disc_files_ != nullptr;
     Rml::ReleaseTextures();
+    const bool had_rules = disc_style_;
+    Rml::SharedPtr<Rml::StyleSheetContainer> rules;
+    std::string rcss;
+    if (disc_files_ && doc_ && base_sheet_) {
+        std::vector<uint8_t> file;
+        if (launcher::ReadFile("disc.rcss", file)) rcss.assign(file.begin(), file.end());
+        bool wanted = !rcss.empty();
+        if (kGame.launcher && kGame.launcher->style) wanted = kGame.launcher->style(*disc_files_, rcss) && !rcss.empty();
+        if (wanted) rules = Rml::Factory::InstanceStyleSheetString(rcss);
+    }
+    disc_style_ = rules != nullptr;
+    if (doc_ && base_sheet_ && (had_rules || disc_style_)) {
+        const Rml::StyleSheetContainer no_rules;
+        doc_->SetStyleSheetContainer(base_sheet_->CombineStyleSheetContainer(rules ? *rules : no_rules));
+        if (disc_style_) LOGR("launcher: disc style on, %zu bytes", rcss.size());
+        else LOGR("launcher: disc style off");
+    }
     for (const char* id : {"brand-art", "disc-art"})
         if (Rml::Element* e = doc_ ? doc_->GetElementById(id) : nullptr) e->SetClass("shown", disc_art_);
     if (doc_) {
         std::string title = disc_ ? DiscName(*disc_) : Narrow(kGame.title);
         doc_->GetElementById("brand-title")->SetInnerRML(Escape(title));
     }
+}
+
+bool Ui::DiscPicture(const std::string& name, Picture& out) const {
+    if (name == "title_image") return launcher::DecodeTitleImage(disc_xbe_, out);
+    if (kGame.launcher && kGame.launcher->picture && disc_files_)
+        return kGame.launcher->picture(name.c_str(), *disc_files_, out) && out.width && out.height;
+    return false;
 }
 
 bool Ui::PlayAllowed(std::string& why) const {
@@ -1293,6 +1322,12 @@ std::string Ui::Query(const std::string& what) {
     if (what == "dialog") return dialog_.empty() ? "closed" : "open";
     if (what == "build") return CodeStateName(GameCodeProgress().state);
     if (what == "device") return device_ == Device::Pad ? "pad" : device_ == Device::Mouse ? "mouse" : "keyboard";
+    if (what == "style") return disc_style_ ? "disc" : "none";
+    if (what.rfind("picture:", 0) == 0) {
+        Picture picture;
+        if (!DiscPicture(what.substr(8), picture)) return "none";
+        return std::to_string(picture.width) + "x" + std::to_string(picture.height);
+    }
     if (what.rfind("setting:", 0) == 0)
         if (const SettingDef* def = Registry().Find(what.substr(8))) return def->get();
     return "?";
@@ -1443,6 +1478,7 @@ LaunchResult Ui::Run(launcher::Script* script) {
 void Ui::Close() {
     if (doc_) doc_->Close();
     if (context_) Rml::RemoveContext("launcher");
+    base_sheet_.reset();
     Rml::Shutdown();
     context_ = nullptr;
     doc_ = nullptr;
