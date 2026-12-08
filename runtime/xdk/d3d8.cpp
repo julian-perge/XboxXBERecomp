@@ -725,7 +725,7 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
         }
         app::FinishHandover();
     }
-    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    std::unique_lock<std::recursive_mutex> lock(g_lock);
     g_presents++;
     // the kept display is shown until the title presents its own
     kernel::SetSavedDataAddress(0);
@@ -739,7 +739,6 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
     }
     Walk(Dev(kDevPush));  // reports asked for at the end of the frame
     if (g_backend) g_backend->Present(SurfaceOf(g_buffers[1]));
-    app::Pace();
     // like the XDK, the surfaces stay put and their memory rotates: titles keep back buffer pointers and copy its data
     uint32_t last = g_buffers[g_buffer_count - 1], data = R32(last + 4), lk = R32(last + 8);
     for (uint32_t i = g_buffer_count - 1; i > 0; i--) {
@@ -751,6 +750,8 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
     Set(g_state.rt, SurfaceOf(Dev(kDevRenderTarget)));
     uint32_t n = Dev(kDevSwapCount) + 1;
     SetDev(kDevSwapCount, n);
+    lock.unlock();
+    app::Pace();
     return n;
 }
 
