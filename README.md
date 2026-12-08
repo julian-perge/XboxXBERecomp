@@ -70,6 +70,16 @@ A game repository can also build for Windows with MinGW in MSYS2's UCRT64 shell,
 
 A new XDK build needs `xdk/<build>/layout.toml` and signatures made from titles whose configs are complete: `xbe_symbols --sign config/a.toml [config/b.toml] --out sdk/xdk/<build>/signatures.toml`. Signatures are lengths and hashes of the functions with addresses masked, never library code.
 
+### Windows measurement round
+
+`tools/windows_round.py` runs one measurement round of the two game repositories on a Windows PC with one command, and writes the time of each step:
+
+```
+uv run tools/windows_round.py --bustinout ../bustinout-recomp --urbz ../urbz-recomp
+```
+
+It takes `~/tmp/timing.lock` once. Then it builds both games at the same time after `ninja -t clean`, which keeps the configure step (`--full-clean` deletes the build folder, as a release check needs). It runs the checks of `tools/check_windows.sh` in each game and the 8 `ab` runs of [#40](https://github.com/julian-perge/XboxXBERecomp/issues/40) with `--windows 2`. The Urbz `ab` runs walk to the rooftop and print the PASS lines of `city`, so the round runs `city` only with `--urbz-city`. A failed step runs once more, and the output of each attempt stays in the out folder. `round.md` there holds the table of the steps and the medians of the `ab` runs beside the round at `f6f205a`.
+
 ## Launcher
 
 The launcher opens before the game. The player sets the game up there: a preset or each setting, and the game disc. PLAY writes `settings.toml` and starts the game. On the first start PLAY builds the game code first, and the launcher shows the progress. The F1 panel in the game stays for changes while the game runs.
