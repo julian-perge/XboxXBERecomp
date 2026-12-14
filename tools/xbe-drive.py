@@ -14,10 +14,18 @@ r"""Asks a running recomp game (started with XBE_BRIDGE=1) for its state and hol
 BUTTONS is none or a comma list of a, b, x, y, black, white, lt, rt, up, down, left, right, start,
 back, ls and rs. press holds them for N guest frames (default 1), or until COND holds at the end of
 a frame; wait holds no button (default 1800 frames). The reply gives the frames held, whether COND
-matched and its last value. COND is TYPE@ADDRESS OP NUMBER (TYPE u8, u16, u32, i32 or f32, ADDRESS
-hex, OP == != < <= > >=), value:NAME OP NUMBER, or the name of a state in tools/states.toml: the
-file --states names, or else the first one found from the current folder up. A condition true
-before the first frame still holds the buttons for one frame and reports frames 1.
+matched and its last value. COND is TYPE@ADDRESS OP NUMBER (TYPE u8, u16, u32, i32 or f32, OP
+== != < <= > >=), value:NAME OP NUMBER, or the name of a state in tools/states.toml: the file
+--states names, or else the first one found from the current folder up. A condition true before
+the first frame still holds the buttons for one frame and reports frames 1.
+
+ADDRESS is hex or a pointer chain of at most 8 reads: [X] is the u32 at X and +HEX adds an offset
+after the read, as in u32@[[0x321ca4]+0x4]+0x4570==9. A read that gives 0 or reads outside guest
+memory gives no value and no match on that frame, and the press goes on.
+
+A state has type, address and value, and optionally op (default ==) and offsets, a list of hex
+offsets. Each offset follows a read of the address so far: address 0x321ca4 with offsets = [0x4,
+0x4570] is [[0x321ca4]+0x4]+0x4570.
 
 The game's JSON goes to stdout. A failure writes {"error": ...} to stderr and exits with 1. Each
 running game has a session file in ~/.xbe-drive/sessions (%LOCALAPPDATA%\xbe-drive\sessions on
@@ -135,18 +143,24 @@ def condition(text, states_path):
         raise DriveError(f"no state {text} in {path}, known: {', '.join(sorted(states))}")
     kind, address, value = state.get("type"), state.get("address"), state.get("value")
     op = state.get("op", "==")
+    offsets = state.get("offsets", [])
     if (
         kind not in STATE_TYPES
         or type(address) is not int
         or not 0 <= address <= 0xFFFFFFFF
         or op not in OPS
         or type(value) not in (int, float)
+        or type(offsets) is not list
+        or any(type(offset) is not int or not 0 <= offset <= 0xFFFFFFFF for offset in offsets)
     ):
         raise DriveError(
             f"state {text} in {path} needs type ({', '.join(STATE_TYPES)}), address, value"
-            f" and optionally op ({' '.join(OPS)})"
+            f" and optionally op ({' '.join(OPS)}) and offsets (a list of hex offsets)"
         )
-    return f"{kind}@0x{address:08x}{op}{value}"
+    chain = f"0x{address:08x}"
+    for offset in offsets:
+        chain = f"[{chain}]+0x{offset:x}"
+    return f"{kind}@{chain}{op}{value}"
 
 
 def ask(session, words, timeout=TIMEOUT_S):
