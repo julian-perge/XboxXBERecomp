@@ -1084,13 +1084,13 @@ bool BuildWithWindow(std::vector<Target>& targets) {
     SDL_DisableScreenSaver();  // no sleep while it works
     input::Init();
     Window w;
-    // without a window the build still runs, and the game starts when it is done
     bool window = OpenWindow(w);
+    bool unattended = diag::UnattendedStart();
     std::atomic<int> done{0};  // 1 built, 2 failed or stopped
     std::thread worker([&] {
         host::NameThread("game code");
         bool ok = Build(targets);
-        if (ok) g_progress.stage = Stage::Ready;
+        if (ok && !unattended) g_progress.stage = Stage::Ready;
         done = ok ? 1 : 2;
     });
     bool announced = false;
@@ -1106,10 +1106,14 @@ bool BuildWithWindow(std::vector<Target>& targets) {
         leave = PollController() || leave;
         if (done == 1 && !announced) {
             announced = true;
-            g_compiler_bytes = CompilerBytes();
-            LOGR("Game code: ready, %s", window ? "the window asks whether to start the game" : "starting the game");
-            if (window) SDL_FlashWindow(w.window, SDL_FLASH_UNTIL_FOCUSED);
-            else g_start = leave = true;
+            if (window && !unattended) {
+                g_compiler_bytes = CompilerBytes();
+                LOGR("Game code: ready, the window asks whether to start the game");
+                SDL_FlashWindow(w.window, SDL_FLASH_UNTIL_FOCUSED);
+            } else {
+                LOGR("Game code: ready, starting the game");
+                g_start = leave = true;
+            }
         }
         if (window) {
 #ifdef __APPLE__
