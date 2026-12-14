@@ -21,6 +21,7 @@
 #include <toml++/toml.hpp>
 
 #include "app/app.h"
+#include "core/diag.h"
 #include "core/input.h"
 #include "core/log.h"
 #include "hook_exports.h"
@@ -734,7 +735,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case kBuildDone:
             if (!wp) {
-                CloseWindowWith(hwnd, false);  // failed or stopped; ready stays up for the player's pick
+                CloseWindowWith(hwnd, false);
+                return 0;
+            }
+            if (diag::UnattendedStart()) {
+                LOGR("Game code: ready, starting the game");
+                CloseWindowWith(hwnd, true);
                 return 0;
             }
             g_compiler_bytes = CompilerBytes();
@@ -808,7 +814,7 @@ bool BuildWithWindow(std::vector<Target>& targets) {
     bool ok = false;
     std::thread worker([&] {
         ok = Build(targets);
-        if (ok) g_progress.stage = Stage::Ready;
+        if (ok && !diag::UnattendedStart()) g_progress.stage = Stage::Ready;
         PostMessageW(g_window, kBuildDone, ok, 0);
     });
     MSG msg;

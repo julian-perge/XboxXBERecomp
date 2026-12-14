@@ -24,6 +24,7 @@
 #include "app/app.h"
 #include "app/setting_list.h"
 #include "audio/audio.h"
+#include "core/diag.h"
 #include "core/input.h"
 #include "core/log.h"
 #include "image_symbols.h"
@@ -1492,10 +1493,10 @@ LaunchResult RunLauncher(GameFiles& game, bool relaunched) {
     if (const char* env = std::getenv("XBE_LAUNCHER_SCRIPT"); script_file.empty() && env) script_file = env;
     bool forced = !script_file.empty() || std::find(args.begin(), args.end(), "--launcher") != args.end();
     if (relaunched || Instance() > 0) return LaunchResult::Skipped;
-    bool wanted = kGame.launcher && !Get().skip_launcher && !std::getenv("XBE_SKIP_LAUNCHER");
+    bool wanted = kGame.launcher && !Get().skip_launcher && !diag::UnattendedStart();
     input::Init();
     if (!forced && !wanted) {
-        if (!kGame.launcher || std::getenv("XBE_SKIP_LAUNCHER")) return LaunchResult::Skipped;
+        if (!kGame.launcher || diag::UnattendedStart()) return LaunchResult::Skipped;
         bool shift = ShiftHeld(), back = BackHeldOnController();
         if (!shift && !back) return LaunchResult::Skipped;
         LOGR("launcher: shown because %s was held at the start", shift ? "Shift" : "Back");

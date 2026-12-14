@@ -56,6 +56,11 @@ inline bool Bridge() {
     return on;
 }
 
+inline bool UnattendedStart() {
+    static const bool on = std::getenv("XBE_SKIP_LAUNCHER") != nullptr;
+    return on;
+}
+
 inline bool CapturePresent() {
     static const bool on = [] {
         const char* v = std::getenv("XBE_CAPTURE_PRESENT");
