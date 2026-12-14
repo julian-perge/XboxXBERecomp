@@ -48,6 +48,7 @@ const size_t kReplyLines = 1000;
 const size_t kRequestBytes = 4096;
 const unsigned long long kReadBytes = 4096;
 const unsigned long long kMaxFrames = 36000;
+const size_t kMaxHops = 8;
 const int kPollMs = 100;
 const int kPressPollMs = 5;
 const int kIoTimeoutMs = 1000;
@@ -67,6 +68,7 @@ struct Condition {
     std::string name;
     Type type;
     uint32_t address;
+    std::vector<uint32_t> offsets;
     Op op;
     double number;
 };
@@ -325,6 +327,22 @@ bool ParseButtons(const std::string& list, PadState& pad) {
     return true;
 }
 
+bool ParseChain(const std::string& text, Condition& condition) {
+    size_t at = text.find_first_not_of('[');
+    if (at == std::string::npos || at > kMaxHops) return false;
+    size_t end = std::min(text.find(']', at), text.size());
+    if (!ParseAddress(text.substr(at, end - at), condition.address)) return false;
+    condition.offsets.assign(at, 0);
+    for (size_t i = 0; i < condition.offsets.size(); i++) {
+        if (end == text.size()) return false;
+        at = end + 1;
+        end = std::min(text.find(']', at), text.size());
+        if (at == end) continue;
+        if (text[at] != '+' || !ParseAddress(text.substr(at + 1, end - at - 1), condition.offsets[i])) return false;
+    }
+    return end == text.size();
+}
+
 bool ParseCondition(const std::string& text, Condition& condition) {
     size_t at = text.find_first_of("=!<>");
     if (at == std::string::npos) return false;
@@ -343,18 +361,30 @@ bool ParseCondition(const std::string& text, Condition& condition) {
     const char* const* type = std::find(std::begin(kTypes), std::end(kTypes), left.substr(0, sign));
     if (type == std::end(kTypes)) return false;
     condition.type = Type(type - kTypes);
-    return ParseAddress(left.substr(sign + 1), condition.address);
+    return ParseChain(left.substr(sign + 1), condition);
 }
 
 bool ReadGuest(uint32_t address, uint32_t size, unsigned char* out) {
     return uint64_t(address) + size <= 0x100000000ull && g_read_guest(address, size, out);
 }
 
+uint32_t Little(const unsigned char* bytes) {
+    return uint32_t(bytes[0]) | uint32_t(bytes[1]) << 8 | uint32_t(bytes[2]) << 16 | uint32_t(bytes[3]) << 24;
+}
+
 bool ReadValue(const Condition& condition, double& value) {
     if (!condition.name.empty()) return g_named_value(condition.name, &value);
+    uint32_t address = condition.address;
+    for (size_t i = 0; i < condition.offsets.size(); i++) {
+        unsigned char pointer[4];
+        if (!ReadGuest(address, 4, pointer) || Little(pointer) == 0) return false;
+        uint64_t next = uint64_t(Little(pointer)) + condition.offsets[i];
+        if (next > 0xFFFFFFFFull) return false;
+        address = uint32_t(next);
+    }
     unsigned char bytes[4] = {};
-    if (!ReadGuest(condition.address, kTypeBytes[condition.type], bytes)) return false;
-    uint32_t raw = uint32_t(bytes[0]) | uint32_t(bytes[1]) << 8 | uint32_t(bytes[2]) << 16 | uint32_t(bytes[3]) << 24;
+    if (!ReadGuest(address, kTypeBytes[condition.type], bytes)) return false;
+    uint32_t raw = Little(bytes);
     if (condition.type == kI32) {
         int32_t number;
         std::memcpy(&number, &raw, 4);
