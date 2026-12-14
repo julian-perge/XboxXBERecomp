@@ -24,6 +24,87 @@ WINDOWS = os.name == "nt"
 RING = 4096
 PAGE = 1000
 WAIT_S = 10
+FLAG = "0x12000"
+HOLD_FOR_FLAG = 7
+ALL_BUTTONS = "a,b,x,y,black,white,lt,rt,up,down,left,right,start,back,ls,rs"
+STATES = """\
+[flag_set]
+type = "u8"
+address = 0x00012000
+value = 1
+
+[flag_clear]
+type = "u8"
+address = 0x12000
+op = "!="
+value = 1
+
+[broken]
+type = "u64"
+address = 0x12000
+value = 1
+
+[chain]
+type = "u32"
+address = 0x14000
+offsets = [0x4, 0x8]
+value = 42
+
+[bad_offsets]
+type = "u32"
+address = 0x14000
+offsets = 4
+value = 42
+"""
+CONDITIONS = [
+    ("i32@0x13000==-5", True, -5),
+    ("u32@13000>4294967290", True, 4294967291),
+    ("u16@0x13000==65531", True, 65531),
+    ("f32@0x13004>=1.5", True, 1.5),
+    ("f32@0x13004<1.5", False, 1.5),
+    ("u32@0x13008<=2309737967", True, 2309737967),
+    ("u16@0x13008!=52719", False, 52719),
+    ("u8@0x13008>239", False, 239),
+    ("value:a_frames==0", True, 0),
+    ("value:nosuch==0", False, None),
+    ("u8@0x0==0", False, None),
+]
+CHAINS = [
+    ("u32@[[0x14000]+0x4]+0x8==42", True, 42),
+    ("u32@[0x14010]+0x10000==50462976", False, None),
+    ("u32@[[0x14020]+0x4]+0x8==42", False, None),
+    ("u32@[0x0]==0", False, None),
+    ("u32@[0x14030]+0xffffffff==0", False, None),
+    ("u32@[[[[[[[[0x14030]]]]]]]]==81968", True, 81968),
+]
+BAD_PRESSES = [
+    ("press q 5", "bad buttons q"),
+    ("press a, 5", "bad buttons a,"),
+    ("press a 0", "bad frames 0, 1 to 36000"),
+    ("press a 36001", "bad frames 36001, 1 to 36000"),
+    ("press a 5 until", "usage: press <buttons> <frames> [until <condition>]"),
+    ("press a 5 when u8@0x0==0", "usage: press <buttons> <frames> [until <condition>]"),
+    ("wait 5", "usage: wait <frames> until <condition>"),
+    ("press a 5 until u64@0x10==1", "bad condition u64@0x10==1"),
+    ("press a 5 until u8@0x10=1", "bad condition u8@0x10=1"),
+    ("press a 5 until u8@0x10==nan", "bad condition u8@0x10==nan"),
+    ("press a 5 until u8@0x123456789==1", "bad condition u8@0x123456789==1"),
+    ("press a 5 until value:==1", "bad condition value:==1"),
+    *(
+        (f"press a 5 until {text}", f"bad condition {text}")
+        for text in (
+            "u32@[[[[[[[[[0x14030]]]]]]]]]==0",
+            "u8@[0x10==1",
+            "u8@0x10]==1",
+            "u8@[0x10]]==1",
+            "u8@[0x10]+==1",
+            "u8@[0x10]0x4==1",
+            "u8@[]==1",
+            "u8@0x10+0x4==1",
+            "u8@[0x10]+0x123456789==1",
+        )
+    ),
+]
 BAD = "\N{REPLACEMENT CHARACTER}"
 SPECIAL = [
     (b'quote " backslash \\ slash /', 'quote " backslash \\ slash /'),
@@ -99,6 +180,25 @@ class Host:
         self.proc.stdin.flush()
         self.expect("ok")
 
+    def seen(self):
+        self.proc.stdin.write("seen\n")
+        self.proc.stdin.flush()
+        line = self.lines.get(timeout=WAIT_S)
+        self.expect("ok")
+        fields = dict(part.split("=") for part in line.split())
+        return {
+            "held": fields["held"] == "1",
+            "buttons": int(fields["buttons"], 16),
+            "analog": fields["analog"],
+            "held_frames": int(fields["held_frames"]),
+        }
+
+    def wait_for(self, ready):
+        deadline = time.monotonic() + WAIT_S
+        while not ready(pad := self.seen()) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return pad
+
     def quit(self):
         self.proc.stdin.close()
         return self.proc.wait(timeout=WAIT_S)
@@ -108,30 +208,42 @@ class Host:
         self.proc.wait(timeout=WAIT_S)
 
 
-def drive(env, *args):
-    result = subprocess.run(
+def start_drive(env, *args, cwd=None):
+    return subprocess.Popen(
         [sys.executable, str(CLIENT), *args],
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         env=env,
-        timeout=60,
-        check=False,
+        cwd=cwd,
     )
-    if result.returncode == 0:
-        return 0, json.loads(result.stdout)
+
+
+def finish_drive(proc):
+    out, err = proc.communicate(timeout=60)
+    if proc.returncode == 0:
+        return 0, json.loads(out)
     try:
-        return result.returncode, json.loads(result.stderr)
+        return proc.returncode, json.loads(err)
     except ValueError:
-        return result.returncode, {"error": "not JSON: " + result.stderr}
+        return proc.returncode, {"error": "not JSON: " + err}
+
+
+def drive(env, *args, cwd=None):
+    return finish_drive(start_drive(env, *args, cwd=cwd))
+
+
+def read_reply(conn):
+    chunks = []
+    while chunk := conn.recv(65536):
+        chunks.append(chunk)
+    return json.loads(b"".join(chunks))
 
 
 def raw(port, data):
     with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
         conn.sendall(data)
-        chunks = []
-        while chunk := conn.recv(65536):
-            chunks.append(chunk)
-    return json.loads(b"".join(chunks))
+        return read_reply(conn)
 
 
 def refused(port):
@@ -227,6 +339,226 @@ def check_requests(port, token):
     check("status after the bad requests", reply.get("host") == "bridge test", reply)
 
 
+def check_read(env, pid):
+    code, reply = drive(env, "read", "0x10010", "8", "--pid", pid)
+    expected = {"address": "0x00010010", "bytes": "1011121314151617"}
+    check("read 8 bytes", (code, reply) == (0, expected), reply)
+    code, reply = drive(env, "read", "10000", "4096", "--pid", pid)
+    whole = bytes(i & 0xFF for i in range(4096)).hex()
+    check("read 4096 bytes", code == 0 and reply.get("bytes") == whole, reply.get("error"))
+    for address, size in (("0", "4"), ("1fffc", "8"), ("ffffffff", "2")):
+        code, reply = drive(env, "read", address, size, "--pid", pid)
+        check(
+            f"read {address} {size}: unreadable",
+            code == 1 and reply["error"].endswith(": unreadable"),
+            reply,
+        )
+    for address, size in (("10000", "0"), ("10000", "4097"), ("xyz", "4"), ("123456789", "4")):
+        code, reply = drive(env, "read", address, size, "--pid", pid)
+        check(f"read {address} {size}: usage", code == 1 and "usage: read" in reply["error"], reply)
+
+
+def check_frames(env, host):
+    pid = str(host.pid)
+    host.send("reset")
+    code, reply = drive(env, "press", "a", "--frames", "10", "--pid", pid)
+    check(
+        "press 10 frames",
+        (code, reply) == (0, {"frames": 10, "matched": True, "value": None}),
+        reply,
+    )
+    pad = host.seen()
+    check("press 10 frames: the game saw it held 10 frames", pad["held_frames"] == 10, pad)
+    check("press 10 frames: released after", not pad["held"], pad)
+
+    host.send("reset")
+    code, reply = drive(
+        env, "press", "a", "--frames", "100", "--until", f"u8@{FLAG} == 1", "--pid", pid
+    )
+    expected = {"frames": HOLD_FOR_FLAG, "matched": True, "value": 1}
+    check("press until: stops at the frame the flag is set", (code, reply) == (0, expected), reply)
+    pad = host.seen()
+    check(
+        "press until: the game saw it held that many frames",
+        pad["held_frames"] == HOLD_FOR_FLAG,
+        pad,
+    )
+
+    host.send("reset")
+    host.send(f"poke {FLAG} 01")
+    code, reply = drive(
+        env, "press", "b", "--frames", "50", "--until", f"u8@{FLAG}==1", "--pid", pid
+    )
+    check(
+        "already true: frames 1",
+        (code, reply) == (0, {"frames": 1, "matched": True, "value": 1}),
+        reply,
+    )
+    check("already true: held for one frame", host.seen()["held_frames"] == 1)
+
+    host.send("reset")
+    code, reply = drive(env, "wait", "--frames", "5", "--until", f"u8@{FLAG}==2", "--pid", pid)
+    check(
+        "never true: not matched after 5",
+        (code, reply) == (0, {"frames": 5, "matched": False, "value": 0}),
+        reply,
+    )
+
+    host.send("poke 13000 fbffffff0000c03fefcdab89")
+    for text, matched, value in CONDITIONS:
+        code, reply = drive(env, "wait", "--frames", "2", "--until", text, "--pid", pid)
+        expected = {"frames": 1 if matched else 2, "matched": matched, "value": value}
+        check(f"condition {text}", (code, reply) == (0, expected), reply)
+
+
+def check_chains(env, host):
+    pid = str(host.pid)
+    host.send("reset")
+    for text, matched, value in CHAINS:
+        code, reply = drive(env, "wait", "--frames", "2", "--until", text, "--pid", pid)
+        expected = {"frames": 1 if matched else 2, "matched": matched, "value": value}
+        check(f"chain {text}", (code, reply) == (0, expected), reply)
+
+    host.send("reset")
+    client = start_drive(
+        env, "wait", "--frames", "600", "--until", "u32@[[0x14010]+0x4]+0x8==42", "--pid", pid
+    )
+    host.wait_for(lambda pad: pad["held_frames"] >= 3)
+    host.send("poke 14010 00410100")
+    code, reply = finish_drive(client)
+    check(
+        "chain with a zero hop: matches once the pointer is set",
+        code == 0 and reply["matched"] and reply["value"] == 42 and 3 <= reply["frames"] < 600,
+        reply,
+    )
+
+
+def check_overlap(env, host, port, token):
+    pid = str(host.pid)
+    for request, error in BAD_PRESSES:
+        reply = raw(port, f"{token} {request}\n".encode())
+        check(f"{request}: error", reply == {"error": error}, reply)
+
+    with socket.create_connection(("127.0.0.1", port), timeout=WAIT_S) as long_press:
+        long_press.sendall(f"{token} press {ALL_BUTTONS} 120\n".encode())
+        pad = host.wait_for(lambda pad: pad["held"])
+        check("every button held", (pad["buttons"], pad["analog"]) == (0xFF, "ff" * 8), pad)
+        reply = raw(port, f"{token} press a 1\n".encode())
+        check("a second press: busy", reply == {"error": "busy"}, reply)
+        reply = raw(port, f"{token} wait 1 until u8@0x0==0\n".encode())
+        check("a wait during a press: busy", reply == {"error": "busy"}, reply)
+        code, reply = drive(env, "status", "--pid", pid)
+        check("status during a press", (code, reply.get("pid")) == (0, host.pid), reply)
+        code, reply = drive(env, "read", "10000", "2", "--pid", pid)
+        check("read during a press", (code, reply.get("bytes")) == (0, "0001"), reply)
+        code, _ = drive(env, "log", "--pid", pid)
+        check("log during a press", code == 0)
+        check("still held after status, read and log", host.seen()["held"])
+        reply = read_reply(long_press)
+        check(
+            "the long press ends", reply == {"frames": 120, "matched": True, "value": None}, reply
+        )
+
+    client = start_drive(env, "press", "up,a", "--frames", "600", "--pid", pid)
+    pad = host.wait_for(lambda pad: pad["held"])
+    check(
+        "client to kill: held",
+        (pad["held"], pad["buttons"], pad["analog"][:2]) == (True, 1, "ff"),
+        pad,
+    )
+    client.kill()
+    client.wait(timeout=WAIT_S)
+    check(
+        "killed client: the pad is released", not host.wait_for(lambda pad: not pad["held"])["held"]
+    )
+    code, reply = drive(env, "press", "a", "--pid", pid)
+    check(
+        "killed client: the next press runs",
+        (code, reply) == (0, {"frames": 1, "matched": True, "value": None}),
+        reply,
+    )
+
+
+def check_states(env, host, elsewhere):
+    pid = str(host.pid)
+    with tempfile.TemporaryDirectory() as game:
+        states = Path(game) / "tools" / "states.toml"
+        states.parent.mkdir()
+        states.write_text(STATES, encoding="utf-8")
+        below = Path(game) / "a" / "b"
+        below.mkdir(parents=True)
+        host.send("reset")
+        code, reply = drive(
+            env, "press", "a", "--frames", "100", "--until", "flag_set", "--pid", pid, cwd=below
+        )
+        expected = {"frames": HOLD_FOR_FLAG, "matched": True, "value": 1}
+        check("state found from a folder below", (code, reply) == (0, expected), reply)
+        host.send("reset")
+        code, reply = drive(
+            env, "press", "a", "--frames", "100", "--until", "flag_set", "--pid", pid, cwd=game
+        )
+        check("state found from the folder that holds tools", (code, reply) == (0, expected), reply)
+        args = [
+            "wait",
+            "--frames",
+            "3",
+            "--until",
+            "flag_clear",
+            "--states",
+            str(states),
+            "--pid",
+            pid,
+        ]
+        code, reply = drive(env, *args, cwd=elsewhere)
+        check(
+            "state from --states",
+            (code, reply) == (0, {"frames": 3, "matched": False, "value": 1}),
+            reply,
+        )
+        code, reply = drive(env, "wait", "--until", "nosuch", "--pid", pid, cwd=below)
+        known = "known: bad_offsets, broken, chain, flag_clear, flag_set"
+        check("unknown state", code == 1 and reply["error"].endswith(known), reply)
+        code, reply = drive(env, "wait", "--until", "broken", "--pid", pid, cwd=below)
+        check("state with a bad type", code == 1 and "needs type" in reply["error"], reply)
+        code, reply = drive(
+            env, "wait", "--frames", "2", "--until", "chain", "--pid", pid, cwd=below
+        )
+        check(
+            "state with offsets",
+            (code, reply) == (0, {"frames": 1, "matched": True, "value": 42}),
+            reply,
+        )
+        code, reply = drive(env, "wait", "--until", "bad_offsets", "--pid", pid, cwd=below)
+        check(
+            "state with bad offsets",
+            code == 1 and "needs type" in reply["error"] and "offsets" in reply["error"],
+            reply,
+        )
+        code, reply = drive(env, "wait", "--until", "flag_set", "--pid", pid, cwd=elsewhere)
+        check("no states.toml", code == 1 and "no tools/states.toml" in reply["error"], reply)
+
+
+def check_no_frames(exe, env):
+    host = Host(exe, env, "delta")
+    started = time.monotonic()
+    client = start_drive(env, "press", "a", "--frames", "60", "--pid", str(host.pid))
+    host.wait_for(lambda pad: pad["held_frames"] >= 3)
+    host.send("frames off")
+    return host, client, started
+
+
+def finish_no_frames(host, client, started):
+    code, reply = finish_drive(client)
+    elapsed = time.monotonic() - started
+    pad = host.seen()
+    ok = code == 1 and reply["error"].endswith(": no frames") and 0 < reply.get("frames", 0) < 60
+    check("no frames: error with the frames held", ok, reply)
+    check("no frames: ends at the cap of 12 s", 12 <= elapsed < 17, elapsed)
+    check("no frames: the pad is released", not pad["held"], pad)
+    check("no frames: frames is what the game saw", pad["held_frames"] == reply.get("frames"), pad)
+    check("no frames: host exits 0", host.quit() == 0)
+
+
 def main():
     exe = build()
     with tempfile.TemporaryDirectory() as home:
@@ -264,6 +596,13 @@ def main():
         )
         check_log(env, a)
         check_requests(a_session["port"], a_session["token"])
+        stalled = check_no_frames(exe, env)
+        check_read(env, str(a.pid))
+        check_frames(env, a)
+        check_chains(env, a)
+        check_overlap(env, a, a_session["port"], a_session["token"])
+        check_states(env, a, home)
+        finish_no_frames(*stalled)
 
         b = Host(exe, env, "alpha")
         b_file, b_session = check_session_file(folder, b, "alpha")
