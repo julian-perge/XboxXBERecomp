@@ -28,9 +28,12 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <iterator>
 #include <mutex>
 #include <system_error>
 #include <thread>
@@ -43,9 +46,40 @@ namespace {
 const size_t kRingLines = 4096;
 const size_t kReplyLines = 1000;
 const size_t kRequestBytes = 4096;
+const unsigned long long kReadBytes = 4096;
+const unsigned long long kMaxFrames = 36000;
 const int kPollMs = 100;
+const int kPressPollMs = 5;
 const int kIoTimeoutMs = 1000;
 const char kHex[] = "0123456789abcdef";
+const char* const kButtons[] = {"a",  "b",    "x",    "y",     "black", "white", "lt", "rt",
+                                "up", "down", "left", "right", "start", "back",  "ls", "rs"};
+const char* const kTypes[] = {"u8", "u16", "u32", "i32", "f32"};
+const uint32_t kTypeBytes[] = {1, 2, 4, 4, 4};
+const char* const kOps[] = {"==", "!=", "<=", ">=", "<", ">"};
+
+enum Type { kU8, kU16, kU32, kI32, kF32 };
+enum Op { kEqual, kNotEqual, kAtMost, kAtLeast, kBelow, kAbove };
+enum Phase { kIdle, kPending, kHolding, kDone };
+
+struct Condition {
+    bool set;
+    std::string name;
+    Type type;
+    uint32_t address;
+    Op op;
+    double number;
+};
+
+struct Press {
+    Phase phase;
+    PadState pad;
+    unsigned long long limit, frames;
+    Condition condition;
+    bool matched, has_value;
+    double value;
+    std::chrono::steady_clock::time_point deadline;
+};
 
 #ifdef _WIN32
 typedef SOCKET Socket;
@@ -211,6 +245,11 @@ std::thread g_thread;
 Path g_session_file;
 std::string g_token;
 std::string (*g_status_json)() = nullptr;
+bool (*g_read_guest)(uint32_t, uint32_t, unsigned char*) = nullptr;
+bool (*g_named_value)(const std::string&, double*) = nullptr;
+void (*g_set_pad)(const PadState&) = nullptr;
+std::mutex g_press_lock;
+Press g_press;
 
 size_t Utf8Length(const unsigned char* p, size_t left) {
     unsigned c = p[0], low = 0x80, high = 0xBF;
@@ -236,10 +275,128 @@ size_t Utf8Length(const unsigned char* p, size_t left) {
 
 std::string Error(const std::string& message) { return "{\"error\":" + JsonString(message) + "}"; }
 
-bool ParseSequence(const std::string& word, unsigned long long& value) {
+std::string Hex(const unsigned char* bytes, size_t n) {
+    std::string hex;
+    for (size_t i = 0; i < n; i++) {
+        hex += kHex[bytes[i] >> 4];
+        hex += kHex[bytes[i] & 15];
+    }
+    return hex;
+}
+
+bool ParseDecimal(const std::string& word, unsigned long long& value) {
     if (word.empty() || word.size() > 19 || word.find_first_not_of("0123456789") != std::string::npos) return false;
     value = std::strtoull(word.c_str(), nullptr, 10);
     return true;
+}
+
+bool ParseCount(const std::string& word, unsigned long long high, unsigned long long& value) {
+    return ParseDecimal(word, value) && value >= 1 && value <= high;
+}
+
+bool ParseAddress(const std::string& word, uint32_t& address) {
+    std::string digits = word.compare(0, 2, "0x") == 0 || word.compare(0, 2, "0X") == 0 ? word.substr(2) : word;
+    if (digits.empty() || digits.size() > 8 || digits.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+        return false;
+    address = uint32_t(std::strtoul(digits.c_str(), nullptr, 16));
+    return true;
+}
+
+bool ParseNumber(const std::string& word, double& value) {
+    if (word.empty() || word.find_first_not_of("0123456789+-.eE") != std::string::npos) return false;
+    char* end = nullptr;
+    value = std::strtod(word.c_str(), &end);
+    return end == word.c_str() + word.size() && std::isfinite(value);
+}
+
+bool ParseButtons(const std::string& list, PadState& pad) {
+    pad = PadState();
+    pad.held = true;
+    if (list == "none") return true;
+    for (size_t at = 0; at <= list.size();) {
+        size_t end = std::min(list.find(',', at), list.size());
+        const char* const* found = std::find(std::begin(kButtons), std::end(kButtons), list.substr(at, end - at));
+        if (found == std::end(kButtons)) return false;
+        size_t i = size_t(found - kButtons);
+        if (i < 8) pad.analog[i] = 0xFF;
+        else pad.buttons = uint16_t(pad.buttons | 1u << (i - 8));
+        at = end + 1;
+    }
+    return true;
+}
+
+bool ParseCondition(const std::string& text, Condition& condition) {
+    size_t at = text.find_first_of("=!<>");
+    if (at == std::string::npos) return false;
+    const char* const* op = kOps;
+    while (op != std::end(kOps) && text.compare(at, std::strlen(*op), *op) != 0) op++;
+    if (op == std::end(kOps) || !ParseNumber(text.substr(at + std::strlen(*op)), condition.number)) return false;
+    condition.set = true;
+    condition.op = Op(op - kOps);
+    std::string left = text.substr(0, at);
+    if (left.compare(0, 6, "value:") == 0) {
+        condition.name = left.substr(6);
+        return !condition.name.empty();
+    }
+    size_t sign = left.find('@');
+    if (sign == std::string::npos) return false;
+    const char* const* type = std::find(std::begin(kTypes), std::end(kTypes), left.substr(0, sign));
+    if (type == std::end(kTypes)) return false;
+    condition.type = Type(type - kTypes);
+    return ParseAddress(left.substr(sign + 1), condition.address);
+}
+
+bool ReadGuest(uint32_t address, uint32_t size, unsigned char* out) {
+    return uint64_t(address) + size <= 0x100000000ull && g_read_guest(address, size, out);
+}
+
+bool ReadValue(const Condition& condition, double& value) {
+    if (!condition.name.empty()) return g_named_value(condition.name, &value);
+    unsigned char bytes[4] = {};
+    if (!ReadGuest(condition.address, kTypeBytes[condition.type], bytes)) return false;
+    uint32_t raw = uint32_t(bytes[0]) | uint32_t(bytes[1]) << 8 | uint32_t(bytes[2]) << 16 | uint32_t(bytes[3]) << 24;
+    if (condition.type == kI32) {
+        int32_t number;
+        std::memcpy(&number, &raw, 4);
+        value = number;
+    } else if (condition.type == kF32) {
+        float number;
+        std::memcpy(&number, &raw, 4);
+        value = number;
+    } else {
+        value = raw;
+    }
+    return true;
+}
+
+bool Holds(Op op, double value, double number) {
+    switch (op) {
+    case kEqual: return value == number;
+    case kNotEqual: return value != number;
+    case kAtMost: return value <= number;
+    case kAtLeast: return value >= number;
+    case kBelow: return value < number;
+    case kAbove: return value > number;
+    }
+    return false;
+}
+
+std::string Number(double value, bool single) {
+    if (!std::isfinite(value)) return "null";
+    char text[32];
+    std::snprintf(text, sizeof(text), single ? "%.9g" : "%.17g", value);
+    return text;
+}
+
+std::string PressReply(const Press& press) {
+    bool single = press.condition.name.empty() && press.condition.type == kF32;
+    return "{\"frames\":" + std::to_string(press.frames) + ",\"matched\":" + (press.matched ? "true" : "false") +
+           ",\"value\":" + (press.has_value ? Number(press.value, single) : "null") + "}";
+}
+
+void Release(Press& press) {
+    if (press.phase == kHolding) g_set_pad(PadState());
+    press = Press();
 }
 
 std::string LogReply(unsigned long long since) {
@@ -266,7 +423,41 @@ std::string LogReply(unsigned long long since) {
     return reply + "],\"next\":" + std::to_string(next) + ",\"dropped\":" + std::to_string(dropped) + "}";
 }
 
-std::string Answer(const std::string& request) {
+std::string AnswerRead(const std::vector<std::string>& words) {
+    uint32_t address;
+    unsigned long long size;
+    if (words.size() != 4 || !ParseAddress(words[2], address) || !ParseCount(words[3], kReadBytes, size))
+        return Error("usage: read <hex address> <size 1 to 4096>");
+    std::vector<unsigned char> bytes(size_t(size), 0);
+    if (!ReadGuest(address, uint32_t(size), &bytes[0])) return Error("unreadable");
+    char at[16];
+    std::snprintf(at, sizeof(at), "0x%08x", unsigned(address));
+    return "{\"address\":\"" + std::string(at) + "\",\"bytes\":\"" + Hex(&bytes[0], bytes.size()) + "\"}";
+}
+
+std::string AnswerPress(std::vector<std::string> words, bool& parked) {
+    const bool wait = words[1] == "wait";
+    if (wait) words.insert(words.begin() + 2, "none");
+    const bool until = words.size() == 6 && words[4] == "until";
+    if (!until && (wait || words.size() != 4))
+        return Error(wait ? "usage: wait <frames> until <condition>"
+                          : "usage: press <buttons> <frames> [until <condition>]");
+    Press press = Press();
+    if (!ParseButtons(words[2], press.pad)) return Error("bad buttons " + words[2]);
+    if (!ParseCount(words[3], kMaxFrames, press.limit)) return Error("bad frames " + words[3] + ", 1 to 36000");
+    if (until && !ParseCondition(words[5], press.condition)) return Error("bad condition " + words[5]);
+    if (!press.condition.name.empty() && !g_named_value) return Error("no named values");
+    press.phase = kPending;
+    long long cap_ms = static_cast<long long>(press.limit) * 1000 / 30 + 10000;
+    press.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(cap_ms);
+    std::lock_guard<std::mutex> lock(g_press_lock);
+    if (g_press.phase != kIdle) return Error("busy");
+    g_press = press;
+    parked = true;
+    return std::string();
+}
+
+std::string Answer(const std::string& request, bool& parked) {
     std::vector<std::string> words;
     size_t at = 0;
     while ((at = request.find_first_not_of(' ', at)) != std::string::npos) {
@@ -279,29 +470,15 @@ std::string Answer(const std::string& request) {
     if (words[1] == "status") return g_status_json();
     if (words[1] == "log") {
         unsigned long long since = 0;
-        if (words.size() > 2 && !ParseSequence(words[2], since)) return Error("bad sequence " + words[2]);
+        if (words.size() > 2 && !ParseDecimal(words[2], since)) return Error("bad sequence " + words[2]);
         return LogReply(since);
     }
+    if (words[1] == "read") return AnswerRead(words);
+    if (words[1] == "press" || words[1] == "wait") return AnswerPress(words, parked);
     return Error("unknown command " + words[1]);
 }
 
-void Serve(Socket client) {
-    std::string request;
-    size_t end;
-    while ((end = request.find('\n')) == std::string::npos && request.size() < kRequestBytes) {
-        char buffer[1024];
-        int got = int(recv(client, buffer, int(sizeof(buffer)), 0));
-        if (got <= 0) return;
-        request.append(buffer, size_t(got));
-    }
-    std::string reply;
-    if (end == std::string::npos || end >= kRequestBytes) {
-        reply = Error("request longer than 4096 bytes");
-    } else {
-        request.resize(end);
-        if (!request.empty() && request[request.size() - 1] == '\r') request.resize(request.size() - 1);
-        reply = Answer(request);
-    }
+void Reply(Socket client, std::string reply) {
     reply += '\n';
     for (size_t sent = 0; sent < reply.size();) {
         int n = int(send(client, reply.data() + sent, int(reply.size() - sent), kSendFlags));
@@ -318,18 +495,68 @@ void Serve(Socket client) {
     }
 }
 
+bool Serve(Socket client) {
+    std::string request;
+    size_t end;
+    while ((end = request.find('\n')) == std::string::npos && request.size() < kRequestBytes) {
+        char buffer[1024];
+        int got = int(recv(client, buffer, int(sizeof(buffer)), 0));
+        if (got <= 0) return false;
+        request.append(buffer, size_t(got));
+    }
+    std::string reply;
+    bool parked = false;
+    if (end == std::string::npos || end >= kRequestBytes) {
+        reply = Error("request longer than 4096 bytes");
+    } else {
+        request.resize(end);
+        if (!request.empty() && request[request.size() - 1] == '\r') request.resize(request.size() - 1);
+        reply = Answer(request, parked);
+    }
+    if (!parked) Reply(client, reply);
+    return parked;
+}
+
+bool Gone(Socket client) {
+    char rest[1024];
+    return Readable(client, 0) && recv(client, rest, int(sizeof(rest)), 0) <= 0;
+}
+
+Socket Tend(Socket client) {
+    const bool gone = Gone(client);
+    std::string reply;
+    {
+        std::lock_guard<std::mutex> lock(g_press_lock);
+        if (g_press.phase == kDone) reply = PressReply(g_press);
+        else if (!gone && std::chrono::steady_clock::now() < g_press.deadline) return client;
+        else reply = "{\"error\":\"no frames\",\"frames\":" + std::to_string(g_press.frames) + "}";
+        Release(g_press);
+    }
+    if (!gone) Reply(client, reply);
+    CloseSocket(client);
+    return kNoSocket;
+}
+
 void Run() {
+    Socket parked = kNoSocket;
     while (!g_stopping.load()) {
-        if (!Readable(g_listener, kPollMs)) continue;
+        if (parked != kNoSocket) parked = Tend(parked);
+        if (!Readable(g_listener, parked == kNoSocket ? kPollMs : kPressPollMs)) continue;
         Socket client = accept(g_listener, nullptr, nullptr);
         if (client == kNoSocket) {
             std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
             continue;
         }
         Prepare(client);
-        if (SetBlocking(client, true)) Serve(client);
-        CloseSocket(client);
+        if (SetBlocking(client, true) && Serve(client)) parked = client;
+        else CloseSocket(client);
     }
+    if (parked == kNoSocket) return;
+    {
+        std::lock_guard<std::mutex> lock(g_press_lock);
+        Release(g_press);
+    }
+    CloseSocket(parked);
 }
 
 Socket Listen(unsigned& port) {
@@ -354,11 +581,7 @@ Socket Listen(unsigned& port) {
 bool NewToken(std::string& token) {
     unsigned char bytes[16];
     if (!RandomBytes(bytes, sizeof(bytes))) return false;
-    token.clear();
-    for (size_t i = 0; i < sizeof(bytes); i++) {
-        token += kHex[bytes[i] >> 4];
-        token += kHex[bytes[i] & 15];
-    }
+    token = Hex(bytes, sizeof(bytes));
     return true;
 }
 
@@ -425,7 +648,7 @@ std::string JsonString(const std::string& text) {
 
 bool Start(const Config& config) {
     std::lock_guard<std::mutex> lock(g_life);
-    if (g_running || !config.status_json) return false;
+    if (g_running || !config.status_json || !config.read_guest || !config.set_pad) return false;
 #ifdef _WIN32
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;
@@ -437,6 +660,9 @@ bool Start(const Config& config) {
         return false;
     }
     g_status_json = config.status_json;
+    g_read_guest = config.read_guest;
+    g_named_value = config.named_value;
+    g_set_pad = config.set_pad;
     g_stopping = false;
     try {
         g_thread = std::thread(Run);
@@ -456,6 +682,27 @@ void AddLogLine(const char* text, size_t n) {
     std::lock_guard<std::mutex> lock(ring.mutex);
     ring.newest++;
     ring.lines[ring.newest % kRingLines].assign(text, n);
+}
+
+void OnFrame() {
+    std::lock_guard<std::mutex> lock(g_press_lock);
+    Press& press = g_press;
+    if (press.phase == kPending) {
+        g_set_pad(press.pad);
+        press.phase = kHolding;
+        return;
+    }
+    if (press.phase != kHolding) return;
+    press.frames++;
+    if (press.condition.set) {
+        press.has_value = ReadValue(press.condition, press.value);
+        press.matched = press.has_value && Holds(press.condition.op, press.value, press.condition.number);
+    } else {
+        press.matched = press.frames == press.limit;
+    }
+    if (!press.matched && press.frames < press.limit) return;
+    g_set_pad(PadState());
+    press.phase = kDone;
 }
 
 void Stop() {

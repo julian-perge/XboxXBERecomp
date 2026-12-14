@@ -26,6 +26,7 @@
 #include <unordered_set>
 
 #include "app/app.h"
+#include "bridge/bridge.h"
 #include "core/diag.h"
 #include "gpu/backend.h"
 #include "gpu/shaders.h"
@@ -753,6 +754,7 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
     uint32_t n = Dev(kDevSwapCount) + 1;
     SetDev(kDevSwapCount, n);
     lock.unlock();
+    if (diag::Bridge()) bridge::OnFrame();
     app::Pace();
     return n;
 }
