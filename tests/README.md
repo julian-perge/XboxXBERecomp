@@ -145,7 +145,7 @@ uv run tests/bridge/run.py
 It checks the listener that `XBE_BRIDGE=1` starts in a game (`runtime/bridge`) and its client `tools/xbe-drive.py`.
 Run it before you merge a change to either, on macOS and on Windows: the sockets and the session folder differ between them.
 It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows).
-A run builds `tests/bridge/host.cpp` with `runtime/bridge/bridge.cpp` into `out/bridge`, both as C++11, and takes about 2 seconds.
+A run builds `tests/bridge/host.cpp` with `runtime/bridge/bridge.cpp` into `out/bridge`, both as C++11, and takes about 15 seconds: the check of the no-frames cap waits 12 seconds beside the other checks.
 
 What it checks:
 
@@ -156,8 +156,20 @@ What it checks:
 - Two hosts at once get two files and two ports. Without `--pid` the client does not choose between them, and with it the client picks each.
 - `bridge::Stop` and a normal exit remove the file and close the port. A killed host leaves its file: the client lists it under `stale` and leaves it in place.
 - A host that does not start the bridge writes no file. A host whose session folder cannot be made fails to start and writes no file.
+- `read` gives up to 4096 bytes of guest memory in hex. A range outside the guest memory gets `unreadable`, and a size of 0 or over 4096 or an address that is not hex gets the usage.
+- `press` without `until` holds the buttons for exactly N frames: the fake game sees them on N frames and released after.
+- `press ... until` stops on the first frame the condition holds, and the reply gives that frame count. A condition that is true before the first frame still holds the buttons for one frame and reports `frames` 1. A condition that never holds ends after N frames with `matched` false.
+- Each condition type (`u8`, `u16`, `u32`, `i32`, `f32`) and operator, a named value, an unknown named value and an unreadable address give the expected `matched` and `value`. Bad buttons, frame counts, conditions and word counts get an error.
+- During a press, a second press or wait gets `busy`, and `status`, `read` and `log` answer. All 16 button names reach the pad.
+- A client killed during a press releases the pad, and the next press runs.
+- A state name resolves through `tools/states.toml`, from `--states` or from a folder below the one that holds `tools`. An unknown name gets an error that lists the known names. A state with a bad type and a name with no `tools/states.toml` above the current folder get an error.
+- A press whose frames stop (the host stops calling `bridge::OnFrame`) ends at its cap of frames / 30 + 10 seconds with the error `no frames` and the frames it held, and the pad is released.
 
-How it works: `host.cpp` starts the bridge with a fixed status (argument `on`, or `off` to leave it off) and reads commands on its standard input: `add N` adds N log lines, `text HEX` adds one line of these bytes, `stop` calls `bridge::Stop`, and the end of the input ends the host. `run.py` sets `HOME` (`LOCALAPPDATA` on Windows) to a new temporary folder, so the hosts and the client see no session file of a game that runs on this computer.
+How it works: `host.cpp` starts the bridge with a fixed status (argument `on`, or `off` to leave it off) and reads commands on its standard input: `add N` adds N log lines, `text HEX` adds one line of these bytes, `stop` calls `bridge::Stop`, and the end of the input ends the host.
+It also runs a fake guest: 64 KiB of guest memory at 0x10000 (byte i holds i & 0xFF), a thread that calls `bridge::OnFrame` 60 times a second, a pad that the bridge sets, and the named value `a_frames`.
+On each frame that A is held, `a_frames` counts up, and at 7 the fake game sets the byte at 0x12000 to 1.
+The commands for the fake guest are `frames on` and `frames off`, `reset` (memory, counts and the byte at 0x12000), `poke ADDRESS HEX`, and `seen`, which prints the pad and the number of frames it was held.
+`run.py` sets `HOME` (`LOCALAPPDATA` on Windows) to a new temporary folder, so the hosts and the client see no session file of a game that runs on this computer.
 
 ### Result
 
