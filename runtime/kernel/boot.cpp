@@ -4,6 +4,7 @@
 #include <fstream>
 
 #include "app/app.h"
+#include "bridge/bridge.h"
 #include "kernel/kernel.h"
 
 #ifdef _WIN32
@@ -285,6 +286,7 @@ bool HandoverAddress(pid_t process, sockaddr_un& addr, socklen_t& len, std::stri
 
 void Relaunch(const char* exe) {
     logx::Flush();
+    bridge::Stop();
 #ifdef _WIN32
     wchar_t self[MAX_PATH];
     GetModuleFileNameW(nullptr, self, MAX_PATH);
@@ -455,6 +457,7 @@ void Relaunch(const char* exe) {
 void Shutdown(int code) {
     LOGR("Exit (%d)", code);
     logx::Flush();
+    bridge::Stop();
     std::_Exit(code);
 }
 

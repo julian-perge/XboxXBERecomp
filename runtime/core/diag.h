@@ -48,6 +48,14 @@ inline bool NoShaderCache() {
     return on;
 }
 
+inline bool Bridge() {
+    static const bool on = [] {
+        const char* v = std::getenv("XBE_BRIDGE");
+        return v && *v && *v != '0';
+    }();
+    return on;
+}
+
 inline bool CapturePresent() {
     static const bool on = [] {
         const char* v = std::getenv("XBE_CAPTURE_PRESENT");

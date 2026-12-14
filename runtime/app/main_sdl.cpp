@@ -241,6 +241,7 @@ int main(int argc, char** argv) {
     std::string log = app::kGame.log;
     if (app::Instance() > 1) log += "-" + std::to_string(app::Instance());
     logx::Init((app::ExeDir() / "logs").string(), log, relaunched);
+    app::StartBridge();
     // The settings and the system lines below ask for the desktop's size, which SDL knows once video is up.
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         LOGE("sdl: video failed to start: %s", SDL_GetError());

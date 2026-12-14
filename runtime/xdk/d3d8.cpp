@@ -714,6 +714,8 @@ namespace {
 std::atomic<uint32_t> g_presents{0};
 }  // namespace
 
+uint32_t d3d::Presents() { return g_presents.load(std::memory_order_relaxed); }
+
 HLE_STDCALL(D3DDevice_Swap, 1) {
     app::SplashFirstFrame();
     // handed over from the previous instance: the window opens on the second frame, the first picture with

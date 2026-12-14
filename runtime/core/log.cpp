@@ -10,6 +10,9 @@
 #include <thread>
 #include <vector>
 
+#include "bridge/bridge.h"
+#include "core/diag.h"
+
 namespace fs = std::filesystem;
 
 namespace logx {
@@ -71,6 +74,7 @@ void Write(Level lv, const char* fmt, ...) {
         if (lv >= Level::Warn) std::fflush(g_file);
     }
     std::fwrite(line, 1, size_t(n), stderr);
+    if (diag::Bridge()) bridge::AddLogLine(line, size_t(n));
 }
 
 void Flush() {
