@@ -15,6 +15,7 @@
 #include <SDL3/SDL.h>
 
 #include "app/app.h"
+#include "core/diag.h"
 #include "core/log.h"
 
 namespace input {
@@ -25,6 +26,7 @@ namespace {
 std::mutex g_lock;
 bool g_sdl = false;
 SDL_Gamepad* g_pads[4] = {};
+Pad g_bridge;
 
 void AddPad(SDL_JoystickID id) {
     for (SDL_Gamepad* pad : g_pads)
@@ -223,7 +225,22 @@ Pad Poll(int port) {
         }
     }
     if (app::kGame.pad) app::kGame.pad(port, p);
+    if (port == 0 && diag::Bridge()) {
+        std::lock_guard lock(g_lock);
+        p.connected = true;
+        p.buttons |= g_bridge.buttons;
+        for (int i = 0; i < 8; i++) p.analog[i] = std::max(p.analog[i], g_bridge.analog[i]);
+        if (g_bridge.lx) p.lx = g_bridge.lx;
+        if (g_bridge.ly) p.ly = g_bridge.ly;
+        if (g_bridge.rx) p.rx = g_bridge.rx;
+        if (g_bridge.ry) p.ry = g_bridge.ry;
+    }
     return p;
+}
+
+void SetBridgePad(const Pad& pad) {
+    std::lock_guard lock(g_lock);
+    g_bridge = pad;
 }
 
 uint16_t HeldOnAnyController() {
