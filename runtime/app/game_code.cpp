@@ -744,6 +744,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 return 0;
             }
             g_compiler_bytes = CompilerBytes();
+            LOGR("Game code: ready, the window asks whether to start the game");
             FlashWindow(hwnd, TRUE);
             return 0;
     }
