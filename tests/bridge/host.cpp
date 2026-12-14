@@ -72,9 +72,19 @@ void Frames() {
     }
 }
 
+void Store(uint32_t address, uint32_t value) {
+    for (uint32_t i = 0; i < 4; i++) g_memory[address - kMemoryBase + i] = static_cast<unsigned char>(value >> (8 * i));
+}
+
 void Reset() {
     std::lock_guard<std::mutex> lock(g_guest);
     for (uint32_t i = 0; i < kMemorySize; i++) g_memory[i] = static_cast<unsigned char>(i);
+    Store(0x14000, 0x14100);
+    Store(0x14104, 0x14200);
+    Store(0x14208, 42);
+    Store(0x14010, 0);
+    Store(0x14020, 0x30000);
+    Store(0x14030, 0x14030);
     g_held_frames = 0;
     g_a_frames = 0;
 }

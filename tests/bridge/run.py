@@ -43,6 +43,18 @@ value = 1
 type = "u64"
 address = 0x12000
 value = 1
+
+[chain]
+type = "u32"
+address = 0x14000
+offsets = [0x4, 0x8]
+value = 42
+
+[bad_offsets]
+type = "u32"
+address = 0x14000
+offsets = 4
+value = 42
 """
 CONDITIONS = [
     ("i32@0x13000==-5", True, -5),
@@ -57,6 +69,14 @@ CONDITIONS = [
     ("value:nosuch==0", False, None),
     ("u8@0x0==0", False, None),
 ]
+CHAINS = [
+    ("u32@[[0x14000]+0x4]+0x8==42", True, 42),
+    ("u32@[0x14010]+0x10000==50462976", False, None),
+    ("u32@[[0x14020]+0x4]+0x8==42", False, None),
+    ("u32@[0x0]==0", False, None),
+    ("u32@[0x14030]+0xffffffff==0", False, None),
+    ("u32@[[[[[[[[0x14030]]]]]]]]==81968", True, 81968),
+]
 BAD_PRESSES = [
     ("press q 5", "bad buttons q"),
     ("press a, 5", "bad buttons a,"),
@@ -70,6 +90,20 @@ BAD_PRESSES = [
     ("press a 5 until u8@0x10==nan", "bad condition u8@0x10==nan"),
     ("press a 5 until u8@0x123456789==1", "bad condition u8@0x123456789==1"),
     ("press a 5 until value:==1", "bad condition value:==1"),
+    *(
+        (f"press a 5 until {text}", f"bad condition {text}")
+        for text in (
+            "u32@[[[[[[[[[0x14030]]]]]]]]]==0",
+            "u8@[0x10==1",
+            "u8@0x10]==1",
+            "u8@[0x10]]==1",
+            "u8@[0x10]+==1",
+            "u8@[0x10]0x4==1",
+            "u8@[]==1",
+            "u8@0x10+0x4==1",
+            "u8@[0x10]+0x123456789==1",
+        )
+    ),
 ]
 BAD = "\N{REPLACEMENT CHARACTER}"
 SPECIAL = [
@@ -377,6 +411,28 @@ def check_frames(env, host):
         check(f"condition {text}", (code, reply) == (0, expected), reply)
 
 
+def check_chains(env, host):
+    pid = str(host.pid)
+    host.send("reset")
+    for text, matched, value in CHAINS:
+        code, reply = drive(env, "wait", "--frames", "2", "--until", text, "--pid", pid)
+        expected = {"frames": 1 if matched else 2, "matched": matched, "value": value}
+        check(f"chain {text}", (code, reply) == (0, expected), reply)
+
+    host.send("reset")
+    client = start_drive(
+        env, "wait", "--frames", "600", "--until", "u32@[[0x14010]+0x4]+0x8==42", "--pid", pid
+    )
+    host.wait_for(lambda pad: pad["held_frames"] >= 3)
+    host.send("poke 14010 00410100")
+    code, reply = finish_drive(client)
+    check(
+        "chain with a zero hop: matches once the pointer is set",
+        code == 0 and reply["matched"] and reply["value"] == 42 and 3 <= reply["frames"] < 600,
+        reply,
+    )
+
+
 def check_overlap(env, host, port, token):
     pid = str(host.pid)
     for request, error in BAD_PRESSES:
@@ -460,10 +516,24 @@ def check_states(env, host, elsewhere):
             reply,
         )
         code, reply = drive(env, "wait", "--until", "nosuch", "--pid", pid, cwd=below)
-        known = "known: broken, flag_clear, flag_set"
+        known = "known: bad_offsets, broken, chain, flag_clear, flag_set"
         check("unknown state", code == 1 and reply["error"].endswith(known), reply)
         code, reply = drive(env, "wait", "--until", "broken", "--pid", pid, cwd=below)
         check("state with a bad type", code == 1 and "needs type" in reply["error"], reply)
+        code, reply = drive(
+            env, "wait", "--frames", "2", "--until", "chain", "--pid", pid, cwd=below
+        )
+        check(
+            "state with offsets",
+            (code, reply) == (0, {"frames": 1, "matched": True, "value": 42}),
+            reply,
+        )
+        code, reply = drive(env, "wait", "--until", "bad_offsets", "--pid", pid, cwd=below)
+        check(
+            "state with bad offsets",
+            code == 1 and "needs type" in reply["error"] and "offsets" in reply["error"],
+            reply,
+        )
         code, reply = drive(env, "wait", "--until", "flag_set", "--pid", pid, cwd=elsewhere)
         check("no states.toml", code == 1 and "no tools/states.toml" in reply["error"], reply)
 
@@ -529,6 +599,7 @@ def main():
         stalled = check_no_frames(exe, env)
         check_read(env, str(a.pid))
         check_frames(env, a)
+        check_chains(env, a)
         check_overlap(env, a, a_session["port"], a_session["token"])
         check_states(env, a, home)
         finish_no_frames(*stalled)
