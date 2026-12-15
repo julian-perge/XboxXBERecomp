@@ -200,11 +200,16 @@ void OpenGameWindow(bool apply) {
     SDL_RunOnMainThread([](void* p) { OpenNow(*static_cast<bool*>(p)); }, &apply, true);
 }
 
+uint32_t FpsCap() {
+    uint32_t cap = Get().fps_cap;
+    if (cap == kFpsCapRefresh) cap = g_refresh;
+    return cap;
+}
+
 void Pace() {
     using clock = std::chrono::steady_clock;
     static clock::time_point next = clock::now();
-    uint32_t cap = Get().fps_cap;
-    if (cap == kFpsCapRefresh) cap = g_refresh;
+    uint32_t cap = FpsCap();
     auto now = clock::now();
     if (!cap) {
         next = now;
