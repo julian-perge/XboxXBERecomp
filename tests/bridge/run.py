@@ -569,6 +569,25 @@ def check_states(env, host, elsewhere):
         check("no states.toml", code == 1 and "no tools/states.toml" in reply["error"], reply)
 
 
+def check_native(exe, env):
+    host = Host(exe, env, "epsilon", "native")
+    pid = str(host.pid)
+    code, reply = drive(env, "wait", "--frames", "2", "--until", "value:a_frames==0", "--pid", pid)
+    check(
+        "no guest memory: a named value works",
+        (code, reply) == (0, {"frames": 1, "matched": True, "value": 0}),
+        reply,
+    )
+    for args in (("read", "0x10000", "4"), ("wait", "--until", "u8@0x12000==1")):
+        code, reply = drive(env, *args, "--pid", pid)
+        check(
+            f"no guest memory: {args[0]} gets an error",
+            code == 1 and reply["error"].endswith(": no guest memory"),
+            reply,
+        )
+    check("no guest memory: host exits 0", host.quit() == 0)
+
+
 def check_frame(env, host, port, token, home):
     pid = str(host.pid)
     folder = Path(home) / "frames with spaces é 日本"
@@ -740,6 +759,7 @@ def main():
         check(
             "status round trip", (code, reply) == (0, {"host": "bridge test", "pid": a.pid}), reply
         )
+        check_native(exe, env)
         check_log(env, a)
         check_requests(a_session["port"], a_session["token"])
         stalled = check_no_frames(exe, env)

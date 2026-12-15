@@ -136,8 +136,9 @@ std::string FromHex(const std::string& hex) {
 int main(int argc, char** argv) {
     if (argc != 3) return 2;
     Reset();
-    bridge::Config config = {argv[1], Status, ReadGuest, NamedValue, SetPad};
-    if (std::strcmp(argv[2], "on") == 0 && !bridge::Start(config)) return 1;
+    const bool native = std::strcmp(argv[2], "native") == 0;
+    bridge::Config config = {argv[1], Status, native ? nullptr : ReadGuest, NamedValue, SetPad};
+    if (std::strcmp(argv[2], "off") != 0 && !bridge::Start(config)) return 1;
     std::thread frames(Frames);
     std::printf("ready\n");
     std::fflush(stdout);

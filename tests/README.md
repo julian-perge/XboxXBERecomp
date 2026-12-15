@@ -164,13 +164,14 @@ What it checks:
 - During a press, a second press or wait gets `busy`, and `status`, `read` and `log` answer. All 16 button names reach the pad.
 - A client killed during a press releases the pad, and the next press runs.
 - A state name resolves through `tools/states.toml`, from `--states` or from a folder below the one that holds `tools`. An unknown name gets an error that lists the known names. A state with `offsets` reads through the chain that they make. A state with a bad type, a state whose `offsets` is not a list and a name with no `tools/states.toml` above the current folder get an error.
+- A host with no guest memory (argument `native`) takes named values, and `read` and a condition on an address get the error `no guest memory`.
 - A press whose frames stop (the host stops calling `bridge::OnFrame`) ends at its cap of frames / 30 + 10 seconds with the error `no frames` and the frames it held, and the pad is released.
 - `frame OUT` writes the next frame of the fake game as a PNG to a path with spaces and non-ASCII characters, and prints the path, the width and the height. The PNG holds the 3 x 2 picture of the fake game, with red, green and blue in their places. A folder that does not exist gets `cannot write`, a missing OUT gets the usage of the client, and a word after `frame` gets `usage: frame`.
 - During a frame wait, `status`, `read` and `log` answer within 2 seconds, and a second `frame`, a `press` and a `wait` get `busy`. A `frame` during a press gets `busy`.
 - A frame wait whose frames stop ends at its cap of 10 seconds with the error `no frames`, and no file is written. When the frames come back, the next `frame` runs.
 - A game that quits or is killed during a frame wait makes the client fail within 5 seconds, and no file is written. A client killed during a frame wait frees the listener: the next `frame` runs.
 
-How it works: `host.cpp` starts the bridge with a fixed status (argument `on`, or `off` to leave it off) and reads commands on its standard input: `add N` adds N log lines, `text HEX` adds one line of these bytes, `stop` calls `bridge::Stop`, and the end of the input ends the host.
+How it works: `host.cpp` starts the bridge with a fixed status (argument `on`, `native` for no guest memory, or `off` to leave it off) and reads commands on its standard input: `add N` adds N log lines, `text HEX` adds one line of these bytes, `stop` calls `bridge::Stop`, and the end of the input ends the host.
 It also runs a fake guest: 64 KiB of guest memory at 0x10000 (byte i holds i & 0xFF), a thread that calls `bridge::OnFrame` 60 times a second, a pad that the bridge sets, and the named value `a_frames`.
 When `bridge::FrameWanted` is true, the same thread gives the bridge a 3 x 2 BGRA picture through `bridge::DeliverFrame`, as the renderers do with the guest's front buffer: pixel i has blue i * 40 + 1, green i * 40 + 2 and red i * 40 + 3.
 The memory holds a pointer chain: the u32 at 0x14000 is 0x14100, the u32 at 0x14104 is 0x14200 and the u32 at 0x14208 is 42. The u32 at 0x14010 is 0, the u32 at 0x14020 points outside the memory and the u32 at 0x14030 points to itself.
