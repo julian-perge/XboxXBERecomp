@@ -1047,6 +1047,8 @@ private:
     std::unordered_map<uint64_t, PipelineBuild> pipelines_;
     std::unordered_map<uint64_t, PipelineBuild> pass_pipelines_;
     std::map<StandInKey, PipelineBuild> stand_ins_;
+    uint64_t stand_in_vs_hash_ = 0;
+    std::map<StandInPixelKey, uint64_t> stand_in_ps_hashes_;
     std::unordered_map<uint64_t, VkSampler> samplers_;
 
     // the disk cache, empty and null with XBE_NO_SHADER_CACHE
@@ -2862,8 +2864,10 @@ VkPipeline VulkanBackend::FindStandIn(const State& s, const Assembled& a, const 
 PipelineBuild VulkanBackend::EnsureStandIn(const StandInKey& k) {
     PipelineBuild& p = stand_ins_[k];
     if (!p) {
-        p = PipelineOf(EnsureModule(StandInVertexHlsl(), "main", "vs_6_0"), 0,
-                       EnsureModule(StandInPixelHlsl(k.pixel), "main", "ps_6_0"),
+        if (!stand_in_vs_hash_) stand_in_vs_hash_ = EnsureModule(StandInVertexHlsl(), "main", "vs_6_0");
+        auto [ps, fresh] = stand_in_ps_hashes_.try_emplace(k.pixel);
+        if (fresh) ps->second = EnsureModule(StandInPixelHlsl(k.pixel), "main", "ps_6_0");
+        p = PipelineOf(stand_in_vs_hash_, 0, ps->second,
                        [this, k](const StageModules& m) { return CreateStandIn(k, m); });
     }
     return p;
@@ -3081,7 +3085,7 @@ void VulkanBackend::CaptureTextures(const State& s, const DrawTextures& stages) 
 }
 
 bool VulkanBackend::SetStandIn(const StandInDraw& d, const Assembled& a, const PsoKey& k) {
-    VkDeviceSize vertex_bytes = std::max(d.vertex_bytes, 16u);
+    VkDeviceSize vertex_bytes = d.vertex_bytes + kStandInReadAhead;
     Alloc vertices = Upload(vertex_bytes, std::max<VkDeviceSize>(props_.limits.minStorageBufferOffsetAlignment, 16));
     Alloc constants = Upload(sizeof(d.constants), ubo_align_);
     if (!vertices.cpu || !constants.cpu) return false;

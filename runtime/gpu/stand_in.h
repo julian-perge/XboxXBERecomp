@@ -11,6 +11,7 @@ namespace gpu {
 
 constexpr uint32_t kStandInConstantsBinding = 2;
 constexpr uint32_t kStandInVertexBinding = 12;
+constexpr uint32_t kStandInReadAhead = 4;
 
 struct StandInConstants {
     uint32_t vertex[4];
