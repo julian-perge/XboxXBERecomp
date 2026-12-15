@@ -713,11 +713,31 @@ HLE_STDCALL(D3DDevice_GetDepthStencilSurface2, 0) {
 
 namespace {
 std::atomic<uint32_t> g_presents{0};
+
+// XBE_PERF: one line for each swap whose guest work since the previous swap and present take more than 1.5 frames of
+// the frame cap (25 ms with none), so a check can count late frames; the wait for the cap is left out
+void LogLateFrame(std::chrono::steady_clock::time_point entered, std::chrono::steady_clock::time_point presented) {
+    using clock = std::chrono::steady_clock;
+    static clock::time_point returned;  // the previous swap's, after its wait for the cap
+    auto now = clock::now();
+    if (returned != clock::time_point{}) {
+        auto ms = [](clock::duration d) { return std::chrono::duration<double, std::milli>(d).count(); };
+        double guest = ms(entered - returned), present = ms(presented - entered);
+        uint32_t cap = app::FpsCap();
+        if (guest + present > (cap ? 1500.0 / cap : 25.0))
+            LOGR("perf: late frame %u: guest %.1f ms, present %.1f ms", g_presents.load(std::memory_order_relaxed),
+                 guest, present);
+    }
+    returned = now;
+}
 }  // namespace
 
 uint32_t d3d::Presents() { return g_presents.load(std::memory_order_relaxed); }
 
 HLE_STDCALL(D3DDevice_Swap, 1) {
+    const bool perf = diag::Perf();
+    std::chrono::steady_clock::time_point entered, presented;
+    if (perf) entered = std::chrono::steady_clock::now();
     app::SplashFirstFrame();
     // handed over from the previous instance: the window opens on the second frame, the first picture with
     // anything drawn over it right after
@@ -742,6 +762,7 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
     }
     Walk(Dev(kDevPush));  // reports asked for at the end of the frame
     if (g_backend) g_backend->Present(SurfaceOf(g_buffers[1]));
+    if (perf) presented = std::chrono::steady_clock::now();
     // like the XDK, the surfaces stay put and their memory rotates: titles keep back buffer pointers and copy its data
     uint32_t last = g_buffers[g_buffer_count - 1], data = R32(last + 4), lk = R32(last + 8);
     for (uint32_t i = g_buffer_count - 1; i > 0; i--) {
@@ -756,6 +777,7 @@ HLE_STDCALL(D3DDevice_Swap, 1) {
     lock.unlock();
     if (diag::Bridge()) bridge::OnFrame();
     app::Pace();
+    if (perf) LogLateFrame(entered, presented);
     return n;
 }
 

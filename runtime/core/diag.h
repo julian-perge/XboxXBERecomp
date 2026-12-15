@@ -6,7 +6,9 @@
 // diagnostics switched on by environment variables, read once but for NoStateDirty and NoDrawReuse
 namespace diag {
 
-// XBE_PERF set: perf log lines once a second, in a release build too, and in a debug build the read-backs named
+// XBE_PERF set: perf log lines once a second, in a release build too, and in a debug build the read-backs named; also
+// "perf: late frame N: guest G ms, present P ms" for each swap whose guest work and present take more than 1.5 frames
+// of the frame cap, 25 ms with none (D3DDevice_Swap)
 inline bool Perf() {
     static const bool on = std::getenv("XBE_PERF") != nullptr;
     return on;
