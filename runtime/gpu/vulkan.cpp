@@ -39,6 +39,7 @@
 #endif
 
 #include "app/app.h"
+#include "bridge/bridge.h"
 #include "core/diag.h"
 #include "core/log.h"
 #include "gpu/backend_common.h"
@@ -871,6 +872,7 @@ private:
 
     // Present, in call order, each callee right after its caller
     void FinishCapture(const Surface& front);
+    void SendFrame(Target* t);
     void DetectHdr();
     void ResizeSwap();
     bool CreateSwapChain(uint32_t w, uint32_t h, bool vsync, bool hdr);
@@ -901,6 +903,8 @@ private:
     // F3 capture: an image CapSave shrinks to w x h and writes, colour times mul
     void CapSave(Image& src, uint32_t w, uint32_t h, float mul, const char* name);
     void CapSave(Target& t, const char* name);
+    bool ReadShrunk(Image& src, uint32_t w, uint32_t h, float mul, std::vector<uint8_t>& px);
+    bool ReadTarget(Target& t, std::vector<uint8_t>& px, uint32_t& w, uint32_t& h);
     void CapStep(const Surface& rt);
 
     VkInstance instance_ = VK_NULL_HANDLE;
@@ -3320,6 +3324,13 @@ void VulkanBackend::Copy(const Surface& src, const Surface& dst, uint32_t count,
     }
 }
 
+void VulkanBackend::SendFrame(Target* t) {
+    std::vector<uint8_t> px;
+    uint32_t w = 0, h = 0;
+    bool read = t && ReadTarget(*t, px, w, h);
+    bridge::DeliverFrame(std::move(px), read ? w : 0, read ? h : 0);
+}
+
 void VulkanBackend::FinishCapture(const Surface& front) {
     CapStep(Surface{});
     if (Target* f = FindTarget(front, false)) CapSave(*f, "final");
@@ -3672,6 +3683,7 @@ void VulkanBackend::Present(const Surface& front) {
     ResizeSwap();
     Target* t = EnsureTarget(front, false);
     if (t && LatchCpuWrite(*t)) UploadTarget(*t, front);
+    if (bridge::FrameWanted()) SendFrame(t);
     if (ramp_dirty_) UploadGammaRamp();
     Frame& f = CurrentFrame();
     uint32_t index = 0;
@@ -3861,14 +3873,27 @@ void VulkanBackend::RecordLate(uint32_t data) {
 
 // src shrunk to w x h, colour times mul, as name.bmp
 void VulkanBackend::CapSave(Image& src, uint32_t w, uint32_t h, float mul, const char* name) {
-    Image down;
     std::vector<uint8_t> px;
-    if (Shrink(src, down, w, h, {.mul = mul}) && ReadBack(down, w, h, px)) WriteBmp(cap_, name, px, w, h);
-    Retire(down);
+    if (ReadShrunk(src, w, h, mul, px)) WriteBmp(cap_, name, px, w, h);
 }
 
 void VulkanBackend::CapSave(Target& t, const char* name) {
-    CapSave(t.img, t.gw + 2 * t.pad, t.gh, t.depth ? 1 : t.range, name);
+    std::vector<uint8_t> px;
+    uint32_t w, h;
+    if (ReadTarget(t, px, w, h)) WriteBmp(cap_, name, px, w, h);
+}
+
+bool VulkanBackend::ReadShrunk(Image& src, uint32_t w, uint32_t h, float mul, std::vector<uint8_t>& px) {
+    Image down;
+    bool read = Shrink(src, down, w, h, {.mul = mul}) && ReadBack(down, w, h, px);
+    Retire(down);
+    return read;
+}
+
+bool VulkanBackend::ReadTarget(Target& t, std::vector<uint8_t>& px, uint32_t& w, uint32_t& h) {
+    w = t.gw + 2 * t.pad;
+    h = t.gh;
+    return ReadShrunk(t.img, w, h, t.depth ? 1 : t.range, px);
 }
 
 // the frame moves to another target: save the one it leaves

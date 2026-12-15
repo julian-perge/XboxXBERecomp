@@ -52,7 +52,9 @@ const size_t kMaxHops = 8;
 const int kPollMs = 100;
 const int kPressPollMs = 5;
 const int kIoTimeoutMs = 1000;
+const int kFrameWaitMs = 10000;
 const char kHex[] = "0123456789abcdef";
+const char kBase64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const char* const kButtons[] = {"a",  "b",    "x",    "y",     "black", "white", "lt", "rt",
                                 "up", "down", "left", "right", "start", "back",  "ls", "rs"};
 const char* const kTypes[] = {"u8", "u16", "u32", "i32", "f32"};
@@ -62,6 +64,7 @@ const char* const kOps[] = {"==", "!=", "<=", ">=", "<", ">"};
 enum Type { kU8, kU16, kU32, kI32, kF32 };
 enum Op { kEqual, kNotEqual, kAtMost, kAtLeast, kBelow, kAbove };
 enum Phase { kIdle, kPending, kHolding, kDone };
+enum FramePhase { kNoFrame, kWanted, kDelivered };
 
 struct Condition {
     bool set;
@@ -71,6 +74,13 @@ struct Condition {
     std::vector<uint32_t> offsets;
     Op op;
     double number;
+};
+
+struct Frame {
+    FramePhase phase;
+    std::vector<unsigned char> bgra;
+    uint32_t width, height;
+    std::chrono::steady_clock::time_point deadline;
 };
 
 struct Press {
@@ -252,6 +262,9 @@ bool (*g_named_value)(const std::string&, double*) = nullptr;
 void (*g_set_pad)(const PadState&) = nullptr;
 std::mutex g_press_lock;
 Press g_press;
+std::mutex g_frame_lock;
+Frame g_frame;
+std::atomic<bool> g_frame_wanted(false);
 
 size_t Utf8Length(const unsigned char* p, size_t left) {
     unsigned c = p[0], low = 0x80, high = 0xBF;
@@ -424,6 +437,30 @@ std::string PressReply(const Press& press) {
            ",\"value\":" + (press.has_value ? Number(press.value, single) : "null") + "}";
 }
 
+std::string Base64(const std::vector<unsigned char>& bytes) {
+    std::string text;
+    text.reserve((bytes.size() + 2) / 3 * 4);
+    for (size_t i = 0; i < bytes.size(); i += 3) {
+        size_t n = std::min<size_t>(3, bytes.size() - i);
+        uint32_t group = uint32_t(bytes[i]) << 16;
+        if (n > 1) group |= uint32_t(bytes[i + 1]) << 8;
+        if (n > 2) group |= bytes[i + 2];
+        for (size_t k = 0; k < 4; k++) text += k <= n ? kBase64[(group >> (18 - 6 * k)) & 63] : '=';
+    }
+    return text;
+}
+
+std::string FrameReply(const Frame& frame) {
+    if (!frame.width || !frame.height) return Error("the frame could not be read back");
+    return "{\"width\":" + std::to_string(frame.width) + ",\"height\":" + std::to_string(frame.height) +
+           ",\"bgra\":\"" + Base64(frame.bgra) + "\"}";
+}
+
+void ReleaseFrame() {
+    g_frame_wanted = false;
+    g_frame = Frame();
+}
+
 void Release(Press& press) {
     if (press.phase == kHolding) g_set_pad(PadState());
     press = Press();
@@ -465,7 +502,7 @@ std::string AnswerRead(const std::vector<std::string>& words) {
     return "{\"address\":\"" + std::string(at) + "\",\"bytes\":\"" + Hex(&bytes[0], bytes.size()) + "\"}";
 }
 
-std::string AnswerPress(std::vector<std::string> words, bool& parked) {
+std::string AnswerPress(std::vector<std::string> words, bool busy, bool& parked) {
     const bool wait = words[1] == "wait";
     if (wait) words.insert(words.begin() + 2, "none");
     const bool until = words.size() == 6 && words[4] == "until";
@@ -477,17 +514,29 @@ std::string AnswerPress(std::vector<std::string> words, bool& parked) {
     if (!ParseCount(words[3], kMaxFrames, press.limit)) return Error("bad frames " + words[3] + ", 1 to 36000");
     if (until && !ParseCondition(words[5], press.condition)) return Error("bad condition " + words[5]);
     if (!press.condition.name.empty() && !g_named_value) return Error("no named values");
+    if (busy) return Error("busy");
     press.phase = kPending;
     long long cap_ms = static_cast<long long>(press.limit) * 1000 / 30 + 10000;
     press.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(cap_ms);
     std::lock_guard<std::mutex> lock(g_press_lock);
-    if (g_press.phase != kIdle) return Error("busy");
     g_press = press;
     parked = true;
     return std::string();
 }
 
-std::string Answer(const std::string& request, bool& parked) {
+std::string AnswerFrame(const std::vector<std::string>& words, bool busy, bool& parked) {
+    if (words.size() != 2) return Error("usage: frame");
+    if (busy) return Error("busy");
+    std::lock_guard<std::mutex> lock(g_frame_lock);
+    g_frame = Frame();
+    g_frame.phase = kWanted;
+    g_frame.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kFrameWaitMs);
+    g_frame_wanted = true;
+    parked = true;
+    return std::string();
+}
+
+std::string Answer(const std::string& request, bool busy, bool& parked) {
     std::vector<std::string> words;
     size_t at = 0;
     while ((at = request.find_first_not_of(' ', at)) != std::string::npos) {
@@ -504,7 +553,8 @@ std::string Answer(const std::string& request, bool& parked) {
         return LogReply(since);
     }
     if (words[1] == "read") return AnswerRead(words);
-    if (words[1] == "press" || words[1] == "wait") return AnswerPress(words, parked);
+    if (words[1] == "press" || words[1] == "wait") return AnswerPress(words, busy, parked);
+    if (words[1] == "frame") return AnswerFrame(words, busy, parked);
     return Error("unknown command " + words[1]);
 }
 
@@ -525,7 +575,7 @@ void Reply(Socket client, std::string reply) {
     }
 }
 
-bool Serve(Socket client) {
+bool Serve(Socket client, bool busy) {
     std::string request;
     size_t end;
     while ((end = request.find('\n')) == std::string::npos && request.size() < kRequestBytes) {
@@ -541,7 +591,7 @@ bool Serve(Socket client) {
     } else {
         request.resize(end);
         if (!request.empty() && request[request.size() - 1] == '\r') request.resize(request.size() - 1);
-        reply = Answer(request, parked);
+        reply = Answer(request, busy, parked);
     }
     if (!parked) Reply(client, reply);
     return parked;
@@ -552,16 +602,30 @@ bool Gone(Socket client) {
     return Readable(client, 0) && recv(client, rest, int(sizeof(rest)), 0) <= 0;
 }
 
+bool Finished(bool gone, std::string& reply) {
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(g_frame_lock);
+        if (g_frame.phase != kNoFrame) {
+            if (g_frame.phase == kDelivered) reply = FrameReply(g_frame);
+            else if (!gone && now < g_frame.deadline) return false;
+            else reply = Error("no frames");
+            ReleaseFrame();
+            return true;
+        }
+    }
+    std::lock_guard<std::mutex> lock(g_press_lock);
+    if (g_press.phase == kDone) reply = PressReply(g_press);
+    else if (!gone && now < g_press.deadline) return false;
+    else reply = "{\"error\":\"no frames\",\"frames\":" + std::to_string(g_press.frames) + "}";
+    Release(g_press);
+    return true;
+}
+
 Socket Tend(Socket client) {
     const bool gone = Gone(client);
     std::string reply;
-    {
-        std::lock_guard<std::mutex> lock(g_press_lock);
-        if (g_press.phase == kDone) reply = PressReply(g_press);
-        else if (!gone && std::chrono::steady_clock::now() < g_press.deadline) return client;
-        else reply = "{\"error\":\"no frames\",\"frames\":" + std::to_string(g_press.frames) + "}";
-        Release(g_press);
-    }
+    if (!Finished(gone, reply)) return client;
     if (!gone) Reply(client, reply);
     CloseSocket(client);
     return kNoSocket;
@@ -578,10 +642,14 @@ void Run() {
             continue;
         }
         Prepare(client);
-        if (SetBlocking(client, true) && Serve(client)) parked = client;
+        if (SetBlocking(client, true) && Serve(client, parked != kNoSocket)) parked = client;
         else CloseSocket(client);
     }
     if (parked == kNoSocket) return;
+    {
+        std::lock_guard<std::mutex> lock(g_frame_lock);
+        ReleaseFrame();
+    }
     {
         std::lock_guard<std::mutex> lock(g_press_lock);
         Release(g_press);
@@ -733,6 +801,19 @@ void OnFrame() {
     if (!press.matched && press.frames < press.limit) return;
     g_set_pad(PadState());
     press.phase = kDone;
+}
+
+bool FrameWanted() { return g_frame_wanted.load(); }
+
+void DeliverFrame(std::vector<unsigned char> bgra, uint32_t width, uint32_t height) {
+    std::lock_guard<std::mutex> lock(g_frame_lock);
+    if (g_frame.phase != kWanted) return;
+    g_frame_wanted = false;
+    bool whole = bgra.size() == size_t(width) * height * 4;
+    g_frame.bgra.swap(bgra);
+    g_frame.width = whole ? width : 0;
+    g_frame.height = whole ? height : 0;
+    g_frame.phase = kDelivered;
 }
 
 void Stop() {

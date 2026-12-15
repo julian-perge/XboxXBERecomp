@@ -10,6 +10,7 @@ r"""Asks a running recomp game (started with XBE_BRIDGE=1) for its state and hol
   uv run tools/xbe-drive.py read ADDRESS SIZE
   uv run tools/xbe-drive.py press BUTTONS [--frames N] [--until COND] [--states PATH]
   uv run tools/xbe-drive.py wait --until COND [--frames N] [--states PATH]
+  uv run tools/xbe-drive.py frame OUT
 
 BUTTONS is none or a comma list of a, b, x, y, black, white, lt, rt, up, down, left, right, start,
 back, ls and rs. press holds them for N guest frames (default 1), or until COND holds at the end of
@@ -18,6 +19,12 @@ matched and its last value. COND is TYPE@ADDRESS OP NUMBER (TYPE u8, u16, u32, i
 == != < <= > >=), value:NAME OP NUMBER, or the name of a state in tools/states.toml: the file
 --states names, or else the first one found from the current folder up. A condition true before
 the first frame still holds the buttons for one frame and reports frames 1.
+
+frame writes the next frame the game presents to OUT as a PNG and prints its path, width and
+height. The frame holds the pixels of final.bmp of an F3 capture: the guest's front buffer at the
+console's height, as wide as the console's frame plus the side columns of a widened picture. The
+gamma ramp, the window's crop and its scaling are not applied. A game that presents no frame for
+10 seconds gets the error "no frames", and no file is written.
 
 ADDRESS is hex or a pointer chain of at most 8 reads: [X] is the u32 at X and +HEX adds an offset
 after the read, as in u32@[[0x321ca4]+0x4]+0x4570==9. A read that gives 0 or reads outside guest
@@ -34,17 +41,22 @@ field "stale".
 """
 
 import argparse
+import base64
+import binascii
 import json
 import os
 import socket
+import struct
 import sys
 import tomllib
+import zlib
 from pathlib import Path
 
 TIMEOUT_S = 5
 PRESS_GRACE_S = 20
 FRAMES_PER_S = 30
 WAIT_FRAMES = 1800
+FRAME_WAIT_S = 10
 SESSION_FIELDS = {"game": str, "pid": int, "port": int, "token": str}
 STATE_TYPES = ("u8", "u16", "u32", "i32", "f32")
 OPS = ("==", "!=", "<", "<=", ">", ">=")
@@ -175,6 +187,8 @@ def ask(session, words, timeout=TIMEOUT_S):
                 chunks.append(chunk)
     except OSError as error:
         raise DriveError(f"{where} did not answer: {error}") from error
+    if not chunks:
+        raise DriveError(f"{where} closed the connection without an answer")
     try:
         reply = json.loads(b"".join(chunks))
     except ValueError as error:
@@ -185,6 +199,43 @@ def ask(session, words, timeout=TIMEOUT_S):
         fields = {name: value for name, value in reply.items() if name != "error"}
         raise DriveError(f"{where}: {reply['error']}", fields=fields)
     return reply
+
+
+def png(width, height, bgra):
+    rgb = bytearray(width * height * 3)
+    rgb[0::3] = bgra[2::4]
+    rgb[1::3] = bgra[1::4]
+    rgb[2::3] = bgra[0::4]
+    stride = width * 3
+    rows = b"".join(b"\0" + rgb[y * stride : (y + 1) * stride] for y in range(height))
+
+    def chunk(kind, data):
+        return (
+            struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        )
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(rows))
+        + chunk(b"IEND", b"")
+    )
+
+
+def save_frame(reply, out):
+    width, height = reply.get("width"), reply.get("height")
+    try:
+        bgra = base64.b64decode(reply.get("bgra", ""), validate=True)
+    except binascii.Error, TypeError:
+        bgra = b""
+    if type(width) is not int or type(height) is not int or len(bgra) != width * height * 4:
+        raise DriveError("the frame in the reply does not match its width and height")
+    try:
+        out.write_bytes(png(width, height, bgra))
+    except OSError as error:
+        raise DriveError(f"cannot write {out}: {error}") from error
+    return {"path": str(out), "width": width, "height": height}
 
 
 def main():
@@ -210,6 +261,8 @@ def main():
     wait.add_argument("--until", required=True, help="the condition or state name")
     wait.add_argument("--frames", type=int, default=WAIT_FRAMES, help="1 to 36000 (default 1800)")
     wait.add_argument("--states", help="the states.toml that names conditions")
+    frame = commands.add_parser("frame", parents=[common], help="the next frame as a PNG")
+    frame.add_argument("out", help="the PNG file to write")
     args = parser.parse_args()
     timeout = TIMEOUT_S
     stale = []
@@ -225,12 +278,17 @@ def main():
                 words = ["press", args.buttons, str(args.frames)]
             case "wait":
                 words = ["wait", str(args.frames)]
+            case "frame":
+                words = ["frame"]
+                timeout = FRAME_WAIT_S + PRESS_GRACE_S
         if args.command in ("press", "wait"):
             if args.until is not None:
                 words += ["until", condition(args.until, args.states)]
             timeout = args.frames / FRAMES_PER_S + PRESS_GRACE_S
         session, stale = choose(args.game, args.pid)
         reply = ask(session, words, timeout)
+        if args.command == "frame":
+            reply = save_frame(reply, Path(args.out).absolute())
     except DriveError as error:
         failure = {"error": str(error), **error.fields}
         if error.stale or stale:
