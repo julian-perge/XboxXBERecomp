@@ -456,6 +456,7 @@ std::string LogReply(unsigned long long since) {
 std::string AnswerRead(const std::vector<std::string>& words) {
     uint32_t address;
     unsigned long long size;
+    if (!g_read_guest) return Error("no guest memory");
     if (words.size() != 4 || !ParseAddress(words[2], address) || !ParseCount(words[3], kReadBytes, size))
         return Error("usage: read <hex address> <size 1 to 4096>");
     std::vector<unsigned char> bytes(size_t(size), 0);
@@ -477,6 +478,7 @@ std::string AnswerPress(std::vector<std::string> words, bool& parked) {
     if (!ParseCount(words[3], kMaxFrames, press.limit)) return Error("bad frames " + words[3] + ", 1 to 36000");
     if (until && !ParseCondition(words[5], press.condition)) return Error("bad condition " + words[5]);
     if (!press.condition.name.empty() && !g_named_value) return Error("no named values");
+    if (press.condition.set && press.condition.name.empty() && !g_read_guest) return Error("no guest memory");
     press.phase = kPending;
     long long cap_ms = static_cast<long long>(press.limit) * 1000 / 30 + 10000;
     press.deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(cap_ms);
@@ -678,7 +680,7 @@ std::string JsonString(const std::string& text) {
 
 bool Start(const Config& config) {
     std::lock_guard<std::mutex> lock(g_life);
-    if (g_running || !config.status_json || !config.read_guest || !config.set_pad) return false;
+    if (g_running || !config.status_json || !config.set_pad) return false;
 #ifdef _WIN32
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) return false;

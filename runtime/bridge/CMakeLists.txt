@@ -1,0 +1,8 @@
+find_package(Threads REQUIRED)
+add_library(recomp_bridge STATIC bridge.cpp)
+target_include_directories(recomp_bridge PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+set_target_properties(recomp_bridge PROPERTIES CXX_STANDARD 11 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_link_libraries(recomp_bridge PUBLIC Threads::Threads)
+if(WIN32)
+  target_link_libraries(recomp_bridge PUBLIC ws2_32)
+endif()

@@ -164,9 +164,10 @@ What it checks:
 - During a press, a second press or wait gets `busy`, and `status`, `read` and `log` answer. All 16 button names reach the pad.
 - A client killed during a press releases the pad, and the next press runs.
 - A state name resolves through `tools/states.toml`, from `--states` or from a folder below the one that holds `tools`. An unknown name gets an error that lists the known names. A state with `offsets` reads through the chain that they make. A state with a bad type, a state whose `offsets` is not a list and a name with no `tools/states.toml` above the current folder get an error.
+- A host with no guest memory (argument `native`) takes named values, and `read` and a condition on an address get the error `no guest memory`.
 - A press whose frames stop (the host stops calling `bridge::OnFrame`) ends at its cap of frames / 30 + 10 seconds with the error `no frames` and the frames it held, and the pad is released.
 
-How it works: `host.cpp` starts the bridge with a fixed status (argument `on`, or `off` to leave it off) and reads commands on its standard input: `add N` adds N log lines, `text HEX` adds one line of these bytes, `stop` calls `bridge::Stop`, and the end of the input ends the host.
+How it works: `host.cpp` starts the bridge with a fixed status (argument `on`, `native` for no guest memory, or `off` to leave it off) and reads commands on its standard input: `add N` adds N log lines, `text HEX` adds one line of these bytes, `stop` calls `bridge::Stop`, and the end of the input ends the host.
 It also runs a fake guest: 64 KiB of guest memory at 0x10000 (byte i holds i & 0xFF), a thread that calls `bridge::OnFrame` 60 times a second, a pad that the bridge sets, and the named value `a_frames`.
 The memory holds a pointer chain: the u32 at 0x14000 is 0x14100, the u32 at 0x14104 is 0x14200 and the u32 at 0x14208 is 42. The u32 at 0x14010 is 0, the u32 at 0x14020 points outside the memory and the u32 at 0x14030 points to itself.
 On each frame that A is held, `a_frames` counts up, and at 7 the fake game sets the byte at 0x12000 to 1.
