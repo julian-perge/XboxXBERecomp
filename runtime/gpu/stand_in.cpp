@@ -27,6 +27,8 @@ enum Register : uint32_t {
     kRegCount = 40,
 };
 
+enum BlendValue : uint32_t { kBlendZero = 0, kBlendOne = 1, kBlendAdd = 0x8006 };
+
 enum VertexRead : uint32_t { kReadFloat, kReadFloat2H, kReadUnorm8, kReadBgra8, kReadSnorm16, kReadSint16, kReadPacked };
 constexpr uint32_t kReadLanesShift = 4;
 constexpr uint32_t kReadWordsShift = 8;
@@ -960,6 +962,55 @@ StandInPixelKey MakeStandInPixelKey(const PixelKey& pk) {
         key.discards |= clips || KillsByAlpha(pk, i);
     }
     return key;
+}
+
+StandInKey MakeStandInKey(const PsoKey& k, const StandInPixelKey& pixel) {
+    StandInKey r;
+    r.topology = k.topo;
+    r.depth = k.has_ds != 0;
+    r.pixel = pixel;
+    if (!k.has_rt) return r;
+    r.color_format = k.rtfmt;
+    r.write_mask = k.wmask;
+    bool replaces = k.src == kBlendOne && k.dst == kBlendZero && k.op == kBlendAdd;
+    if (!k.wmask || !k.blend || replaces) return r;
+    r.blend = true;
+    r.src = k.src;
+    r.dst = k.dst;
+    r.op = k.op;
+    return r;
+}
+
+std::vector<StandInKey> CommonStandIns() {
+    struct Output {
+        bool color;
+        bool depth;
+        uint32_t write_mask;
+    };
+    constexpr Output outputs[] = {{true, true, 15}, {true, false, 15}, {true, true, 8},
+                                  {true, true, 7},  {true, true, 0},   {false, true, 0}};
+    constexpr uint32_t blends[][2] = {{kBlendOne, kBlendZero}, {0x302, 0x303}, {0x8001, 0x8002}, {1, 0x303},
+                                      {1, 1},                  {0, 1},         {0x8001, 1},      {0x302, 1},
+                                      {0x306, 0},              {0, 0x300},     {0, 0x303},       {0x306, 0x300},
+                                      {0x307, 1}};
+    std::vector<StandInKey> keys;
+    for (const Output& o : outputs) {
+        for (const auto& [src, dst] : blends) {
+            PsoKey k{};
+            k.topo = uint32_t(Topology::Triangles);
+            k.has_rt = o.color;
+            k.has_ds = o.depth;
+            k.rtfmt = uint32_t(kBgra);
+            k.wmask = o.write_mask;
+            k.blend = 1;
+            k.src = src;
+            k.dst = dst;
+            k.op = kBlendAdd;
+            for (bool discards : {false, true}) keys.push_back(MakeStandInKey(k, {.discards = discards}));
+            if (!o.write_mask) break;
+        }
+    }
+    return keys;
 }
 
 bool FillStandIn(const State& s, const Assembled& a, const DrawShaders& sh, const PixelKey& pk,

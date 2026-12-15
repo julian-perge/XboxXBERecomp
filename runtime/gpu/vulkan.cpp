@@ -11,14 +11,18 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #if !defined(_WIN32)
@@ -43,7 +47,9 @@
 #include "core/diag.h"
 #include "core/log.h"
 #include "gpu/backend_common.h"
+#include "gpu/build_threads.h"
 #include "gpu/spirv.h"
+#include "gpu/stand_in.h"
 #include "gpu/texturedumper.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
@@ -74,7 +80,8 @@ constexpr VkImageLayout kCopyDest = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 constexpr VkMemoryPropertyFlags kHostWrite = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 constexpr VkMemoryPropertyFlags kHostRead = kHostWrite | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
 constexpr VkBufferUsageFlags kRingUsage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
-                                          VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+                                          VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT |
+                                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 constexpr VkImageUsageFlags kTextureUsage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
 constexpr VkImageUsageFlags kColorUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                                           VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
@@ -308,6 +315,19 @@ VkBlendOp BlendOp(uint32_t v) {
         case 0x8008: return VK_BLEND_OP_MAX;
         default: return VK_BLEND_OP_ADD;
     }
+}
+
+VkPipelineColorBlendAttachmentState BlendState(bool enable, uint32_t src, uint32_t dst, uint32_t op, uint32_t mask) {
+    VkPipelineColorBlendAttachmentState blend{};
+    blend.blendEnable = enable;
+    blend.srcColorBlendFactor = Blend(src, false);
+    blend.dstColorBlendFactor = Blend(dst, false);
+    blend.colorBlendOp = BlendOp(op);
+    blend.srcAlphaBlendFactor = Blend(src, true);
+    blend.dstAlphaBlendFactor = Blend(dst, true);
+    blend.alphaBlendOp = BlendOp(op);
+    blend.colorWriteMask = mask;
+    return blend;
 }
 
 // CmpFunc counts from 1 as Direct3D does, Vulkan from 0
@@ -650,11 +670,26 @@ struct ShrinkOptions {
     float u0 = 0, du = 1;  // the columns of the source to take, over its width
 };
 
-// what a pipeline is made of past its shaders, the parts draws and passes differ in; gs: points drawn as quads
-struct PipelineParts {
+using ModuleBuild = std::shared_ptr<Build<VkShaderModule>>;
+using PipelineBuild = std::shared_ptr<Build<VkPipeline>>;
+
+// gs: points drawn as quads, null for all else
+struct StageModules {
     VkShaderModule vs;
     VkShaderModule gs;
     VkShaderModule ps;
+};
+
+struct StandInDraw {
+    bool used = false;
+    uint32_t vertex_bytes = 0;
+    StandInStreams streams;
+    StandInConstants constants;
+};
+
+// what a pipeline is made of past its shaders, the parts draws and passes differ in
+struct PipelineParts {
+    StageModules modules;
     const VkPipelineVertexInputStateCreateInfo* input;
     VkPrimitiveTopology topology;
     const VkPipelineRasterizationStateCreateInfo* raster;
@@ -685,6 +720,15 @@ constexpr VkDynamicState kDrawDynamic[] = {
     VK_DYNAMIC_STATE_BLEND_CONSTANTS,    VK_DYNAMIC_STATE_STENCIL_REFERENCE,
     VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY, VK_DYNAMIC_STATE_VERTEX_INPUT_BINDING_STRIDE};
 constexpr uint32_t kDrawDynamicNoVertices = uint32_t(std::size(kDrawDynamic)) - 1;
+constexpr VkDynamicState kStandInDynamic[] = {
+    VK_DYNAMIC_STATE_VIEWPORT,             VK_DYNAMIC_STATE_SCISSOR,
+    VK_DYNAMIC_STATE_BLEND_CONSTANTS,      VK_DYNAMIC_STATE_STENCIL_REFERENCE,
+    VK_DYNAMIC_STATE_PRIMITIVE_TOPOLOGY,   VK_DYNAMIC_STATE_CULL_MODE,
+    VK_DYNAMIC_STATE_FRONT_FACE,           VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE,
+    VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,   VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
+    VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE,  VK_DYNAMIC_STATE_STENCIL_OP,
+    VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
+    VK_DYNAMIC_STATE_DEPTH_BIAS_ENABLE,    VK_DYNAMIC_STATE_DEPTH_BIAS};
 
 // the stages and accesses an image's layout stands for, on either side of a barrier
 struct Use {
@@ -758,6 +802,7 @@ private:
     void CreateSamplers();
     bool InitUi();
     static PFN_vkVoidFunction UiFunction(const char* name, void* self);
+    void StartBuilds();
 
     // resources
     bool CreateImage(const ImageDesc& d, Image& out);
@@ -788,12 +833,16 @@ private:
     void PushBindings(const Bindings& b);
 
     // shaders and pipelines
-    ID3DBlob* Compile(const std::string& src, const char* entry, const char* profile, uint64_t& hash);
-    VkShaderModule EnsureModule(uint64_t hash, ID3DBlob* code);
+    uint64_t EnsureModule(std::string src, const char* entry, const char* profile);
+    VkShaderModule CreateModule(const std::string& src, const char* entry, const char* profile, uint64_t hash);
     void OpenShaderCache();
     void SavePipelineCache();
+    PipelineBuild PipelineOf(uint64_t vs, uint64_t gs, uint64_t ps,
+                             std::function<VkPipeline(const StageModules&)> create);
+    VkPipeline Finish(Build<VkPipeline>& b);
     VkPipeline CreateGraphicsPipeline(const PipelineParts& p);
-    VkPipeline EnsurePassPipeline(const PassKey& k);
+    PipelineBuild EnsurePass(const PassKey& k);
+    VkPipeline CreatePass(const PassKey& k, const StageModules& m);
     void DrawFullScreen(VkPipeline p, const void* constants, size_t bytes, const VkImageView views[kStages]);
     void Blit(VkImageView src, const float uvrect[4], const BlitOptions& o = {});
     void ClearImage(Image& img);
@@ -831,9 +880,13 @@ private:
     void ReleasePackTextures();
     void EnsurePixelShader(const PixelKey& pk, DrawShaders& sh);
     void BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k);
-    VkPipeline EnsurePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps);
-    VkPipeline CreatePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps);
-    VkShaderModule EnsurePointShader(bool sprite);
+    VkPipeline EnsurePipeline(const State& s, const Assembled& a, const DrawShaders& sh, const PixelKey& pk,
+                              const PsoKey& k, StandInDraw& stand_in);
+    VkPipeline CreatePipeline(const PsoKey& k, const StageModules& m);
+    VkPipeline FindStandIn(const State& s, const Assembled& a, const DrawShaders& sh, const PixelKey& pk,
+                           const PsoKey& k, StandInDraw& out);
+    PipelineBuild EnsureStandIn(const StandInKey& k);
+    VkPipeline CreateStandIn(const StandInKey& k, const StageModules& m);
     bool UploadConstants(const State& s, const DrawShaders& sh, const PsoKey& k, const DrawTextures& stages,
                          GuestExtent size, DrawConstants& c, Bindings& b);
     void SetTextureViewsAndSamplers(const State& s, const Assembled& a, const DrawTextures& stages, Bindings& b);
@@ -841,6 +894,8 @@ private:
     void SetViewportScissor(const State& s, uint32_t gw);
     void SetBlendFactorStencilRef(const State& s);
     void CaptureTextures(const State& s, const DrawTextures& stages);
+    bool SetStandIn(const StandInDraw& d, const Assembled& a, const PsoKey& k);
+    bool BindVertexBuffers(const Assembled& a);
     void DrawGeometry(const Assembled& a);
 
     // visibility tests
@@ -986,12 +1041,12 @@ private:
     bool ramp_dirty_ = false;
     bool gamma_ = false;
 
-    std::unordered_map<uint64_t, ComPtr<ID3DBlob>> blobs_;
+    std::unique_ptr<BuildThreads> builds_;
     std::unordered_map<uint64_t, uint64_t> shader_src_;  // vertex and pixel program keys to source hash
-    std::unordered_map<uint64_t, VkShaderModule> modules_;  // by source hash
-    VkShaderModule point_gs_[2] = {};  // PointHlsl, SpriteHlsl
-    std::unordered_map<uint64_t, VkPipeline> pipelines_;
-    std::unordered_map<uint64_t, VkPipeline> pass_pipelines_;  // null when a pass's shaders failed
+    std::unordered_map<uint64_t, ModuleBuild> modules_;  // by source hash
+    std::unordered_map<uint64_t, PipelineBuild> pipelines_;
+    std::unordered_map<uint64_t, PipelineBuild> pass_pipelines_;
+    std::map<StandInKey, PipelineBuild> stand_ins_;
     std::unordered_map<uint64_t, VkSampler> samplers_;
 
     // the disk cache, empty and null with XBE_NO_SHADER_CACHE
@@ -999,16 +1054,17 @@ private:
     uint64_t spirv_seed_ = 0;  // the hash of SpirvCompilerId, part of the key of each module on disk
     VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
     size_t pipeline_bytes_ = 0;  // the size of the pipeline cache data as last read or written
-    uint64_t new_pipelines_ = 0;  // pipelines made since the cache was last written
+    std::atomic<uint64_t> new_pipelines_{0};  // pipelines made since the cache was last written
     // The last write of pipeline.bin failed. The next try comes with the next new pipeline or at exit, not each frame.
-    bool pipeline_write_failed_ = false;
-    std::chrono::steady_clock::time_point last_pipeline_;
+    std::atomic<bool> pipeline_write_failed_{false};
+    std::atomic<std::chrono::steady_clock::time_point> last_pipeline_{};
     // since the start, for the log line of each write
-    uint64_t spirv_compiled_ = 0;
-    uint64_t spirv_read_ = 0;
-    uint64_t pipelines_made_ = 0;
-    double spirv_ms_ = 0;
-    double pipeline_ms_ = 0;
+    std::atomic<uint64_t> spirv_compiled_{0};
+    std::atomic<uint64_t> spirv_read_{0};
+    std::atomic<uint64_t> pipelines_made_{0};
+    std::atomic<uint64_t> spirv_us_{0};
+    std::atomic<uint64_t> pipeline_us_{0};
+    uint64_t perf_compiled_ = 0;
 
     std::unordered_map<uint64_t, Target> targets_;
     std::unordered_map<uint32_t, uint64_t> target_used_;  // target address to the frame it was last used
@@ -1122,6 +1178,7 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     scale_ = app::RenderScale(guest_h_);
     widen_ = app::AspectWiden();
     texturedumper::Update();
+    StartBuilds();
     LOGR("vulkan: %ux%u guest, %ux%u window, render scale %.3f", width, height, bb_w_, bb_h_, scale_);
     started_ = true;
     g_started++;
@@ -1131,6 +1188,7 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
 // another renderer may take the window next: the GPU finishes, the swap chain and the surface go
 VulkanBackend::~VulkanBackend() {
     if (started_) g_started--;
+    builds_.reset();
     if (device_ && device_ready_) {
         vkDeviceWaitIdle(device_);
         if (ui_ready_) {
@@ -1159,9 +1217,10 @@ VulkanBackend::~VulkanBackend() {
         vkDestroyQueryPool(device_, query_pool_, nullptr);
         if (new_pipelines_) SavePipelineCache();
         if (pipeline_cache_) vkDestroyPipelineCache(device_, pipeline_cache_, nullptr);
-        for (auto& [h, p] : pipelines_) vkDestroyPipeline(device_, p, nullptr);
-        for (auto& [h, p] : pass_pipelines_) vkDestroyPipeline(device_, p, nullptr);
-        for (auto& [h, m] : modules_) vkDestroyShaderModule(device_, m, nullptr);
+        for (auto& [h, p] : pipelines_) vkDestroyPipeline(device_, p->ResultOrNull(), nullptr);
+        for (auto& [h, p] : pass_pipelines_) vkDestroyPipeline(device_, p->ResultOrNull(), nullptr);
+        for (auto& [k, p] : stand_ins_) vkDestroyPipeline(device_, p->ResultOrNull(), nullptr);
+        for (auto& [h, m] : modules_) vkDestroyShaderModule(device_, m->ResultOrNull(), nullptr);
         for (auto& [h, s] : samplers_) vkDestroySampler(device_, s, nullptr);
         vkDestroySampler(device_, linear_, nullptr);
         vkDestroySampler(device_, point_, nullptr);
@@ -1439,19 +1498,22 @@ bool VulkanBackend::CreateDevice() {
     return true;
 }
 
-// one push descriptor set: the constants at b0 and b1, then the views and the samplers at their shifted bindings
+// one push descriptor set: the constants at b0 and b1, the views and the samplers at their shifted bindings, and the
+// constants and vertices that only a stand-in reads
 bool VulkanBackend::CreateLayouts() {
-    VkDescriptorSetLayoutBinding b[2 + 2 * kStages] = {};
     constexpr VkShaderStageFlags all = VK_SHADER_STAGE_ALL_GRAPHICS;
-    for (uint32_t i = 0; i < 2; i++) b[i] = {i, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, all, nullptr};
+    std::vector<VkDescriptorSetLayoutBinding> b;
+    for (uint32_t i : {0u, 1u, kStandInConstantsBinding})
+        b.push_back({i, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, all, nullptr});
     for (uint32_t i = 0; i < kStages; i++) {
-        b[2 + i] = {kSpirvTextureBinding + i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, all, nullptr};
-        b[2 + kStages + i] = {kSpirvSamplerBinding + i, VK_DESCRIPTOR_TYPE_SAMPLER, 1, all, nullptr};
+        b.push_back({kSpirvTextureBinding + i, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 1, all, nullptr});
+        b.push_back({kSpirvSamplerBinding + i, VK_DESCRIPTOR_TYPE_SAMPLER, 1, all, nullptr});
     }
+    b.push_back({kStandInVertexBinding, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, all, nullptr});
     VkDescriptorSetLayoutCreateInfo si{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     si.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR;
-    si.bindingCount = uint32_t(std::size(b));
-    si.pBindings = b;
+    si.bindingCount = uint32_t(b.size());
+    si.pBindings = b.data();
     if (vkCreateDescriptorSetLayout(device_, &si, nullptr, &set_layout_) != VK_SUCCESS) return false;
     VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     li.setLayoutCount = 1;
@@ -1574,6 +1636,33 @@ bool VulkanBackend::InitUi() {
     }
     ui_ready_ = true;
     return true;
+}
+
+void VulkanBackend::StartBuilds() {
+    auto t = PerfClock::now();
+    unsigned threads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 6u);
+    builds_ = std::make_unique<BuildThreads>(threads);
+    std::vector<StandInKey> stand_ins = CommonStandIns();
+    PipelineBuild opaque = EnsureStandIn(stand_ins.front());
+    for (auto& [hash, shader] : modules_) builds_->Add(shader);
+    builds_->Add(opaque);
+    constexpr VkColorComponentFlags alpha = VK_COLOR_COMPONENT_A_BIT;
+    std::vector<PassKey> passes = {{kBlitHlsl, "vs", "psmain", Vk(kBgra)},
+                                   {kBlitHlsl, "vs", "psmain", Vk(kBgra), true},
+                                   {kDepthHlsl, "vs", "psmain", VK_FORMAT_UNDEFINED},
+                                   {kClearHlsl, "vs", "psmain", Vk(kBgra), false, kAllChannels & ~alpha},
+                                   {kClearHlsl, "vs", "psmain", Vk(kBgra), false, alpha}};
+    if (hdr_out_) passes.push_back({kSdrHdr10Hlsl, "vs", "psmain", Vk(kHdr10Format)});
+    for (const PassKey& k : passes) builds_->Add(EnsurePass(k));
+    auto left = std::make_shared<std::atomic<size_t>>(stand_ins.size());
+    for (const StandInKey& k : stand_ins) {
+        builds_->Add([b = EnsureStandIn(k), left, count = stand_ins.size(), t] {
+            b->Get();
+            if (--*left == 0) LOGR("vulkan: %zu stand-in pipelines built in %.0f ms", count, PerfMs(t));
+        });
+    }
+    opaque->Wait();
+    LOGR("vulkan: waited %.0f ms for the first stand-in pipeline, %u build threads", PerfMs(t), threads);
 }
 
 bool VulkanBackend::CreateImage(const ImageDesc& d, Image& out) {
@@ -1936,14 +2025,22 @@ void VulkanBackend::PushBindings(const Bindings& b) {
     binds_.bindings = now;
 }
 
-ID3DBlob* VulkanBackend::Compile(const std::string& src, const char* entry, const char* profile, uint64_t& hash) {
+uint64_t VulkanBackend::EnsureModule(std::string src, const char* entry, const char* profile) {
     // one source can hold several entry points
     uint64_t profile_seed = Hash(profile, std::strlen(profile));
     uint64_t entry_seed = Hash(entry, std::strlen(entry), profile_seed);
-    hash = Hash(src.data(), src.size(), entry_seed);
-    auto it = blobs_.find(hash);
-    if (it != blobs_.end()) return it->second.Get();
-    PerfScope perf_compile{g_perf.compile};
+    uint64_t hash = Hash(src.data(), src.size(), entry_seed);
+    ModuleBuild& m = modules_[hash];
+    if (!m) {
+        m = std::make_shared<Build<VkShaderModule>>([this, src = std::move(src), entry, profile, hash] {
+            return CreateModule(src, entry, profile, hash);
+        });
+    }
+    return hash;
+}
+
+VkShaderModule VulkanBackend::CreateModule(const std::string& src, const char* entry, const char* profile,
+                                           uint64_t hash) {
     auto t = PerfClock::now();
     fs::path file;
     uint64_t key = Hash(&hash, sizeof(hash), spirv_seed_);
@@ -1955,7 +2052,6 @@ ID3DBlob* VulkanBackend::Compile(const std::string& src, const char* entry, cons
     if (code) {
         spirv_read_++;
     } else {
-        g_perf.shaders++;
         spirv_compiled_++;
         std::string errors;
         code = CompileSpirv(src, entry, profile, errors);
@@ -1966,19 +2062,30 @@ ID3DBlob* VulkanBackend::Compile(const std::string& src, const char* entry, cons
             WriteSpirvFile(file, key, code.Get());
         }
     }
-    spirv_ms_ += PerfMs(t);
-    blobs_[hash] = code;
-    return code.Get();
-}
-
-VkShaderModule VulkanBackend::EnsureModule(uint64_t hash, ID3DBlob* code) {
-    VkShaderModule& m = modules_[hash];
-    if (m) return m;
+    spirv_us_ += uint64_t(PerfMs(t) * 1000);
+    if (!code) return VK_NULL_HANDLE;
     VkShaderModuleCreateInfo ci{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     ci.codeSize = code->GetBufferSize();
     ci.pCode = static_cast<const uint32_t*>(code->GetBufferPointer());
-    if (vkCreateShaderModule(device_, &ci, nullptr, &m) != VK_SUCCESS) m = VK_NULL_HANDLE;
-    return m;
+    VkShaderModule m = VK_NULL_HANDLE;
+    return vkCreateShaderModule(device_, &ci, nullptr, &m) == VK_SUCCESS ? m : VK_NULL_HANDLE;
+}
+
+PipelineBuild VulkanBackend::PipelineOf(uint64_t vs, uint64_t gs, uint64_t ps,
+                                        std::function<VkPipeline(const StageModules&)> create) {
+    ModuleBuild vb = modules_[vs], gb = gs ? modules_[gs] : nullptr, pb = modules_[ps];
+    return std::make_shared<Build<VkPipeline>>([vb, gb, pb, create = std::move(create)] {
+        StageModules m{vb->Get(), gb ? gb->Get() : VK_NULL_HANDLE, pb->Get()};
+        bool made = m.vs && m.ps && (m.gs || !gb);
+        return made ? create(m) : VkPipeline(VK_NULL_HANDLE);
+    });
+}
+
+VkPipeline VulkanBackend::Finish(Build<VkPipeline>& b) {
+    if (b.Ready()) return b.Get();
+    PerfScope perf_wait{g_perf.compile};
+    g_perf.waits++;
+    return b.Get();
 }
 
 // null when the driver refuses it
@@ -1988,9 +2095,9 @@ VkPipeline VulkanBackend::CreateGraphicsPipeline(const PipelineParts& p) {
     auto stage = [&](VkShaderStageFlagBits bit, VkShaderModule m) {
         stages[n++] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, bit, m, "main"};
     };
-    stage(VK_SHADER_STAGE_VERTEX_BIT, p.vs);
-    if (p.gs) stage(VK_SHADER_STAGE_GEOMETRY_BIT, p.gs);
-    stage(VK_SHADER_STAGE_FRAGMENT_BIT, p.ps);
+    stage(VK_SHADER_STAGE_VERTEX_BIT, p.modules.vs);
+    if (p.modules.gs) stage(VK_SHADER_STAGE_GEOMETRY_BIT, p.modules.gs);
+    stage(VK_SHADER_STAGE_FRAGMENT_BIT, p.modules.ps);
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     ia.topology = p.topology;
     VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
@@ -2023,9 +2130,7 @@ VkPipeline VulkanBackend::CreateGraphicsPipeline(const PipelineParts& p) {
     VkPipeline out = VK_NULL_HANDLE;
     auto t = PerfClock::now();
     if (vkCreateGraphicsPipelines(device_, pipeline_cache_, 1, &gi, nullptr, &out) != VK_SUCCESS) out = VK_NULL_HANDLE;
-    double took = PerfMs(t);
-    g_perf.compile += took;
-    pipeline_ms_ += took;
+    pipeline_us_ += uint64_t(PerfMs(t) * 1000);
     pipelines_made_++;
     new_pipelines_++;
     pipeline_write_failed_ = false;
@@ -2072,13 +2177,17 @@ void VulkanBackend::OpenShaderCache() {
 // pipeline. MoltenVK gives the same pipelines back in another order, so a start that made only the pipelines it read
 // from the file has data of the same size and writes nothing.
 void VulkanBackend::SavePipelineCache() {
-    uint64_t unsaved = new_pipelines_;
-    new_pipelines_ = 0;
+    uint64_t unsaved = new_pipelines_.exchange(0);
+    if (!pipeline_cache_) return;
     size_t bytes = 0;
-    if (!pipeline_cache_ || vkGetPipelineCacheData(device_, pipeline_cache_, &bytes, nullptr) != VK_SUCCESS || !bytes)
-        return;
-    std::vector<uint8_t> data(bytes);
-    if (vkGetPipelineCacheData(device_, pipeline_cache_, &bytes, data.data()) != VK_SUCCESS) return;
+    std::vector<uint8_t> data;
+    VkResult got = VK_INCOMPLETE;
+    while (got == VK_INCOMPLETE) {
+        if (vkGetPipelineCacheData(device_, pipeline_cache_, &bytes, nullptr) != VK_SUCCESS || !bytes) return;
+        data.resize(bytes);
+        got = vkGetPipelineCacheData(device_, pipeline_cache_, &bytes, data.data());
+    }
+    if (got != VK_SUCCESS) return;
     data.resize(bytes);
     const char* what = "unchanged";
     if (bytes != pipeline_bytes_) {
@@ -2092,14 +2201,14 @@ void VulkanBackend::SavePipelineCache() {
             pipeline_bytes_ = bytes;
             what = "written";
         } else {
-            new_pipelines_ = unsaved;
+            new_pipelines_ += unsaved;
             pipeline_write_failed_ = true;
         }
     }
     LOGR("vulkan: pipeline.bin of %zu bytes %s | since the start: %llu shaders compiled and %llu read from "
          "shadercache/ in %.0f ms, %llu pipelines made in %.0f ms",
-         bytes, what, (unsigned long long)spirv_compiled_, (unsigned long long)spirv_read_, spirv_ms_,
-         (unsigned long long)pipelines_made_, pipeline_ms_);
+         bytes, what, (unsigned long long)spirv_compiled_, (unsigned long long)spirv_read_, spirv_us_ / 1000.0,
+         (unsigned long long)pipelines_made_, pipeline_us_ / 1000.0);
 }
 
 uint64_t PassHash(const PassKey& k) {
@@ -2110,19 +2219,16 @@ uint64_t PassHash(const PassKey& k) {
     return Hash(tail, sizeof(tail), h);
 }
 
-// a full screen pass's pipeline, made once; null when its shaders can't be made
-VkPipeline VulkanBackend::EnsurePassPipeline(const PassKey& k) {
-    uint64_t h = PassHash(k);
-    auto it = pass_pipelines_.find(h);
-    if (it != pass_pipelines_.end()) return it->second;
-    VkPipeline& p = pass_pipelines_[h];
-    uint64_t vh;
-    uint64_t ph;
-    ID3DBlob* vs = Compile(k.hlsl, k.vs, "vs_6_0", vh);
-    ID3DBlob* ps = Compile(k.hlsl, k.ps, "ps_6_0", ph);
-    VkShaderModule vm = vs ? EnsureModule(vh, vs) : VK_NULL_HANDLE;
-    VkShaderModule pm = ps ? EnsureModule(ph, ps) : VK_NULL_HANDLE;
-    if (!vm || !pm) return VK_NULL_HANDLE;
+PipelineBuild VulkanBackend::EnsurePass(const PassKey& k) {
+    PipelineBuild& p = pass_pipelines_[PassHash(k)];
+    if (!p) {
+        p = PipelineOf(EnsureModule(k.hlsl, k.vs, "vs_6_0"), 0, EnsureModule(k.hlsl, k.ps, "ps_6_0"),
+                       [this, k](const StageModules& m) { return CreatePass(k, m); });
+    }
+    return p;
+}
+
+VkPipeline VulkanBackend::CreatePass(const PassKey& k, const StageModules& m) {
     VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
     rs.polygonMode = VK_POLYGON_MODE_FILL;
@@ -2141,11 +2247,11 @@ VkPipeline VulkanBackend::EnsurePassPipeline(const PassKey& k) {
     VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     ds.depthTestEnable = ds.depthWriteEnable = depth_only;
     ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
-    PipelineParts parts{.vs = vm, .gs = VK_NULL_HANDLE, .ps = pm, .input = &input,
+    PipelineParts parts{.modules = m, .input = &input,
                         .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, .raster = &rs, .depth = &ds,
                         .blend = depth_only ? nullptr : &blend, .color = k.format,
                         .depth_format = depth_only ? kDepthVk : VK_FORMAT_UNDEFINED, .dynamic = kPassDynamic};
-    p = CreateGraphicsPipeline(parts);
+    VkPipeline p = CreateGraphicsPipeline(parts);
     if (!p) LOGE("vulkan: the %s pass's pipeline failed", k.ps);
     return p;
 }
@@ -2168,7 +2274,7 @@ void VulkanBackend::DrawFullScreen(VkPipeline p, const void* constants, size_t b
 
 // into the open target, which SetBlitTarget or the caller set with its viewport; src readable
 void VulkanBackend::Blit(VkImageView src, const float uvrect[4], const BlitOptions& o) {
-    VkPipeline p = EnsurePassPipeline({kBlitHlsl, "vs", "psmain", Vk(o.rtv), o.over});
+    VkPipeline p = Finish(*EnsurePass({kBlitHlsl, "vs", "psmain", Vk(o.rtv), o.over}));
     if (!p) return;
     float c[8] = {uvrect[0], uvrect[1], uvrect[2], uvrect[3],
                   o.gamma ? 1.0f : 0.0f, o.alpha ? 1.0f : 0.0f, float(o.taps), o.mul};
@@ -2366,7 +2472,7 @@ bool VulkanBackend::DepthCopy(const State& s) {
     auto di = targets_.find(SizedTargetKey(mem::VirtualFromPhysical(s.rt.data), true, gw, gh));
     auto si = targets_.find(SizedTargetKey(d.data, true, d.width, d.height));
     if (di == targets_.end() || si == targets_.end() || di == si) return false;
-    VkPipeline p = EnsurePassPipeline({kDepthHlsl, "vs", "psmain", VK_FORMAT_UNDEFINED});
+    VkPipeline p = Finish(*EnsurePass({kDepthHlsl, "vs", "psmain", VK_FORMAT_UNDEFINED}));
     if (!p) return false;
     Target& dst = di->second;
     Target& src = si->second;
@@ -2396,18 +2502,14 @@ bool VulkanBackend::BindTargets(const State& s) {
     return true;
 }
 
-// sets sh.vh and sh.vs_code, compiling the shader on a cache miss
 void VulkanBackend::EnsureVertexShader(const State& s, const Assembled& a, DrawShaders& sh) {
-    auto vit = shader_src_.find(sh.vkey);
-    if (vit != shader_src_.end()) {
-        sh.vs_code = blobs_[vit->second].Get();
-        sh.vh = vit->second;
-        return;
+    auto [it, fresh] = shader_src_.try_emplace(sh.vkey);
+    if (fresh) {
+        std::string src = ReversedDepthHlsl(VertexHlsl(s, a, sh));
+        if (sh.quad) src = QuadHlsl(std::move(src));
+        it->second = EnsureModule(std::move(src), "main", "vs_6_0");
     }
-    std::string src = ReversedDepthHlsl(VertexHlsl(s, a, sh));
-    if (sh.quad) src = QuadHlsl(std::move(src));
-    sh.vs_code = Compile(src, "main", "vs_6_0", sh.vh);
-    shader_src_[sh.vkey] = sh.vh;
+    sh.vh = it->second;
 }
 
 bool VulkanBackend::BindStageTexturesAndTargets(const State& s, DrawTextures& stages) {
@@ -2639,17 +2741,11 @@ void VulkanBackend::ReleasePackTextures() {
     pack_textures_.clear();
 }
 
-// sets sh.ph and sh.ps_code, compiling the shader on a cache miss
 void VulkanBackend::EnsurePixelShader(const PixelKey& pk, DrawShaders& sh) {
     // pixel shaders share the map with vertex shaders, the salt keeps their keys apart
-    auto pit = shader_src_.find(sh.pkey ^ kPixelKeySalt);
-    if (pit != shader_src_.end()) {
-        sh.ps_code = blobs_[pit->second].Get();
-        sh.ph = pit->second;
-        return;
-    }
-    sh.ps_code = Compile(PixelHlsl(pk), "main", "ps_6_0", sh.ph);
-    shader_src_[sh.pkey ^ kPixelKeySalt] = sh.ph;
+    auto [it, fresh] = shader_src_.try_emplace(sh.pkey ^ kPixelKeySalt);
+    if (fresh) it->second = EnsureModule(PixelHlsl(pk), "main", "ps_6_0");
+    sh.ph = it->second;
 }
 
 void VulkanBackend::BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k) {
@@ -2672,23 +2768,28 @@ void VulkanBackend::BuildPipelineKey(const State& s, const Assembled& a, uint64_
     KeyRasterizer(s, a, k);
 }
 
-// the pipeline for the key, made once; null when it can't be
-VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps) {
-    uint64_t h = Hash(&k, sizeof(k));
-    auto it = pipelines_.find(h);
-    if (it != pipelines_.end()) return it->second;
-    g_perf.psos++;
-    VkPipeline p = CreatePipeline(k, vs, ps);
-    pipelines_[h] = p;
-    return p;
+VkPipeline VulkanBackend::EnsurePipeline(const State& s, const Assembled& a, const DrawShaders& sh, const PixelKey& pk,
+                                         const PsoKey& k, StandInDraw& stand_in) {
+    PipelineBuild& own = pipelines_[Hash(&k, sizeof(k))];
+    bool fresh = !own;
+    if (fresh) {
+        g_perf.psos++;
+        // a point is drawn as its whole console pixel, or a sprite as its square, by a geometry shader
+        bool points = k.topo == uint32_t(Topology::Points);
+        uint64_t gh = points ? EnsureModule(k.sprite ? SpriteHlsl() : PointHlsl(), "main", "gs_6_0") : 0;
+        own = PipelineOf(k.vs, gh, k.ps, [this, k](const StageModules& m) { return CreatePipeline(k, m); });
+    }
+    if (own->Ready()) return own->Get();
+    if (VkPipeline p = FindStandIn(s, a, sh, pk, k, stand_in)) {
+        if (fresh) builds_->Add(own);
+        g_perf.stood_in++;
+        return p;
+    }
+    return Finish(*own);
 }
 
-VkPipeline VulkanBackend::CreatePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps) {
+VkPipeline VulkanBackend::CreatePipeline(const PsoKey& k, const StageModules& m) {
     bool points = k.topo == uint32_t(Topology::Points);
-    VkShaderModule vm = EnsureModule(k.vs, vs);
-    VkShaderModule pm = EnsureModule(k.ps, ps);
-    VkShaderModule gm = points ? EnsurePointShader(k.sprite != 0) : VK_NULL_HANDLE;
-    if (!vm || !pm || (points && !gm)) return VK_NULL_HANDLE;
     // ATTR0 to ATTR15 in register order, as the vertex shaders declare their inputs
     VkVertexInputAttributeDescription attrs[16];
     VkVertexInputBindingDescription binds[16];
@@ -2728,18 +2829,9 @@ VkPipeline VulkanBackend::CreatePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob
     ds.front = {StencilOp(k.sfail), StencilOp(k.spass), StencilOp(k.szfail), Cmp(k.sfunc), k.smask, k.swmask, 0};
     ds.back = ds.front;
 
-    VkPipelineColorBlendAttachmentState blend{};
-    blend.blendEnable = k.blend;
-    blend.srcColorBlendFactor = Blend(k.src, false);
-    blend.dstColorBlendFactor = Blend(k.dst, false);
-    blend.colorBlendOp = BlendOp(k.op);
-    blend.srcAlphaBlendFactor = Blend(k.src, true);
-    blend.dstAlphaBlendFactor = Blend(k.dst, true);
-    blend.alphaBlendOp = BlendOp(k.op);
-    blend.colorWriteMask = k.wmask;
-
+    VkPipelineColorBlendAttachmentState blend = BlendState(k.blend, k.src, k.dst, k.op, k.wmask);
     uint32_t dynamic = nb ? uint32_t(std::size(kDrawDynamic)) : kDrawDynamicNoVertices;
-    PipelineParts parts{.vs = vm, .gs = gm, .ps = pm, .input = &input, .topology = TopologyClass(k.topo),
+    PipelineParts parts{.modules = m, .input = &input, .topology = TopologyClass(k.topo),
                         .raster = &rs, .depth = &ds, .blend = k.has_rt ? &blend : nullptr,
                         .color = k.has_rt ? Vk(DXGI_FORMAT(k.rtfmt)) : VK_FORMAT_UNDEFINED,
                         .depth_format = k.has_ds ? kDepthVk : VK_FORMAT_UNDEFINED,
@@ -2749,14 +2841,48 @@ VkPipeline VulkanBackend::CreatePipeline(const PsoKey& k, ID3DBlob* vs, ID3DBlob
     return p;
 }
 
-// a point is drawn as its whole console pixel, or a sprite as its square, by a geometry shader
-VkShaderModule VulkanBackend::EnsurePointShader(bool sprite) {
-    VkShaderModule& gs = point_gs_[sprite];
-    if (gs) return gs;
-    uint64_t h;
-    ID3DBlob* code = Compile(sprite ? SpriteHlsl() : PointHlsl(), "main", "gs_6_0", h);
-    if (code) gs = EnsureModule(h, code);
-    return gs;
+VkPipeline VulkanBackend::FindStandIn(const State& s, const Assembled& a, const DrawShaders& sh, const PixelKey& pk,
+                                      const PsoKey& k, StandInDraw& out) {
+    bool wire = k.fill == kFillWireframe && wireframe_;
+    if (wire || k.topo == uint32_t(Topology::Points)) return VK_NULL_HANDLE;
+    PipelineBuild b = EnsureStandIn(MakeStandInKey(k, MakeStandInPixelKey(pk)));
+    if (!b->Ready()) {
+        builds_->AddFirst(b);
+        return VK_NULL_HANDLE;
+    }
+    for (uint32_t i = 0; i < a.buffer_count; i++) {
+        out.streams.offset[i] = out.vertex_bytes;
+        out.streams.stride[i] = a.buffers[i].stride;
+        out.vertex_bytes += (a.buffers[i].bytes + 15) & ~15u;
+    }
+    out.used = b->Get() && FillStandIn(s, a, sh, pk, out.streams, out.constants);
+    return out.used ? b->Get() : VK_NULL_HANDLE;
+}
+
+PipelineBuild VulkanBackend::EnsureStandIn(const StandInKey& k) {
+    PipelineBuild& p = stand_ins_[k];
+    if (!p) {
+        p = PipelineOf(EnsureModule(StandInVertexHlsl(), "main", "vs_6_0"), 0,
+                       EnsureModule(StandInPixelHlsl(k.pixel), "main", "ps_6_0"),
+                       [this, k](const StageModules& m) { return CreateStandIn(k, m); });
+    }
+    return p;
+}
+
+VkPipeline VulkanBackend::CreateStandIn(const StandInKey& k, const StageModules& m) {
+    VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.lineWidth = 1;
+    VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    VkPipelineColorBlendAttachmentState blend = BlendState(k.blend, k.src, k.dst, k.op, k.write_mask);
+    PipelineParts parts{.modules = m, .input = &input, .topology = TopologyClass(k.topology),
+                        .raster = &rs, .depth = &ds, .blend = k.color_format ? &blend : nullptr,
+                        .color = Vk(DXGI_FORMAT(k.color_format)),
+                        .depth_format = k.depth ? kDepthVk : VK_FORMAT_UNDEFINED, .dynamic = kStandInDynamic};
+    VkPipeline p = CreateGraphicsPipeline(parts);
+    if (!p) LOGE("vulkan: a stand-in pipeline failed, its draws wait for their own pipelines");
+    return p;
 }
 
 // false when the ring has no room left for them
@@ -2954,20 +3080,61 @@ void VulkanBackend::CaptureTextures(const State& s, const DrawTextures& stages) 
     }
 }
 
-void VulkanBackend::DrawGeometry(const Assembled& a) {
+bool VulkanBackend::SetStandIn(const StandInDraw& d, const Assembled& a, const PsoKey& k) {
+    VkDeviceSize vertex_bytes = std::max(d.vertex_bytes, 16u);
+    Alloc vertices = Upload(vertex_bytes, std::max<VkDeviceSize>(props_.limits.minStorageBufferOffsetAlignment, 16));
+    Alloc constants = Upload(sizeof(d.constants), ubo_align_);
+    if (!vertices.cpu || !constants.cpu) return false;
+    for (uint32_t i = 0; i < a.buffer_count; i++)
+        std::memcpy(vertices.cpu + d.streams.offset[i], a.buffers[i].src, a.buffers[i].bytes);
+    std::memcpy(constants.cpu, &d.constants, sizeof(d.constants));
+    VkDescriptorBufferInfo read[2] = {{constants.buffer, constants.offset, sizeof(d.constants)},
+                                      {vertices.buffer, vertices.offset, vertex_bytes}};
+    VkWriteDescriptorSet w[2] = {};
+    for (uint32_t i = 0; i < 2; i++) {
+        w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w[i].descriptorCount = 1;
+        w[i].pBufferInfo = &read[i];
+    }
+    w[0].dstBinding = kStandInConstantsBinding;
+    w[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    w[1].dstBinding = kStandInVertexBinding;
+    w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    VkCommandBuffer cmd = Cmd();
+    vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 2, w);
+    constexpr VkStencilFaceFlags faces = VK_STENCIL_FACE_FRONT_AND_BACK;
+    vkCmdSetCullMode(cmd, k.cull ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE);
+    vkCmdSetFrontFace(cmd, k.ccw ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE);
+    vkCmdSetDepthTestEnable(cmd, k.zen);
+    vkCmdSetDepthWriteEnable(cmd, k.zwrite);
+    vkCmdSetDepthCompareOp(cmd, ReversedCmp(k.zfunc));
+    vkCmdSetStencilTestEnable(cmd, k.sten);
+    vkCmdSetStencilOp(cmd, faces, StencilOp(k.sfail), StencilOp(k.spass), StencilOp(k.szfail), Cmp(k.sfunc));
+    vkCmdSetStencilCompareMask(cmd, faces, k.smask);
+    vkCmdSetStencilWriteMask(cmd, faces, k.swmask);
+    vkCmdSetDepthBiasEnable(cmd, k.zbias || k.zslope);
+    vkCmdSetDepthBias(cmd, float(k.zbias), 0, k.zslope);
+    return true;
+}
+
+bool VulkanBackend::BindVertexBuffers(const Assembled& a) {
     VkBuffer bufs[16];
     VkDeviceSize offsets[16];
     VkDeviceSize strides[16];
     for (uint32_t i = 0; i < a.buffer_count; i++) {
         const VertexBuffer& b = a.buffers[i];
         Alloc vb = Upload(b.bytes, 16);
-        if (!vb.cpu) return;
+        if (!vb.cpu) return false;
         std::memcpy(vb.cpu, b.src, b.bytes);
         bufs[i] = vb.buffer;
         offsets[i] = vb.offset;
         strides[i] = b.stride;
     }
     if (a.buffer_count) vkCmdBindVertexBuffers2(Cmd(), 0, a.buffer_count, bufs, offsets, nullptr, strides);
+    return true;
+}
+
+void VulkanBackend::DrawGeometry(const Assembled& a) {
     VkPrimitiveTopology topology = Topology(a);
     if (!binds_.assembly || topology != binds_.topology) vkCmdSetPrimitiveTopology(Cmd(), topology);
     binds_.assembly = true;
@@ -3028,13 +3195,13 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     pk.quad = sh.quad;
     sh.pkey = Hash(&pk, sizeof(pk));
     EnsurePixelShader(pk, sh);
-    if (!sh.vs_code || !sh.ps_code) return;
 
     // pipeline
     PsoKey k;
     BuildPipelineKey(s, a, sh.vh, sh.ph, k);
     k.sprite = sh.sprite;
-    VkPipeline pipeline = EnsurePipeline(k, sh.vs_code, sh.ps_code);
+    StandInDraw stand_in;
+    VkPipeline pipeline = EnsurePipeline(s, a, sh, pk, k, stand_in);
     if (!pipeline) return;
 
     // constants, texture views and samplers, then the draw in its targets' instance
@@ -3055,6 +3222,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
     if (pipeline != binds_.pipeline) vkCmdBindPipeline(Cmd(), VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     binds_.pipeline = pipeline;
     PushBindings(b);
+    if (!(stand_in.used ? SetStandIn(stand_in, a, k) : BindVertexBuffers(a))) return;
     SetViewportScissor(s, size.w);
     SetBlendFactorStencilRef(s);
 
@@ -3168,7 +3336,7 @@ void VulkanBackend::ClearTarget(Target& t, const State& s, const ClearArgs& c, s
 
 // a quad per rect, scissored to it, writing only the channels in mask
 void VulkanBackend::ClearChannels(Target& t, const float col[4], uint8_t mask, const std::vector<VkClearRect>& cr) {
-    VkPipeline p = EnsurePassPipeline({kClearHlsl, "vs", "psmain", t.img.format, false, mask});
+    VkPipeline p = Finish(*EnsurePass({kClearHlsl, "vs", "psmain", t.img.format, false, mask}));
     if (!p) return;
     BeginRendering(&t.img, nullptr);
     SetViewport(0, 0, float(t.w), float(t.h));
@@ -3577,7 +3745,7 @@ bool VulkanBackend::EnsureOutTargets() {
 
 // the frame and the panel each into a target of their own, then both into the swap chain image at SDR white
 void VulkanBackend::DrawHdr10Frame(Target* t, Image& bb) {
-    VkPipeline p = EnsurePassPipeline({kSdrHdr10Hlsl, "vs", "psmain", bb.format});
+    VkPipeline p = Finish(*EnsurePass({kSdrHdr10Hlsl, "vs", "psmain", bb.format}));
     if (!p) return;
     for (Image& o : out_) ClearImage(o);
     SetBlitTarget(out_[0]);
@@ -3707,9 +3875,14 @@ void VulkanBackend::Present(const Surface& front) {
     ResetFrame();
     ReleaseOldTextures();
     CountFps();
-    if (diag::Perf()) LogPerf();
-    if (new_pipelines_ && !pipeline_write_failed_ && std::chrono::steady_clock::now() - last_pipeline_ >= kPipelineQuiet)
-        SavePipelineCache();
+    if (diag::Perf()) {
+        uint64_t compiled = spirv_compiled_;
+        g_perf.shaders += compiled - std::exchange(perf_compiled_, compiled);
+        LogPerf();
+    }
+    bool quiet = std::chrono::steady_clock::now() - last_pipeline_.load() >= kPipelineQuiet;
+    if (new_pipelines_ && !pipeline_write_failed_ && quiet && builds_->Idle())
+        builds_->Add([this] { SavePipelineCache(); });
     ApplySettings();
 }
 

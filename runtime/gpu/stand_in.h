@@ -3,6 +3,7 @@
 #include <compare>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "gpu/backend_common.h"
 
@@ -30,6 +31,19 @@ struct StandInPixelKey {
     auto operator<=>(const StandInPixelKey&) const = default;
 };
 
+struct StandInKey {
+    uint32_t topology = 0;
+    uint32_t color_format = 0;
+    bool depth = false;
+    uint32_t write_mask = 0;
+    bool blend = false;
+    uint32_t src = 0;
+    uint32_t dst = 0;
+    uint32_t op = 0;
+    StandInPixelKey pixel;
+    auto operator<=>(const StandInKey&) const = default;
+};
+
 struct StandInStreams {
     uint32_t offset[16];
     uint32_t stride[16];
@@ -38,6 +52,8 @@ struct StandInStreams {
 std::string StandInVertexHlsl();
 std::string StandInPixelHlsl(const StandInPixelKey& key);
 StandInPixelKey MakeStandInPixelKey(const PixelKey& pk);
+StandInKey MakeStandInKey(const PsoKey& k, const StandInPixelKey& pixel);
+std::vector<StandInKey> CommonStandIns();
 bool FillStandIn(const State& s, const Assembled& a, const DrawShaders& sh, const PixelKey& pk,
                  const StandInStreams& streams, StandInConstants& out);
 
