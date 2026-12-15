@@ -9,11 +9,13 @@ import queue
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -26,6 +28,9 @@ PAGE = 1000
 WAIT_S = 10
 FLAG = "0x12000"
 HOLD_FOR_FLAG = 7
+FRAME_SIZE = (3, 2)
+FRAME_RGB = [(i * 40 + 3, i * 40 + 2, i * 40 + 1) for i in range(6)]
+FRAME_CAP_S = 10
 ALL_BUTTONS = "a,b,x,y,black,white,lt,rt,up,down,left,right,start,back,ls,rs"
 STATES = """\
 [flag_set]
@@ -241,9 +246,12 @@ def read_reply(conn):
 
 
 def raw(port, data):
-    with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
-        conn.sendall(data)
-        return read_reply(conn)
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+            conn.sendall(data)
+            return read_reply(conn)
+    except OSError as error:
+        return {"error": f"no answer: {error}"}
 
 
 def refused(port):
@@ -256,6 +264,27 @@ def refused(port):
 
 def session_files(folder):
     return sorted(folder.glob("*")) if folder.exists() else []
+
+
+def png_pixels(path):
+    data = path.read_bytes()
+    chunks, at = {}, 8
+    while at < len(data):
+        (size,) = struct.unpack_from(">I", data, at)
+        kind = data[at + 4 : at + 8].decode()
+        chunks[kind] = chunks.get(kind, b"") + data[at + 8 : at + 8 + size]
+        at += 12 + size
+    width, height, depth, color = struct.unpack_from(">IIBB", chunks["IHDR"])
+    rows = zlib.decompress(chunks["IDAT"])
+    stride = 1 + width * 3
+    if data[:8] != b"\x89PNG\r\n\x1a\n" or (depth, color) != (8, 2):
+        return None
+    if any(rows[y * stride] != 0 for y in range(height)):
+        return None
+    pixels = [rows[y * stride + 1 : (y + 1) * stride] for y in range(height)]
+    flat = b"".join(pixels)
+    rgb = [tuple(flat[i : i + 3]) for i in range(0, len(flat), 3)]
+    return (width, height), rgb
 
 
 def check_session_file(folder, host, game):
@@ -447,6 +476,8 @@ def check_overlap(env, host, port, token):
         check("a second press: busy", reply == {"error": "busy"}, reply)
         reply = raw(port, f"{token} wait 1 until u8@0x0==0\n".encode())
         check("a wait during a press: busy", reply == {"error": "busy"}, reply)
+        reply = raw(port, f"{token} frame\n".encode())
+        check("a frame during a press: busy", reply == {"error": "busy"}, reply)
         code, reply = drive(env, "status", "--pid", pid)
         check("status during a press", (code, reply.get("pid")) == (0, host.pid), reply)
         code, reply = drive(env, "read", "10000", "2", "--pid", pid)
@@ -557,6 +588,121 @@ def check_native(exe, env):
     check("no guest memory: host exits 0", host.quit() == 0)
 
 
+def check_frame(env, host, port, token, home):
+    pid = str(host.pid)
+    folder = Path(home) / "frames with spaces é 日本"
+    folder.mkdir()
+    out = folder / "a frame ü.png"
+    code, reply = drive(env, "frame", str(out), "--pid", pid)
+    expected = {"path": str(out), "width": FRAME_SIZE[0], "height": FRAME_SIZE[1]}
+    check("frame: path, width and height", (code, reply) == (0, expected), reply)
+    pixels = png_pixels(out) if out.exists() else None
+    check("frame: the PNG holds the picture", pixels == (FRAME_SIZE, FRAME_RGB), pixels)
+    code, reply = drive(env, "frame", str(Path(home) / "nosuch" / "x.png"), "--pid", pid)
+    check("frame into a missing folder", code == 1 and "cannot write" in reply["error"], reply)
+    code, reply = drive(env, "frame", "--pid", pid)
+    check("frame without OUT", code == 1 and "out" in reply["error"], reply)
+    reply = raw(port, f"{token} frame now\n".encode())
+    check("frame with a word after it: usage", reply == {"error": "usage: frame"}, reply)
+
+
+def start_frame_stall(exe, env, folder, home):
+    host = Host(exe, env, "epsilon")
+    pid = str(host.pid)
+    session = json.loads((folder / f"epsilon-{host.pid}.json").read_text(encoding="utf-8"))
+    port, token = session["port"], session["token"]
+    host.send("frames off")
+    out = Path(home) / "stalled frame.png"
+    started = time.monotonic()
+    client = start_drive(env, "frame", str(out), "--pid", pid)
+    ended = {}
+
+    def wait():
+        ended["reply"] = finish_drive(client)
+        ended["at"] = time.monotonic()
+
+    waiting = threading.Thread(target=wait)
+    waiting.start()
+    time.sleep(0.5)
+    for words in (["status"], ["read", "10000", "2"], ["log"]):
+        asked = time.monotonic()
+        code, reply = drive(env, *words, "--pid", pid)
+        took = time.monotonic() - asked
+        check(
+            f"{words[0]} during a frame wait answers at once", code == 0 and took < 2, (took, reply)
+        )
+    for request in ("frame", "press a 1", "wait 1 until u8@0x0==0"):
+        reply = raw(port, f"{token} {request}\n".encode())
+        check(f"{request} during a frame wait: busy", reply == {"error": "busy"}, reply)
+    return host, waiting, ended, started, out, env
+
+
+def finish_frame_stall(host, waiting, ended, started, out, env):
+    waiting.join()
+    code, reply = ended["reply"]
+    elapsed = ended["at"] - started
+    check(
+        "frame without frames: no frames",
+        code == 1 and reply["error"].endswith(": no frames"),
+        reply,
+    )
+    check(
+        f"frame without frames: ends at the cap of {FRAME_CAP_S} s",
+        FRAME_CAP_S <= elapsed < FRAME_CAP_S + 5,
+        elapsed,
+    )
+    check("frame without frames: no file", not out.exists())
+    host.send("frames on")
+    code, reply = drive(env, "frame", str(out), "--pid", str(host.pid))
+    check("frame once frames come back", code == 0 and out.exists(), reply)
+    check("frame without frames: host exits 0", host.quit() == 0)
+
+
+def check_frame_client_gone(exe, env, folder, home):
+    host = Host(exe, env, "theta")
+    session = json.loads((folder / f"theta-{host.pid}.json").read_text(encoding="utf-8"))
+    host.send("frames off")
+    client = start_drive(env, "frame", str(Path(home) / "gone.png"), "--pid", str(host.pid))
+    time.sleep(0.5)
+    client.kill()
+    client.wait(timeout=WAIT_S)
+    time.sleep(0.2)
+    with socket.create_connection(("127.0.0.1", session["port"]), timeout=WAIT_S) as conn:
+        conn.sendall(f"{session['token']} frame\n".encode())
+        time.sleep(0.2)
+        host.send("frames on")
+        reply = read_reply(conn)
+    check(
+        "client killed during a frame wait: the next frame runs",
+        (reply.get("width"), reply.get("height")) == FRAME_SIZE,
+        {key: value for key, value in reply.items() if key != "bgra"},
+    )
+    check("client killed during a frame wait: host exits 0", host.quit() == 0)
+
+
+def check_frame_exit(exe, env, folder, home):
+    for how in ("quit", "kill"):
+        host = Host(exe, env, f"exit-{how}")
+        host.send("frames off")
+        out = Path(home) / f"exit {how}.png"
+        started = time.monotonic()
+        client = start_drive(env, "frame", str(out), "--pid", str(host.pid))
+        time.sleep(0.5)
+        if how == "quit":
+            check("game that quits during a frame wait exits 0", host.quit() == 0)
+        else:
+            host.kill()
+            (folder / f"exit-kill-{host.pid}.json").unlink()
+        code, reply = finish_drive(client)
+        elapsed = time.monotonic() - started
+        check(
+            f"game {how} during a frame wait: the client fails at once",
+            code == 1 and elapsed < 5,
+            (elapsed, reply),
+        )
+        check(f"game {how} during a frame wait: no file", not out.exists())
+
+
 def check_no_frames(exe, env):
     host = Host(exe, env, "delta")
     started = time.monotonic()
@@ -617,12 +763,17 @@ def main():
         check_log(env, a)
         check_requests(a_session["port"], a_session["token"])
         stalled = check_no_frames(exe, env)
+        frame_stalled = start_frame_stall(exe, env, folder, home)
         check_read(env, str(a.pid))
         check_frames(env, a)
         check_chains(env, a)
         check_overlap(env, a, a_session["port"], a_session["token"])
         check_states(env, a, home)
+        check_frame(env, a, a_session["port"], a_session["token"], home)
+        check_frame_exit(exe, env, folder, home)
+        check_frame_client_gone(exe, env, folder, home)
         finish_no_frames(*stalled)
+        finish_frame_stall(*frame_stalled)
 
         b = Host(exe, env, "alpha")
         b_file, b_session = check_session_file(folder, b, "alpha")

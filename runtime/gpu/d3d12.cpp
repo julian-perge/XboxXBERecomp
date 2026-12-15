@@ -30,6 +30,7 @@
 #include <backends/imgui_impl_win32.h>
 
 #include "app/app.h"
+#include "bridge/bridge.h"
 #include "core/diag.h"
 #include "core/log.h"
 #include "gpu/backend.h"
@@ -342,6 +343,7 @@ private:
     void LoadSettings();
     // Present, in call order, each callee right after its caller; DrawFrame runs the two after it
     void FinishCapture(const Surface& front);
+    void SendFrame(Target* t);
     void ResizeSwap();
     void DetectHdr(HWND hwnd);
     bool SetSwapBuffers(uint32_t w, uint32_t h, bool hdr);
@@ -371,6 +373,8 @@ private:
     };
     void CapSave(const CapImage& img, const char* name);
     void CapSave(Target& t, const char* name);
+    bool ReadShrunk(const CapImage& img, std::vector<uint8_t>& px);
+    bool ReadTarget(Target& t, std::vector<uint8_t>& px, uint32_t& w, uint32_t& h);
     // a surface's place in targets_: its key, console size and entry, end when it has none
     struct TargetSlot {
         uint32_t data;
@@ -2385,6 +2389,13 @@ void D3D12Backend::ReportHdr() {
          hdr_display_ ? "on" : "off", display_max_nits_, white, *why ? ": " : "", why);
 }
 
+void D3D12Backend::SendFrame(Target* t) {
+    std::vector<uint8_t> px;
+    uint32_t w = 0, h = 0;
+    bool read = t && ReadTarget(*t, px, w, h);
+    bridge::DeliverFrame(std::move(px), read ? w : 0, read ? h : 0);
+}
+
 void D3D12Backend::FinishCapture(const Surface& front) {
     CapStep(Surface{});
     if (Target* f = FindTarget(front, false)) CapSave(*f, "final");
@@ -2580,6 +2591,7 @@ void D3D12Backend::Present(const Surface& front) {
     Target* t = EnsureTarget(front, false);
     if (t && LatchCpuWrite(*t)) UploadTarget(*t, front);
     if (t) Resolve(*t);
+    if (bridge::FrameWanted()) SendFrame(t);
     if (ramp_dirty_) UploadGammaRamp();
     Transition(lut_.Get(), lut_state_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
@@ -2849,15 +2861,27 @@ bool D3D12Backend::ReadBack(ID3D12Resource* res, uint32_t w, uint32_t h, std::ve
 }
 
 void D3D12Backend::CapSave(const CapImage& img, const char* name) {
-    ComPtr<ID3D12Resource> down = Shrink(img.res, *img.state, img.fmt, img.w, img.h, {.mul = img.mul});
     std::vector<uint8_t> px;
-    if (down && ReadBack(down.Get(), img.w, img.h, px)) WriteBmp(cap_, name, px, img.w, img.h);
+    if (ReadShrunk(img, px)) WriteBmp(cap_, name, px, img.w, img.h);
 }
 
 void D3D12Backend::CapSave(Target& t, const char* name) {
+    std::vector<uint8_t> px;
+    uint32_t w, h;
+    if (ReadTarget(t, px, w, h)) WriteBmp(cap_, name, px, w, h);
+}
+
+bool D3D12Backend::ReadShrunk(const CapImage& img, std::vector<uint8_t>& px) {
+    ComPtr<ID3D12Resource> down = Shrink(img.res, *img.state, img.fmt, img.w, img.h, {.mul = img.mul});
+    return down && ReadBack(down.Get(), img.w, img.h, px);
+}
+
+bool D3D12Backend::ReadTarget(Target& t, std::vector<uint8_t>& px, uint32_t& w, uint32_t& h) {
     DXGI_FORMAT fmt = t.depth ? kDepthRead : t.fmt;
     float mul = t.depth ? 1 : t.range;
-    CapSave({.res = t.res.Get(), .state = &t.state, .fmt = fmt, .w = t.gw + 2 * t.pad, .h = t.gh, .mul = mul}, name);
+    w = t.gw + 2 * t.pad;
+    h = t.gh;
+    return ReadShrunk({.res = t.res.Get(), .state = &t.state, .fmt = fmt, .w = w, .h = h, .mul = mul}, px);
 }
 
 // the frame moves to another target: save the one it leaves

@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace bridge {
 
@@ -23,6 +24,8 @@ struct Config {
 bool Start(const Config& config);
 void AddLogLine(const char* text, size_t n);
 void OnFrame();
+bool FrameWanted();
+void DeliverFrame(std::vector<unsigned char> bgra, uint32_t width, uint32_t height);
 void Stop();
 
 std::string JsonString(const std::string& text);

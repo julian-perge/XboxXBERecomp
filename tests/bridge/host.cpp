@@ -7,6 +7,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #ifdef _WIN32
 #include <process.h>
@@ -22,6 +23,7 @@ const uint32_t kMemoryBase = 0x10000;
 const uint32_t kMemorySize = 0x10000;
 const uint32_t kFlag = 0x12000;
 const unsigned kHoldForFlag = 7;
+const uint32_t kFrameWidth = 3, kFrameHeight = 2;
 
 unsigned long long g_added = 0;
 std::mutex g_guest;
@@ -59,10 +61,23 @@ void SetPad(const bridge::PadState& pad) {
     g_pad = pad;
 }
 
+std::vector<unsigned char> Picture() {
+    std::vector<unsigned char> bgra;
+    for (uint32_t i = 0; i < kFrameWidth * kFrameHeight; i++) {
+        unsigned char base = static_cast<unsigned char>(i * 40);
+        bgra.push_back(static_cast<unsigned char>(base + 1));
+        bgra.push_back(static_cast<unsigned char>(base + 2));
+        bgra.push_back(static_cast<unsigned char>(base + 3));
+        bgra.push_back(255);
+    }
+    return bgra;
+}
+
 void Frames() {
     while (!g_quit.load()) {
         std::this_thread::sleep_for(std::chrono::microseconds(16667));
         if (!g_framing.load()) continue;
+        if (bridge::FrameWanted()) bridge::DeliverFrame(Picture(), kFrameWidth, kFrameHeight);
         {
             std::lock_guard<std::mutex> lock(g_guest);
             if (g_pad.held) g_held_frames++;
