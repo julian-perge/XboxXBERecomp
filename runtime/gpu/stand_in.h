@@ -13,6 +13,20 @@ constexpr uint32_t kStandInConstantsBinding = 2;
 constexpr uint32_t kStandInVertexBinding = 12;
 constexpr uint32_t kStandInReadAhead = 4;
 
+constexpr uint32_t kStandInSums = 12;
+
+struct StandInFactor {
+    float offset[4];
+    float scale[2];
+    float low[2];
+};
+
+struct StandInStage {
+    uint32_t k[4];
+    float offset[4];
+    StandInFactor factors[4];
+};
+
 struct StandInConstants {
     uint32_t vertex[4];
     uint32_t material[4];
@@ -20,7 +34,7 @@ struct StandInConstants {
     uint32_t inputs[16][4];
     uint32_t pixel[4];
     uint32_t textures[4];
-    uint32_t combiners[8][4];
+    StandInStage stages[kStandInSums + 2];
     uint32_t program[136][4];
 };
 
@@ -29,6 +43,7 @@ enum class StageKind : uint8_t { Flat, Volume, Cube, Shadow };
 struct StandInPixelKey {
     std::array<StageKind, 4> kinds{};
     bool discards = false;
+    bool any = false;
     auto operator<=>(const StandInPixelKey&) const = default;
 };
 
