@@ -1252,12 +1252,24 @@ void FillStage(const HalfStage& rgb, const HalfStage& alpha, float low, StandInS
 
 bool IsR(std::optional<Pick> target) { return !target || *target == kPickR0 || *target == kPickR1; }
 
+struct PixelState {
+    DrawConstants dc{};
+    bool specular = true, fog = true, known = false;
+
+    Half Color(const float* c, bool alpha) const {
+        Half h = ConstantHalf(alpha ? Color3{c[3], c[3], c[3]} : Color3{c[0], c[1], c[2]});
+        if (!known) h.range = {0, 1};
+        return h;
+    }
+};
+
 class Stages {
    public:
-    Stages(StandInConstants& out, bool specular) : out_(out) {
+    Stages(StandInConstants& out, const PixelState& s) : out_(out) {
         for (uint32_t i = 0; i < kRegisters; i++) registers_[i] = {Half{Pick(i)}, Half{Pick(i), true}};
         SetConstant(kPickR1, 0, 0);
-        if (!specular) SetConstant(kPickV1, 0, 1);
+        constexpr float kNoSpecular[4] = {0, 0, 0, 1};
+        if (!s.specular) registers_[kPickV1] = {s.Color(kNoSpecular, false), s.Color(kNoSpecular, true)};
     }
 
     void SetConstant(Pick pick, float rgb, float alpha) { registers_[pick] = {ConstantHalf(rgb), ConstantHalf(alpha)}; }
@@ -1349,17 +1361,6 @@ std::optional<Pick> PickOf(uint32_t reg) {
         default: return std::nullopt;
     }
 }
-
-struct PixelState {
-    DrawConstants dc{};
-    bool specular = true, fog = true, known = false;
-
-    Half Color(const float* c, bool alpha) const {
-        Half h = ConstantHalf(alpha ? Color3{c[3], c[3], c[3]} : Color3{c[0], c[1], c[2]});
-        if (!known) h.range = {0, 1};
-        return h;
-    }
-};
 
 struct StageColors {
     const PixelState& state;
@@ -1553,8 +1554,8 @@ void AddFinal(const PixelKey& pk, const PixelState& s, Stages& stages, StandInCo
     if (IsFogOf(in.a, true)) out.pixel[0] |= kPixelFogs;
 }
 
-Stages StartCombiners(const PixelKey& pk, bool specular, StandInConstants& out) {
-    Stages stages(out, specular);
+Stages StartCombiners(const PixelKey& pk, const PixelState& s, StandInConstants& out) {
+    Stages stages(out, s);
     for (uint32_t i = 0; i < 4; i++) {
         uint32_t mode = CombinerTextureMode(pk, i);
         Pick pick = Pick(kPickT0 + i);
@@ -1576,7 +1577,7 @@ bool NeedsAny(const StandInConstants& k) {
 }
 
 Fit FillCombiners(const PixelKey& pk, const PixelState& s, StandInConstants& out) {
-    Stages stages = StartCombiners(pk, s.specular, out);
+    Stages stages = StartCombiners(pk, s, out);
     uint32_t count = std::min<uint32_t>(pk.count & 0xFF, 8);
     for (uint32_t i = 0; i < count; i++) AddCombiner(pk, s, i, count - i - 1, stages);
     if (pk.final_abcd || pk.final_efg) {
@@ -1647,7 +1648,7 @@ uint32_t FixedTextureWord(const PixelKey& pk, uint32_t stage) {
 }
 
 Fit FillFixedStages(const PixelKey& pk, const PixelState& s, StandInConstants& out) {
-    Stages stages(out, s.specular);
+    Stages stages(out, s);
     stages.StartR0(stages.Get(kPickV0, false), stages.Get(kPickV0, true));
     for (uint32_t i = 0; i < FixedStages(pk); i++) {
         const uint32_t* f = pk.ff[i];
@@ -1773,7 +1774,14 @@ bool FillStandIn(const State& s, const Assembled& a, const DrawShaders& sh, cons
                  const StandInStreams& streams, StandInConstants& out) {
     out = {};
     if (a.topology == Topology::Points) return false;
-    return FillVertex(s, a, sh, streams, out) && FillPixel(pk, StateOf(s, sh.prog), out) != Fit::None;
+    PixelState state = StateOf(s, sh.prog);
+    Fit fit = FillPixel(pk, state, out);
+    if (fit == Fit::Any) {
+        out = {};
+        state.known = false;
+        fit = FillPixel(pk, state, out);
+    }
+    return fit != Fit::None && FillVertex(s, a, sh, streams, out);
 }
 
 }  // namespace gpu
