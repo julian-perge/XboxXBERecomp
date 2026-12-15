@@ -69,6 +69,8 @@ struct Perf {
     uint64_t syncs = 0;
     uint64_t psos = 0;
     uint64_t shaders = 0;
+    uint64_t stood_in = 0;
+    uint64_t waits = 0;
     uint64_t raw = 0;
     uint64_t lates = 0;
 };

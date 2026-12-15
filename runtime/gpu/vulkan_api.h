@@ -112,6 +112,17 @@ namespace gpu {
     X(vkCmdSetBlendConstants)        \
     X(vkCmdSetStencilReference)      \
     X(vkCmdSetPrimitiveTopology)     \
+    X(vkCmdSetCullMode)              \
+    X(vkCmdSetFrontFace)             \
+    X(vkCmdSetDepthTestEnable)       \
+    X(vkCmdSetDepthWriteEnable)      \
+    X(vkCmdSetDepthCompareOp)        \
+    X(vkCmdSetStencilTestEnable)     \
+    X(vkCmdSetStencilOp)             \
+    X(vkCmdSetStencilCompareMask)    \
+    X(vkCmdSetStencilWriteMask)      \
+    X(vkCmdSetDepthBiasEnable)       \
+    X(vkCmdSetDepthBias)             \
     X(vkCmdBindVertexBuffers2)       \
     X(vkCmdBindIndexBuffer)          \
     X(vkCmdDraw)                     \
