@@ -244,5 +244,7 @@ extern const GameInfo kGame;
 
 // sleeps out the rest of the frame for the fps cap
 void Pace();
+// the frames a second Pace keeps to, 0 for none
+uint32_t FpsCap();
 
 }  // namespace app
