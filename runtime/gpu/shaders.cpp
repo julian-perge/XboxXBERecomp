@@ -189,6 +189,12 @@ std::string VsInputStruct(uint16_t regs) {
     return s + "};\n";
 }
 
+const char* kUnpackNp3 = R"(float4 UnpackNp3(uint u) {
+    int3 v = int3(int(u << 21) >> 21, int(u << 10) >> 21, int(u) >> 22);
+    return float4(max(float3(v) / float3(1023, 1023, 511), -1), 1);
+}
+)";
+
 // the input struct and the head of main: elements read raw are finished into float4 i.vN first
 std::string VsInputs(uint16_t regs, uint64_t decode) {
     if (!decode) return VsInputStruct(regs) + "VOut main(VIn i) {\n";
@@ -211,11 +217,7 @@ std::string VsInputs(uint16_t regs, uint64_t decode) {
         }
     }
     std::string s = raw + "};\n" + in + "};\n";
-    if (packed)
-        s += "float4 UnpackNp3(uint u) {\n"
-             "    int3 v = int3(int(u << 21) >> 21, int(u << 10) >> 21, int(u) >> 22);\n"
-             "    return float4(max(float3(v) / float3(1023, 1023, 511), -1), 1);\n"
-             "}\n";
+    if (packed) s += kUnpackNp3;
     return s + "VOut main(VRaw ri) {\n    VIn i;\n" + body;
 }
 
@@ -251,6 +253,27 @@ const char* kVsEpilogue = R"(
     o.tc2 = oT2;
     o.tc3 = oT3;
     o.fogamt = fogfactor(oFog.x);
+    return o;
+}
+)";
+
+const char* kFixedEpilogue = R"(
+    VOut o;
+    // like the pretransformed ones, target sized passes end half a console pixel short of the far edges
+    float2 sp = (float2(cp.x, -cp.y) / cp.w + 1) * 0.5 * surf.xy;
+    if (surf.w == 0 && abs(sp.x - (surf.x - 0.5)) < 1e-3) cp.x = cp.w;
+    if (surf.w == 0 && abs(sp.y - (surf.y - 0.5)) < 1e-3) cp.y = -cp.w;
+    o.pos = cp;
+    o.pos.x *= 1 - sides.x;
+    o.d0 = saturate(oD0);
+    o.d1 = saturate(oD1);
+    o.b0 = o.d0;
+    o.b1 = o.d1;
+    o.tc0 = oT0;
+    o.tc1 = oT1;
+    o.tc2 = oT2;
+    o.tc3 = oT3;
+    o.fogamt = fogfactor(abs(cp.z));
     return o;
 }
 )";
@@ -736,24 +759,28 @@ PosLanes WrittenPosLanes(const Tok& k) {
 // clip z and w each from one dp4 or dph, z later only taken into the viewport: their w - z can be one dot. A program
 // that never takes z into the viewport has its dp4 give the depth buffer's own units, and the epilogue's scale and
 // offset would be applied to a z that already has them.
-bool SeparableClipDepth(const std::vector<uint32_t>& prog) {
+std::optional<ClipRows> SeparableClipRows(const std::vector<uint32_t>& prog) {
     int z = 0, w = 0;
+    ClipRows rows;
     bool scaled = false, offset = false;
     for (size_t n = 0; n + 4 <= prog.size(); n += 4) {
         Tok k{&prog[n]};
         PosLanes p = WrittenPosLanes(k);
         bool viewport = ReadsConstant(k, kViewportScaleConstant) || ReadsConstant(k, kViewportOffsetConstant);
-        if ((p.dot & (kLaneZ | kLaneW)) == (kLaneZ | kLaneW) || (p.other & kLaneW)) return false;
-        if ((p.other & kLaneZ) && !viewport) return false;
+        if ((p.dot & (kLaneZ | kLaneW)) == (kLaneZ | kLaneW) || (p.other & kLaneW)) return std::nullopt;
+        if ((p.other & kLaneZ) && !viewport) return std::nullopt;
         if (p.other & kLaneZ) {
             scaled |= ReadsConstant(k, kViewportScaleConstant);
             offset |= ReadsConstant(k, kViewportOffsetConstant);
         }
+        if (p.dot & kLaneZ) rows.z = uint32_t(n / 4);
+        if (p.dot & kLaneW) rows.w = uint32_t(n / 4);
         z += (p.dot & kLaneZ) != 0;
         w += (p.dot & kLaneW) != 0;
         if (k.f(3, 0, 1)) break;
     }
-    return z == 1 && w == 1 && scaled && offset;
+    if (z != 1 || w != 1 || !scaled || !offset) return std::nullopt;
+    return rows;
 }
 
 // at the dp4 or dph of clip z or w, the epilogue's copy of its vector and row
@@ -770,7 +797,7 @@ std::string VertexProgramHlsl(const std::vector<uint32_t>& prog, uint16_t regs, 
     s += kVsHelpers;
     s += VsInputs(regs, decode);
     s += kVsPrologue;
-    bool separable = SeparableClipDepth(prog);
+    bool separable = SeparableClipRows(prog).has_value();
     for (size_t n = 0; n + 4 <= prog.size(); n += 4) {
         Tok k{&prog[n]};
         uint32_t mac = k.f(1, 21, 4), ilu = k.f(1, 25, 3);
@@ -918,28 +945,7 @@ std::string FixedVertexHlsl(uint16_t regs, bool pretransformed, uint64_t decode,
         s += "    }\n";
     }
     s += "    oFog = " + v(5, "float4(0,0,0,0)") + ";\n";
-    if (pretransformed) return s + kVsEpilogue;
-    s += R"(
-    VOut o;
-    // like the pretransformed ones, target sized passes end half a console pixel short of the far edges
-    float2 sp = (float2(cp.x, -cp.y) / cp.w + 1) * 0.5 * surf.xy;
-    if (surf.w == 0 && abs(sp.x - (surf.x - 0.5)) < 1e-3) cp.x = cp.w;
-    if (surf.w == 0 && abs(sp.y - (surf.y - 0.5)) < 1e-3) cp.y = -cp.w;
-    o.pos = cp;
-    o.pos.x *= 1 - sides.x;
-    o.d0 = saturate(oD0);
-    o.d1 = saturate(oD1);
-    o.b0 = o.d0;
-    o.b1 = o.d1;
-    o.tc0 = oT0;
-    o.tc1 = oT1;
-    o.tc2 = oT2;
-    o.tc3 = oT3;
-    o.fogamt = fogfactor(abs(cp.z));
-    return o;
-}
-)";
-    return s;
+    return s + (pretransformed ? kVsEpilogue : kFixedEpilogue);
 }
 
 std::string PixelHlsl(const PixelKey& k) {
@@ -1086,6 +1092,10 @@ std::string ReversedDepthHlsl(std::string s) {
                 "    o.pos.z = ReversedClip(wz, cp.w);\n");
 #endif
     return s;
+}
+
+HlslParts SharedHlsl() {
+    return {Common(), kVsHelpers, kUnpackNp3, kVsEpilogue, kFixedEpilogue, PsHelpers()};
 }
 
 // a point covers its console pixel, several host pixels on an upscaled target: drawn as a quad of that size

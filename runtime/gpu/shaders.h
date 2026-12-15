@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -46,6 +47,10 @@ PixelKey MakePixelKey(const State& s, const TexInfo tex[4]);
 std::string VertexProgramHlsl(const std::vector<uint32_t>& program, uint16_t regs, uint64_t decode = 0);
 // the program reads c-37, the viewport offset that carries the XDK's half pixel screen space offset
 bool ReadsViewportOffset(const std::vector<uint32_t>& program);
+struct ClipRows {
+    uint32_t z = 0, w = 0;
+};
+std::optional<ClipRows> SeparableClipRows(const std::vector<uint32_t>& program);
 // fixed function vertex state a shader is built for
 struct FixedKey {
     uint32_t light = 0;    // bit 0 lighting, 1 specular, 2 local viewer, 3 normalize, then D3DMCS 2 bits each from bit 8:
@@ -62,6 +67,11 @@ std::string QuadHlsl(std::string s);
 std::string ReversedDepthHlsl(std::string s);
 // the geometry shader that draws a point as its console pixel
 std::string PointHlsl();
+
+struct HlslParts {
+    std::string common, vertex_helpers, unpack_np3, vertex_epilogue, fixed_epilogue, pixel_helpers;
+};
+HlslParts SharedHlsl();
 
 // HLSL a backend extension adds; the defaults write the console path
 struct ShaderHooks {
