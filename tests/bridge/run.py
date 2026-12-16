@@ -734,6 +734,11 @@ def check_frame_client_gone(exe, env, folder, home):
     check("client killed during a frame wait: host exits 0", host.quit() == 0)
 
 
+def lost_game(error):
+    texts = ("closed the connection without an answer", "did not answer")
+    return not error.startswith("not JSON") and any(text in error for text in texts)
+
+
 def check_frame_exit(exe, env, folder, home):
     for how in ("quit", "kill"):
         host = Host(exe, env, f"exit-{how}")
@@ -749,9 +754,10 @@ def check_frame_exit(exe, env, folder, home):
             (folder / f"exit-kill-{host.pid}.json").unlink()
         code, reply = finish_drive(client)
         elapsed = time.monotonic() - started
+        lost = code == 1 and lost_game(reply["error"])
         check(
             f"game {how} during a frame wait: the client fails at once",
-            code == 1 and elapsed < 5,
+            lost and elapsed < 5,
             (elapsed, reply),
         )
         check(f"game {how} during a frame wait: no file", not out.exists())
