@@ -456,7 +456,7 @@ function(add_xbe_image target xbe config partitions game_dir)
         set(xaudio2 xaudio2)
         target_link_options(${target} PRIVATE -fuse-ld=lld -g -Wl,/delayload:${target}.dll)
     endif()
-    target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus Vulkan::Headers $<LINK_ONLY:SDL3::SDL3-static> d3d11 d3d12 dxgi dxguid d3dcompiler ${xaudio2} ole32 windowscodecs dbghelp winmm dwmapi ws2_32)
+    target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus Vulkan::Headers $<LINK_ONLY:SDL3::SDL3-static> d3d11 d3d12 dxgi dxguid d3dcompiler ${xaudio2} ole32 windowscodecs dbghelp winmm dwmapi ws2_32 version)
     target_link_libraries(${target} PRIVATE ${GEN}/code.lib delayimp RmlUi::Core freetype)
     add_custom_command(TARGET ${target} POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_DXC_DIR}/dxcompiler.dll ${XBE_DXC_DIR}/dxil.dll
