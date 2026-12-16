@@ -450,7 +450,7 @@ VOut FixedTransform(uint id) {
 const char* kVertexMainHlsl = R"(
 VOut main(uint id : SV_VertexID) {
     if (draw.x != 0) return FixedTransform(id);
-    oD0 = oB0 = oT0 = oT1 = oT2 = oT3 = float4(0, 0, 0, 1);
+    oD0 = oD1 = oB0 = oB1 = oT0 = oT1 = oT2 = oT3 = float4(0, 0, 0, 1);
     precise float4 clip_zv = 0, clip_zr = 0, clip_wv = 1, clip_wr = 0;
     for (uint n = 0; n < draw.y; n++) {
         uint4 k = microcode[n];

@@ -853,7 +853,7 @@ void LoadReference(const Scene& sc) {
 // the decoded program on the CPU: true when a value it computes is infinite, not a number or past 1e15
 bool Overflows(const StandInConstants& k, const Scene& sc, const float (&in)[16][4], float (&reg)[40][4]) {
     std::memset(reg, 0, sizeof(reg));
-    for (int r : {13, 17, 19, 20, 21, 22}) reg[r][3] = 1;
+    for (int r : {13, 14, 17, 18, 19, 20, 21, 22}) reg[r][3] = 1;
     std::memcpy(reg[24], in, sizeof(in));
     int a0 = 0;
     bool bad = false;
@@ -955,9 +955,8 @@ Verdict Judge(const Scene& sc, uint32_t vertex, const float* ours, const float* 
     bool judged[41] = {};
     for (int i = 0; i < 4; i++) {
         want[4 + i] = std::clamp(ref.d0[i], 0.0f, 1.0f);
-        if (i < 3) want[8 + i] = std::clamp(ref.d1[i], 0.0f, 1.0f);
-        judged[4 + i] = true;
-        judged[8 + i] = i < 3;
+        want[8 + i] = std::clamp(ref.d1[i], 0.0f, 1.0f);
+        judged[4 + i] = judged[8 + i] = true;
     }
     for (int i = 0; i < 8; i++) want[12 + i] = std::clamp(reg[17 + i / 4][i % 4], 0.0f, 1.0f), judged[12 + i] = true;
     for (int i = 0; i < 16; i++) want[20 + i] = ref.tex[i / 4][i % 4], judged[20 + i] = true;
