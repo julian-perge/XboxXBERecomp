@@ -91,7 +91,7 @@ float4 ilu_log(float v) {
 float4 ilu_lit(float4 s) {
     const float cap = 127.99609375;
     float diffuse = max(s.x, 0);
-    float spec = exp2(clamp(s.w, -cap, cap) * log2(max(s.y, 0)));
+    float spec = s.w == 0 ? 1 : exp2(clamp(s.w, -cap, cap) * log2(max(s.y, 0)));
     return float4(1, diffuse, diffuse > 0 ? spec : 0, 1);
 }
 float fogfactor(float d) {

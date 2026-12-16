@@ -897,8 +897,6 @@ bool Overflows(const StandInConstants& k, const Scene& sc, const float (&in)[16]
                 case 6: ir[l] = logs[l]; break;
                 case 7: ir[l] = lits[l]; break;
             }
-            // 0 to the power 0, issue 58
-            bad |= ilu == 7 && c[0] > 0 && c[1] <= 0 && c[3] == 0;
         }
         for (float v : mr) bad |= !(std::fabs(v) < 1e15f);
         for (float v : ir) bad |= !(std::fabs(v) < 1e15f);
@@ -1910,7 +1908,7 @@ int main(int argc, char** argv) {
     for (auto& gr : groups)
         if (std::any_of(std::begin(gr.verdicts), std::end(gr.verdicts), [](int n) { return n > 0; }))
             printf("%s, states that differ by more than 1e-5 or in a position bit, by the CPU reference: stand-in right %d, "
-                   "specialised right %d, neither %d, value past 1e15 or 0 to the power 0 on the way %d, "
+                   "specialised right %d, neither %d, value past 1e15 on the way %d, "
                    "position off by 1e-5 or less %d, only outputs the reference lacks %d\n", gr.name,
                    gr.verdicts[kStandInRight], gr.verdicts[kSpecialisedRight], gr.verdicts[kNeither], gr.verdicts[kNotFinite],
                    gr.verdicts[kPositionBitsOff], gr.verdicts[kAgree]);
