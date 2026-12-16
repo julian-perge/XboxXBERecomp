@@ -162,7 +162,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             SetForegroundWindow(hwnd);
             return 0;
         case WM_CLOSE:
-            DestroyWindow(hwnd);
+            PostQuitMessage(0);
             return 0;
         case WM_DESTROY:
             PostQuitMessage(0);
