@@ -153,6 +153,7 @@ What it checks:
 - `status` gives the status object of the host.
 - `log` gives the lines after `--since`, at most 1000 in a reply, with `next` and `dropped`: on an empty ring, on 5 lines, and on 6101 lines, more than the 4096 that the ring keeps. It gives back lines with quotes, backslashes, control characters and UTF-8 as they were, and each byte that is not part of valid UTF-8 as U+FFFD.
 - A wrong token, an unknown command, a sequence that is not a number and a request longer than 4 KiB get an error, and the listener answers after them.
+- A client that sends one byte every 0.2 seconds, before the end of its request or after the reply, holds the listener and `bridge::Stop` for less than 3 seconds.
 - Two hosts at once get two files and two ports. Without `--pid` the client does not choose between them, and with it the client picks each.
 - `bridge::Stop` and a normal exit remove the file and close the port. A killed host leaves its file: the client lists it under `stale` and leaves it in place.
 - A host that does not start the bridge writes no file. A host whose session folder cannot be made fails to start and writes no file.

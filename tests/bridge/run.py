@@ -31,6 +31,8 @@ HOLD_FOR_FLAG = 7
 FRAME_SIZE = (3, 2)
 FRAME_RGB = [(i * 40 + 3, i * 40 + 2, i * 40 + 1) for i in range(6)]
 FRAME_CAP_S = 10
+DRIP_S = 5
+DRIP_CAP_S = 3
 ALL_BUTTONS = "a,b,x,y,black,white,lt,rt,up,down,left,right,start,back,ls,rs"
 STATES = """\
 [flag_set]
@@ -371,6 +373,47 @@ def check_requests(port, token):
     check("request longer than 4 KiB", "error" in reply, reply)
     reply = raw(port, token.encode() + b" status\r\n")
     check("status after the bad requests", reply.get("host") == "bridge test", reply)
+
+
+def drip(conn, first):
+    ends = time.monotonic() + DRIP_S
+    try:
+        with conn:
+            conn.sendall(first)
+            while time.monotonic() < ends:
+                time.sleep(0.2)
+                conn.sendall(b"x")
+    except OSError:
+        return
+
+
+def start_drip(port, first):
+    conn = socket.create_connection(("127.0.0.1", port), timeout=WAIT_S)
+    threading.Thread(target=drip, args=(conn, first), daemon=True).start()
+
+
+def check_slow_client(exe, env, folder):
+    for name, first in (("request", b"x"), ("drain", b"x\n")):
+        host = Host(exe, env, f"slow-{name}")
+        path = folder / f"slow-{name}-{host.pid}.json"
+        session = json.loads(path.read_text(encoding="utf-8"))
+        port, token = session["port"], session["token"]
+        start_drip(port, first)
+        asked = time.monotonic()
+        reply = raw(port, f"{token} status\n".encode())
+        took = time.monotonic() - asked
+        check(
+            f"slow {name}: the next client gets its answer within {DRIP_CAP_S} s",
+            reply.get("pid") == host.pid and took < DRIP_CAP_S,
+            (took, reply),
+        )
+        start_drip(port, first)
+        time.sleep(0.3)
+        asked = time.monotonic()
+        host.send("stop")
+        took = time.monotonic() - asked
+        check(f"slow {name}: Stop ends within {DRIP_CAP_S} s", took < DRIP_CAP_S, took)
+        check(f"slow {name}: host exits 0", host.quit() == 0)
 
 
 def check_read(env, pid):
@@ -777,6 +820,7 @@ def main():
         check_frame(env, a, a_session["port"], a_session["token"], home)
         check_frame_exit(exe, env, folder, home)
         check_frame_client_gone(exe, env, folder, home)
+        check_slow_client(exe, env, folder)
         finish_no_frames(*stalled)
         finish_frame_stall(*frame_stalled)
 

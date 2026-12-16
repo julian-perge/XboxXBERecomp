@@ -565,6 +565,14 @@ std::string Answer(const std::string& request, bool busy, bool& parked) {
     return Error("unknown command " + words[1]);
 }
 
+std::chrono::steady_clock::time_point IoDeadline() {
+    return std::chrono::steady_clock::now() + std::chrono::milliseconds(kIoTimeoutMs);
+}
+
+bool Expired(std::chrono::steady_clock::time_point deadline) {
+    return g_stopping.load() || std::chrono::steady_clock::now() >= deadline;
+}
+
 void Reply(Socket client, std::string reply) {
     reply += '\n';
     for (size_t sent = 0; sent < reply.size();) {
@@ -572,10 +580,10 @@ void Reply(Socket client, std::string reply) {
         if (n <= 0) return;
         sent += size_t(n);
     }
-    // A socket closed with unread input sends a reset, which can discard the reply before the client reads it.
     shutdown(client, kShutSend);
+    const std::chrono::steady_clock::time_point deadline = IoDeadline();
     char rest[1024];
-    for (size_t drained = 0; drained < 16 * kRequestBytes;) {
+    for (size_t drained = 0; drained < 16 * kRequestBytes && !Expired(deadline);) {
         int n = int(recv(client, rest, int(sizeof(rest)), 0));
         if (n <= 0) break;
         drained += size_t(n);
@@ -583,9 +591,11 @@ void Reply(Socket client, std::string reply) {
 }
 
 bool Serve(Socket client, bool busy) {
+    const std::chrono::steady_clock::time_point deadline = IoDeadline();
     std::string request;
     size_t end;
     while ((end = request.find('\n')) == std::string::npos && request.size() < kRequestBytes) {
+        if (Expired(deadline)) return false;
         char buffer[1024];
         int got = int(recv(client, buffer, int(sizeof(buffer)), 0));
         if (got <= 0) return false;
