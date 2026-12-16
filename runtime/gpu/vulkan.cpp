@@ -854,7 +854,8 @@ private:
     bool Acquire(VkSemaphore acquired, uint32_t& index);
     void DrawFrame(Target* t, uint32_t index);
     bool EnsureOutTargets();
-    void DrawHdr10Frame(Target* t, Image& bb);
+    void DrawHdr10Frame(Target* t, Image& bb, bool save);
+    void SaveOutTargets();
     void BlitFrame(Target& t);
     void RenderUi();
     void PresentImage(uint32_t index);
@@ -3621,11 +3622,11 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
     Image& bb = swap_images_[index];
     // what the image held is not kept
     bb.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    bool save = std::exchange(present_capture_pending_, false);
     if (hdr_out_) {
-        present_capture_pending_ = false;
         // without its targets an HDR10 swap chain image stays black
         if (EnsureOutTargets()) {
-            DrawHdr10Frame(t, bb);
+            DrawHdr10Frame(t, bb, save);
         } else {
             ClearImage(bb);
         }
@@ -3633,8 +3634,7 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
         return;
     }
     Image readable_frame;
-    bool save = present_capture_pending_ && CreateImage({kSwapFormat, bb_w_, bb_h_, kColorUsage}, readable_frame);
-    present_capture_pending_ = false;
+    save = save && CreateImage({kSwapFormat, bb_w_, bb_h_, kColorUsage}, readable_frame);
     BeginRendering(save ? &readable_frame : &bb, nullptr);
     VkClearAttachment black{VK_IMAGE_ASPECT_COLOR_BIT, 0, {}};
     black.clearValue.color.float32[3] = 1;
@@ -3665,7 +3665,7 @@ bool VulkanBackend::EnsureOutTargets() {
 }
 
 // the frame and the panel each into a target of their own, then both into the swap chain image at SDR white
-void VulkanBackend::DrawHdr10Frame(Target* t, Image& bb) {
+void VulkanBackend::DrawHdr10Frame(Target* t, Image& bb, bool save) {
     VkPipeline p = Finish(*EnsurePass({kSdrHdr10Hlsl, "vs", "psmain", bb.format}));
     if (!p) return;
     for (Image& o : out_) ClearImage(o);
@@ -3673,12 +3673,26 @@ void VulkanBackend::DrawHdr10Frame(Target* t, Image& bb) {
     if (t) BlitFrame(*t);
     SetBlitTarget(out_[1]);
     RenderUi();
+    if (save) SaveOutTargets();
     Transition(out_[0], kReadOnly);
     Transition(out_[1], kReadOnly);
     SetBlitTarget(bb);
     const VkImageView views[kStages] = {out_[0].view, out_[1].view};
     float c[4] = {paper_nits_};
     DrawFullScreen(p, c, sizeof(c), views);
+}
+
+void VulkanBackend::SaveOutTargets() {
+    std::vector<uint8_t> px, panel;
+    if (!ReadBack(out_[0], bb_w_, bb_h_, px) || !ReadBack(out_[1], bb_w_, bb_h_, panel)) return;
+    for (size_t i = 0; i < px.size(); i += 4) {
+        uint32_t frame_share = 255u - panel[i + 3];
+        for (size_t c = i; c < i + 3; c++) {
+            px[c] = uint8_t(std::min(panel[c] + (px[c] * frame_share + 127) / 255, 255u));
+        }
+        px[i + 3] = 255;
+    }
+    WriteBmp(cap_, "present", px, bb_w_, bb_h_);
 }
 
 void VulkanBackend::BlitFrame(Target& t) {
