@@ -660,15 +660,7 @@ def check_frame(env, host, port, token, home):
     check("frame with a word after it: usage", reply == {"error": "usage: frame"}, reply)
 
 
-def start_frame_stall(exe, env, folder, home):
-    host = Host(exe, env, "epsilon")
-    pid = str(host.pid)
-    session = json.loads((folder / f"epsilon-{host.pid}.json").read_text(encoding="utf-8"))
-    port, token = session["port"], session["token"]
-    host.send("frames off")
-    out = Path(home) / "stalled frame.png"
-    started = time.monotonic()
-    client = start_drive(env, "frame", str(out), "--pid", pid)
+def watch_drive(client):
     ended = {}
 
     def wait():
@@ -677,6 +669,18 @@ def start_frame_stall(exe, env, folder, home):
 
     waiting = threading.Thread(target=wait)
     waiting.start()
+    return waiting, ended
+
+
+def start_frame_stall(exe, env, folder, home):
+    host = Host(exe, env, "epsilon")
+    pid = str(host.pid)
+    session = json.loads((folder / f"epsilon-{host.pid}.json").read_text(encoding="utf-8"))
+    port, token = session["port"], session["token"]
+    host.send("frames off")
+    out = Path(home) / "stalled frame.png"
+    started = time.monotonic()
+    waiting, ended = watch_drive(start_drive(env, "frame", str(out), "--pid", pid))
     time.sleep(0.5)
     for words in (["status"], ["read", "10000", "2"], ["log"]):
         asked = time.monotonic()
@@ -767,14 +771,16 @@ def check_no_frames(exe, env):
     host = Host(exe, env, "delta")
     started = time.monotonic()
     client = start_drive(env, "press", "a", "--frames", "60", "--pid", str(host.pid))
+    waiting, ended = watch_drive(client)
     host.wait_for(lambda pad: pad["held_frames"] >= 3)
     host.send("frames off")
-    return host, client, started
+    return host, waiting, ended, started
 
 
-def finish_no_frames(host, client, started):
-    code, reply = finish_drive(client)
-    elapsed = time.monotonic() - started
+def finish_no_frames(host, waiting, ended, started):
+    waiting.join()
+    code, reply = ended["reply"]
+    elapsed = ended["at"] - started
     pad = host.seen()
     ok = code == 1 and reply["error"].endswith(": no frames") and 0 < reply.get("frames", 0) < 60
     check("no frames: error with the frames held", ok, reply)
