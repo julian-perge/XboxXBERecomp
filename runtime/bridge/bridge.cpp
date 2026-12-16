@@ -575,7 +575,8 @@ bool Expired(std::chrono::steady_clock::time_point deadline) {
 void Reply(Socket client, std::string reply) {
     reply += '\n';
     for (size_t sent = 0; sent < reply.size();) {
-        int n = int(send(client, reply.data() + sent, int(reply.size() - sent), kSendFlags));
+        if (g_stopping.load()) return;
+        int n = int(send(client, reply.data() + sent, int(std::min(reply.size() - sent, kRequestBytes)), kSendFlags));
         if (n <= 0) return;
         sent += size_t(n);
     }
