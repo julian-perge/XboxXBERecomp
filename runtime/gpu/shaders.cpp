@@ -70,11 +70,7 @@ std::string Common() { return kCommonHead + Hooks().Constants() + kCommonTail; }
 // vertex programs
 
 const char* kVsHelpers = R"(
-// fxc drops the sign of a zero that is selected as a float, so the bits are selected (issue #59).
-float4 mac_mul(float4 a, float4 b) {
-    uint4 signed_zero = (asuint(a) ^ asuint(b)) & 0x80000000;
-    return asfloat((a == 0 || b == 0) ? signed_zero : asuint(a * b));
-}
+float4 mac_mul(float4 a, float4 b) { return (a == 0 || b == 0) ? (float4)0 : a * b; }
 int mac_arl(float v) { return (int)floor(v + 1e-3); }
 // magnitude clamped between 1 / 2^64 and 2^64, sign kept
 float magclamp(float v) { float m = clamp(abs(v), 5.42101e-20, 1.84467e+19); return v < 0 ? -m : m; }
