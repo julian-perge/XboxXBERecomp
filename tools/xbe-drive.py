@@ -55,6 +55,7 @@ from pathlib import Path
 TIMEOUT_S = 5
 PRESS_GRACE_S = 20
 FRAMES_PER_S = 30
+MAX_FRAMES = 36000
 WAIT_FRAMES = 1800
 FRAME_WAIT_S = 10
 SESSION_FIELDS = {"game": str, "pid": int, "port": int, "token": str}
@@ -284,7 +285,7 @@ def main():
         if args.command in ("press", "wait"):
             if args.until is not None:
                 words += ["until", condition(args.until, args.states)]
-            timeout = args.frames / FRAMES_PER_S + PRESS_GRACE_S
+            timeout = min(max(args.frames, 0), MAX_FRAMES) / FRAMES_PER_S + PRESS_GRACE_S
         session, stale = choose(args.game, args.pid)
         reply = ask(session, words, timeout)
         if args.command == "frame":

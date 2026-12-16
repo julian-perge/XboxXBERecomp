@@ -31,6 +31,8 @@ HOLD_FOR_FLAG = 7
 FRAME_SIZE = (3, 2)
 FRAME_RGB = [(i * 40 + 3, i * 40 + 2, i * 40 + 1) for i in range(6)]
 FRAME_CAP_S = 10
+DRIP_S = 5
+DRIP_CAP_S = 3
 ALL_BUTTONS = "a,b,x,y,black,white,lt,rt,up,down,left,right,start,back,ls,rs"
 STATES = """\
 [flag_set]
@@ -67,6 +69,10 @@ CONDITIONS = [
     ("u16@0x13000==65531", True, 65531),
     ("f32@0x13004>=1.5", True, 1.5),
     ("f32@0x13004<1.5", False, 1.5),
+    ("f32@0x1300c==0.1", True, 0.100000001),
+    ("f32@0x1300c!=0.1", False, 0.100000001),
+    ("f32@0x1300c==0.100000001", True, 0.100000001),
+    ("f32@0x13010==3.40282347e+38", True, 3.40282347e38),
     ("u32@0x13008<=2309737967", True, 2309737967),
     ("u16@0x13008!=52719", False, 52719),
     ("u8@0x13008>239", False, 239),
@@ -93,6 +99,8 @@ BAD_PRESSES = [
     ("press a 5 until u64@0x10==1", "bad condition u64@0x10==1"),
     ("press a 5 until u8@0x10=1", "bad condition u8@0x10=1"),
     ("press a 5 until u8@0x10==nan", "bad condition u8@0x10==nan"),
+    ("press a 5 until f32@0x10==1e39", "bad condition f32@0x10==1e39"),
+    ("press a 5 until f32@0x10==-1e39", "bad condition f32@0x10==-1e39"),
     ("press a 5 until u8@0x123456789==1", "bad condition u8@0x123456789==1"),
     ("press a 5 until value:==1", "bad condition value:==1"),
     *(
@@ -361,11 +369,53 @@ def check_requests(port, token):
     reply = raw(port, token.encode() + b" bogus\n")
     check("unknown command", reply == {"error": "unknown command bogus"}, reply)
     reply = raw(port, token.encode() + b" log abc\n")
-    check("log with a bad sequence", "error" in reply, reply)
+    check("log with a bad sequence", reply == {"error": "bad sequence abc"}, reply)
     reply = raw(port, b"x" * 5000)
-    check("request longer than 4 KiB", "error" in reply, reply)
+    error = "request longer than 4096 bytes"
+    check("request longer than 4 KiB", reply == {"error": error}, reply)
     reply = raw(port, token.encode() + b" status\r\n")
     check("status after the bad requests", reply.get("host") == "bridge test", reply)
+
+
+def drip(conn, first):
+    ends = time.monotonic() + DRIP_S
+    try:
+        with conn:
+            conn.sendall(first)
+            while time.monotonic() < ends:
+                time.sleep(0.2)
+                conn.sendall(b"x")
+    except OSError:
+        return
+
+
+def start_drip(port, first):
+    conn = socket.create_connection(("127.0.0.1", port), timeout=WAIT_S)
+    threading.Thread(target=drip, args=(conn, first), daemon=True).start()
+
+
+def check_slow_client(exe, env, folder):
+    for name, first in (("request", b"x"), ("drain", b"x\n")):
+        host = Host(exe, env, f"slow-{name}")
+        path = folder / f"slow-{name}-{host.pid}.json"
+        session = json.loads(path.read_text(encoding="utf-8"))
+        port, token = session["port"], session["token"]
+        start_drip(port, first)
+        asked = time.monotonic()
+        reply = raw(port, f"{token} status\n".encode())
+        took = time.monotonic() - asked
+        check(
+            f"slow {name}: the next client gets its answer within {DRIP_CAP_S} s",
+            reply.get("pid") == host.pid and took < DRIP_CAP_S,
+            (took, reply),
+        )
+        start_drip(port, first)
+        time.sleep(0.3)
+        asked = time.monotonic()
+        host.send("stop")
+        took = time.monotonic() - asked
+        check(f"slow {name}: Stop ends within {DRIP_CAP_S} s", took < DRIP_CAP_S, took)
+        check(f"slow {name}: host exits 0", host.quit() == 0)
 
 
 def check_read(env, pid):
@@ -389,6 +439,11 @@ def check_read(env, pid):
 
 def check_frames(env, host):
     pid = str(host.pid)
+    for frames in ("-601", "1000000000000"):
+        code, reply = drive(env, "press", "a", "--frames", frames, "--pid", pid)
+        error = f": bad frames {frames}, 1 to 36000"
+        check(f"press {frames} frames: error", code == 1 and reply["error"].endswith(error), reply)
+
     host.send("reset")
     code, reply = drive(env, "press", "a", "--frames", "10", "--pid", pid)
     check(
@@ -433,7 +488,7 @@ def check_frames(env, host):
         reply,
     )
 
-    host.send("poke 13000 fbffffff0000c03fefcdab89")
+    host.send("poke 13000 fbffffff0000c03fefcdab89cdcccc3dffff7f7f")
     for text, matched, value in CONDITIONS:
         code, reply = drive(env, "wait", "--frames", "2", "--until", text, "--pid", pid)
         expected = {"frames": 1 if matched else 2, "matched": matched, "value": value}
@@ -606,15 +661,7 @@ def check_frame(env, host, port, token, home):
     check("frame with a word after it: usage", reply == {"error": "usage: frame"}, reply)
 
 
-def start_frame_stall(exe, env, folder, home):
-    host = Host(exe, env, "epsilon")
-    pid = str(host.pid)
-    session = json.loads((folder / f"epsilon-{host.pid}.json").read_text(encoding="utf-8"))
-    port, token = session["port"], session["token"]
-    host.send("frames off")
-    out = Path(home) / "stalled frame.png"
-    started = time.monotonic()
-    client = start_drive(env, "frame", str(out), "--pid", pid)
+def watch_drive(client):
     ended = {}
 
     def wait():
@@ -623,6 +670,18 @@ def start_frame_stall(exe, env, folder, home):
 
     waiting = threading.Thread(target=wait)
     waiting.start()
+    return waiting, ended
+
+
+def start_frame_stall(exe, env, folder, home):
+    host = Host(exe, env, "epsilon")
+    pid = str(host.pid)
+    session = json.loads((folder / f"epsilon-{host.pid}.json").read_text(encoding="utf-8"))
+    port, token = session["port"], session["token"]
+    host.send("frames off")
+    out = Path(home) / "stalled frame.png"
+    started = time.monotonic()
+    waiting, ended = watch_drive(start_drive(env, "frame", str(out), "--pid", pid))
     time.sleep(0.5)
     for words in (["status"], ["read", "10000", "2"], ["log"]):
         asked = time.monotonic()
@@ -680,6 +739,11 @@ def check_frame_client_gone(exe, env, folder, home):
     check("client killed during a frame wait: host exits 0", host.quit() == 0)
 
 
+def lost_game(error):
+    texts = ("closed the connection without an answer", "did not answer")
+    return not error.startswith("not JSON") and any(text in error for text in texts)
+
+
 def check_frame_exit(exe, env, folder, home):
     for how in ("quit", "kill"):
         host = Host(exe, env, f"exit-{how}")
@@ -695,9 +759,10 @@ def check_frame_exit(exe, env, folder, home):
             (folder / f"exit-kill-{host.pid}.json").unlink()
         code, reply = finish_drive(client)
         elapsed = time.monotonic() - started
+        lost = code == 1 and lost_game(reply["error"])
         check(
             f"game {how} during a frame wait: the client fails at once",
-            code == 1 and elapsed < 5,
+            lost and elapsed < 5,
             (elapsed, reply),
         )
         check(f"game {how} during a frame wait: no file", not out.exists())
@@ -707,14 +772,16 @@ def check_no_frames(exe, env):
     host = Host(exe, env, "delta")
     started = time.monotonic()
     client = start_drive(env, "press", "a", "--frames", "60", "--pid", str(host.pid))
+    waiting, ended = watch_drive(client)
     host.wait_for(lambda pad: pad["held_frames"] >= 3)
     host.send("frames off")
-    return host, client, started
+    return host, waiting, ended, started
 
 
-def finish_no_frames(host, client, started):
-    code, reply = finish_drive(client)
-    elapsed = time.monotonic() - started
+def finish_no_frames(host, waiting, ended, started):
+    waiting.join()
+    code, reply = ended["reply"]
+    elapsed = ended["at"] - started
     pad = host.seen()
     ok = code == 1 and reply["error"].endswith(": no frames") and 0 < reply.get("frames", 0) < 60
     check("no frames: error with the frames held", ok, reply)
@@ -772,6 +839,7 @@ def main():
         check_frame(env, a, a_session["port"], a_session["token"], home)
         check_frame_exit(exe, env, folder, home)
         check_frame_client_gone(exe, env, folder, home)
+        check_slow_client(exe, env, folder)
         finish_no_frames(*stalled)
         finish_frame_stall(*frame_stalled)
 

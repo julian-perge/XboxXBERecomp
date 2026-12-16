@@ -164,6 +164,14 @@ void Decommit(uint32_t va, uint32_t size) {
 
 bool IsCommitted(uint32_t va) { return InPhysical(va) || g_committed[va >> 12] != 0; }
 
+bool Read(uint32_t va, uint32_t size, void* out) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    for (uint64_t page = va & ~(kPage - 1); page < uint64_t(va) + size; page += kPage)
+        if (!IsCommitted(uint32_t(page))) return false;
+    std::memcpy(out, g_base + va, size);
+    return true;
+}
+
 // first fit allocator over a guest range
 class Ranges {
 public:
