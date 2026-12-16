@@ -104,6 +104,7 @@ On 2026-12-05 the two walks gave 609 states of Bustin' Out and 1841 of The Urbz:
 xemu (commit 04ff7fb, `hw/xbox/nv2a/pgraph/glsl/vsh-prog.c`) and the NV_vertex_program1_1 specification decide these. Ours follows them.
 
 - RCC clamps to 2^64. The reference has 1.884467e19, a typing error. `REFERENCE_CORRECTIONS` in `run.py` corrects the copy that the host is built from. The vendored file stays unchanged.
+- A MUL or MAD product with a zero is +0, also for a negative factor or an infinity ("Vertex Program Floating Point Requirements" in the [NV_vertex_program specification](https://registry.khronos.org/OpenGL/extensions/NV/NV_vertex_program.txt)). The reference multiplies with IEEE rules. `REFERENCE_CORRECTIONS` corrects this in the same copy.
 - A write to `oFog` puts the first lanes of the result into the lanes of the mask. The reference writes lane by lane. The fuzz writes `oFog` only with the mask x, where both agree.
 - In an instruction with a MAC and an ILU operation, the MAC cannot write R1. The reference lets it. The fuzz does not make such a write.
 - MUX on the low bit of `r0.a` is defined only for an 8-bit `r0.a`. The fuzz uses it only in stage 0.
@@ -173,7 +174,7 @@ It does not compare:
 
 - Either shader with the NV2A. A rule that is wrong in both files passes. The shader oracle checks that.
 - Draws of points, and states for which `FillStandIn` gives no stand-in.
-- A fuzz program that computes an infinity, a value past 1e15 or 0 to the power 0.
+- A fuzz program that computes an infinity or a value past 1e15.
 - A pixel state that muxes on the low bit of `r0.a`, where a difference in the last bit picks the other input. The output says how many channel values that were.
 - The HLSL that DXC compiles on Windows. The test compiles with glslang, and it changes the generated vertex shaders so that glslang does not fold a comparison of two constant vectors wrongly.
 - Blending, and the choice of the stand-in pipeline in `vulkan.cpp`.
@@ -198,6 +199,28 @@ When you fix one, remove the `KnownDifference` of its group in `main` of `test.c
 | `--dumps <folder>` | Read the dumped states from this folder |
 | `--show N` | Differences to print for each group (default 3) |
 | `--timeout SECONDS` | Stop the test and report `FAIL` after this time, without the build (default 600) |
+
+## Guest memory
+
+```
+uv run tests/memory/run.py
+```
+
+It checks how `AllocateVirtual`, `FreeVirtual` and `QueryVirtual` of `runtime/kernel/memory.cpp` free a part of a block, the functions behind `NtAllocateVirtualMemory`, `NtFreeVirtualMemory` and `NtQueryVirtualMemory`.
+Run it before you merge a change in `runtime/kernel/memory.cpp`, on macOS and on Windows: each has its own code to give pages back.
+It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows).
+A run builds `tests/memory/host.cpp` with `runtime/kernel/memory.cpp` into `out/memory` and takes a few seconds. Off Windows the build has AddressSanitizer, so a write past the page list of a block ends the run.
+
+What it checks:
+
+- A release of the tail, the head or one page in the middle of a block frees only that range. The rest keeps its data and its uncommitted pages, as blocks with their own base and size, and the free range can be allocated again.
+- A release or a decommit that ends past the block gets 0xC000001A, also when the end is past 4 GB. The block and the block after it keep their data.
+- A release with size 0 frees the whole block. It gets 0xC000009F when the address is not in the first page of the block, and 0xC00000A0 when the memory is free.
+- A decommit of a part of a block keeps the range reserved, and the pages are zero after a new commit.
+
+### Result
+
+`PASS` and exit code 0 mean that every check passed. `FAIL` and exit code 1 mean that a check failed, and the test prints each one.
 
 ## Bridge
 
