@@ -199,6 +199,28 @@ When you fix one, remove the `KnownDifference` of its group in `main` of `test.c
 | `--show N` | Differences to print for each group (default 3) |
 | `--timeout SECONDS` | Stop the test and report `FAIL` after this time, without the build (default 600) |
 
+## Guest memory
+
+```
+uv run tests/memory/run.py
+```
+
+It checks how `AllocateVirtual`, `FreeVirtual` and `QueryVirtual` of `runtime/kernel/memory.cpp` free a part of a block, the functions behind `NtAllocateVirtualMemory`, `NtFreeVirtualMemory` and `NtQueryVirtualMemory`.
+Run it before you merge a change in `runtime/kernel/memory.cpp`, on macOS and on Windows: each has its own code to give pages back.
+It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows).
+A run builds `tests/memory/host.cpp` with `runtime/kernel/memory.cpp` into `out/memory` and takes a few seconds. Off Windows the build has AddressSanitizer, so a write past the page list of a block ends the run.
+
+What it checks:
+
+- A release of the tail, the head or one page in the middle of a block frees only that range. The rest keeps its data and its uncommitted pages, as blocks with their own base and size, and the free range can be allocated again.
+- A release or a decommit that ends past the block gets 0xC000001A, also when the end is past 4 GB. The block and the block after it keep their data.
+- A release with size 0 frees the whole block. It gets 0xC000009F when the address is not in the first page of the block, and 0xC00000A0 when the memory is free.
+- A decommit of a part of a block keeps the range reserved, and the pages are zero after a new commit.
+
+### Result
+
+`PASS` and exit code 0 mean that every check passed. `FAIL` and exit code 1 mean that a check failed, and the test prints each one.
+
 ## Bridge
 
 ```
