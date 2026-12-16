@@ -182,7 +182,7 @@ When you fix one, remove the `KnownDifference` of its group in `main` of `test.c
 
 ### Result
 
-`PASS` and exit code 0 mean that no group is `WRONG`. `FAIL` and exit code 1 mean that a group is, or that a state did not run. The script prints the first differences of each group with both values, and writes the generated shader of those states to `out/stand_in/failures`.
+`PASS` and exit code 0 mean that no group is `WRONG`. `FAIL` and exit code 1 mean that a group is, that a state did not run, or that the test crashed or ran into the time limit. The script prints the first differences of each group with both values, and writes the generated shader of those states to `out/stand_in/failures`.
 
 | Option | Use |
 | --- | --- |
@@ -190,6 +190,7 @@ When you fix one, remove the `KnownDifference` of its group in `main` of `test.c
 | `--seed N` | Change the random states |
 | `--dumps <folder>` | Read the dumped states from this folder |
 | `--show N` | Differences to print for each group (default 3) |
+| `--timeout SECONDS` | Stop the test and report `FAIL` after this time, without the build (default 600) |
 
 ## Bridge
 

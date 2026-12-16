@@ -1848,6 +1848,7 @@ int main(int argc, char** argv) {
             return 2;
         }
     }
+    setvbuf(stdout, nullptr, _IOLBF, 0);
     g_reversed_depth = true;
     g.Open();
     auto wanted = [&](const char* name) {

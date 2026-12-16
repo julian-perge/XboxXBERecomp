@@ -98,6 +98,7 @@ def main():
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--show", type=int, default=3)
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
+    parser.add_argument("--timeout", metavar="SECONDS", type=int, default=600)
     args = parser.parse_args()
 
     if sys.platform != "darwin":
@@ -113,7 +114,11 @@ def main():
     options = {"--cases": ORACLE / "cases", "--dumps": dumps, "--only": args.only}
     options |= {"--seed": args.seed, "--show": args.show}
     command = [host, *(str(word) for option in options.items() for word in option)]
-    result = subprocess.run(command, cwd=failures, check=False)
+    try:
+        result = subprocess.run(command, cwd=failures, check=False, timeout=args.timeout)
+    except subprocess.TimeoutExpired:
+        print(f"FAIL: the test did not end in {args.timeout} seconds")
+        sys.exit(1)
     if result.returncode not in (0, 1):
         print(f"FAIL: the test stopped with exit code {result.returncode}")
     sys.exit(1 if result.returncode else 0)
