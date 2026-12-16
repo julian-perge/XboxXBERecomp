@@ -853,7 +853,7 @@ void LoadReference(const Scene& sc) {
 // the decoded program on the CPU: true when a value it computes is infinite, not a number or past 1e15
 bool Overflows(const StandInConstants& k, const Scene& sc, const float (&in)[16][4], float (&reg)[40][4]) {
     std::memset(reg, 0, sizeof(reg));
-    for (int r : {13, 17, 19, 20, 21, 22}) reg[r][3] = 1;
+    for (int r : {13, 14, 17, 18, 19, 20, 21, 22}) reg[r][3] = 1;
     std::memcpy(reg[24], in, sizeof(in));
     int a0 = 0;
     bool bad = false;
@@ -923,16 +923,7 @@ bool OnlyLowPositionBitsOff(const float* ours, const float* spec) {
     return PositionOff(ours, spec);
 }
 
-enum Verdict { kAgree, kStandInRight, kSpecialisedRight, kNeither, kNotFinite, kIssue57, kPositionBitsOff, kVerdicts };
-// a MAC add or mad beside a scalar ILU: the translator and the reference read C differently, issue 57
-bool PairsAddWithScalar(const std::vector<uint32_t>& p) {
-    for (size_t n = 0; n + 4 <= p.size(); n += 4) {
-        uint32_t mac = p[n + 1] >> 21 & 15, ilu = p[n + 1] >> 25 & 7;
-        if ((mac == 3 || mac == 4) && ilu >= 2 && ilu <= 6) return true;
-        if (p[n + 3] & 1) break;
-    }
-    return false;
-}
+enum Verdict { kAgree, kStandInRight, kSpecialisedRight, kNeither, kNotFinite, kPositionBitsOff, kVerdicts };
 // the reference program of tests/shader_oracle on one vertex, against both outputs, in the lanes where they differ
 Verdict Judge(const Scene& sc, uint32_t vertex, const float* ours, const float* spec) {
     float in[16][4];
@@ -955,9 +946,8 @@ Verdict Judge(const Scene& sc, uint32_t vertex, const float* ours, const float* 
     bool judged[41] = {};
     for (int i = 0; i < 4; i++) {
         want[4 + i] = std::clamp(ref.d0[i], 0.0f, 1.0f);
-        if (i < 3) want[8 + i] = std::clamp(ref.d1[i], 0.0f, 1.0f);
-        judged[4 + i] = true;
-        judged[8 + i] = i < 3;
+        want[8 + i] = std::clamp(ref.d1[i], 0.0f, 1.0f);
+        judged[4 + i] = judged[8 + i] = true;
     }
     for (int i = 0; i < 8; i++) want[12 + i] = std::clamp(reg[17 + i / 4][i % 4], 0.0f, 1.0f), judged[12 + i] = true;
     for (int i = 0; i < 16; i++) want[20 + i] = ref.tex[i / 4][i % 4], judged[20 + i] = true;
@@ -977,7 +967,6 @@ Verdict Judge(const Scene& sc, uint32_t vertex, const float* ours, const float* 
     if (OnlyLowPositionBitsOff(ours, spec)) return kPositionBitsOff;
     if (!any) return kAgree;
     if (stand_in) return kStandInRight;
-    if (PairsAddWithScalar(sc.s.vs->program)) return kIssue57;
     return specialised ? kSpecialisedRight : kNeither;
 }
 
@@ -1120,7 +1109,7 @@ void RunVertexGroup(const char* name, std::vector<ScenePtr> scenes, Differences 
                 seen[Judge(sc, v, o, r)]++;
             }
             Verdict v = seen[kSpecialisedRight] ? kSpecialisedRight : seen[kNeither] ? kNeither : seen[kPositionBitsOff] ? kPositionBitsOff
-                        : seen[kStandInRight] ? kStandInRight : seen[kNotFinite] ? kNotFinite : seen[kIssue57] ? kIssue57 : kAgree;
+                        : seen[kStandInRight] ? kStandInRight : seen[kNotFinite] ? kNotFinite : kAgree;
             gr.verdicts[v]++;
         }
     }
@@ -1130,7 +1119,7 @@ void RunVertexGroup(const char* name, std::vector<ScenePtr> scenes, Differences 
     for (VkPipeline p : pipelines) vkDestroyPipeline(g.device, p, nullptr);
     bool wrong = gr.worst > 1e-4 || gr.unlike || gr.positions_off;
     if (differences == Differences::AreJudged) {
-        size_t defects = size_t(gr.verdicts[kStandInRight] + gr.verdicts[kIssue57]);
+        size_t defects = size_t(gr.verdicts[kStandInRight]);
         bool stand_in_wrong =
             gr.verdicts[kSpecialisedRight] || gr.verdicts[kNeither] || gr.verdicts[kPositionBitsOff] || gr.verdicts[kAgree];
         wrong = stand_in_wrong || defects * kStatesPerCompilerDefect > gr.states;
@@ -1921,10 +1910,10 @@ int main(int argc, char** argv) {
     for (auto& gr : groups)
         if (std::any_of(std::begin(gr.verdicts), std::end(gr.verdicts), [](int n) { return n > 0; }))
             printf("%s, states that differ by more than 1e-5 or in a position bit, by the CPU reference: stand-in right %d, "
-                   "specialised right %d, neither %d, value past 1e15 or 0 to the power 0 on the way %d, issue 57 %d, "
+                   "specialised right %d, neither %d, value past 1e15 or 0 to the power 0 on the way %d, "
                    "position off by 1e-5 or less %d, only outputs the reference lacks %d\n", gr.name,
                    gr.verdicts[kStandInRight], gr.verdicts[kSpecialisedRight], gr.verdicts[kNeither], gr.verdicts[kNotFinite],
-                   gr.verdicts[kIssue57], gr.verdicts[kPositionBitsOff], gr.verdicts[kAgree]);
+                   gr.verdicts[kPositionBitsOff], gr.verdicts[kAgree]);
     size_t mux_states = 0, mux_off = 0;
     for (auto& gr : groups) mux_states += gr.mux_states, mux_off += gr.mux_off;
     printf("pixel states that mux by the low bit of r0.a: %zu, channel values that picked the other input: %zu (not in the table)\n",
