@@ -796,17 +796,30 @@ std::wstring CompileLogTail() {
     return text;
 }
 
+std::string Narrow(const std::wstring& wide) {
+    int length = WideCharToMultiByte(CP_UTF8, 0, wide.data(), int(wide.size()), nullptr, 0, nullptr, nullptr);
+    std::string text(size_t(std::max(length, 0)), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), int(wide.size()), text.data(), length, nullptr, nullptr);
+    return text;
+}
+
+void ShowError(const std::wstring& text) {
+    LOGE("Game code: %s", Narrow(text).c_str());
+    if (diag::UnattendedStart()) return;
+    MessageBoxW(nullptr, text.c_str(), kGame.title, MB_ICONERROR);
+}
+
 void ShowFailure() {
     std::wstring text = L"Preparing the game failed. " + g_failure;
     if (std::wstring tail = CompileLogTail(); !tail.empty()) text += L"\n\nThe last lines of the log:\n\n" + tail;
     text += L"\n\nThe full details are in logs\\compile.log.";
-    MessageBoxW(nullptr, text.c_str(), kGame.title, MB_ICONERROR);
+    ShowError(text);
 }
 
 // the build on its own thread, the window on this one; false when it failed, the player stopped it, or chose Exit
 bool BuildWithWindow(std::vector<Target>& targets) {
     if (std::wstring blocker = Blocker(targets); !blocker.empty()) {
-        MessageBoxW(nullptr, blocker.c_str(), kGame.title, MB_ICONERROR);
+        ShowError(blocker);
         return false;
     }
     SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);  // no sleep while it works
@@ -845,8 +858,7 @@ bool PrepareGameCode(const GameFiles& game) {
     if (!built) return false;
     for (const Image& image : images)
         if (image.xbe == IMAGE_XBE && dispatch::Load(CodeDll(image))) return true;
-    MessageBoxW(nullptr, L"The game's code could not be loaded, see the log in the logs folder.", kGame.title,
-                MB_ICONERROR);
+    ShowError(L"The game's code could not be loaded, see the log in the logs folder.");
     return false;
 }
 
@@ -859,13 +871,6 @@ struct LauncherBuild {
     std::vector<Target> stale;
     std::wstring blocker;
 } g_launcher_build;
-
-std::string Narrow(const std::wstring& wide) {
-    int length = WideCharToMultiByte(CP_UTF8, 0, wide.data(), int(wide.size()), nullptr, 0, nullptr, nullptr);
-    std::string text(size_t(std::max(length, 0)), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide.data(), int(wide.size()), text.data(), length, nullptr, nullptr);
-    return text;
-}
 
 }  // namespace
 
