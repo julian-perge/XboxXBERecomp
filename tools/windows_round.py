@@ -14,7 +14,8 @@ the sdk submodule. The round takes ~/tmp/timing.lock once and runs, in order:
 1. a clean build of both games at the same time: ninja -t clean in out/build/release keeps the
    configure step and the downloaded dependencies (--full-clean deletes out/build/release, as a
    release check needs), then build.bat. Both builds share the cores of the PC
-2. Bustin' Out: build, household vulkan, household d3d12, display, launcher
+2. Bustin' Out: build, household, launcher. household starts the game in vulkan and in d3d12 and
+   checks the display rows there
 3. The Urbz: build, display, launcher. Its ab runs walk to the rooftop in vulkan and d3d12 and print
    the PASS lines of city, so city runs only with --urbz-city
 4. the 8 measurements of XboxXBERecomp#40: each game in vulkan and d3d12, with and without frame
@@ -24,9 +25,9 @@ the sdk submodule. The round takes ~/tmp/timing.lock once and runs, in order:
    second pass, so Bustin' Out starts the game again for the uncapped measurement
 
 A failed step runs again, up to --retries more times (default 1). A failed build stops the round,
-and the Bustin' Out ab runs do not start when its household vulkan step, which makes their save,
-failed. --only STEP runs only the steps whose name starts with STEP. The output of each attempt
-stays in the out folder, beside the evidence of the checks. round.md there holds the time of each
+and the Bustin' Out ab runs do not start when its household step, which makes their save, failed.
+--only STEP runs only the steps whose name starts with STEP. The output of each attempt stays in
+the out folder, beside the evidence of the checks. round.md there holds the time of each
 step, also when the round stops early, and the medians of the ab runs beside the round at f6f205a.
 The exit code is 0 when each step passed.
 """
@@ -358,10 +359,11 @@ def write_summary(
 def plan(args: argparse.Namespace) -> list[Step]:
     steps = [Step("build", "both", [])]
     for game, info in GAMES.items():
-        modes = ["build"]
-        if game == "bustinout" or args.urbz_city:
-            modes += [f"{info.scene} {r}" for r in RENDERERS]
-        modes += ["display", "launcher"]
+        if game == "bustinout":
+            modes = ["build", info.scene, "launcher"]
+        else:
+            city = [f"{info.scene} {r}" for r in RENDERERS] if args.urbz_city else []
+            modes = ["build", *city, "display", "launcher"]
         steps += [Step(f"{game} {m}", game, ["tools/check_windows.sh", *m.split()]) for m in modes]
     for game, info in GAMES.items():
         for renderer in RENDERERS:
@@ -468,8 +470,8 @@ def main() -> int:
             if "build" in failed:
                 step.skipped = "the build failed"
                 continue
-            if step.labels and step.game == "bustinout" and "bustinout household vulkan" in failed:
-                step.skipped = "household vulkan, which makes the save of ab, failed"
+            if step.labels and step.game == "bustinout" and "bustinout household" in failed:
+                step.skipped = "household, which makes the save of ab, failed"
                 continue
             step_start = time.time()
             if step.key == "build":
