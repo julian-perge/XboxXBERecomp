@@ -216,13 +216,14 @@ What it checks:
 - `status` gives the status object of the host.
 - `log` gives the lines after `--since`, at most 1000 in a reply, with `next` and `dropped`: on an empty ring, on 5 lines, and on 6101 lines, more than the 4096 that the ring keeps. It gives back lines with quotes, backslashes, control characters and UTF-8 as they were, and each byte that is not part of valid UTF-8 as U+FFFD.
 - A wrong token, an unknown command, a sequence that is not a number and a request longer than 4 KiB get an error, and the listener answers after them.
+- A client that sends one byte every 0.2 seconds, before the end of its request or after the reply, holds the listener and `bridge::Stop` for less than 3 seconds.
 - Two hosts at once get two files and two ports. Without `--pid` the client does not choose between them, and with it the client picks each.
 - `bridge::Stop` and a normal exit remove the file and close the port. A killed host leaves its file: the client lists it under `stale` and leaves it in place.
 - A host that does not start the bridge writes no file. A host whose session folder cannot be made fails to start and writes no file.
 - `read` gives up to 4096 bytes of guest memory in hex. A range outside the guest memory gets `unreadable`, and a size of 0 or over 4096 or an address that is not hex gets the usage.
 - `press` without `until` holds the buttons for exactly N frames: the fake game sees them on N frames and released after.
 - `press ... until` stops on the first frame the condition holds, and the reply gives that frame count. A condition that is true before the first frame still holds the buttons for one frame and reports `frames` 1. A condition that never holds ends after N frames with `matched` false.
-- Each condition type (`u8`, `u16`, `u32`, `i32`, `f32`) and operator, a named value, an unknown named value and an unreadable address give the expected `matched` and `value`. Bad buttons, frame counts, conditions and word counts get an error.
+- Each condition type (`u8`, `u16`, `u32`, `i32`, `f32`) and operator, a named value, an unknown named value and an unreadable address give the expected `matched` and `value`. An `f32` condition compares as a float, so `==0.1` matches the float 0.1, and a number outside the range of a float gets an error. Bad buttons, frame counts, conditions and word counts get an error, and the client gives it as JSON for a `--frames` far out of range too.
 - A condition address can be a pointer chain. A chain of two reads and one of 8 reads give the expected `value`. A hop that reads 0, an address outside the guest memory or an offset past 0xFFFFFFFF gives `matched` false and `value` null with no error, and a wait goes on until the pointer is set and then matches. A chain of 9 reads and malformed brackets get an error.
 - During a press, a second press or wait gets `busy`, and `status`, `read` and `log` answer. All 16 button names reach the pad.
 - A client killed during a press releases the pad, and the next press runs.

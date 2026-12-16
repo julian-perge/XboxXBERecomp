@@ -41,11 +41,7 @@ std::string Status() {
 }
 
 bool ReadGuest(uint32_t address, uint32_t size, unsigned char* out) {
-    if (!kernel::g_base) return false;
-    for (uint64_t page = address & ~(mem::kPage - 1); page < uint64_t(address) + size; page += mem::kPage)
-        if (!mem::IsCommitted(uint32_t(page))) return false;
-    std::memcpy(out, kernel::HostPtr(address), size);
-    return true;
+    return kernel::g_base && mem::Read(address, size, out);
 }
 
 void SetPad(const bridge::PadState& pad) {
