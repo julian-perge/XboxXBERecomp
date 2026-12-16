@@ -911,7 +911,19 @@ bool Overflows(const StandInConstants& k, const Scene& sc, const float (&in)[16]
     return bad;
 }
 
-enum Verdict { kAgree, kStandInRight, kSpecialisedRight, kNeither, kNotFinite, kIssue57 };
+bool PositionOff(const float* ours, const float* spec) {
+    for (int lane = 0; lane < 4; lane++)
+        if (std::isnan(ours[lane]) && std::isnan(spec[lane])) return false;
+    return std::memcmp(ours, spec, 16) != 0;
+}
+
+bool OnlyLowPositionBitsOff(const float* ours, const float* spec) {
+    for (int lane = 0; lane < 4; lane++)
+        if (Difference(ours[lane], spec[lane]) > 1e-5) return false;
+    return PositionOff(ours, spec);
+}
+
+enum Verdict { kAgree, kStandInRight, kSpecialisedRight, kNeither, kNotFinite, kIssue57, kPositionBitsOff, kVerdicts };
 // a MAC add or mad beside a scalar ILU: the translator and the reference read C differently, issue 57
 bool PairsAddWithScalar(const std::vector<uint32_t>& p) {
     for (size_t n = 0; n + 4 <= p.size(); n += 4) {
@@ -962,6 +974,7 @@ Verdict Judge(const Scene& sc, uint32_t vertex, const float* ours, const float* 
         stand_in &= Difference(ours[i], want[i]) < 1e-4;
         specialised &= Difference(spec[i], want[i]) < 1e-4;
     }
+    if (OnlyLowPositionBitsOff(ours, spec)) return kPositionBitsOff;
     if (!any) return kAgree;
     if (stand_in) return kStandInRight;
     if (PairsAddWithScalar(sc.s.vs->program)) return kIssue57;
@@ -977,7 +990,7 @@ struct Group {
     int shown = 0;
     bool wrong = false;
     size_t mux_states = 0, mux_off = 0;
-    int verdicts[6] = {};
+    int verdicts[kVerdicts] = {};
 };
 std::vector<Group> groups;
 
@@ -1059,16 +1072,15 @@ void RunVertexGroup(const char* name, std::vector<ScenePtr> scenes, Differences 
         gr.states++;
         std::string label = sc.label.empty() ? "state " + std::to_string(i) : sc.label;
         uint32_t floats = kSinkFloats + (sc.sh.quad ? 4 : 0);
-        bool state_off = false;
+        bool state_off = false, state_position_off = false;
         for (uint32_t v = 0; v < sc.a.vertex_count; v++) {
             float o[41], r[41];
             std::memcpy(o, ours[i].cpu + size_t(v) * kSinkBytes, kSinkBytes);
             std::memcpy(r, refs[i].cpu + size_t(v) * kSinkBytes, kSinkBytes);
             gr.samples++;
-            bool position_off = std::memcmp(o, r, 16) != 0;
-            for (int k = 0; k < 4; k++)
-                if (std::isnan(o[k]) && std::isnan(r[k])) position_off = false;
+            bool position_off = PositionOff(o, r);
             gr.positions_off += position_off;
+            state_position_off |= position_off;
             bool off = position_off;
             for (uint32_t k = 0; k < floats; k++) {
                 double diff = Difference(o[k], r[k]);
@@ -1091,17 +1103,17 @@ void RunVertexGroup(const char* name, std::vector<ScenePtr> scenes, Differences 
             if (off && !sc.label.empty()) by_label[label]++;
         }
         gr.states_off += state_off;
-        if (state_off && differences == Differences::AreJudged) {
+        if ((state_off || state_position_off) && differences == Differences::AreJudged) {
             LoadReference(sc);
-            int seen[6] = {};
+            int seen[kVerdicts] = {};
             for (uint32_t v = 0; v < sc.a.vertex_count; v++) {
                 float o[41], r[41];
                 std::memcpy(o, ours[i].cpu + size_t(v) * kSinkBytes, kSinkBytes);
                 std::memcpy(r, refs[i].cpu + size_t(v) * kSinkBytes, kSinkBytes);
                 seen[Judge(sc, v, o, r)]++;
             }
-            Verdict v = seen[kSpecialisedRight] ? kSpecialisedRight : seen[kNeither] ? kNeither : seen[kStandInRight] ? kStandInRight
-                        : seen[kNotFinite] ? kNotFinite : seen[kIssue57] ? kIssue57 : kAgree;
+            Verdict v = seen[kSpecialisedRight] ? kSpecialisedRight : seen[kNeither] ? kNeither : seen[kPositionBitsOff] ? kPositionBitsOff
+                        : seen[kStandInRight] ? kStandInRight : seen[kNotFinite] ? kNotFinite : seen[kIssue57] ? kIssue57 : kAgree;
             gr.verdicts[v]++;
         }
     }
@@ -1112,7 +1124,8 @@ void RunVertexGroup(const char* name, std::vector<ScenePtr> scenes, Differences 
     bool wrong = gr.worst > 1e-4 || gr.unlike || gr.positions_off;
     if (differences == Differences::AreJudged) {
         size_t defects = size_t(gr.verdicts[kStandInRight] + gr.verdicts[kIssue57]);
-        bool stand_in_wrong = gr.verdicts[kSpecialisedRight] || gr.verdicts[kNeither] || gr.verdicts[kAgree];
+        bool stand_in_wrong =
+            gr.verdicts[kSpecialisedRight] || gr.verdicts[kNeither] || gr.verdicts[kPositionBitsOff] || gr.verdicts[kAgree];
         wrong = stand_in_wrong || defects * kStatesPerCompilerDefect > gr.states;
     }
     Finish(std::move(gr), wrong);
@@ -1891,10 +1904,11 @@ int main(int argc, char** argv) {
                !gr.wrong ? "" : gr.known ? " KNOWN" : " WRONG");
     for (auto& gr : groups)
         if (std::any_of(std::begin(gr.verdicts), std::end(gr.verdicts), [](int n) { return n > 0; }))
-            printf("%s, %zu states differ by more than 1e-5; the CPU reference says stand-in right %d, specialised right %d, neither %d, "
-                   "value past 1e15 or 0 to the power 0 on the way %d, issue 57 %d, only outputs the reference lacks %d\n", gr.name, gr.states_off,
+            printf("%s, states that differ by more than 1e-5 or in a position bit, by the CPU reference: stand-in right %d, "
+                   "specialised right %d, neither %d, value past 1e15 or 0 to the power 0 on the way %d, issue 57 %d, "
+                   "position off by 1e-5 or less %d, only outputs the reference lacks %d\n", gr.name,
                    gr.verdicts[kStandInRight], gr.verdicts[kSpecialisedRight], gr.verdicts[kNeither], gr.verdicts[kNotFinite],
-                   gr.verdicts[kIssue57], gr.verdicts[kAgree]);
+                   gr.verdicts[kIssue57], gr.verdicts[kPositionBitsOff], gr.verdicts[kAgree]);
     size_t mux_states = 0, mux_off = 0;
     for (auto& gr : groups) mux_states += gr.mux_states, mux_off += gr.mux_off;
     printf("pixel states that mux by the low bit of r0.a: %zu, channel values that picked the other input: %zu (not in the table)\n",

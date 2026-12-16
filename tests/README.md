@@ -160,7 +160,7 @@ What it runs, each group with seed 1:
 
 How it works: `test.cpp` is compiled with the two files under test and draws each state twice on a Vulkan device. For a vertex state it reads back all outputs of both vertex shaders. For a pixel state both pixel shaders draw 16x16 pixels into a float target. Positions must be equal in each bit. The other outputs may differ by 1e-4, and pixels by 2e-3 in at most 12 channel values of a group, because a filter weight can round the other way.
 
-In the three program fuzz groups the generated shader gives a wrong value in a few states, such as 2 for a `mad` or `add` with a lane that is a constant 0. The cause is not known, and no program of the two games showed it. So in these groups the vertex program interpreter of sp00nznet/xboxrecomp judges each difference. A state where the stand-in is wrong fails the group. Up to 4 percent of the states may have a wrong generated shader. The output gives the counts.
+In the three program fuzz groups the generated shader gives a wrong value in a few states, such as 2 for a `mad` or `add` with a lane that is a constant 0. The cause is not known, and no program of the two games showed it. So in these groups the vertex program interpreter of sp00nznet/xboxrecomp judges each difference. A state where the stand-in is wrong fails the group, and so does a position that differs by 1e-5 or less, whatever the interpreter says. Up to 4 percent of the states may have a wrong generated shader. A program that pairs `add` or `mad` with a scalar ILU operation counts as such a state when neither shader matches the interpreter (issue 57), so a wrong stand-in can pass there. The output gives the counts.
 
 It does not compare:
 
