@@ -1065,6 +1065,7 @@ std::string CompileLogTail() {
 
 void ShowError(const std::string& text) {
     LOGE("Game code: %s", text.c_str());
+    if (diag::UnattendedStart()) return;
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, host::Utf8(kGame.title).c_str(), text.c_str(), nullptr);
 }
 
