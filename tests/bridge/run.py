@@ -72,6 +72,7 @@ CONDITIONS = [
     ("f32@0x1300c==0.1", True, 0.100000001),
     ("f32@0x1300c!=0.1", False, 0.100000001),
     ("f32@0x1300c==0.100000001", True, 0.100000001),
+    ("f32@0x13010==3.40282347e+38", True, 3.40282347e38),
     ("u32@0x13008<=2309737967", True, 2309737967),
     ("u16@0x13008!=52719", False, 52719),
     ("u8@0x13008>239", False, 239),
@@ -487,7 +488,7 @@ def check_frames(env, host):
         reply,
     )
 
-    host.send("poke 13000 fbffffff0000c03fefcdab89cdcccc3d")
+    host.send("poke 13000 fbffffff0000c03fefcdab89cdcccc3dffff7f7f")
     for text, matched, value in CONDITIONS:
         code, reply = drive(env, "wait", "--frames", "2", "--until", text, "--pid", pid)
         expected = {"frames": 1 if matched else 2, "matched": matched, "value": value}
