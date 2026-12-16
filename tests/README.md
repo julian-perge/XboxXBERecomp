@@ -173,12 +173,12 @@ It does not compare:
 
 ### Known differences
 
-Two groups make states where the stand-in is known to give another colour (issue #92). They do not fail the run, and the output says `KNOWN`:
+Two groups make states where the stand-in is known to give another colour (issue #92). The known difference does not fail the run, and the output says `KNOWN`. Any other difference in these groups is `WRONG`:
 
-- `ps alpha at limit`: the alpha is at the limit of the alpha test. The stand-in adds the bias before the second product, so the alpha can round to the other side.
-- `ps fogged coordinates`: the final combiner fades a pass-through texture coordinate into the fog. The stand-in clamps a coordinate over 1 before the fog, the generated shader after it.
+- `ps alpha at limit`: the alpha is at the limit of the alpha test. The stand-in adds the bias before the second product, so the alpha can round to the other side. Only a pixel that one shader alone discards is excused.
+- `ps fogged coordinates`: the final combiner fades a pass-through texture coordinate into the fog. The stand-in clamps a coordinate over 1 before the fog, the generated shader after it. So only a red, green or blue value that is lower in the stand-in is excused, of any cause.
 
-When you fix one, remove the text of its group in `main` of `test.cpp` in the same change, so that the group can fail. The output prints a note when a known difference did not occur.
+When you fix one, remove the `KnownDifference` of its group in `main` of `test.cpp` in the same change, so that the group can fail. The output prints a note when a known difference did not occur.
 
 ### Result
 

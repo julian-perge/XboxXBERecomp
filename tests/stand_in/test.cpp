@@ -981,9 +981,16 @@ Verdict Judge(const Scene& sc, uint32_t vertex, const float* ours, const float* 
     return specialised ? kSpecialisedRight : kNeither;
 }
 
+enum class Excuses { Nothing, Discards, LowerRgb };
+struct KnownDifference {
+    Excuses excuses = Excuses::Nothing;
+    const char* text = "";
+};
+
 struct Group {
     const char* name;
-    const char* known = nullptr;
+    KnownDifference known{};
+    size_t known_off = 0;
     size_t states = 0, samples = 0, positions_off = 0, values_off = 0, unlike = 0, states_off = 0;
     double worst = 0;
     std::string worst_label;
@@ -996,7 +1003,7 @@ std::vector<Group> groups;
 
 void Finish(Group gr, bool wrong) {
     gr.wrong = wrong;
-    if (wrong && !gr.known) failures++;
+    if (wrong) failures++;
     groups.push_back(std::move(gr));
 }
 
@@ -1668,7 +1675,7 @@ VOut main(uint id : SV_VertexID) {
 std::map<StandInPixelKey, VkPipeline> stand_in_pixels;
 VkShaderModule sample_vs;
 
-void RunPixelGroup(const char* name, std::vector<std::unique_ptr<PixelScene>> scenes, const char* known = nullptr) {
+void RunPixelGroup(const char* name, std::vector<std::unique_ptr<PixelScene>> scenes, KnownDifference known = {}) {
     Group gr{name, known};
     if (scenes.size() > kCells * kCells) {
         fprintf(stderr, "%s: %zu states, the target has room for %u\n", name, scenes.size(), kCells * kCells);
@@ -1772,9 +1779,13 @@ void RunPixelGroup(const char* name, std::vector<std::unique_ptr<PixelScene>> sc
             const float* o = reinterpret_cast<const float*>(read[1].cpu) + (y * kAtlas + x) * 4;
             gr.samples++;
             bool killed_off = (r[0] == -2) != (o[0] == -2);
+            if (killed_off && known.excuses == Excuses::Discards) {
+                gr.known_off++;
+                continue;
+            }
             gr.positions_off += killed_off;
             if (killed_off) {
-                if (!known && gr.shown++ < show) {
+                if (gr.shown++ < show) {
                     save(i);
                     printf("  %s state %zu pixel %u: discarded by the %s alone\n", name, i, k, r[0] == -2 ? "specialised" : "stand-in");
                 }
@@ -1783,6 +1794,10 @@ void RunPixelGroup(const char* name, std::vector<std::unique_ptr<PixelScene>> sc
             for (int c = 0; c < 4; c++) {
                 double d = Difference(o[c], r[c]);
                 if (d == 0) continue;
+                if (d > 1e-5 && c < 3 && o[c] < r[c] && known.excuses == Excuses::LowerRgb) {
+                    gr.known_off++;
+                    continue;
+                }
                 gr.values_off++;
                 if (d > 1e-5 && low_bit_mux[i]) {
                     gr.mux_off++;
@@ -1791,7 +1806,7 @@ void RunPixelGroup(const char* name, std::vector<std::unique_ptr<PixelScene>> sc
                 gr.states_off += d > 1e-5;
                 if (d == INFINITY) gr.unlike++;
                 else if (d > gr.worst) gr.worst = d, gr.worst_label = "state " + std::to_string(i);
-                if (d > 1e-5 && !known && gr.shown++ < show) {
+                if (d > 1e-5 && gr.shown++ < show) {
                     save(i);
                     printf("  %s state %zu pixel %u.%d: stand-in %.7g specialised %.7g, modes %05X kinds %d%d%d%d%s\n", name, i, k, c, o[c], r[c],
                            scenes[i]->pk.tex_modes, int(MakeStandInPixelKey(scenes[i]->pk).kinds[0]), int(MakeStandInPixelKey(scenes[i]->pk).kinds[1]),
@@ -1870,7 +1885,7 @@ int main(int argc, char** argv) {
     MakeKindSets();
     rng.seed(seed);
     MakeTextures();
-    auto pixels = [&](const char* name, size_t count, bool programmable, PixelOptions o, const char* known = nullptr) {
+    auto pixels = [&](const char* name, size_t count, bool programmable, PixelOptions o, KnownDifference known = {}) {
         if (wanted(name)) RunPixelGroup(name, Many(count, [&] { return FuzzPixel(programmable, o); }), known);
     };
     pixels("ps combiners", 300, true, {0, 0, 0, 0});
@@ -1889,9 +1904,9 @@ int main(int argc, char** argv) {
     pixels("ps two sided", 60, true, {0, 0, 0, 1});
     pixels("ps everything", 200, true, {0.5f, 0.5f, 0.4f, 0.5f, true});
     pixels("ps alpha at limit", 100, true, {.quad = 0, .alpha_test = 1, .kill = 0, .two_sided = 0, .alpha_at_limit = true},
-           "the stand-in rounds an alpha at the limit of the alpha test another way, #92");
+           {Excuses::Discards, "the stand-in rounds an alpha at the limit of the alpha test another way, #92"});
     pixels("ps fogged coordinates", 100, true, {.quad = 0, .alpha_test = 0, .kill = 0, .two_sided = 0, .fogged_coordinates = true},
-           "the stand-in clamps a coordinate over 1 before the fog, #92");
+           {Excuses::LowerRgb, "the stand-in clamps a coordinate over 1 before the fog, #92"});
 
     if (groups.empty()) {
         fprintf(stderr, "no group has \"%s\" in its name\n", only.c_str());
@@ -1901,7 +1916,7 @@ int main(int argc, char** argv) {
     for (auto& gr : groups)
         printf("%-24s %7zu %7zu %9zu %12zu %12zu %14.3g  %s%s%s\n", gr.name, gr.states, gr.states_off, gr.samples, gr.positions_off, gr.values_off,
                gr.worst, gr.worst_label.c_str(), gr.unlike ? (" UNLIKE " + std::to_string(gr.unlike)).c_str() : "",
-               !gr.wrong ? "" : gr.known ? " KNOWN" : " WRONG");
+               gr.wrong ? " WRONG" : gr.known_off ? " KNOWN" : "");
     for (auto& gr : groups)
         if (std::any_of(std::begin(gr.verdicts), std::end(gr.verdicts), [](int n) { return n > 0; }))
             printf("%s, states that differ by more than 1e-5 or in a position bit, by the CPU reference: stand-in right %d, "
@@ -1913,8 +1928,13 @@ int main(int argc, char** argv) {
     for (auto& gr : groups) mux_states += gr.mux_states, mux_off += gr.mux_off;
     printf("pixel states that mux by the low bit of r0.a: %zu, channel values that picked the other input: %zu (not in the table)\n",
            mux_states, mux_off);
-    for (auto& gr : groups)
-        if (gr.known) printf("%s: %s%s\n", gr.wrong ? "known" : "note, did not occur", gr.known, gr.wrong ? "" : ": remove it if it is fixed");
+    for (auto& gr : groups) {
+        if (gr.known.excuses == Excuses::Nothing) continue;
+        if (gr.known_off)
+            printf("known: %s: %zu %s (not in the table)\n", gr.known.text, gr.known_off,
+                   gr.known.excuses == Excuses::Discards ? "pixels discarded by one shader alone" : "rgb values");
+        else printf("note, did not occur: %s: remove it if it is fixed\n", gr.known.text);
+    }
     if (compile_errors) failures++;
     printf("%s\n", failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
