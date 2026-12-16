@@ -10,13 +10,11 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
-#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -48,6 +46,7 @@
 #include "core/log.h"
 #include "gpu/backend_common.h"
 #include "gpu/build_threads.h"
+#include "gpu/shader_files.h"
 #include "gpu/spirv.h"
 #include "gpu/stand_in.h"
 #include "gpu/texturedumper.h"
@@ -102,25 +101,14 @@ void GetClientRect(HWND, RECT* rc) {
 }
 #endif
 
-// The disk cache: shadercache/ beside the executable holds one SPIR-V file for each shader the renderer compiled, and
-// the driver's pipeline cache in pipeline.bin, so that the next start compiles neither again. Each file starts with a
-// head that holds the size and a hash of the data after it. A file whose head does not match its data, such as a file
-// that was cut short, is read as no file, and the next write replaces it.
 namespace fs = std::filesystem;
 
-constexpr uint32_t kSpirvFileMagic = 0x31565053;  // "SPV1"
-constexpr uint32_t kSpirvMagic = 0x07230203;
+constexpr ShaderFileKind kSpirvFiles{
+    .folder = "spirv", .extension = ".spv", .file_magic = 0x31565053, .code_magic = 0x07230203};
 constexpr char kPipelineFileMagic[8] = {'X', 'B', 'E', 'P', 'I', 'P', 'E', '1'};
 // The pipeline cache is written once no new pipeline was made for this long, so that a scene that makes many
 // pipelines at once is written once, after it loaded.
 constexpr auto kPipelineQuiet = std::chrono::seconds(2);
-
-struct SpirvFileHead {
-    uint32_t magic;
-    uint32_t bytes;
-    uint64_t key;
-    uint64_t hash;
-};
 
 // Vulkan's own header at the start of the data names the device and the driver. This head adds the driver version
 // and the pointer size, which a driver can leave out of its cache UUID.
@@ -135,81 +123,10 @@ struct PipelineFileHead {
     uint64_t hash;
 };
 
-bool ReadWholeFile(const fs::path& path, std::vector<uint8_t>& out) {
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return false;
-    out.assign(std::istreambuf_iterator<char>(f), {});
-    return !f.bad();
-}
-
-// The data goes to a temporary file that is then renamed over the old one, so that a second copy of the game that
-// reads the file at the same time gets the whole old file or the whole new one. When two copies write it, the last
-// rename wins.
-bool WriteWholeFile(const fs::path& path, const void* head, size_t head_bytes, const void* data, size_t bytes) {
-    static const uint64_t process = (uint64_t(std::random_device{}()) << 32) | std::random_device{}();
-    static std::atomic<uint64_t> serial{0};
-    std::error_code ec;
-    fs::create_directories(path.parent_path(), ec);
-    char tail[40];
-    std::snprintf(tail, sizeof(tail), ".%016llx.%llu.tmp", (unsigned long long)process,
-                  (unsigned long long)serial.fetch_add(1));
-    fs::path tmp = path;
-    tmp += tail;
-    bool ok;
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        f.write(static_cast<const char*>(head), std::streamsize(head_bytes));
-        f.write(static_cast<const char*>(data), std::streamsize(bytes));
-        f.close();
-        ok = !f.fail();
-    }
-    if (ok) fs::rename(tmp, path, ec);
-    if (!ok || ec) {
-        fs::remove(tmp, ec);
-        return false;
-    }
-    return true;
-}
-
-// A game that ends between the write of a temporary file and its rename leaves the file behind, under a name that no
-// later start uses again. One that is older than any write takes is removed.
-void RemoveStaleTempFiles(const fs::path& dir) {
-    std::error_code ec;
-    auto now = fs::file_time_type::clock::now();
-    for (const fs::directory_entry& e : fs::directory_iterator(dir, ec)) {
-        std::error_code fec;
-        if (e.path().extension() == ".tmp" && e.is_regular_file(fec) &&
-            now - e.last_write_time(fec) > std::chrono::minutes(10))
-            fs::remove(e.path(), fec);
-    }
-}
-
-fs::path SpirvFile(const fs::path& dir, uint64_t key) {
-    char name[32];
-    std::snprintf(name, sizeof(name), "%016llx.spv", (unsigned long long)key);
-    return dir / "spirv" / name;
-}
-
-// null when the file is missing or does not hold the whole module of this key
 ComPtr<ID3DBlob> ReadSpirvFile(const fs::path& path, uint64_t key) {
-    std::vector<uint8_t> file;
-    if (!ReadWholeFile(path, file) || file.size() < sizeof(SpirvFileHead) + sizeof(uint32_t)) return nullptr;
-    SpirvFileHead head;
-    std::memcpy(&head, file.data(), sizeof(head));
-    const uint8_t* data = file.data() + sizeof(head);
-    size_t bytes = file.size() - sizeof(head);
-    uint32_t first;
-    std::memcpy(&first, data, sizeof(first));
-    if (head.magic != kSpirvFileMagic || head.key != key || head.bytes != bytes || bytes % 4 || first != kSpirvMagic ||
-        Hash(data, bytes) != head.hash)
-        return nullptr;
-    return SpirvBlob(data, bytes);
-}
-
-void WriteSpirvFile(const fs::path& path, uint64_t key, ID3DBlob* code) {
-    SpirvFileHead head{kSpirvFileMagic, uint32_t(code->GetBufferSize()), key,
-                       Hash(code->GetBufferPointer(), code->GetBufferSize())};
-    WriteWholeFile(path, &head, sizeof(head), code->GetBufferPointer(), code->GetBufferSize());
+    std::vector<uint8_t> code = ReadShaderFileOrEmpty(path, kSpirvFiles, key);
+    if (code.empty() || code.size() % sizeof(uint32_t)) return nullptr;
+    return SpirvBlob(code.data(), code.size());
 }
 
 uint32_t LittleEndian32(const uint8_t* p) {
@@ -937,7 +854,8 @@ private:
     bool Acquire(VkSemaphore acquired, uint32_t& index);
     void DrawFrame(Target* t, uint32_t index);
     bool EnsureOutTargets();
-    void DrawHdr10Frame(Target* t, Image& bb);
+    void DrawHdr10Frame(Target* t, Image& bb, bool save);
+    void SaveOutTargets();
     void BlitFrame(Target& t);
     void RenderUi();
     void PresentImage(uint32_t index);
@@ -2048,7 +1966,7 @@ VkShaderModule VulkanBackend::CreateModule(const std::string& src, const char* e
     uint64_t key = Hash(&hash, sizeof(hash), spirv_seed_);
     ComPtr<ID3DBlob> code;
     if (!cache_dir_.empty()) {
-        file = SpirvFile(cache_dir_, key);
+        file = ShaderFile(cache_dir_, kSpirvFiles, key);
         code = ReadSpirvFile(file, key);
     }
     if (code) {
@@ -2061,7 +1979,7 @@ VkShaderModule VulkanBackend::CreateModule(const std::string& src, const char* e
             LOGE("vulkan: %s compile failed: %s", profile, errors.c_str());
             LOGE("%s", src.c_str());
         } else if (!file.empty()) {
-            WriteSpirvFile(file, key, code.Get());
+            WriteShaderFile(file, kSpirvFiles, key, code->GetBufferPointer(), code->GetBufferSize());
         }
     }
     spirv_us_ += uint64_t(PerfMs(t) * 1000);
@@ -2149,7 +2067,7 @@ void VulkanBackend::OpenShaderCache() {
     }
     cache_dir_ = app::ExeDir() / "shadercache";
     RemoveStaleTempFiles(cache_dir_);
-    RemoveStaleTempFiles(cache_dir_ / "spirv");
+    RemoveStaleTempFiles(cache_dir_ / kSpirvFiles.folder);
     std::string id = SpirvCompilerId();
     spirv_seed_ = Hash(id.data(), id.size());
     VkPhysicalDeviceProperties p;
@@ -3704,11 +3622,11 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
     Image& bb = swap_images_[index];
     // what the image held is not kept
     bb.layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    bool save = std::exchange(present_capture_pending_, false);
     if (hdr_out_) {
-        present_capture_pending_ = false;
         // without its targets an HDR10 swap chain image stays black
         if (EnsureOutTargets()) {
-            DrawHdr10Frame(t, bb);
+            DrawHdr10Frame(t, bb, save);
         } else {
             ClearImage(bb);
         }
@@ -3716,8 +3634,7 @@ void VulkanBackend::DrawFrame(Target* t, uint32_t index) {
         return;
     }
     Image readable_frame;
-    bool save = present_capture_pending_ && CreateImage({kSwapFormat, bb_w_, bb_h_, kColorUsage}, readable_frame);
-    present_capture_pending_ = false;
+    save = save && CreateImage({kSwapFormat, bb_w_, bb_h_, kColorUsage}, readable_frame);
     BeginRendering(save ? &readable_frame : &bb, nullptr);
     VkClearAttachment black{VK_IMAGE_ASPECT_COLOR_BIT, 0, {}};
     black.clearValue.color.float32[3] = 1;
@@ -3748,7 +3665,7 @@ bool VulkanBackend::EnsureOutTargets() {
 }
 
 // the frame and the panel each into a target of their own, then both into the swap chain image at SDR white
-void VulkanBackend::DrawHdr10Frame(Target* t, Image& bb) {
+void VulkanBackend::DrawHdr10Frame(Target* t, Image& bb, bool save) {
     VkPipeline p = Finish(*EnsurePass({kSdrHdr10Hlsl, "vs", "psmain", bb.format}));
     if (!p) return;
     for (Image& o : out_) ClearImage(o);
@@ -3756,12 +3673,26 @@ void VulkanBackend::DrawHdr10Frame(Target* t, Image& bb) {
     if (t) BlitFrame(*t);
     SetBlitTarget(out_[1]);
     RenderUi();
+    if (save) SaveOutTargets();
     Transition(out_[0], kReadOnly);
     Transition(out_[1], kReadOnly);
     SetBlitTarget(bb);
     const VkImageView views[kStages] = {out_[0].view, out_[1].view};
     float c[4] = {paper_nits_};
     DrawFullScreen(p, c, sizeof(c), views);
+}
+
+void VulkanBackend::SaveOutTargets() {
+    std::vector<uint8_t> px, panel;
+    if (!ReadBack(out_[0], bb_w_, bb_h_, px) || !ReadBack(out_[1], bb_w_, bb_h_, panel)) return;
+    for (size_t i = 0; i < px.size(); i += 4) {
+        uint32_t frame_share = 255u - panel[i + 3];
+        for (size_t c = i; c < i + 3; c++) {
+            px[c] = uint8_t(std::min(panel[c] + (px[c] * frame_share + 127) / 255, 255u));
+        }
+        px[i + 3] = 255;
+    }
+    WriteBmp(cap_, "present", px, bb_w_, bb_h_);
 }
 
 void VulkanBackend::BlitFrame(Target& t) {

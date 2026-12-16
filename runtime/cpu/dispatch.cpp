@@ -213,7 +213,11 @@ bool ApplyPseudoRelocations(HMODULE m, const std::filesystem::path& dll) {
 // the game code DLL and its tables; data comes by name, as the delay loaded imports carry only functions
 bool Load(const std::filesystem::path& dll) {
     HMODULE m = LoadLibraryW(dll.c_str());
-    if (!m) return false;
+    if (!m) {
+        DWORD error = GetLastError();
+        LOGE("game code: %ls could not be loaded (error %lu)", dll.filename().c_str(), error);
+        return false;
+    }
 #ifdef __MINGW32__
     if (!ApplyPseudoRelocations(m, dll)) return false;
 #endif
@@ -222,10 +226,16 @@ bool Load(const std::filesystem::path& dll) {
     auto* lo = reinterpret_cast<const uint32_t*>(GetProcAddress(m, "X86CodeBase"));
     auto* hi = reinterpret_cast<const uint32_t*>(GetProcAddress(m, "X86CodeEnd"));
     auto* entry = reinterpret_cast<const uint32_t*>(GetProcAddress(m, "X86EntryPoint"));
-    if (!g_mappings || !g_continuations || !lo || !hi || !entry) return false;
+    if (!g_mappings || !g_continuations || !lo || !hi || !entry) {
+        LOGE("game code: %ls lacks one of its tables", dll.filename().c_str());
+        return false;
+    }
 #ifdef IMAGE_NAMED
     auto* symbols = reinterpret_cast<const X86Symbol*>(GetProcAddress(m, "X86Symbols"));
-    if (!symbols) return false;
+    if (!symbols) {
+        LOGE("game code: %ls has no X86Symbols", dll.filename().c_str());
+        return false;
+    }
     hle::ResolveSymbols(symbols);
 #endif
     g_lo = *lo;
