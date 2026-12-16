@@ -351,24 +351,35 @@ uint32_t AllocateVirtual(uint32_t& base, uint32_t& size, uint32_t type, uint32_t
     return 0;
 }
 
+static void KeepPart(const Reservation& block, uint32_t start, uint32_t from, uint32_t to) {
+    if (from == to) return;
+    auto page = [&](uint32_t va) { return block.commit.begin() + (va - start) / kPage; };
+    g_reserved[from] = Reservation{to - from, block.protect, std::vector<uint8_t>(page(from), page(to))};
+}
+
 uint32_t FreeVirtual(uint32_t& base, uint32_t& size, uint32_t type) {
+    constexpr uint32_t kStatusUnableToFreeVm = 0xC000001A, kStatusFreeVmNotAtBase = 0xC000009F,
+                       kStatusMemoryNotAllocated = 0xC00000A0;
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     uint32_t start;
     Reservation* r = FindReservation(base, &start);
-    if (!r) return 0xC000009F;  // STATUS_MEMORY_NOT_ALLOCATED
-    if (type & kMemRelease) {
-        uint32_t sz = r->size;
-        Decommit(start, sz);
-        g_reserved.erase(start);
-        g_user.Release(start, sz);
-        base = start;
-        size = sz;
-        return 0;
-    }
-    uint32_t first = base & ~(kPage - 1);
-    uint32_t end = size ? (base + size + kPage - 1) & ~(kPage - 1) : start + r->size;
+    if (!r) return kStatusMemoryNotAllocated;
+    const bool release = type & kMemRelease;
+    const uint32_t first = base & ~(kPage - 1), block_end = start + r->size;
+    if (release && !size && first != start) return kStatusFreeVmNotAtBase;
+    const uint64_t range_end = size ? (uint64_t(base) + size + kPage - 1) & ~uint64_t(kPage - 1) : block_end;
+    if (range_end > block_end) return kStatusUnableToFreeVm;
+    const uint32_t end = uint32_t(range_end);
     Decommit(first, end - first);
-    for (uint32_t p = first; p < end; p += kPage) r->commit[(p - start) / kPage] = 0;
+    if (release) {
+        const Reservation block = std::move(*r);
+        g_reserved.erase(start);
+        g_user.Release(first, end - first);
+        KeepPart(block, start, start, first);
+        KeepPart(block, start, end, block_end);
+    } else {
+        for (uint32_t p = first; p < end; p += kPage) r->commit[(p - start) / kPage] = 0;
+    }
     base = first;
     size = end - first;
     return 0;
