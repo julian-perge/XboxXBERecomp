@@ -136,6 +136,69 @@ When you fix a known issue, remove its `[[known]]` entry in the same change. A d
 
 `shader_oracle/third_party/xboxrecomp` holds unchanged files of sp00nznet/xboxrecomp at commit 37b61d5 with their licence: the register combiner evaluator and the vertex program interpreter (`src/kernel`).
 
+## Stand-in shaders
+
+```
+uv run tests/stand_in/run.py
+```
+
+It checks that the stand-in shaders of `runtime/gpu/stand_in.cpp` draw the same as the shaders that `runtime/gpu/shaders.cpp` generates for one state.
+The Vulkan renderer draws with a stand-in until the pipeline of a draw is built, so a difference is a draw that changes its look once.
+Run it before you merge a change in `runtime/gpu/shaders.cpp` or `runtime/gpu/stand_in.cpp`: some drawing rules are written in both files, and this test fails when only one of them changes.
+It runs on macOS only, on the GPU of the computer. It needs `uv`, `clang++` (Command Line Tools) and Homebrew with `brew install glslang molten-vk vulkan-headers vulkan-loader`.
+Each run builds the test into `out/stand_in`.
+
+What it runs, each group with seed 1:
+
+- `vs oracle cases`: the vertex states in `shader_oracle/cases`.
+- `vs formats`, `vs one lane`, `vs transform programs`: each vertex format, `add` and `mad` with one lane read, and programs as the XDK writes them.
+- `vs program fuzz`: three groups of 200 random vertex programs. `wild` adds each vertex format, `a0`, the back colours and missing inputs. `written` writes each temporary register first.
+- `vs fixed transform`, `vs fixed quads`, `vs pretransformed`: the fixed-function vertex pipeline with lights and texture coordinate generation.
+- `equal`: one shader draws the depth, then the other draws with the depth test EQUAL, in both orders.
+- `ps`: random register combiners, texture modes and fixed-function stages, with the alpha test, alpha kill, two sided lighting and screen quads.
+- `vs dumped` and `ps dumped`: the dumped states of the games, when the dumps folder has them. It is the folder of the shader oracle (see "Dumped states" there), and `--dumps` or `XBE_SHADER_DUMPS` change it. The dumps are game data and are not in the repo. Without dumps the run says `dumped states 0 NONE`.
+
+How it works: `test.cpp` is compiled with the two files under test and draws each state twice on a Vulkan device. For a vertex state it reads back all outputs of both vertex shaders. For a pixel state both pixel shaders draw 16x16 pixels into a float target. Positions must be equal in each bit. The other outputs may differ by 1e-4, and pixels by 2e-3 in at most 12 channel values of a group, because a filter weight can round the other way.
+
+In the three program fuzz groups the generated shader gives a wrong value in a few states, such as 2 for a `mad` or `add` with a lane that is a constant 0. The cause is not known, and no program of the two games showed it. So in these groups the vertex program interpreter of sp00nznet/xboxrecomp judges each difference. A state where the stand-in is wrong fails the group, and so does a position that differs by 1e-5 or less, whatever the interpreter says. Up to 4 percent of the states may have a wrong generated shader. A program that pairs `add` or `mad` with a scalar ILU operation counts as such a state when neither shader matches the interpreter (issue 57), so a wrong stand-in can pass there. The output gives the counts.
+
+With another seed a fuzz group can fail although both files are right, because the shader compiler treats the generated shader in another way than the loop of the stand-in. Of the seeds 1 to 12, two fail on an M2 Pro with MoltenVK 1.4.2, both in `vs program fuzz written`:
+
+- Seed 3, state 148: `rcp` of a result of `exp`. The fast math of Metal computes `1 / exp2(x)` as `exp2(-x)` in the generated shader, also for a `precise` value, and the last bits of the position change. `rcp` and `rcc` of a result of `rcp`, `exp` or `lit`, and `log` of a result of `exp`, can do the same. `MVK_CONFIG_FAST_MATH_ENABLED=0 uv run tests/stand_in/run.py --only "vs program fuzz" --seed 3` passes.
+- Seed 12, state 141: `exp` of a number that is known when the shader is compiled. The compiler gives 0.5 for `exp2(-1)`, and the GPU gives 0.49999994. This seed fails without fast math too.
+
+In the 175 captured vertex programs of the two games no position comes from `exp`, `log` or `lit`, and `vs dumped` has no difference. Set `MVK_CONFIG_FAST_MATH_ENABLED=0` only to find the cause of a failure in these three groups: without fast math `vs one lane` and `vs dumped` fail, because the generated shader then gives wrong texture coordinates and colours.
+
+It does not compare:
+
+- Either shader with the NV2A. A rule that is wrong in both files passes. The shader oracle checks that.
+- Draws of points, and states for which `FillStandIn` gives no stand-in.
+- A fuzz program that computes an infinity, a value past 1e15 or 0 to the power 0.
+- A pixel state that muxes on the low bit of `r0.a`, where a difference in the last bit picks the other input. The output says how many channel values that were.
+- The HLSL that DXC compiles on Windows. The test compiles with glslang, and it changes the generated vertex shaders so that glslang does not fold a comparison of two constant vectors wrongly.
+- Blending, and the choice of the stand-in pipeline in `vulkan.cpp`.
+
+### Known differences
+
+Two groups make states where the stand-in is known to give another colour (issue #92). The known difference does not fail the run, and the output says `KNOWN`. Any other difference in these groups is `WRONG`:
+
+- `ps alpha at limit`: the alpha is at the limit of the alpha test. The stand-in adds the bias before the second product, so the alpha can round to the other side. Only a pixel that one shader alone discards is excused.
+- `ps fogged coordinates`: the final combiner fades a pass-through texture coordinate into the fog. The stand-in clamps a coordinate over 1 before the fog, the generated shader after it. So only a red, green or blue value that is lower in the stand-in is excused, of any cause.
+
+When you fix one, remove the `KnownDifference` of its group in `main` of `test.cpp` in the same change, so that the group can fail. The output prints a note when a known difference did not occur.
+
+### Result
+
+`PASS` and exit code 0 mean that no group is `WRONG`. `FAIL` and exit code 1 mean that a group is, that a state did not run, or that the test crashed or ran into the time limit. The script prints the first differences of each group with both values, and writes the generated shader of those states to `out/stand_in/failures`.
+
+| Option | Use |
+| --- | --- |
+| `--only <text>` | Run only the groups whose name holds the text |
+| `--seed N` | Change the random states |
+| `--dumps <folder>` | Read the dumped states from this folder |
+| `--show N` | Differences to print for each group (default 3) |
+| `--timeout SECONDS` | Stop the test and report `FAIL` after this time, without the build (default 600) |
+
 ## Bridge
 
 ```
