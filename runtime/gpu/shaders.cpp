@@ -126,8 +126,6 @@ std::string Src(const Tok& k, int which, uint16_t regs) {
         neg = k.f(2, 10, 1);
         sw[0] = k.f(2, 8, 2), sw[1] = k.f(2, 6, 2), sw[2] = k.f(2, 4, 2), sw[3] = k.f(2, 2, 2);
         reg = k.f(2, 0, 2) << 2 | k.f(3, 30, 2), mux = k.f(3, 28, 2);
-        uint32_t ilu = k.f(1, 25, 3);
-        if (ilu >= 2 && ilu <= 6) sw[1] = sw[2] = sw[3] = sw[0];  // scalar ops read x
     }
     // mux: 1 temporary (R12 reads oPos), 2 input, 3 constant
     std::string base;
