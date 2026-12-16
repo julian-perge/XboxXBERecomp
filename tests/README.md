@@ -162,6 +162,13 @@ How it works: `test.cpp` is compiled with the two files under test and draws eac
 
 In the three program fuzz groups the generated shader gives a wrong value in a few states, such as 2 for a `mad` or `add` with a lane that is a constant 0. The cause is not known, and no program of the two games showed it. So in these groups the vertex program interpreter of sp00nznet/xboxrecomp judges each difference. A state where the stand-in is wrong fails the group, and so does a position that differs by 1e-5 or less, whatever the interpreter says. Up to 4 percent of the states may have a wrong generated shader. A program that pairs `add` or `mad` with a scalar ILU operation counts as such a state when neither shader matches the interpreter (issue 57), so a wrong stand-in can pass there. The output gives the counts.
 
+With another seed a fuzz group can fail although both files are right, because the shader compiler treats the generated shader in another way than the loop of the stand-in. Of the seeds 1 to 12, two fail on an M2 Pro with MoltenVK 1.4.2, both in `vs program fuzz written`:
+
+- Seed 3, state 148: `rcp` of a result of `exp`. The fast math of Metal computes `1 / exp2(x)` as `exp2(-x)` in the generated shader, also for a `precise` value, and the last bits of the position change. `rcp` and `rcc` of a result of `rcp`, `exp` or `lit`, and `log` of a result of `exp`, can do the same. `MVK_CONFIG_FAST_MATH_ENABLED=0 uv run tests/stand_in/run.py --only "vs program fuzz" --seed 3` passes.
+- Seed 12, state 141: `exp` of a number that is known when the shader is compiled. The compiler gives 0.5 for `exp2(-1)`, and the GPU gives 0.49999994. This seed fails without fast math too.
+
+In the 175 captured vertex programs of the two games no position comes from `exp`, `log` or `lit`, and `vs dumped` has no difference. Set `MVK_CONFIG_FAST_MATH_ENABLED=0` only to find the cause of a failure in these three groups: without fast math `vs one lane` and `vs dumped` fail, because the generated shader then gives wrong texture coordinates and colours.
+
 It does not compare:
 
 - Either shader with the NV2A. A rule that is wrong in both files passes. The shader oracle checks that.
