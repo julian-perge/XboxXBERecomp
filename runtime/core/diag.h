@@ -41,7 +41,8 @@ inline std::atomic<bool>& NoDrawReuseSwitch() {
 }
 inline bool NoDrawReuse() { return NoDrawReuseSwitch().load(std::memory_order_relaxed); }
 
-// XBE_NO_SHADER_CACHE set and not 0: the Vulkan renderer neither reads nor writes shadercache/ beside the executable
+// XBE_NO_SHADER_CACHE set and not 0: the Vulkan and Direct3D 12 renderers neither read nor write shadercache/
+// beside the executable
 inline bool NoShaderCache() {
     static const bool on = [] {
         const char* v = std::getenv("XBE_NO_SHADER_CACHE");
