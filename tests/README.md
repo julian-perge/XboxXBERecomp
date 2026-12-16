@@ -95,7 +95,7 @@ To make them:
 
 1. In a worktree of the game repo, apply the capture patch to the SDK and build: `git -C sdk apply <this checkout>/tests/shader_oracle/capture_state.patch`, then `build.bat`. Do not commit the patch there. It makes `CaptureShaders` write a `.state` file beside each shader of a captured frame.
 2. Run the walk of the game with frame captures, with the sound off: `tools/check_windows.sh household vulkan` in bustinout-recomp, `tools/check_windows.sh city vulkan` in urbz-recomp.
-3. Collect: `uv run tests/shader_oracle/run.py --collect <game worktree>/out/check --game bustinout` (or `--game urbz`). The walk keeps only the newest 12 captured frames, so run this command each few seconds while the walk runs. It copies each new state once, named by its hash.
+3. Collect: `uv run tests/shader_oracle/run.py --collect <game worktree>/out/check --game bustinout` (or `--game urbz`). The walk of The Urbz keeps only the newest 12 captured frames, so run this command each few seconds while that walk runs. The walk of Bustin' Out keeps all its frames, so run the command once after it. The command copies each new state once, named by its hash.
 
 On 2026-12-05 the two walks gave 609 states of Bustin' Out and 1841 of The Urbz: 2361 vertex programs and 89 pixel states, all 89 programmable.
 
