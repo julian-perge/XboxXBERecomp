@@ -450,7 +450,7 @@ VOut FixedTransform(uint id) {
 const char* kVertexMainHlsl = R"(
 VOut main(uint id : SV_VertexID) {
     if (draw.x != 0) return FixedTransform(id);
-    oD0 = oB0 = oT0 = oT1 = oT2 = oT3 = float4(0, 0, 0, 1);
+    oD0 = oD1 = oB0 = oB1 = oT0 = oT1 = oT2 = oT3 = float4(0, 0, 0, 1);
     precise float4 clip_zv = 0, clip_zr = 0, clip_wv = 1, clip_wr = 0;
     for (uint n = 0; n < draw.y; n++) {
         uint4 k = microcode[n];
@@ -868,8 +868,6 @@ bool ReadsInput(const uint32_t (&k)[4]) {
 void DecodeInstruction(const uint32_t* k, uint32_t clip, uint32_t (&out)[4]) {
     uint32_t mac = Field(k, 1, 21, 4), ilu = Field(k, 1, 25, 3);
     uint32_t swizzle = Field(k, 2, 2, 8);
-    bool scalar = ilu >= 2 && ilu <= 6;
-    if (scalar) swizzle = (swizzle >> 6) * 0x55;
     out[0] = mac | ilu << kIluShift | clip | ReadOperands(mac, ilu);
     out[1] = DecodeOperand(k, Field(k, 2, 26, 2), Field(k, 2, 28, 4), Field(k, 1, 0, 8), Field(k, 1, 8, 1));
     out[2] = DecodeOperand(k, Field(k, 2, 11, 2), Field(k, 2, 13, 4), Field(k, 2, 17, 8), Field(k, 2, 25, 1));
