@@ -67,6 +67,9 @@ CONDITIONS = [
     ("u16@0x13000==65531", True, 65531),
     ("f32@0x13004>=1.5", True, 1.5),
     ("f32@0x13004<1.5", False, 1.5),
+    ("f32@0x1300c==0.1", True, 0.100000001),
+    ("f32@0x1300c!=0.1", False, 0.100000001),
+    ("f32@0x1300c==0.100000001", True, 0.100000001),
     ("u32@0x13008<=2309737967", True, 2309737967),
     ("u16@0x13008!=52719", False, 52719),
     ("u8@0x13008>239", False, 239),
@@ -93,6 +96,8 @@ BAD_PRESSES = [
     ("press a 5 until u64@0x10==1", "bad condition u64@0x10==1"),
     ("press a 5 until u8@0x10=1", "bad condition u8@0x10=1"),
     ("press a 5 until u8@0x10==nan", "bad condition u8@0x10==nan"),
+    ("press a 5 until f32@0x10==1e39", "bad condition f32@0x10==1e39"),
+    ("press a 5 until f32@0x10==-1e39", "bad condition f32@0x10==-1e39"),
     ("press a 5 until u8@0x123456789==1", "bad condition u8@0x123456789==1"),
     ("press a 5 until value:==1", "bad condition value:==1"),
     *(
@@ -433,7 +438,7 @@ def check_frames(env, host):
         reply,
     )
 
-    host.send("poke 13000 fbffffff0000c03fefcdab89")
+    host.send("poke 13000 fbffffff0000c03fefcdab89cdcccc3d")
     for text, matched, value in CONDITIONS:
         code, reply = drive(env, "wait", "--frames", "2", "--until", text, "--pid", pid)
         expected = {"frames": 1 if matched else 2, "matched": matched, "value": value}

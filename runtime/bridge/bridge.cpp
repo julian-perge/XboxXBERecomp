@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cfloat>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -374,6 +375,10 @@ bool ParseCondition(const std::string& text, Condition& condition) {
     const char* const* type = std::find(std::begin(kTypes), std::end(kTypes), left.substr(0, sign));
     if (type == std::end(kTypes)) return false;
     condition.type = Type(type - kTypes);
+    if (condition.type == kF32) {
+        if (std::fabs(condition.number) > FLT_MAX) return false;
+        condition.number = static_cast<float>(condition.number);
+    }
     return ParseChain(left.substr(sign + 1), condition);
 }
 
