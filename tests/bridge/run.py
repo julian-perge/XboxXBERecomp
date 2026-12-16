@@ -368,9 +368,10 @@ def check_requests(port, token):
     reply = raw(port, token.encode() + b" bogus\n")
     check("unknown command", reply == {"error": "unknown command bogus"}, reply)
     reply = raw(port, token.encode() + b" log abc\n")
-    check("log with a bad sequence", "error" in reply, reply)
+    check("log with a bad sequence", reply == {"error": "bad sequence abc"}, reply)
     reply = raw(port, b"x" * 5000)
-    check("request longer than 4 KiB", "error" in reply, reply)
+    error = "request longer than 4096 bytes"
+    check("request longer than 4 KiB", reply == {"error": error}, reply)
     reply = raw(port, token.encode() + b" status\r\n")
     check("status after the bad requests", reply.get("host") == "bridge test", reply)
 
