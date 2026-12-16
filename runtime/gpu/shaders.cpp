@@ -70,7 +70,10 @@ std::string Common() { return kCommonHead + Hooks().Constants() + kCommonTail; }
 // vertex programs
 
 const char* kVsHelpers = R"(
-float4 mac_mul(float4 a, float4 b) { return (a == 0 || b == 0) ? (float4)0 : a * b; }
+float4 mac_mul(float4 a, float4 b) {
+    float4 signed_zero = asfloat((asuint(a) ^ asuint(b)) & 0x80000000);
+    return (a == 0 || b == 0) ? signed_zero : a * b;
+}
 int mac_arl(float v) { return (int)floor(v + 1e-3); }
 // magnitude clamped between 1 / 2^64 and 2^64, sign kept
 float magclamp(float v) { float m = clamp(abs(v), 5.42101e-20, 1.84467e+19); return v < 0 ? -m : m; }
@@ -91,7 +94,7 @@ float4 ilu_log(float v) {
 float4 ilu_lit(float4 s) {
     const float cap = 127.99609375;
     float diffuse = max(s.x, 0);
-    float spec = exp2(clamp(s.w, -cap, cap) * log2(max(s.y, 0)));
+    float spec = s.w == 0 ? 1 : exp2(clamp(s.w, -cap, cap) * log2(max(s.y, 0)));
     return float4(1, diffuse, diffuse > 0 ? spec : 0, 1);
 }
 float fogfactor(float d) {

@@ -173,7 +173,7 @@ It does not compare:
 
 - Either shader with the NV2A. A rule that is wrong in both files passes. The shader oracle checks that.
 - Draws of points, and states for which `FillStandIn` gives no stand-in.
-- A fuzz program that computes an infinity, a value past 1e15 or 0 to the power 0.
+- A fuzz program that computes an infinity or a value past 1e15.
 - A pixel state that muxes on the low bit of `r0.a`, where a difference in the last bit picks the other input. The output says how many channel values that were.
 - The HLSL that DXC compiles on Windows. The test compiles with glslang, and it changes the generated vertex shaders so that glslang does not fold a comparison of two constant vectors wrongly.
 - Blending, and the choice of the stand-in pipeline in `vulkan.cpp`.
