@@ -6,6 +6,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <winver.h>
 #include <d3d12.h>
 #include <d3d12sdklayers.h>
 #include <d3dcompiler.h>
@@ -22,8 +23,10 @@
 #include <filesystem>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include <imgui.h>
 #include <backends/imgui_impl_dx12.h>
@@ -36,6 +39,7 @@
 #include "gpu/backend.h"
 #include "gpu/backend_common.h"
 #include "gpu/ext.h"
+#include "gpu/shader_files.h"
 #include "gpu/shaders.h"
 #include "gpu/texture.h"
 #include "gpu/texturedumper.h"
@@ -47,6 +51,59 @@ using Microsoft::WRL::ComPtr;
 namespace gpu {
 
 namespace {
+
+namespace fs = std::filesystem;
+
+constexpr ShaderFileKind kDxbcFiles{
+    .folder = "dxbc", .extension = ".dxbc", .file_magic = 0x31425844, .code_magic = 0x43425844};
+constexpr UINT kCompileFlags = D3DCOMPILE_OPTIMIZATION_LEVEL1;
+constexpr int kDxbcCacheRevision = 1;
+
+std::string LoadedD3DCompilerVersion() {
+    HMODULE compiler = GetModuleHandleW(L"d3dcompiler_47.dll");
+    wchar_t path[MAX_PATH];
+    DWORD length = compiler ? GetModuleFileNameW(compiler, path, MAX_PATH) : 0;
+    if (!length || length == MAX_PATH) return "of unknown version";
+    DWORD ignored = 0;
+    std::vector<uint8_t> info(GetFileVersionInfoSizeW(path, &ignored));
+    void* root = nullptr;
+    UINT root_bytes = 0;
+    if (info.empty() || !GetFileVersionInfoW(path, 0, DWORD(info.size()), info.data()) ||
+        !VerQueryValueW(info.data(), L"\\", &root, &root_bytes) || root_bytes < sizeof(VS_FIXEDFILEINFO))
+        return "of unknown version";
+    VS_FIXEDFILEINFO v;
+    std::memcpy(&v, root, sizeof(v));
+    return std::to_string(HIWORD(v.dwFileVersionMS)) + "." + std::to_string(LOWORD(v.dwFileVersionMS)) + "." +
+           std::to_string(HIWORD(v.dwFileVersionLS)) + "." + std::to_string(LOWORD(v.dwFileVersionLS));
+}
+
+std::string DxbcCompilerId() {
+    return "d3dcompiler_47 " + LoadedD3DCompilerVersion() + " flags " + std::to_string(kCompileFlags) + " revision " +
+           std::to_string(kDxbcCacheRevision);
+}
+
+ComPtr<ID3DBlob> ReadDxbcFile(const fs::path& path, uint64_t key) {
+    std::vector<uint8_t> code = ReadShaderFileOrEmpty(path, kDxbcFiles, key);
+    ComPtr<ID3DBlob> blob;
+    if (code.empty() || FAILED(D3DCreateBlob(code.size(), &blob))) return nullptr;
+    std::memcpy(blob->GetBufferPointer(), code.data(), code.size());
+    return blob;
+}
+
+ComPtr<ID3DBlob> CompileDxbc(const std::string& src, const char* entry, const char* profile) {
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3DBlob> err;
+    PerfScope perf_compile{g_perf.compile};
+    g_perf.shaders++;
+    HRESULT hr = D3DCompile(src.data(), src.size(), nullptr, nullptr, nullptr, entry, profile, kCompileFlags, 0, &code,
+                            &err);
+    if (FAILED(hr)) {
+        LOGE("d3d12: %s compile failed: %s", profile, err ? static_cast<const char*>(err->GetBufferPointer()) : "?");
+        LOGE("%s", src.c_str());
+        return nullptr;
+    }
+    return code;
+}
 
 constexpr int kFrames = 3;
 constexpr uint64_t kStaleFrames = 8;  // frames a target may go unused and still be read back
@@ -340,6 +397,7 @@ private:
     bool CreateRootSignature();
     void CreateFrames();
     void CreateGammaLut();
+    void OpenShaderCache();
     void LoadSettings();
     // Present, in call order, each callee right after its caller; DrawFrame runs the two after it
     void FinishCapture(const Surface& front);
@@ -485,6 +543,8 @@ private:
     std::vector<uint32_t> free_dsv_;
     ComPtr<ID3D12RootSignature> root_;
     std::unordered_map<uint64_t, ComPtr<ID3DBlob>> blobs_;
+    fs::path cache_dir_;
+    uint64_t dxbc_seed_ = 0;
     std::unordered_map<uint64_t, uint64_t> shader_src_;  // vertex and pixel program keys to source hash
     std::unordered_map<uint64_t, ComPtr<ID3D12PipelineState>> psos_;
     std::unordered_map<uint64_t, uint32_t> samplers_;
@@ -576,6 +636,7 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
     if (!CreateRootSignature()) return false;
     CreateFrames();
     CreateGammaLut();
+    OpenShaderCache();
     ready_ = ImGui_ImplDX12_Init(dev_.Get(), kFrames, DXGI_FORMAT_B8G8R8A8_UNORM, ui_heap_.Get(),
                                  ui_heap_->GetCPUDescriptorHandleForHeapStart(),
                                  ui_heap_->GetGPUDescriptorHandleForHeapStart());
@@ -724,6 +785,18 @@ void D3D12Backend::CreateGammaLut() {
     D3D12_RESOURCE_DESC td = Texture2DDesc(DXGI_FORMAT_B8G8R8A8_UNORM, 256, 1);
     dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
                                   IID_PPV_ARGS(&lut_));
+}
+
+void D3D12Backend::OpenShaderCache() {
+    if (diag::NoShaderCache()) {
+        LOGR("d3d12: shader cache off (XBE_NO_SHADER_CACHE)");
+        return;
+    }
+    cache_dir_ = app::ExeDir() / "shadercache";
+    RemoveStaleTempFiles(cache_dir_ / kDxbcFiles.folder);
+    std::string id = DxbcCompilerId();
+    dxbc_seed_ = Hash(id.data(), id.size());
+    LOGR("d3d12: shader cache in shadercache/%s/ for %s", kDxbcFiles.folder, id.c_str());
 }
 
 void D3D12Backend::LoadSettings() {
@@ -1180,16 +1253,16 @@ ID3DBlob* D3D12Backend::Compile(const std::string& src, const char* entry, const
     auto it = blobs_.find(hash);
     if (it != blobs_.end()) return it->second.Get();
     ComPtr<ID3DBlob> code;
-    ComPtr<ID3DBlob> err;
-    PerfScope perf_compile{g_perf.compile};
-    g_perf.shaders++;
-    HRESULT hr = D3DCompile(src.data(), src.size(), nullptr, nullptr, nullptr, entry, profile,
-                            D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &code, &err);
-    if (FAILED(hr)) {
-        LOGE("d3d12: %s compile failed: %s", profile, err ? static_cast<const char*>(err->GetBufferPointer()) : "?");
-        LOGE("%s", src.c_str());
-        blobs_[hash] = nullptr;
-        return nullptr;
+    if (cache_dir_.empty()) {
+        code = CompileDxbc(src, entry, profile);
+    } else {
+        uint64_t key = Hash(&hash, sizeof(hash), dxbc_seed_);
+        fs::path file = ShaderFile(cache_dir_, kDxbcFiles, key);
+        code = ReadDxbcFile(file, key);
+        if (!code) {
+            code = CompileDxbc(src, entry, profile);
+            if (code) WriteShaderFile(file, kDxbcFiles, key, code->GetBufferPointer(), code->GetBufferSize());
+        }
     }
     blobs_[hash] = code;
     return code.Get();
