@@ -437,6 +437,11 @@ def check_read(env, pid):
 
 def check_frames(env, host):
     pid = str(host.pid)
+    for frames in ("-601", "1000000000000"):
+        code, reply = drive(env, "press", "a", "--frames", frames, "--pid", pid)
+        error = f": bad frames {frames}, 1 to 36000"
+        check(f"press {frames} frames: error", code == 1 and reply["error"].endswith(error), reply)
+
     host.send("reset")
     code, reply = drive(env, "press", "a", "--frames", "10", "--pid", pid)
     check(
