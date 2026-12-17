@@ -19,6 +19,7 @@
 #ifdef _WIN32
 #include "gpu/ext.h"
 #endif
+#include "gpu/vertex_program.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 
@@ -392,9 +393,11 @@ DrawShaders ClassifyShaders(const State& s, const Assembled& a, uint32_t count) 
     return sh;
 }
 
-// the program's hash is cached in the guest shader object
-void EnsureProgramHash(const State& s) {
-    if (!s.vs->hash) s.vs->hash = Hash(s.vs->program.data(), s.vs->program.size() * 4) | 1;
+// what the renderers read from the program, cached in the guest shader object at its first draw
+void PrepareProgram(const State& s) {
+    if (s.vs->hash) return;
+    s.vs->texcoord_sources = CopiedTexcoords(s.vs->program);
+    s.vs->hash = Hash(s.vs->program.data(), s.vs->program.size() * 4) | 1;
 }
 
 uint64_t VertexKey(const State& s, const Assembled& a, const DrawShaders& sh) {
@@ -565,7 +568,7 @@ void FillDepthConstants(const State& s, const DrawShaders& sh, const PsoKey& k, 
 // pixel centres sample such a quad from its first texel to half a texel short of its far edge; upscaled, the far
 // edge's last half texel is drawn too, and wrapped it blends in the opposite edge (thin dark lines on HUD sprites).
 // Clamped, it takes the edge texel instead, which a wrapped texture used once over 0..1 has there anyway.
-bool UnitTexcoords(const Assembled& a) {
+static bool UnitTexcoords(const Assembled& a) {
     constexpr float kLo = -1e-4f;
     constexpr float kHi = 1.0001f;
     constexpr uint32_t kSmallDrawVertices = 4096;  // most vertices a small draw has
@@ -587,12 +590,30 @@ bool UnitTexcoords(const Assembled& a) {
     return any;
 }
 
-// UnitTexcoords only changes stages that wrap
-bool AnyStageWraps(const State& s) {
+static bool AnyStageWraps(const State& s) {
     for (const auto& t : s.tss) {
         if (t[kTssAddressU] == kTaddressWrap || t[kTssAddressV] == kTaddressWrap) return true;
     }
     return false;
+}
+
+// Bit per stage that reads wrap as clamp: UnitTexcoords holds and the stage samples those coordinates as they are.
+// A vertex program, a texture matrix or texgen can move them out of 0..1, as the scroll of a water surface does, and
+// there the title needs its wrap.
+uint32_t ClampedStages(const State& s, const Assembled& a) {
+    if (!AnyStageWraps(s) || !UnitTexcoords(a)) return 0;
+    bool program = (s.vs_handle & 1) && s.vs && !s.vs->program.empty();
+    uint32_t stages = 0;
+    for (uint32_t i = 0; i < s.tss.size(); i++) {
+        const auto& t = s.tss[i];
+        bool unmoved = a.pretransformed || !((t[kTssTexCoordIndex] >> 16 & 7) || (t[kTssTextureTransformFlags] & 7));
+        if (program) {
+            uint32_t r = s.vs->texcoord_sources[i];
+            unmoved = r && (a.regs >> r & 1) && a.elements[r].format == DXGI_FORMAT_R32G32_FLOAT;
+        }
+        if (unmoved) stages |= 1u << i;
+    }
+    return stages;
 }
 
 D3D_PRIMITIVE_TOPOLOGY PrimitiveTopology(const Assembled& a) {

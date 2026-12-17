@@ -38,7 +38,6 @@ constexpr uint32_t kReadWordsShift = 8;
 constexpr uint32_t kReadFillRgb = 1 << 12;
 constexpr uint32_t kReadFillAlpha = 1 << 13;
 
-constexpr uint32_t kMacMov = 1;
 constexpr uint32_t kMacAdd = 3;
 constexpr uint32_t kMacMad = 4;
 constexpr uint32_t kMacScreenPosition = 16;

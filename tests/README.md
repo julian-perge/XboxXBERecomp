@@ -249,6 +249,18 @@ What it checks:
 
 `PASS` and exit code 0 mean that every check passed. `FAIL` and exit code 1 mean that a check failed, and the test prints each one.
 
+## Texture coordinates
+
+```
+uv run tests/texcoords/run.py
+```
+
+It checks `CopiedTexcoords` of `runtime/gpu/vertex_program.h`, which says which texture coordinates a vertex program passes on unchanged.
+The renderers read wrap as clamp only for those (`ClampedStages` in `runtime/gpu/backend_common.cpp`): a program that scrolls a texture needs the wrap that the title set.
+Each case is a small program in microcode with the register that each stage must report. One of them has the two layers of the limousine's tub in The Sims: Bustin' Out, where the clamp removed the ripples (julian-perge/bustinout-recomp#104).
+It does not draw, so it does not check the samplers of a renderer.
+It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows), and takes a few seconds.
+
 ## Files
 
 ```

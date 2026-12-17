@@ -1,9 +1,13 @@
 #pragma once
+#include <array>
 #include <cstdint>
+#include <vector>
 
 namespace gpu {
 
+inline constexpr uint32_t kMacMov = 1;
 inline constexpr uint32_t kMacArl = 13;
+inline constexpr uint32_t kIluMov = 1;
 inline constexpr uint32_t kPositionTemporary = 12;
 inline constexpr char kVertexOutputStart[] = "float4(0, 0, 0, 1)";
 
@@ -57,6 +61,32 @@ inline VertexInstruction DecodeVertexInstruction(const uint32_t* words) {
     if (to_output_register && (k.output_from_ilu ? k.ilu != 0 : mac_writes)) k.output_mask = field(3, 12, 4);
     k.last = field(3, 0, 1);
     return k;
+}
+
+// Per oT register, the vertex register whose lanes the program copies into its x and y unchanged. 0 when it
+// calculates one of them or never writes it, and for a copy of v0, the position.
+using TexcoordSources = std::array<uint8_t, 4>;
+
+inline TexcoordSources CopiedTexcoords(const std::vector<uint32_t>& program) {
+    constexpr uint32_t kFirstTexcoordOutput = 9;
+    constexpr uint32_t kMaskX = 8, kMaskY = 4;
+    std::array<uint8_t, 4> x{}, y{};
+    for (size_t n = 0; n + 4 <= program.size(); n += 4) {
+        VertexInstruction k = DecodeVertexInstruction(&program[n]);
+        uint32_t t = k.output - kFirstTexcoordOutput;
+        if (k.output_mask && t < x.size()) {
+            const VertexOperand& from = k.output_from_ilu ? k.c : k.a;
+            bool moves = k.output_from_ilu ? k.ilu == kIluMov : k.mac == kMacMov;
+            bool copies = moves && from.source == VertexOperand::Input && !from.negate;
+            uint8_t source = copies ? uint8_t(k.input) : 0;
+            if (k.output_mask & kMaskX) x[t] = source;
+            if (k.output_mask & kMaskY) y[t] = source;
+        }
+        if (k.last) break;
+    }
+    TexcoordSources sources{};
+    for (size_t t = 0; t < sources.size(); t++) sources[t] = x[t] == y[t] ? x[t] : 0;
+    return sources;
 }
 
 }  // namespace gpu
