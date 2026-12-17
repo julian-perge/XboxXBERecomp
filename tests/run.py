@@ -42,9 +42,12 @@ def main() -> int:
             failed.append(name)
     if not_run:
         print(f"NOT RUN on {sys.platform}: {', '.join(not_run)}")
-    passed = f"PASS: {len(names) - len(not_run)} of {len(names)} tests ran"
-    print(f"FAIL: {', '.join(failed)}" if failed else passed)
-    return 1 if failed else 0
+    ran = len(names) - len(not_run)
+    if failed:
+        print(f"FAIL: {', '.join(failed)}")
+    else:
+        print(f"{'PASS' if ran else 'FAIL'}: {ran} of {len(names)} tests ran")
+    return 1 if failed or not ran else 0
 
 
 if __name__ == "__main__":

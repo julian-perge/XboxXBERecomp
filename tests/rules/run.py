@@ -20,7 +20,9 @@ from typing import NamedTuple
 
 REPO = Path(__file__).resolve().parent.parent.parent
 SOURCE_SUFFIXES = {".cpp", ".h"}
-FIX = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):? #\d+", re.IGNORECASE)
+FIX = re.compile(
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b.{0,100}?(?:#|/issues/)\d+", re.IGNORECASE
+)
 UNTESTED = re.compile(r"^Untested: \S.{19,}", re.MULTILINE)
 
 
@@ -65,8 +67,8 @@ def banned_calls(root: Path) -> list[str]:
 
 
 def fixes_without_a_test(root: Path, base: str) -> list[str]:
-    changed = git(root, "diff", "--name-only", f"{base}...HEAD").splitlines()
-    if any(name.startswith("tests/") and not name.endswith(".md") for name in changed):
+    added = git(root, "diff", "--numstat", f"{base}...HEAD", "--", "tests", ":!*.md").splitlines()
+    if any(not line.startswith("0\t") for line in added):
         return []
     found = []
     for commit in git(root, "rev-list", "--no-merges", f"{base}..HEAD").split():
