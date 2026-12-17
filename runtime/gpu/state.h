@@ -131,6 +131,7 @@ struct VertexShader {
     std::vector<uint32_t> program;  // 4 dwords per instruction
     uint32_t program_type = 0;      // 0x2078 vertex, 0x7378 state, 0x7778 read/write
     uint64_t hash = 0;
+    std::array<uint8_t, 4> texcoord_sources{};  // CopiedTexcoords, set with the hash
     // stream layout parsed from the declaration: register -> stream, offset, type
     struct Input {
         int stream = -1;

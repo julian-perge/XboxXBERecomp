@@ -278,15 +278,14 @@ RECT ViewportScissorRect(const State& s, uint32_t gw, uint32_t pad, float w, flo
 
 // shaders and pipeline keys
 DrawShaders ClassifyShaders(const State& s, const Assembled& a, uint32_t count);
-void EnsureProgramHash(const State& s);
+void PrepareProgram(const State& s);
 uint64_t VertexKey(const State& s, const Assembled& a, const DrawShaders& sh);
 std::string VertexHlsl(const State& s, const Assembled& a, const DrawShaders& sh);
 std::string SpriteHlsl();
 void KeyBlend(const State& s, PsoKey& k);
 void KeyDepthStencil(const State& s, const Assembled& a, const TargetBase* ds, PsoKey& k);
 void KeyRasterizer(const State& s, const Assembled& a, PsoKey& k);
-bool UnitTexcoords(const Assembled& a);
-bool AnyStageWraps(const State& s);
+uint32_t ClampedStages(const State& s, const Assembled& a);
 D3D_PRIMITIVE_TOPOLOGY PrimitiveTopology(const Assembled& a);
 bool SpriteOnStage3(const State& s, uint32_t prim);
 State SpriteStageZero(const State& s);

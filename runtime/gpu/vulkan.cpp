@@ -2903,7 +2903,7 @@ VkSampler VulkanBackend::EnsureSampler(const SamplerDesc& d) {
     return samplers_[key] = s;
 }
 
-SamplerDesc StageSampler(const State& s, int i, const DrawTextures& stages, bool clamp, bool fixed, uint32_t aniso,
+SamplerDesc StageSampler(const State& s, int i, const DrawTextures& stages, bool clamp, uint32_t aniso,
                          bool depth_linear) {
     SamplerDesc sd{};
     const auto& t = s.tss[size_t(i)];
@@ -2924,9 +2924,6 @@ SamplerDesc StageSampler(const State& s, int i, const DrawTextures& stages, bool
         sd.min = sd.mag = VK_FILTER_LINEAR;
         sd.mip = VK_SAMPLER_MIPMAP_MODE_LINEAR;
     }
-    // clamp: the draw's coordinates all lie in 0..1 (UnitTexcoords), so wrap is read as clamp, unless the fixed
-    // function moves this stage's out of that range with a texture matrix or generates them
-    if (fixed && ((t[kTssTexCoordIndex] >> 16 & 7) || (t[kTssTextureTransformFlags] & 7))) clamp = false;
     sd.u = Address(clamp && t[kTssAddressU] == kTaddressWrap ? kTaddressClamp : t[kTssAddressU]);
     sd.v = Address(clamp && t[kTssAddressV] == kTaddressWrap ? kTaddressClamp : t[kTssAddressV]);
     sd.w = Address(t[kTssAddressW]);
@@ -2950,12 +2947,11 @@ SamplerDesc StageSampler(const State& s, int i, const DrawTextures& stages, bool
 // a stage without a texture reads zero from a stand in of its kind
 void VulkanBackend::SetTextureViewsAndSamplers(const State& s, const Assembled& a, const DrawTextures& stages,
                                                Bindings& b) {
-    bool fixed = !a.pretransformed && !((s.vs_handle & 1) && s.vs && !s.vs->program.empty());
-    bool clamp = AnyStageWraps(s) && UnitTexcoords(a);
+    uint32_t clamped = ClampedStages(s, a);
     uint32_t aniso = app::Get().aniso;
     for (int i = 0; i < int(kStages); i++) {
         b.views[i] = stages.view[i] ? stages.view[i] : dummy_[stages.info[i].kind].view;
-        b.samplers[i] = EnsureSampler(StageSampler(s, i, stages, clamp, fixed, aniso, depth_linear_));
+        b.samplers[i] = EnsureSampler(StageSampler(s, i, stages, clamped >> i & 1, aniso, depth_linear_));
     }
 }
 
@@ -3106,7 +3102,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
 
     // vertex shader
     DrawShaders sh = ClassifyShaders(s, a, count);
-    if (sh.prog) EnsureProgramHash(s);
+    if (sh.prog) PrepareProgram(s);
     sh.vkey = VertexKey(s, a, sh);
     EnsureVertexShader(s, a, sh);
 

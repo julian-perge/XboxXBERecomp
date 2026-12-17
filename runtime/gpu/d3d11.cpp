@@ -1376,8 +1376,7 @@ void D3D11Backend::UploadConstants(const State& s, const DrawShaders& sh, const 
     }
 }
 
-D3D11_SAMPLER_DESC StageSampler(const State& s, int i, const DrawTextures& stages, bool clamp, bool fixed,
-                                uint32_t aniso) {
+D3D11_SAMPLER_DESC StageSampler(const State& s, int i, const DrawTextures& stages, bool clamp, uint32_t aniso) {
     D3D11_SAMPLER_DESC sd = {};
     const auto& t = s.tss[size_t(i)];
     uint32_t mag = t[kTssMagFilter];
@@ -1396,9 +1395,6 @@ D3D11_SAMPLER_DESC StageSampler(const State& s, int i, const DrawTextures& stage
         sd.Filter = D3D11_FILTER_ANISOTROPIC;
         sd.MaxAnisotropy = std::min<uint32_t>(an, 16);
     }
-    // clamp: the draw's coordinates all lie in 0..1 (UnitTexcoords), so wrap is read as clamp, unless the fixed
-    // function moves this stage's out of that range with a texture matrix or generates them
-    if (fixed && ((t[kTssTexCoordIndex] >> 16 & 7) || (t[kTssTextureTransformFlags] & 7))) clamp = false;
     sd.AddressU = Address(clamp && t[kTssAddressU] == kTaddressWrap ? kTaddressClamp : t[kTssAddressU]);
     sd.AddressV = Address(clamp && t[kTssAddressV] == kTaddressWrap ? kTaddressClamp : t[kTssAddressV]);
     sd.AddressW = Address(t[kTssAddressW]);
@@ -1420,11 +1416,10 @@ D3D11_SAMPLER_DESC StageSampler(const State& s, int i, const DrawTextures& stage
 // a stage without a texture reads a null view, which gives 0 as Direct3D 12's null views do
 void D3D11Backend::SetTextureViewsAndSamplers(const State& s, const Assembled& a, DrawTextures& stages) {
     ctx_->PSSetShaderResources(0, 4, stages.srv);
-    bool fixed = !a.pretransformed && !((s.vs_handle & 1) && s.vs && !s.vs->program.empty());
-    bool clamp = AnyStageWraps(s) && UnitTexcoords(a);
+    uint32_t clamped = ClampedStages(s, a);
     uint32_t aniso = app::Get().aniso;
     D3D11_SAMPLER_DESC sd[4];
-    for (int i = 0; i < 4; i++) sd[i] = StageSampler(s, i, stages, clamp, fixed, aniso);
+    for (int i = 0; i < 4; i++) sd[i] = StageSampler(s, i, stages, clamped >> i & 1, aniso);
     uint64_t key = Hash(sd, sizeof(sd));
     auto it = samplers_.find(key);
     if (it == samplers_.end()) {
@@ -1515,7 +1510,7 @@ void D3D11Backend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t 
 
     // vertex shader
     DrawShaders sh = ClassifyShaders(s, a, count);
-    if (sh.prog) EnsureProgramHash(s);
+    if (sh.prog) PrepareProgram(s);
     sh.vkey = VertexKey(s, a, sh);
     EnsureVertexShader(s, a, sh);
 
