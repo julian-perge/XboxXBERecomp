@@ -67,9 +67,13 @@ def banned_calls(root: Path) -> list[str]:
 
 
 def fixes_without_a_test(root: Path, base: str) -> list[str]:
-    added = git(root, "diff", "--numstat", f"{base}...HEAD", "--", "tests", ":!*.md").splitlines()
-    if any(not line.startswith("0\t") for line in added):
-        return []
+    for line in git(
+        root, "diff", "--numstat", f"{base}...HEAD", "--", "tests", ":!*.md"
+    ).splitlines():
+        added, deleted, name = line.split("\t")
+        fixed_mismatch = name.endswith("/known_mismatches.toml") and deleted != "0"
+        if added not in ("0", "-") or fixed_mismatch:
+            return []
     found = []
     for commit in git(root, "rev-list", "--no-merges", f"{base}..HEAD").split():
         message = git(root, "show", "--no-patch", "--format=%B", commit)
