@@ -19,6 +19,7 @@
 #include <backends/imgui_impl_win32.h>
 
 #include "app/app.h"
+#include "app/message.h"
 #include "core/input.h"
 #include "core/log.h"
 #include "gpu/backend.h"
@@ -313,8 +314,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     if (app::Instance())
         SetWindowTextW(app::g_hwnd, (std::wstring(app::kGame.title) + L" [" + std::to_wstring(app::Instance()) + L"]").c_str());
     if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), (app::ExeDir() / hdd).string())) {
-        MessageBoxW(app::g_hwnd, L"The game failed to start, see the log in the logs folder.", app::kGame.short_title,
-                    MB_ICONERROR);
+        app::ShowError("game", "The game failed to start, see the log in the logs folder.");
         return 1;
     }
 

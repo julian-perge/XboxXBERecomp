@@ -21,6 +21,7 @@
 #include <toml++/toml.hpp>
 
 #include "app/app.h"
+#include "app/message.h"
 #include "core/diag.h"
 #include "core/input.h"
 #include "core/log.h"
@@ -729,8 +730,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 CloseWindowWith(hwnd, false);
                 return 0;
             }
-            const wchar_t* question = L"Stop preparing the game? What is done so far is kept, and the next start carries on.";
-            if (MessageBoxW(hwnd, question, kGame.title, MB_YESNO | MB_ICONQUESTION) == IDYES) g_progress.cancel = true;
+            const char* question = "Stop preparing the game? What is done so far is kept, and the next start carries on.";
+            if (Ask(question, Unattended::AnswersYes, hwnd)) g_progress.cancel = true;
             return 0;
         }
         case kBuildDone:
@@ -796,30 +797,17 @@ std::wstring CompileLogTail() {
     return text;
 }
 
-std::string Narrow(const std::wstring& wide) {
-    int length = WideCharToMultiByte(CP_UTF8, 0, wide.data(), int(wide.size()), nullptr, 0, nullptr, nullptr);
-    std::string text(size_t(std::max(length, 0)), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide.data(), int(wide.size()), text.data(), length, nullptr, nullptr);
-    return text;
-}
-
-void ShowError(const std::wstring& text) {
-    LOGE("Game code: %s", Narrow(text).c_str());
-    if (diag::UnattendedStart()) return;
-    MessageBoxW(nullptr, text.c_str(), kGame.title, MB_ICONERROR);
-}
-
 void ShowFailure() {
     std::wstring text = L"Preparing the game failed. " + g_failure;
     if (std::wstring tail = CompileLogTail(); !tail.empty()) text += L"\n\nThe last lines of the log:\n\n" + tail;
     text += L"\n\nThe full details are in logs\\compile.log.";
-    ShowError(text);
+    ShowError("Game code", Utf8FromWide(text));
 }
 
 // the build on its own thread, the window on this one; false when it failed, the player stopped it, or chose Exit
 bool BuildWithWindow(std::vector<Target>& targets) {
     if (std::wstring blocker = Blocker(targets); !blocker.empty()) {
-        ShowError(blocker);
+        ShowError("Game code", Utf8FromWide(blocker));
         return false;
     }
     SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);  // no sleep while it works
@@ -858,7 +846,7 @@ bool PrepareGameCode(const GameFiles& game) {
     if (!built) return false;
     for (const Image& image : images)
         if (image.xbe == IMAGE_XBE && dispatch::Load(CodeDll(image))) return true;
-    ShowError(L"The game's code could not be loaded, see the log in the logs folder.");
+    ShowError("Game code", "The game's code could not be loaded, see the log in the logs folder.");
     return false;
 }
 
@@ -923,11 +911,11 @@ CodeProgress GameCodeProgress() {
     CodeProgress p;
     p.state = g_launcher_build.state;
     p.fraction = Fraction();
-    p.stage = p.state == CodeState::Ready ? "The game is ready." : Narrow(StageText());
-    p.time_left = Narrow(TimeLeftText());
+    p.stage = p.state == CodeState::Ready ? "The game is ready." : Utf8FromWide(StageText());
+    p.time_left = Utf8FromWide(TimeLeftText());
     if (p.state == CodeState::Failed) {
-        p.failure = Narrow(g_failure);
-        if (std::wstring tail = CompileLogTail(); !tail.empty()) p.failure += "\n\n" + Narrow(tail);
+        p.failure = Utf8FromWide(g_failure);
+        if (std::wstring tail = CompileLogTail(); !tail.empty()) p.failure += "\n\n" + Utf8FromWide(tail);
     }
     if (p.state == CodeState::Ready) p.compiler_bytes = g_compiler_bytes;
     return p;
