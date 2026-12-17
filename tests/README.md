@@ -190,7 +190,7 @@ When you fix one, remove the `KnownDifference` of its group in `main` of `test.c
 
 ### Result
 
-`PASS` and exit code 0 mean that no group is `WRONG`. `FAIL` and exit code 1 mean that a group is, that a state did not run, or that the test crashed or ran into the time limit. The script prints the first differences of each group with both values, and writes the generated shader of those states to `out/stand_in/failures`.
+`PASS` and exit code 0 mean that no group is `WRONG`. `FAIL` and exit code 1 mean that a group is, that a state did not run, that the shader never ran for a vertex, that a group drew nothing, or that the test crashed or ran into the time limit. The script prints the first differences of each group with both values, and writes the generated shader of those states to `out/stand_in/failures`.
 
 | Option | Use |
 | --- | --- |
