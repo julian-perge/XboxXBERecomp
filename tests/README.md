@@ -200,6 +200,15 @@ When you fix one, remove the `KnownDifference` of its group in `main` of `test.c
 | `--show N` | Differences to print for each group (default 3) |
 | `--timeout SECONDS` | Stop the test and report `FAIL` after this time, without the build (default 600) |
 
+## Windows round
+
+```
+uv run tests/windows_round/run.py
+```
+
+It checks that `tools/windows_round.py` stops before its first build when it calls a mode that `tools/check_windows.sh` of a game does not have, or when an `--only` matches no step.
+Run it before you merge a change in `tools/windows_round.py`. It needs `uv`, starts no game and takes less than a second.
+
 ## Guest memory
 
 ```
