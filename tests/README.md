@@ -4,12 +4,12 @@
 uv run tests/run.py
 ```
 
-This runs every `tests/*/run.py` that this computer can run, and `.github/workflows/tests.yml` runs the same command on Linux for each pull request.
+This runs every `tests/*/run.py` that this computer can run. A merge into `main` needs it to pass on Windows and on macOS, because the commit statuses `recomp-build/windows` and `recomp-build/macos` cover it.
 A new folder with a `run.py` needs no entry anywhere, unless it runs on one system only (`ONLY_ON` in `tests/run.py`).
 Name folders to run only those, such as `uv run tests/run.py memory files`.
 
 The two shader tests and the x86 oracle compare a part of the SDK with an independent implementation. The others check what a part does.
-The shader oracle runs on Windows only and the stand-in test on macOS only, so run the test of a part by hand before you merge a change to that part.
+The shader oracle runs on Windows only and the stand-in test on macOS only, so a run on one computer alone does not check a shader change.
 
 ## Rules
 
@@ -256,7 +256,7 @@ uv run tests/files/run.py
 ```
 
 It checks what `NtWriteFile` of `runtime/kernel/files.cpp` leaves on the disk while the file is still open: another handle sees every byte of a finished write.
-On Linux it also writes to `/dev/full`, where the write itself has to fail with 0xC000007F (disk full).
+On Linux it also writes to `/dev/full`, where the write itself has to fail with 0xC000007F (disk full). Neither Windows nor macOS has that file, so run the test on Linux too when you change `Transfer`.
 Run it before you merge a change in `runtime/kernel/files.cpp`.
 It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows), and takes a few seconds.
 
