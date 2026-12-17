@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "gpu/spirv.h"
+#include "gpu/vertex_program.h"
 
 namespace gpu {
 
@@ -40,7 +41,6 @@ constexpr uint32_t kReadFillAlpha = 1 << 13;
 constexpr uint32_t kMacMov = 1;
 constexpr uint32_t kMacAdd = 3;
 constexpr uint32_t kMacMad = 4;
-constexpr uint32_t kMacArl = 13;
 constexpr uint32_t kMacScreenPosition = 16;
 constexpr uint32_t kIluShift = 5;
 constexpr uint32_t kClipZ = 1 << 8;
@@ -447,10 +447,11 @@ VOut FixedTransform(uint id) {
     oT3 = Coordinates(coords.w, 3, vn, vp);
 )";
 
-const char* kVertexMainHlsl = R"(
+std::string VertexMainHlsl() {
+    return std::string(R"(
 VOut main(uint id : SV_VertexID) {
     if (draw.x != 0) return FixedTransform(id);
-    oD0 = oD1 = oB0 = oB1 = oT0 = oT1 = oT2 = oT3 = float4(0, 0, 0, 1);
+    oD0 = oD1 = oB0 = oB1 = oT0 = oT1 = oT2 = oT3 = )") + kVertexOutputStart + R"(;
     precise float4 clip_zv = 0, clip_zr = 0, clip_wv = 1, clip_wr = 0;
     for (uint n = 0; n < draw.y; n++) {
         uint4 k = microcode[n];
@@ -478,6 +479,7 @@ VOut main(uint id : SV_VertexID) {
         if (k.w >> WRITE_MASK_SHIFT & 15) WriteOutput(k.w, k.x & OUT_FROM_ILU ? ir : mr);
     }
 )";
+}
 
 constexpr Number kPixelNumbers[] = {
     {"STAGES", kStandInSums + 2},
@@ -831,19 +833,15 @@ bool KillsByAlpha(const PixelKey& pk, uint32_t stage) {
     return stage < FixedStages(pk) && pk.tex[stage].kind != kTexNone;
 }
 
-uint32_t Field(const uint32_t* instruction, int word, int bit, int length) {
-    return (instruction[word] >> bit) & ((1u << length) - 1);
-}
-
 uint32_t WriteTo(uint32_t reg, uint32_t mask) { return reg << kWriteShift | mask << kWriteMaskShift; }
 
 uint32_t ReadFrom(uint32_t reg) { return reg | kSwizzleXyzw << kOperandSwizzleShift; }
 
-uint32_t DecodeOperand(const uint32_t* k, uint32_t mux, uint32_t temp, uint32_t swizzle, uint32_t negate) {
-    uint32_t operand = swizzle << kOperandSwizzleShift | (negate ? kOperandNegate : 0);
-    if (mux == 1) return operand | std::min<uint32_t>(temp, kRegDiscarded);
-    if (mux == 2) return operand | (kRegInput + Field(k, 1, 9, 4));
-    return operand | Field(k, 1, 13, 8) | kOperandConstant | (Field(k, 3, 1, 1) ? kOperandRelative : 0);
+uint32_t PackOperand(const VertexInstruction& k, const VertexOperand& from) {
+    uint32_t operand = from.swizzle << kOperandSwizzleShift | (from.negate ? kOperandNegate : 0);
+    if (from.source == VertexOperand::Temporary) return operand | std::min<uint32_t>(from.temporary, kRegDiscarded);
+    if (from.source == VertexOperand::Input) return operand | (kRegInput + k.input);
+    return operand | k.constant | kOperandConstant | (k.relative ? kOperandRelative : 0);
 }
 
 std::optional<uint32_t> OutputRegister(uint32_t address) {
@@ -865,25 +863,17 @@ bool ReadsInput(const uint32_t (&k)[4]) {
     return input(kReadsX, k[1]) || input(kReadsY, k[2]) || input(kReadsZ, k[3]);
 }
 
-void DecodeInstruction(const uint32_t* k, uint32_t clip, uint32_t (&out)[4]) {
-    uint32_t mac = Field(k, 1, 21, 4), ilu = Field(k, 1, 25, 3);
-    uint32_t swizzle = Field(k, 2, 2, 8);
-    out[0] = mac | ilu << kIluShift | clip | ReadOperands(mac, ilu);
-    out[1] = DecodeOperand(k, Field(k, 2, 26, 2), Field(k, 2, 28, 4), Field(k, 1, 0, 8), Field(k, 1, 8, 1));
-    out[2] = DecodeOperand(k, Field(k, 2, 11, 2), Field(k, 2, 13, 4), Field(k, 2, 17, 8), Field(k, 2, 25, 1));
-    out[3] = DecodeOperand(k, Field(k, 3, 28, 2), Field(k, 2, 0, 2) << 2 | Field(k, 3, 30, 2), swizzle, Field(k, 2, 10, 1));
-
-    bool mac_writes = mac && mac != kMacArl;
-    uint32_t temp = Field(k, 3, 20, 4);
-    uint32_t paired = mac ? 1 : temp;
-    if (mac_writes && temp <= kRegPosition && !(ilu && temp == 1)) out[1] |= WriteTo(temp, Field(k, 3, 24, 4));
-    if (ilu && paired <= kRegPosition) out[2] |= WriteTo(paired, Field(k, 3, 16, 4));
-    uint32_t mask = Field(k, 3, 12, 4);
-    bool from_ilu = Field(k, 3, 2, 1);
-    std::optional<uint32_t> reg = OutputRegister(Field(k, 3, 3, 4));
-    if (!Field(k, 3, 11, 1) || !reg || !(from_ilu ? ilu != 0 : mac_writes)) return;
-    if (reg == kRegFog) mask = 0xF << (4 - std::popcount(mask)) & 0xF;
-    out[0] |= from_ilu ? kOutFromIlu : 0;
+void PackInstruction(const VertexInstruction& k, uint32_t clip, uint32_t (&out)[4]) {
+    out[0] = k.mac | k.ilu << kIluShift | clip | ReadOperands(k.mac, k.ilu);
+    out[1] = PackOperand(k, k.a);
+    out[2] = PackOperand(k, k.b);
+    out[3] = PackOperand(k, k.c);
+    if (k.mac_mask) out[1] |= WriteTo(k.mac_temporary, k.mac_mask);
+    if (k.ilu_mask) out[2] |= WriteTo(k.ilu_temporary, k.ilu_mask);
+    std::optional<uint32_t> reg = OutputRegister(k.output);
+    if (!k.output_mask || !reg) return;
+    uint32_t mask = reg == kRegFog ? 0xF << (4 - std::popcount(k.output_mask)) & 0xF : k.output_mask;
+    out[0] |= k.output_from_ilu ? kOutFromIlu : 0;
     out[3] |= WriteTo(*reg, mask);
 }
 
@@ -892,20 +882,18 @@ bool DecodeProgram(const std::vector<uint32_t>& program, StandInConstants& out) 
     std::optional<uint32_t> fetched;
     uint32_t& count = out.vertex[1];
     for (uint32_t n = 0; n * 4 + 4 <= program.size(); n++) {
-        const uint32_t* k = &program[n * 4];
-        bool runs = Field(k, 1, 21, 4) || Field(k, 1, 25, 3);
+        VertexInstruction k = DecodeVertexInstruction(&program[n * 4]);
         uint32_t clip = rows && rows->z == n ? kClipZ : rows && rows->w == n ? kClipW : 0;
-        if (runs && count == std::size(out.program)) return false;
-        if (runs) {
+        if (k.Runs() && count == std::size(out.program)) return false;
+        if (k.Runs()) {
             uint32_t(&decoded)[4] = out.program[count++];
-            DecodeInstruction(k, clip, decoded);
-            uint32_t input = Field(k, 1, 9, 4);
-            if (ReadsInput(decoded) && fetched != input) {
-                decoded[0] |= kFetches | input << kFetchShift;
-                fetched = input;
+            PackInstruction(k, clip, decoded);
+            if (ReadsInput(decoded) && fetched != k.input) {
+                decoded[0] |= kFetches | k.input << kFetchShift;
+                fetched = k.input;
             }
         }
-        if (Field(k, 3, 0, 1)) break;
+        if (k.last) break;
     }
     return true;
 }
@@ -1686,7 +1674,7 @@ std::string StandInVertexHlsl() {
         "ByteAddressBuffer vertices : register(t" + std::to_string(kStandInVertexBinding - kSpirvTextureBinding) + ");\n";
     std::string s = Defines(kVertexNumbers, std::size(kVertexNumbers)) + parts.common + kConstantsHlsl + vertices +
                     parts.vertex_helpers + parts.unpack_np3 + kVertexReadHlsl + kVertexProgramHlsl + kFixedTransformHlsl +
-                    parts.fixed_epilogue + kVertexMainHlsl + parts.vertex_epilogue;
+                    parts.fixed_epilogue + VertexMainHlsl() + parts.vertex_epilogue;
     return QuadHlsl(ReversedDepthHlsl(std::move(s)));
 }
 

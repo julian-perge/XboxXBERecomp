@@ -50,6 +50,9 @@ GAME_PROCESSES = ("Urbz.exe", "SimsBustinOut.exe")
 RENDERERS = ("vulkan", "d3d12")
 CAPPINGS = ("capped", "uncapped")
 MS_TOLERANCE = 0.15
+CHECK_SCRIPT = "tools/check_windows.sh"
+MODE_CASE = re.compile(r'^case "\$MODE" in\n(.*?)^esac$', re.MULTILINE | re.DOTALL)
+MODE_LABEL = re.compile(r"^ {4}([a-z][a-z0-9_|]*)\)", re.MULTILINE)
 
 
 class GameInfo(NamedTuple):
@@ -364,10 +367,10 @@ def plan(args: argparse.Namespace) -> list[Step]:
         else:
             city = [f"{info.scene} {r}" for r in RENDERERS] if args.urbz_city else []
             modes = ["build", *city, "display", "launcher"]
-        steps += [Step(f"{game} {m}", game, ["tools/check_windows.sh", *m.split()]) for m in modes]
+        steps += [Step(f"{game} {m}", game, [CHECK_SCRIPT, *m.split()]) for m in modes]
     for game, info in GAMES.items():
         for renderer in RENDERERS:
-            ab = ["tools/check_windows.sh", "ab", renderer]
+            ab = [CHECK_SCRIPT, "ab", renderer]
             options = ["--still", "--draws", str(info.draws), "--seconds", "15", "--windows", "2"]
             capped, uncapped = (f"round-{renderer}-{capping}" for capping in CAPPINGS)
             if info.paused_scene:
@@ -381,6 +384,31 @@ def plan(args: argparse.Namespace) -> list[Step]:
     if args.only:
         steps = [s for s in steps if any(s.key.startswith(o) for o in args.only)]
     return steps
+
+
+def modes_of(script: str) -> set[str]:
+    block = MODE_CASE.search(script)
+    labels = MODE_LABEL.findall(block[1]) if block else []
+    return {mode for label in labels for mode in label.split("|")}
+
+
+def problems(steps: list[Step], scripts: dict[str, str], only: list[str] | None) -> list[str]:
+    found = []
+    for game, script in scripts.items():
+        modes = modes_of(script)
+        called = {s.command[1] for s in steps if s.game == game}
+        found += [
+            f"{CHECK_SCRIPT} of {GAMES[game].name} has no mode {mode}, it has"
+            f" {', '.join(sorted(modes)) or 'none that can be read'}: change plan() in"
+            " tools/windows_round.py"
+            for mode in sorted(called - modes)
+        ]
+    found += [
+        f'--only "{o}" matches no step'
+        for o in only or []
+        if not any(s.key.startswith(o) for s in steps)
+    ]
+    return found
 
 
 def run_build(
@@ -460,6 +488,9 @@ def main() -> int:
     for game in GAMES:
         (out / game).mkdir(parents=True, exist_ok=True)
     steps = plan(args)
+    scripts = {g: (repos[g] / CHECK_SCRIPT).read_text(encoding="utf-8") for g in GAMES}
+    if found := problems(steps, scripts, args.only):
+        sys.exit("\n".join(found))
     LOCK.parent.mkdir(parents=True, exist_ok=True)
     lock_wait = take_lock()
     start = time.time()

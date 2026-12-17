@@ -984,17 +984,24 @@ struct Group {
     int shown = 0;
     bool wrong = false;
     size_t mux_states = 0, mux_off = 0;
+    size_t drawn = 0, never_ran = 0;
     int verdicts[kVerdicts] = {};
 };
 std::vector<Group> groups;
 
 void Finish(Group gr, bool wrong) {
-    gr.wrong = wrong;
-    if (wrong) failures++;
+    gr.wrong = wrong || gr.never_ran || !gr.drawn;
+    if (gr.wrong) failures++;
     groups.push_back(std::move(gr));
 }
 
 VkPipeline stand_in_sink = VK_NULL_HANDLE;
+
+constexpr int kUnwritten = 0xEE;
+
+bool Ran(const uint8_t* vertex) {
+    return std::any_of(vertex, vertex + kSinkBytes, [](uint8_t b) { return b != kUnwritten; });
+}
 
 enum class Differences { Fail, AreJudged };
 constexpr size_t kStatesPerCompilerDefect = 25;
@@ -1002,6 +1009,7 @@ constexpr size_t kStatesPerCompilerDefect = 25;
 void RunVertexGroup(const char* name, std::vector<ScenePtr> scenes, Differences differences = Differences::Fail) {
     Group gr{name};
     PipelineDesc pd;
+    pd.topology = VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
     if (!stand_in_sink) {
         pd.vs = CompileModule(Sinking(StandInVertexHlsl(), true), "vs_6_0");
         if (!pd.vs) exit(2);
@@ -1009,7 +1017,7 @@ void RunVertexGroup(const char* name, std::vector<ScenePtr> scenes, Differences 
     }
     std::vector<VkPipeline> pipelines(scenes.size());
     Parallel(scenes.size(), [&](size_t i) {
-        PipelineDesc d;
+        PipelineDesc d = pd;
         d.vs = CompileModule(Sinking(SpecialisedVertex(*scenes[i]), scenes[i]->sh.quad), "vs_6_0");
         if (!d.vs) return;
         VertexInput(scenes[i]->a, d);
@@ -1045,7 +1053,7 @@ void RunVertexGroup(const char* name, std::vector<ScenePtr> scenes, Differences 
             for (uint32_t v = 0; v < n; v++) reinterpret_cast<uint32_t*>(ix.cpu)[v] = v + bias;
             for (Slice* out : {&refs[i], &ours[i]}) {
                 *out = g.Take(sink, VkDeviceSize(n) * kSinkBytes);
-                std::memset(out->cpu, 0xEE, size_t(n) * kSinkBytes);
+                std::memset(out->cpu, kUnwritten, size_t(n) * kSinkBytes);
                 d.binds.sink = {sink.buffer, out->offset, VkDeviceSize(n) * kSinkBytes};
                 vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, out == &ours[i] ? stand_in_sink : pipelines[i]);
                 vkCmdSetViewport(cb, 0, 1, &vp);
@@ -1068,6 +1076,11 @@ void RunVertexGroup(const char* name, std::vector<ScenePtr> scenes, Differences 
         uint32_t floats = kSinkFloats + (sc.sh.quad ? 4 : 0);
         bool state_off = false, state_position_off = false;
         for (uint32_t v = 0; v < sc.a.vertex_count; v++) {
+            if (!Ran(ours[i].cpu + size_t(v) * kSinkBytes) || !Ran(refs[i].cpu + size_t(v) * kSinkBytes)) {
+                gr.never_ran++;
+                continue;
+            }
+            gr.drawn++;
             float o[41], r[41];
             std::memcpy(o, ours[i].cpu + size_t(v) * kSinkBytes, kSinkBytes);
             std::memcpy(r, refs[i].cpu + size_t(v) * kSinkBytes, kSinkBytes);
@@ -1212,6 +1225,7 @@ void RunEqualGroup(const char* name, std::vector<ScenePtr> scenes) {
         for (uint32_t k = 0; k < W * H; k++) covered += px[k] != 0, lost += px[k] == 1;
         gr.states++;
         gr.samples += covered;
+        gr.drawn += covered;
         gr.positions_off += lost;
         if (lost && gr.shown < show) {
             gr.shown++;
@@ -1765,6 +1779,7 @@ void RunPixelGroup(const char* name, std::vector<std::unique_ptr<PixelScene>> sc
             const float* r = reinterpret_cast<const float*>(read[0].cpu) + (y * kAtlas + x) * 4;
             const float* o = reinterpret_cast<const float*>(read[1].cpu) + (y * kAtlas + x) * 4;
             gr.samples++;
+            gr.drawn += r[0] != -2 || o[0] != -2;
             bool killed_off = (r[0] == -2) != (o[0] == -2);
             if (killed_off && known.excuses == Excuses::Discards) {
                 gr.known_off++;
@@ -1858,7 +1873,8 @@ int main(int argc, char** argv) {
         uint32_t at = k++;
         return LaneScene(3 + (at & 1), at >> 2, at >> 1 & 1);
     });
-    if (!dumped.empty() && wanted("vs dumped")) RunVertexGroup("vs dumped", ReadStates(dumped, VertexState));
+    auto dumped_vertices = ReadStates(dumped, VertexState);
+    if (!dumped_vertices.empty() && wanted("vs dumped")) RunVertexGroup("vs dumped", std::move(dumped_vertices));
     vertices("vs transform programs", 60, transforms);
     vertices("vs program fuzz", 200, [] { return FuzzProgram(false); }, Differences::AreJudged);
     vertices("vs program fuzz wild", 200, [] { return FuzzProgram(true); }, Differences::AreJudged);
@@ -1879,7 +1895,8 @@ int main(int argc, char** argv) {
     pixels("ps combiners", 300, true, {0, 0, 0, 0});
     pixels("ps texture modes", 300, true, {0, 0, 0, 0, true});
     pixels("ps fixed stages", 300, false, {0, 0, 0, 0});
-    if (!dumped.empty() && wanted("ps dumped")) RunPixelGroup("ps dumped", ReadStates(dumped, PixelState));
+    auto dumped_pixels = ReadStates(dumped, PixelState);
+    if (!dumped_pixels.empty() && wanted("ps dumped")) RunPixelGroup("ps dumped", std::move(dumped_pixels));
     pixels("ps plain combiners", 400, true, {.quad = 0.2f, .alpha_test = 0.2f, .kill = 0.2f, .two_sided = 0, .plain = true});
     pixels("ps plain fixed", 300, false, {.quad = 0.2f, .alpha_test = 0.2f, .kill = 0.2f, .two_sided = 0, .plain = true});
     pixels("ps mixed combiners", 400, true, {.quad = 0.2f, .alpha_test = 0.2f, .kill = 0.2f, .two_sided = 0, .plain = true, .mixed = true});
@@ -1905,6 +1922,10 @@ int main(int argc, char** argv) {
         printf("%-24s %7zu %7zu %9zu %12zu %12zu %14.3g  %s%s%s\n", gr.name, gr.states, gr.states_off, gr.samples, gr.positions_off, gr.values_off,
                gr.worst, gr.worst_label.c_str(), gr.unlike ? (" UNLIKE " + std::to_string(gr.unlike)).c_str() : "",
                gr.wrong ? " WRONG" : gr.known_off ? " KNOWN" : "");
+    for (auto& gr : groups) {
+        if (gr.never_ran) printf("%s: the shader never ran for %zu vertices\n", gr.name, gr.never_ran);
+        else if (!gr.drawn) printf("%s: nothing was drawn, so nothing was compared\n", gr.name);
+    }
     for (auto& gr : groups)
         if (std::any_of(std::begin(gr.verdicts), std::end(gr.verdicts), [](int n) { return n > 0; }))
             printf("%s, states that differ by more than 1e-5 or in a position bit, by the CPU reference: stand-in right %d, "

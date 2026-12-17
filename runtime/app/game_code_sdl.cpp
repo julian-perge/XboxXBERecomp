@@ -34,6 +34,7 @@
 #include <toml++/toml.hpp>
 
 #include "app/app.h"
+#include "app/message.h"
 #include "core/diag.h"
 #include "core/host.h"
 #include "core/input.h"
@@ -992,18 +993,7 @@ void DeleteCompiler() {
 }
 
 bool AskToStop(const Window& w) {
-    std::string title = host::Utf8(kGame.title);
-    constexpr SDL_MessageBoxButtonData kButtons[] = {{SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "No"},
-                                                     {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Yes"}};
-    SDL_MessageBoxData box{};
-    box.flags = SDL_MESSAGEBOX_INFORMATION;
-    box.window = w.window;
-    box.title = title.c_str();
-    box.message = "Stop preparing the game? What is done so far is kept, and the next start carries on.";
-    box.numbuttons = 2;
-    box.buttons = kButtons;
-    int picked = 0;
-    return SDL_ShowMessageBox(&box, &picked) && picked == 1;
+    return Ask("Stop preparing the game? What is done so far is kept, and the next start carries on.", Unattended::AnswersYes, w.window);
 }
 
 // One event of the window. Once ready: Start, Enter or a controller's A starts the game, Exit, Escape, B or the close
@@ -1063,23 +1053,17 @@ std::string CompileLogTail() {
     return tail;
 }
 
-void ShowError(const std::string& text) {
-    LOGE("Game code: %s", text.c_str());
-    if (diag::UnattendedStart()) return;
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, host::Utf8(kGame.title).c_str(), text.c_str(), nullptr);
-}
-
 void ShowFailure() {
     std::string text = "Preparing the game failed. " + g_failure;
     if (std::string tail = CompileLogTail(); !tail.empty()) text += "\n\nThe last lines of the log:\n\n" + tail;
     text += "\n\nThe full details are in logs/compile.log.";
-    ShowError(text);
+    ShowError("Game code", text);
 }
 
 // the build on its own thread, the window on this one; false when it failed, the player stopped it, or chose Exit
 bool BuildWithWindow(std::vector<Target>& targets) {
     if (std::string blocker = Blocker(targets); !blocker.empty()) {
-        ShowError(blocker);
+        ShowError("Game code", blocker);
         return false;
     }
     SDL_DisableScreenSaver();  // no sleep while it works
@@ -1149,7 +1133,7 @@ bool PrepareGameCode(const GameFiles& game) {
     if (!built) return false;
     for (const Image& image : images)
         if (image.xbe == IMAGE_XBE && dispatch::Load(CodeLibrary(image))) return true;
-    ShowError("The game's code could not be loaded, see the log in the logs folder.");
+    ShowError("Game code", "The game's code could not be loaded, see the log in the logs folder.");
     return false;
 }
 

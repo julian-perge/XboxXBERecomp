@@ -1,6 +1,9 @@
+#include <atomic>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <thread>
 
 #include "core/log.h"
 #include "kernel/memory.h"
@@ -142,6 +145,26 @@ void Decommit() {
     Check(Free(block, 0, mem::kMemRelease) == 0, test, "clean up");
 }
 
+void ReadBesideAFree() {
+    const char* test = "read a block while another thread frees and commits it";
+    uint32_t block = Allocate(0, kBlock, mem::kMemReserve | mem::kMemCommit);
+    std::atomic<bool> stop{false};
+    std::thread guest([&] {
+        while (!stop) {
+            Free(block, 0, mem::kMemRelease);
+            Allocate(block, kBlock, mem::kMemReserve | mem::kMemCommit);
+        }
+    });
+    static uint8_t copy[kBlock];
+    int read = 0, refused = 0;
+    auto end = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (std::chrono::steady_clock::now() < end) (mem::Read(block, kBlock, copy) ? read : refused)++;
+    stop = true;
+    guest.join();
+    Check(read > 0 && refused > 0, test, "the reads met the block both committed and free");
+    Free(block, 0, mem::kMemRelease);
+}
+
 }  // namespace
 
 int main() {
@@ -153,6 +176,7 @@ int main() {
     RangePastTheBlock(mem::kMemDecommit, "decommit past the end of the block");
     ReleaseWholeBlock();
     Decommit();
+    ReadBesideAFree();
     std::printf("%s: %d checks, %d failed\n", g_failed ? "FAIL" : "PASS", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

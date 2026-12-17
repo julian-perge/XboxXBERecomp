@@ -861,13 +861,13 @@ void StartCapture(CaptureLog& cap) {
     SYSTEMTIME tm;
     GetLocalTime(&tm);
     char stamp[32];
-    snprintf(stamp, sizeof(stamp), "%02u%02u%02u", tm.wHour, tm.wMinute, tm.wSecond);
+    snprintf(stamp, sizeof(stamp), "%04u%02u%02u-%02u%02u%02u", tm.wYear, tm.wMonth, tm.wDay, tm.wHour, tm.wMinute, tm.wSecond);
 #else
     std::time_t now = std::time(nullptr);
     std::tm tm{};
     localtime_r(&now, &tm);
     char stamp[32];
-    snprintf(stamp, sizeof(stamp), "%02d%02d%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
+    std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
 #endif
     std::error_code ec;
     cap.dir = std::filesystem::weakly_canonical(app::ExeDir() / diag::CaptureDir() / stamp, ec);
