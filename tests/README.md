@@ -1,7 +1,24 @@
 # Tests
 
-Each test here is an oracle: it compares a part of the SDK with an independent implementation.
-Run the oracle of a part before you merge a change to that part.
+```
+uv run tests/run.py
+```
+
+This runs every `tests/*/run.py` that this computer can run, and `.github/workflows/tests.yml` runs the same command on Linux for each pull request.
+A new folder with a `run.py` needs no entry anywhere, unless it runs on one system only (`ONLY_ON` in `tests/run.py`).
+Name folders to run only those, such as `uv run tests/run.py memory files`.
+
+The two shader tests and the x86 oracle compare a part of the SDK with an independent implementation. The others check what a part does.
+The shader oracle runs on Windows only and the stand-in test on macOS only, so run the test of a part by hand before you merge a change to that part.
+
+## Rules
+
+```
+uv run tests/rules/run.py
+```
+
+It searches the source and the commits of the branch for what `AGENTS.md` forbids, and each finding names what to use instead.
+`--root <checkout>` checks another checkout, and `--base <commit>` names the commit that the branch started from (default: the merge base with `origin/main`).
 
 ## x86 oracle
 
@@ -217,10 +234,22 @@ What it checks:
 - A release or a decommit that ends past the block gets 0xC000001A, also when the end is past 4 GB. The block and the block after it keep their data.
 - A release with size 0 frees the whole block. It gets 0xC000009F when the address is not in the first page of the block, and 0xC00000A0 when the memory is free.
 - A decommit of a part of a block keeps the range reserved, and the pages are zero after a new commit.
+- `mem::Read` copies a block for one second while another thread frees and commits it. Without the memory lock the copy reads a page with no access, which ends the run.
 
 ### Result
 
 `PASS` and exit code 0 mean that every check passed. `FAIL` and exit code 1 mean that a check failed, and the test prints each one.
+
+## Files
+
+```
+uv run tests/files/run.py
+```
+
+It checks what `NtWriteFile` of `runtime/kernel/files.cpp` leaves on the disk while the file is still open: another handle sees every byte of a finished write.
+On Linux it also writes to `/dev/full`, where the write itself has to fail with 0xC000007F (disk full).
+Run it before you merge a change in `runtime/kernel/files.cpp`.
+It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows), and takes a few seconds.
 
 ## Bridge
 
