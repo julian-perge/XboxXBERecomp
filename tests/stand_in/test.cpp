@@ -1881,6 +1881,7 @@ void RunClampGroup(const char* name) {
         {"the limousine's tub: a still layer and a scrolled one", 1, {row(141, 8), row(142, 4), copy(kT0, 9, 0), scrolled}},
         {"a sprite", 1, {copy(kT0, 9, 1)}},
         {"one set of coordinates for two stages", 3, {copy(kT0, 9, 0), copy(kT1, 9, 1)}},
+        {"a vertex program, where a texture matrix does nothing", 3, {copy(kT0, 9, 0), copy(kT1, 9, 1)}, 0, 0.9995f, kTssTextureTransformFlags, 2},
         {"stage 1 copies coordinates past 1 from another register", 1, {copy(kT0, 9, 0), copy(kT1, 10, 1)}},
         {"a texture that repeats", 0, {copy(kT0, 9, 1)}, 0, 1.5f},
         {"no stage wraps", 0, {copy(kT0, 9, 1)}, 0, 0.9995f, 0, 0, kTaddressClamp},

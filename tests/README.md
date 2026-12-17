@@ -173,7 +173,7 @@ What it runs, each group with seed 1:
 - `vs program fuzz`: three groups of 200 random vertex programs. `wild` adds each vertex format, `a0`, the back colours and missing inputs. `written` writes each temporary register first.
 - `vs fixed transform`, `vs fixed quads`, `vs pretransformed`: the fixed-function vertex pipeline with lights and texture coordinate generation.
 - `equal`: one shader draws the depth, then the other draws with the depth test EQUAL, in both orders.
-- `clamped stages`: which texture stages `ClampedStages` of `runtime/gpu/backend_common.cpp` clamps, for 10 small draws. One has the two layers of the limousine's tub in The Sims: Bustin' Out. It compares with the expected stages, not with the other shader.
+- `clamped stages`: which texture stages `ClampedStages` of `runtime/gpu/backend_common.cpp` clamps, for 11 small draws. One has the two layers of the limousine's tub in The Sims: Bustin' Out. It compares with the expected stages, not with the other shader.
 - `ps`: random register combiners, texture modes and fixed-function stages, with the alpha test, alpha kill, two sided lighting and screen quads.
 - `vs dumped` and `ps dumped`: the dumped states of the games, when the dumps folder has them. It is the folder of the shader oracle (see "Dumped states" there), and `--dumps` or `XBE_SHADER_DUMPS` change it. The dumps are game data and are not in the repo. Without dumps the run says `dumped states 0 NONE`.
 
