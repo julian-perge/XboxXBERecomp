@@ -1826,6 +1826,84 @@ void RunPixelGroup(const char* name, std::vector<std::unique_ptr<PixelScene>> sc
     Finish(std::move(gr), wrong);
 }
 
+struct ClampCase {
+    const char* name;
+    uint32_t clamped_stage_bits;
+    std::vector<Ins> program;
+    uint32_t fvf = 0;
+    float far_edge = 0.9995f;
+    uint32_t stage1_state = 0;
+    uint32_t stage1_value = 0;
+    uint32_t address = kTaddressWrap;
+};
+
+void ClampScene(const ClampCase& c, Scene& sc) {
+    constexpr uint32_t kVertices = 4;
+    State& s = sc.s;
+    for (auto& t : s.tss) t[kTssAddressU] = t[kTssAddressV] = c.address;
+    if (c.stage1_state) s.tss[1][c.stage1_state] = c.stage1_value;
+    auto corner = [&](uint32_t v, uint8_t* at) {
+        float uv[2] = {v & 1 ? c.far_edge : 0.0005f, v & 2 ? c.far_edge : 0.0005f};
+        std::memcpy(at, uv, sizeof(uv));
+    };
+    if (c.fvf) {
+        VertexShader layout;
+        FvfInputs(c.fvf, layout);
+        uint32_t stride = layout.stream_stride[0];
+        uint8_t* data = AddStream(s, 0, stride, kVertices);
+        for (uint32_t v = 0; v < kVertices; v++) corner(v, data + v * stride + layout.inputs[9].offset);
+        s.vs_handle = c.fvf;
+    } else {
+        s.vs = std::make_shared<VertexShader>();
+        for (const Ins& i : c.program) Emit(s.vs->program, i);
+        auto type = [](uint32_t r) { return r == 0 ? 0x32u : r == 9 ? 0x22u : 0x42u; };
+        Declare(sc, 1 | 1 << 9 | 1 << 10, type, kVertices, [&](uint32_t r, uint32_t v, uint8_t* at) {
+            if (r == 9) return corner(v, at);
+            float f[4] = {v & 1 ? 3.0f : 0, v & 2 ? 3.0f : 0, 0, 1};
+            std::memcpy(at, f, TypeSize(type(r)));
+        });
+    }
+    Classify(sc, kVertices);
+    if (sc.sh.prog) PrepareProgram(s);
+}
+
+void RunClampGroup(const char* name) {
+    constexpr uint32_t kT0 = 9, kT1 = 10, kXy = 12;
+    auto copy = [](uint32_t out, uint32_t input, uint32_t last) {
+        return Ins{.mac = 1, .input = input, .a = In(), .out_mask = kXy, .out = out, .last = last};
+    };
+    auto row = [](uint32_t constant, uint32_t lane) {
+        return Ins{.mac = 7, .constant = constant, .input = 9, .a = In(), .b = Const(), .mac_mask = lane, .temp = 9};
+    };
+    Ins scrolled{.mac = 1, .a = Temp(9, 0x15), .out_mask = kXy, .out = kT1, .last = 1};
+    constexpr uint32_t kPretransformed = 0x104, kTransformed = 0x102;
+    const ClampCase cases[] = {
+        {"the limousine's tub: a still layer and a scrolled one", 1, {row(141, 8), row(142, 4), copy(kT0, 9, 0), scrolled}},
+        {"a sprite", 1, {copy(kT0, 9, 1)}},
+        {"one set of coordinates for two stages", 3, {copy(kT0, 9, 0), copy(kT1, 9, 1)}},
+        {"a vertex program, where a texture matrix does nothing", 3, {copy(kT0, 9, 0), copy(kT1, 9, 1)}, 0, 0.9995f, kTssTextureTransformFlags, 2},
+        {"stage 1 copies coordinates past 1 from another register", 1, {copy(kT0, 9, 0), copy(kT1, 10, 1)}},
+        {"a texture that repeats", 0, {copy(kT0, 9, 1)}, 0, 1.5f},
+        {"no stage wraps", 0, {copy(kT0, 9, 1)}, 0, 0.9995f, 0, 0, kTaddressClamp},
+        {"fixed function", 15, {}, kTransformed},
+        {"fixed function with a texture matrix", 13, {}, kTransformed, 0.9995f, kTssTextureTransformFlags, 2},
+        {"fixed function with texgen", 13, {}, kTransformed, 0.9995f, kTssTexCoordIndex, 1 << 16},
+        {"pretransformed, where a texture matrix does nothing", 15, {}, kPretransformed, 0.9995f, kTssTextureTransformFlags, 2},
+    };
+    Group gr{name};
+    for (const ClampCase& c : cases) {
+        Scene sc;
+        ClampScene(c, sc);
+        uint32_t got = ClampedStages(sc.s, sc.a);
+        gr.states++, gr.samples++, gr.drawn++;
+        if (got == c.clamped_stage_bits) continue;
+        gr.states_off++;
+        printf("  %s, %s: clamps stages %X, want %X\n", name, c.name, got, c.clamped_stage_bits);
+    }
+    bool wrong = gr.states_off;
+    Finish(std::move(gr), wrong);
+}
+
 template <typename F>
 auto Many(size_t n, F make) {
     std::vector<decltype(make())> v;
@@ -1885,6 +1963,8 @@ int main(int argc, char** argv) {
     equal("equal programs", 40, transforms);
     equal("equal fixed", 30, [] { return FixedTransformScene(); });
     equal("equal pretransformed", 20, [] { return PretransformedScene(); });
+
+    if (wanted("clamped stages")) RunClampGroup("clamped stages");
 
     MakeKindSets();
     rng.seed(seed);
