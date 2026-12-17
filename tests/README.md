@@ -173,6 +173,7 @@ What it runs, each group with seed 1:
 - `vs program fuzz`: three groups of 200 random vertex programs. `wild` adds each vertex format, `a0`, the back colours and missing inputs. `written` writes each temporary register first.
 - `vs fixed transform`, `vs fixed quads`, `vs pretransformed`: the fixed-function vertex pipeline with lights and texture coordinate generation.
 - `equal`: one shader draws the depth, then the other draws with the depth test EQUAL, in both orders.
+- `clamped stages`: which texture stages `ClampedStages` of `runtime/gpu/backend_common.cpp` clamps, for 10 small draws. One has the two layers of the limousine's tub in The Sims: Bustin' Out. It compares with the expected stages, not with the other shader.
 - `ps`: random register combiners, texture modes and fixed-function stages, with the alpha test, alpha kill, two sided lighting and screen quads.
 - `vs dumped` and `ps dumped`: the dumped states of the games, when the dumps folder has them. It is the folder of the shader oracle (see "Dumped states" there), and `--dumps` or `XBE_SHADER_DUMPS` change it. The dumps are game data and are not in the repo. Without dumps the run says `dumped states 0 NONE`.
 
@@ -258,7 +259,7 @@ uv run tests/texcoords/run.py
 It checks `CopiedTexcoords` of `runtime/gpu/vertex_program.h`, which says which texture coordinates a vertex program passes on unchanged.
 The renderers read wrap as clamp only for those (`ClampedStages` in `runtime/gpu/backend_common.cpp`): a program that scrolls a texture needs the wrap that the title set.
 Each case is a small program in microcode with the register that each stage must report. One of them has the two layers of the limousine's tub in The Sims: Bustin' Out, where the clamp removed the ripples (julian-perge/bustinout-recomp#104).
-It does not draw, so it does not check the samplers of a renderer.
+It does not draw, so it does not check the samplers of a renderer. The group `clamped stages` of the stand-in test checks `ClampedStages`.
 It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows), and takes a few seconds.
 
 ## Files
