@@ -1,17 +1,5 @@
 // The game in assets: its files, or a disc image (.iso) with this executable's xbe on it. The xbe must be the one
 // this executable was recompiled from; another release's would run its own data under this code.
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#else
-#include <SDL3/SDL.h>
-#endif
-
 #include <algorithm>
 #include <cctype>
 #include <cwctype>
@@ -20,6 +8,7 @@
 #include <string_view>
 
 #include "app/app.h"
+#include "app/message.h"
 #ifndef _WIN32
 #include "core/host.h"
 #endif
@@ -190,35 +179,16 @@ bool FindGame(GameFiles& game) {
         if (consider(iso, std::move(xbe), std::move(disc))) return true;
     }
 
-#ifdef _WIN32
     if (other_name.empty()) {
-        MessageBoxW(nullptr, kGame.missing, kGame.short_title, MB_ICONERROR);
+        ShowError("game", Utf8FromWide(kGame.missing));
         return false;
     }
-    std::wstring text = other_name.filename().wstring() +
-                        L" is a different release of the game than this build was made from, and will most likely "
-                        L"crash.\n\nStart it anyway?";
-    if (MessageBoxW(nullptr, text.c_str(), kGame.short_title, MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) != IDYES) return false;
-#else
-    // The log carries both messages too: a start without a display shows no box.
-    std::string title = host::Utf8(kGame.short_title);
-    if (other_name.empty()) {
-        LOGE("game: %s", host::Utf8(kGame.missing).c_str());
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, title.c_str(), host::Utf8(kGame.missing).c_str(), nullptr);
+    std::string name = Utf8Path(other_name.filename());
+    if (!Ask(name + " is a different release of the game than this build was made from, and will most likely crash.\n\nStart it anyway?",
+             Unattended::WaitsForAPerson)) {
+        LOGE("game: %s is a different release, not started", name.c_str());
         return false;
     }
-    std::string text = other_name.filename().string() +
-                       " is a different release of the game than this build was made from, and will most likely "
-                       "crash.\n\nStart it anyway?";
-    const SDL_MessageBoxButtonData buttons[] = {
-        {SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT | SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 0, "No"}, {0, 1, "Yes"}};
-    const SDL_MessageBoxData box{SDL_MESSAGEBOX_WARNING, nullptr, title.c_str(), text.c_str(), 2, buttons, nullptr};
-    int button = 0;
-    if (!SDL_ShowMessageBox(&box, &button) || button != 1) {
-        LOGE("game: %s is a different release, not started", other_name.filename().string().c_str());
-        return false;
-    }
-#endif
     game = std::move(other);
     kernel::MountDisc(std::move(other_disc));
     return true;

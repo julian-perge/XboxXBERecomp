@@ -22,6 +22,7 @@
 #include <backends/imgui_impl_sdl3.h>
 
 #include "app/app.h"
+#include "app/message.h"
 #include "app/platform.h"
 #include "core/host.h"
 #include "core/input.h"
@@ -266,7 +267,7 @@ int main(int argc, char** argv) {
 
     bool splash = app::OpenSplash(), handover = app::StartHandover();
 
-    std::string title = host::Utf8(app::kGame.title), short_title = host::Utf8(app::kGame.short_title);
+    std::string title = host::Utf8(app::kGame.title);
     const char* vulkan = nullptr;
 #if defined(__APPLE__) && defined(XBE_VULKAN_LIBRARY)
     // SDL looks for the Vulkan loader in the system's own folders, and Homebrew's is not in one.
@@ -274,7 +275,7 @@ int main(int argc, char** argv) {
 #endif
     if (!SDL_Vulkan_LoadLibrary(vulkan)) {
         LOGE("sdl: no Vulkan loader: %s", SDL_GetError());
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, short_title.c_str(), "Vulkan was not found on this system.", nullptr);
+        app::ShowError("sdl", "Vulkan was not found on this system.");
         return 1;
     }
     // A relaunched instance gets the previous instance's window rectangle from kernel::Relaunch, so it opens on the
@@ -314,8 +315,7 @@ int main(int argc, char** argv) {
     std::string hdd = app::Instance() > 1 ? "hdd" + std::to_string(app::Instance()) : "hdd";
     if (app::Instance()) SDL_SetWindowTitle(app::g_window, (title + " [" + std::to_string(app::Instance()) + "]").c_str());
     if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), (app::ExeDir() / hdd).string())) {
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, short_title.c_str(),
-                                 "The game failed to start, see the log in the logs folder.", app::g_window);
+        app::ShowError("game", "The game failed to start, see the log in the logs folder.");
         return 1;
     }
 
