@@ -1,0 +1,55 @@
+#include "audio/audio.h"
+#include "core/log.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+
+void logx::Write(Level, const char*, ...) {}
+
+namespace {
+
+using namespace std::chrono_literals;
+
+void Require(bool condition, const char* description) {
+    if (condition) return;
+    std::fprintf(stderr, "%s\n", description);
+    std::exit(1);
+}
+
+bool Advances(const std::atomic<uint32_t>& frames) {
+    auto before = frames.load();
+    auto until = std::chrono::steady_clock::now() + 2s;
+    while (std::chrono::steady_clock::now() < until) {
+        if (frames.load() > before) return true;
+        std::this_thread::sleep_for(5ms);
+    }
+    return false;
+}
+
+}
+
+int main() {
+    static std::atomic<uint32_t> frames{0};
+    audio::SetPaused(true);
+    audio::StartOutput([](float* out, uint32_t count) {
+        Require(count != 0, "output requested an empty block");
+        std::fill_n(out, count * audio::kChannels, 0.0f);
+        frames += count;
+    });
+    std::this_thread::sleep_for(200ms);
+    Require(frames == 0, "output rendered while starting paused");
+    audio::SetPaused(false);
+    Require(Advances(frames), "output did not render after initial resume");
+    audio::SetPaused(true);
+    std::this_thread::sleep_for(200ms);
+    auto stopped = frames.load();
+    std::this_thread::sleep_for(200ms);
+    Require(frames == stopped, "output rendered during pause");
+    audio::SetPaused(false);
+    Require(Advances(frames), "output did not render after a second resume");
+    std::puts("sound output pause and resume passed");
+}

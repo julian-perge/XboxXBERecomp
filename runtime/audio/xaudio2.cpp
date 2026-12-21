@@ -39,6 +39,7 @@ std::atomic<bool> g_surround{false};
 std::atomic<bool> g_mono{false};
 std::atomic<uint32_t> g_mode{kOutputAuto};
 std::atomic<bool> g_mode_changed{false};
+std::atomic<bool> g_paused{false};
 
 // XAudio2 stops for good once its device goes (unplugged, an HDMI display changing mode)
 struct DeviceWatch : IXAudio2EngineCallback {
@@ -202,22 +203,34 @@ void RenderUnheard(const std::function<void(float*, uint32_t)>& render) {
     auto start = std::chrono::steady_clock::now();
     for (uint32_t done = 0; done < kRetryBlocks;) {
         auto due = std::chrono::steady_clock::now() - start;
-        for (; done < kRetryBlocks && done * std::chrono::milliseconds(10) < due; done++) render(buf.data(), kFrames);
+        for (; done < kRetryBlocks && done * std::chrono::milliseconds(10) < due; done++) {
+            if (!g_paused) render(buf.data(), kFrames);
+        }
         Sleep(2);
     }
 }
 
 void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
-    out.voice->Start();
     constexpr uint32_t kMinQueued = 3;
     constexpr uint32_t kMaxQueued = 10;
     // one slot more than can be queued, so the one rendered is never one XAudio2 still reads
     constexpr uint32_t kSlots = kMaxQueued + 1;
     std::vector<float> bufs(kSlots * kFrames * kChannels);
     uint32_t depth = kMinQueued;
+    bool stopped = true;
     for (uint32_t n = 0;;) {
         if (g_device.lost) return;
         if (g_mode_changed.exchange(false)) ApplyMatrix(out);
+        bool paused = g_paused;
+        if (paused != stopped) {
+            HRESULT result = paused ? out.voice->Stop() : out.voice->Start();
+            if (FAILED(result)) return;
+            stopped = paused;
+        }
+        if (stopped) {
+            Sleep(10);
+            continue;
+        }
         XAUDIO2_VOICE_STATE st;
         out.voice->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
         // a starved voice crackles: queue one buffer more each time, up to kMaxQueued
@@ -248,6 +261,8 @@ bool IsMono() { return g_mono; }
 void SetOutputMode(uint32_t mode) {
     if (g_mode.exchange(mode) != mode) g_mode_changed = true;
 }
+
+void SetPaused(bool paused) { g_paused = paused; }
 
 void StartOutput(std::function<void(float*, uint32_t)> render) {
     std::promise<void> opened;
