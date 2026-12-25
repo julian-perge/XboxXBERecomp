@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ONLY_ON = {"shader_oracle": "win32", "stand_in": "darwin"}
+ONLY_ON = {"shader_oracle": "win32", "stand_in": "darwin", "windows_paths": "win32"}
 
 
 def main() -> int:
