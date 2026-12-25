@@ -21,9 +21,20 @@ FetchContent_Declare(zydis GIT_REPOSITORY https://github.com/zyantific/zydis.git
 FetchContent_Declare(tomlplusplus GIT_REPOSITORY https://github.com/marzer/tomlplusplus.git GIT_TAG v3.4.0 GIT_SHALLOW TRUE)
 FetchContent_MakeAvailable(zydis tomlplusplus)
 
+function(xbe_utf8_paths target)
+    if(MINGW)
+        set(rc ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/utf8_manifest.rc)
+        set_source_files_properties(${rc} PROPERTIES OBJECT_DEPENDS ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/utf8.manifest)
+        target_sources(${target} PRIVATE ${rc})
+    elseif(WIN32)
+        target_sources(${target} PRIVATE ${CMAKE_CURRENT_FUNCTION_LIST_DIR}/utf8.manifest)
+    endif()
+endfunction()
+
 # x86 to C++ recompiler
 file(GLOB XBE_RECOMP_SOURCES CONFIGURE_DEPENDS ${XBE_SDK_DIR}/tools/recomp/*.cpp)
 add_executable(xbe_recomp ${XBE_RECOMP_SOURCES})
+xbe_utf8_paths(xbe_recomp)
 target_include_directories(xbe_recomp PRIVATE ${XBE_SDK_DIR}/runtime ${XBE_SDK_DIR}/tools/recomp)
 target_compile_definitions(xbe_recomp PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(xbe_recomp PRIVATE Zydis tomlplusplus::tomlplusplus)

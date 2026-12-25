@@ -1,17 +1,8 @@
 # Original Xbox static recompilation: xbe_recomp, the host runtime and add_xbe_image()
 include_guard(GLOBAL)
 
-get_filename_component(XBE_SDK_DIR ${CMAKE_CURRENT_LIST_DIR}/.. ABSOLUTE)
-# build scripts find the SDK's xdk folder and THIRD_PARTY.txt through this
-file(TO_NATIVE_PATH "${XBE_SDK_DIR}" XBE_SDK_DIR_NATIVE)
-file(WRITE ${CMAKE_BINARY_DIR}/sdk_dir.txt "${XBE_SDK_DIR_NATIVE}\n")
+include(${CMAKE_CURRENT_LIST_DIR}/XbeTools.cmake)
 
-include(FetchContent)
-set(ZYDIS_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
-set(ZYDIS_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-set(ZYDIS_BUILD_DOXYGEN OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(zydis GIT_REPOSITORY https://github.com/zyantific/zydis.git GIT_TAG v4.1.1 GIT_SHALLOW TRUE)
-FetchContent_Declare(tomlplusplus GIT_REPOSITORY https://github.com/marzer/tomlplusplus.git GIT_TAG v3.4.0 GIT_SHALLOW TRUE)
 if(WIN32)
     set(XBE_IMGUI_TAG v1.91.0)
 else()
@@ -55,14 +46,14 @@ set(RMLUI_HARFBUZZ_SAMPLE OFF CACHE BOOL "" FORCE)
 set(RMLUI_THIRDPARTY_CONTAINERS ON CACHE BOOL "" FORCE)
 FetchContent_Declare(rmlui GIT_REPOSITORY https://github.com/mikke89/RmlUi.git GIT_TAG 6.3 GIT_SHALLOW TRUE)
 if(WIN32)
-FetchContent_MakeAvailable(zydis tomlplusplus imgui SDL3 vulkan_headers dxc)
+FetchContent_MakeAvailable(imgui SDL3 vulkan_headers dxc)
 # the shader compiler the Vulkan renderer runs, dxcompiler.dll and dxil.dll: the release's unless XBE_DXC_DIR says
 if(NOT XBE_DXC_DIR)
     set(XBE_DXC_DIR ${dxc_SOURCE_DIR}/bin/x64)
 endif()
 else()
 # Microsoft's DXC release holds Windows binaries only. Off Windows the Vulkan renderer compiles its HLSL with glslang.
-FetchContent_MakeAvailable(zydis tomlplusplus imgui SDL3 vulkan_headers)
+FetchContent_MakeAvailable(imgui SDL3 vulkan_headers)
 endif()
 set(XBE_SHARED_LIBS ${BUILD_SHARED_LIBS})
 set(BUILD_SHARED_LIBS OFF)
@@ -293,23 +284,12 @@ add_custom_target(compiler_files ALL
     VERBATIM)
 endif()
 
-# x86 to C++ recompiler
-file(GLOB XBE_RECOMP_SOURCES CONFIGURE_DEPENDS ${XBE_SDK_DIR}/tools/recomp/*.cpp)
-add_executable(xbe_recomp ${XBE_RECOMP_SOURCES})
 set_target_properties(xbe_recomp PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${XBE_COMPILER_DIR})
-target_include_directories(xbe_recomp PRIVATE ${XBE_SDK_DIR}/runtime ${XBE_SDK_DIR}/tools/recomp)
-target_compile_definitions(xbe_recomp PRIVATE _CRT_SECURE_NO_WARNINGS)
-target_link_libraries(xbe_recomp PRIVATE Zydis tomlplusplus::tomlplusplus)
 if(NOT CMAKE_HOST_WIN32)
     # a cross build runs the host's xbe_recomp, so only the compiler folder asks for the one of the target
     add_dependencies(compiler_files xbe_recomp)
 endif()
 
-# XDK signature scanner that writes a new title's config
-add_executable(xbe_symbols ${XBE_SDK_DIR}/tools/symbols/main.cpp)
-target_include_directories(xbe_symbols PRIVATE ${XBE_SDK_DIR}/runtime)
-target_compile_definitions(xbe_symbols PRIVATE _CRT_SECURE_NO_WARNINGS)
-target_link_libraries(xbe_symbols PRIVATE Zydis tomlplusplus::tomlplusplus)
 if(MINGW)
     # MinGW's C++ runtime, libgcc and winpthread linked in, so the programs load no DLL of MSYS2
     target_link_options(xbe_recomp PRIVATE -static)
@@ -435,6 +415,7 @@ function(add_xbe_image target xbe config partitions game_dir)
     xbe_launcher_files(${target})
     add_executable(${target} WIN32 ${XBE_RUNTIME_SOURCES} ${XBE_HOST_SOURCES} ${GAME_SOURCES} ${XBE_IMGUI_SOURCES} ${XBE_HASH}
         ${XBE_LAUNCHER_SOURCES} ${${target}_LAUNCHER_FILES})
+    xbe_utf8_paths(${target})
     add_dependencies(${target} recompile_${target} compiler_files)
     # the import library of what the executable exports to its DLL goes to the compiler folder
     set_target_properties(${target} PROPERTIES ENABLE_EXPORTS ON ARCHIVE_OUTPUT_DIRECTORY ${XBE_COMPILER_DIR})
