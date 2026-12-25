@@ -42,6 +42,7 @@
 #endif
 
 #include "app/app.h"
+#include "app/quit_prompt.h"
 #include "bridge/bridge.h"
 #include "core/diag.h"
 #include "core/log.h"
@@ -3687,6 +3688,7 @@ void VulkanBackend::RenderUi() {
 #endif
     ImGui::NewFrame();
     if (app::kGame.ui) app::kGame.ui(fps_);
+    app::DrawQuitPrompt();
     ImGui::Render();
     ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), Cmd());
     binds_ = {};

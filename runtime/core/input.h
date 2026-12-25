@@ -1,5 +1,7 @@
 #pragma once
+#include <array>
 #include <cstdint>
+#include <cstdlib>
 
 union SDL_Event;
 
@@ -13,6 +15,28 @@ struct Pad {
     int16_t lx = 0, ly = 0, rx = 0, ry = 0;
 };
 
+// What a controller held while the game read nothing counts again only after a release.
+class QuietGate {
+public:
+    Pad Pass(Pad pad, bool quiet) {
+        constexpr int kStickAtRest = 8000, kAnalogAtRest = 30;  // about the dead zones of XINPUT
+        auto tilted = [](int x, int y) { return std::abs(x) > kStickAtRest || std::abs(y) > kStickAtRest; };
+        uint32_t held = pad.buttons;
+        for (int i = 0; i < 8; i++) held |= uint32_t(pad.analog[i] > kAnalogAtRest) << (16 + i);
+        held |= uint32_t(tilted(pad.lx, pad.ly)) << 24 | uint32_t(tilted(pad.rx, pad.ry)) << 25;
+        blocked_ = quiet ? ~0u : blocked_ & held;
+        pad.buttons &= uint16_t(~blocked_);
+        for (int i = 0; i < 8; i++)
+            if (blocked_ >> (16 + i) & 1) pad.analog[i] = 0;
+        if (blocked_ >> 24 & 1) pad.lx = pad.ly = 0;
+        if (blocked_ >> 25 & 1) pad.rx = pad.ry = 0;
+        return pad;
+    }
+
+private:
+    uint32_t blocked_ = 0;
+};
+
 void Init();  // window thread, before boot; the game code window starts it earlier
 // window thread, each event of its loop: SDL's events are pumped there alone, so the plug and unplug notices come from it
 void OnEvent(const SDL_Event& e);
@@ -21,8 +45,13 @@ void OnEvent(const SDL_Event& e);
 void Tick();
 #endif
 uint16_t HeldOnAnyController();  // face buttons as XINPUT_GAMEPAD_A/B/X/Y masks, GameInfo::pad left out
-// the controller on that port, then GameInfo::pad
+// the controller on that port, then GameInfo::pad; nothing pressed while a game that RecompLauncher started is muted or
+// not in front
 Pad Poll(int port);
+bool StartedByLauncher();
+bool InFront();
+std::array<Pad, 4> Controllers();  // as they are, without GameInfo::pad
+void SetMuted(bool muted);
 void SetBridgePad(const Pad& pad);
 void Rumble(int port, uint16_t left, uint16_t right);
 
