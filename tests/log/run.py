@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -20,10 +21,11 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 OUT = REPO / "out" / "log"
 WINDOWS = os.name == "nt"
+ENV = {**os.environ, "XBE_BRIDGE": "1"}
 HOST = OUT / ("host.exe" if WINDOWS else "host")
 WAIT_S = 5
 REPEATS = 10
-ENDS = ["return", "segv", "abort", *(["heap"] if WINDOWS else [])]
+ENDS = ["return", "exit", "segv", "abort", *(["heap", "heap_in_bridge"] if WINDOWS else [])]
 
 Reader = Callable[[], bytes]
 
@@ -39,16 +41,21 @@ def command(folder: str, end: str, lines: int, width: int) -> list[str]:
     return [str(HOST), folder, end, str(lines), str(width)]
 
 
-def unread_stderr(folder: Path, lines: int, width: int) -> tuple[subprocess.Popen[bytes], Reader]:
+def unread_stderr(
+    folder: Path, end: str, lines: int, width: int
+) -> tuple[subprocess.Popen[bytes], Reader]:
     host = subprocess.Popen(
-        command(str(folder), "return", lines, width),
+        command(str(folder), end, lines, width),
+        env=ENV,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
     return host, host.stderr.read
 
 
-def unread_file(folder: Path, lines: int, width: int) -> tuple[subprocess.Popen[bytes], Reader]:
+def unread_file(
+    folder: Path, end: str, lines: int, width: int
+) -> tuple[subprocess.Popen[bytes], Reader]:
     if WINDOWS:
         logs = rf"\\.\pipe\{folder.name}"
         pipe = _winapi.CreateNamedPipe(
@@ -71,21 +78,27 @@ def unread_file(folder: Path, lines: int, width: int) -> tuple[subprocess.Popen[
             return os.read(pipe, 65536)
 
     host = subprocess.Popen(
-        command(logs, "return", lines, width), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        command(logs, end, lines, width), env=ENV, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
     )
     return host, lambda: b"".join(iter(part, b""))
 
 
-def log_while_blocked(open_unread: Callable, lines: int, width: int) -> tuple[bool, bytes]:
+def log_while_blocked(
+    open_unread: Callable, end: str, lines: int, width: int
+) -> tuple[bool, bytes]:
     with tempfile.TemporaryDirectory(dir=OUT, ignore_cleanup_errors=True) as folder:
-        host, read = open_unread(Path(folder), lines, width)
+        host, read = open_unread(Path(folder), end, lines, width)
+        stuck = threading.Timer(3 * WAIT_S, host.kill)
+        stuck.start()
         written = threading.Event()
         threading.Thread(
             target=lambda: host.stdout.readline() and written.set(), daemon=True
         ).start()
         went_on = written.wait(WAIT_S)
+        time.sleep(0.5)
         log = read()
         host.wait(WAIT_S)
+        stuck.cancel()
         return went_on, log
 
 
@@ -93,13 +106,24 @@ def line_numbers(log: bytes, width: int) -> list[int]:
     return [int(n) for n in re.findall(rb"\] line (\d+) x{%d}\r?\n" % width, log)]
 
 
-def blocked_output(name: str, open_unread: Callable) -> str | None:
-    went_on, log = log_while_blocked(open_unread, 4000, 180)
+def blocked_output(name: str, open_unread: Callable, end: str) -> str | None:
+    went_on, log = log_while_blocked(open_unread, end, 4000, 180)
     if not went_on:
-        return f"{name} blocked: the logging thread still waited after {WAIT_S} s"
+        return f"{name} blocked, then {end}: the logging thread still waited after {WAIT_S} s"
     if line_numbers(log, 180) != list(range(1, 4001)):
-        return f"{name} blocked: the 4000 lines did not arrive complete and in order"
-    print(f"ok   {name} blocked: the thread went on, then 4000 of 4000 lines arrived in order")
+        return f"{name} blocked, then {end}: the 4000 lines did not arrive complete and in order"
+    print(f"ok   {name} blocked, then {end}: the thread went on and 4000 of 4000 lines arrived")
+    return None
+
+
+def full_queue() -> str | None:
+    lines, width = 4000, 4000
+    went_on, log = log_while_blocked(unread_stderr, "return", lines, width)
+    kept = line_numbers(log, width)
+    lost = sum(int(n) for n in re.findall(rb"^log: (\d+) lines lost", log, re.MULTILINE))
+    if not went_on or not lost or kept != list(range(1, lines - lost + 1)):
+        return f"full queue: {len(kept)} lines kept and {lost} reported lost, of {lines}"
+    print(f"ok   full queue: {len(kept)} lines kept, {lost} reported lost, of {lines}")
     return None
 
 
@@ -107,9 +131,18 @@ def last_line(end: str) -> str | None:
     kept = {"file": 0, "stderr": 0}
     for _ in range(REPEATS):
         with tempfile.TemporaryDirectory(dir=OUT) as folder:
-            host = subprocess.run(command(folder, end, 200, 180), capture_output=True, check=False)
+            try:
+                host = subprocess.run(
+                    command(folder, end, 200, 180),
+                    capture_output=True,
+                    check=False,
+                    env=ENV,
+                    timeout=WAIT_S,
+                )
+            except subprocess.TimeoutExpired:
+                return f"{end}: the host still ran after {WAIT_S} s"
             logs = {"file": (Path(folder) / "test.log").read_bytes(), "stderr": host.stderr}
-        if (host.returncode == 0) != (end == "return"):
+        if (host.returncode == 0) != (end in ("return", "exit")):
             return f"{end}: the host ended with {host.returncode}"
         for output, log in logs.items():
             handled = end not in ("segv", "abort") or b"error: signal" in log.splitlines()[-1]
@@ -124,8 +157,9 @@ def main() -> int:
     build()
     with ThreadPoolExecutor() as pool:
         checks = [
-            pool.submit(blocked_output, "stderr", unread_stderr),
-            pool.submit(blocked_output, "log file", unread_file),
+            *(pool.submit(blocked_output, "stderr", unread_stderr, end) for end in ENDS),
+            *(pool.submit(blocked_output, "log file", unread_file, end) for end in ENDS),
+            pool.submit(full_queue),
             *(pool.submit(last_line, end) for end in ENDS),
         ]
     failed = [f"FAIL {why}" for check in checks if (why := check.result())]

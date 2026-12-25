@@ -316,12 +316,12 @@ void Relaunch(const char* exe) {
     } else {
         LOGE("relaunch: cannot start %s.exe (%lu)", exe, GetLastError());
     }
-    std::_Exit(0);
+    logx::Exit(0);
 #else
     std::string path = host::ExePath();
     if (path.empty()) {
         LOGE("relaunch: cannot find own executable");
-        std::_Exit(0);
+        logx::Exit(0);
     }
     path = path.substr(0, path.find_last_of('/') + 1) + exe;
     std::vector<std::string> args = RelaunchArguments(path);
@@ -347,7 +347,7 @@ void Relaunch(const char* exe) {
     pid_t child = piped ? fork() : -1;
     if (child < 0) {
         LOGE("relaunch: cannot start %s (%s)", exe, std::strerror(errno));
-        std::_Exit(0);
+        logx::Exit(0);
     }
     if (child == 0) {
         // Between fork and exec only async-signal-safe calls are allowed: no allocation and no logging.
@@ -450,15 +450,14 @@ void Relaunch(const char* exe) {
     if (!handover_file.empty()) unlink(handover_file.c_str());
     // A child that still runs is left to run, as on Windows.
     if (!reaped) waitpid(child, nullptr, WNOHANG);
-    std::_Exit(0);
+    logx::Exit(0);
 #endif
 }
 
 void Shutdown(int code) {
     LOGR("Exit (%d)", code);
-    logx::Flush();
     bridge::Stop();
-    std::_Exit(code);
+    logx::Exit(code);
 }
 
 }  // namespace kernel
