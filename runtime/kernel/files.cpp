@@ -71,6 +71,7 @@ struct File : Object {
     std::string xbox;
     FILE* fp = nullptr;
     const Disc::Entry* entry = nullptr;  // on the disc image instead of a host path
+    bool read_only = false;
     bool dir = false;
     uint64_t pos = 0;
     std::vector<fs::directory_entry> entries;
@@ -233,6 +234,7 @@ struct Target {
     std::string host;                    // empty on the disc image or unmapped
     bool disc = false;                   // on the mounted disc image
     const Disc::Entry* entry = nullptr;  // there: the file or folder, null when missing
+    bool disc_folder = false;
 };
 
 Target Resolve(const std::string& xbox_path, uint32_t root_handle) {
@@ -274,7 +276,7 @@ Target Resolve(const std::string& xbox_path, uint32_t root_handle) {
         if (part.find(':') != std::string::npos) return {};
     if (best->first == kCdRom)
         if (const Disc* disc = MountedDisc()) return {{}, true, disc->Find(parts)};
-    return {MatchCase(best->second, parts).string()};
+    return {.host = MatchCase(best->second, parts).string(), .disc_folder = best->first == kCdRom};
 }
 
 // a bare name with no device is missing in \??, any longer path misses a folder first
@@ -282,26 +284,38 @@ uint32_t Unmapped(const std::string& name) {
     return Normalize(name).find('\\') == std::string::npos ? kObjectNameNotFound : kObjectPathNotFound;
 }
 
-// the disc image is read only: nothing on it is created, replaced or written
-uint32_t OpenOnDisc(const Disc::Entry* e, const std::string& name, uint32_t handle_out, uint32_t iosb, uint32_t disposition,
+// Games ask for write access even when reading the disc. Open existing files for reading only.
+uint32_t OpenOnDisc(const Target& t, const std::string& name, uint32_t handle_out, uint32_t iosb, uint32_t disposition,
                     uint32_t options) {
-    if (!e && (disposition == 1 || disposition == 4)) {  // FILE_OPEN or FILE_OVERWRITE need an existing file
+    std::error_code ec;
+    bool exists = t.disc ? t.entry != nullptr : fs::exists(t.host, ec);
+    if (!exists && (disposition == 1 || disposition == 4)) {  // FILE_OPEN or FILE_OVERWRITE need an existing file
         LOG_FIRST(200, "missing %s", name.c_str());
         IoStatus(iosb, kObjectNameNotFound, 5);
         return kObjectNameNotFound;
     }
-    if (!e || (disposition != 1 && disposition != 3)) {
+    if (!exists || (disposition != 1 && disposition != 3) || (options & 0x1000)) {  // FILE_DELETE_ON_CLOSE
         IoStatus(iosb, kAccessDenied, 0);
         return kAccessDenied;
     }
-    if (e->dir && !(options & 1) && (options & 0x40)) {  // options 1 FILE_DIRECTORY_FILE, 0x40 FILE_NON_DIRECTORY_FILE
+    bool dir = t.disc ? t.entry->dir : fs::is_directory(t.host, ec);
+    if (dir && !(options & 1) && (options & 0x40)) {  // options 1 FILE_DIRECTORY_FILE, 0x40 FILE_NON_DIRECTORY_FILE
         IoStatus(iosb, kFileIsADirectory, 0);
         return kFileIsADirectory;
     }
     auto f = std::make_shared<File>();
     f->xbox = Normalize(name);
-    f->entry = e;
-    f->dir = e->dir;
+    f->read_only = true;
+    f->entry = t.entry;
+    f->host = t.host;
+    f->dir = dir;
+    if (t.disc_folder && !dir) {
+        f->fp = std::fopen(t.host.c_str(), "rb");
+        if (!f->fp) {
+            IoStatus(iosb, kAccessDenied, 0);
+            return kAccessDenied;
+        }
+    }
     W32(handle_out, NewHandle(f));
     IoStatus(iosb, kSuccess, 1);
     LOG_FIRST(400, "open %s", name.c_str());
@@ -333,7 +347,7 @@ KERNEL_EXPORT(190, NtCreateFile, 9) {
     uint32_t root;
     std::string name = ObjectName(attrs, &root);
     Target t = Resolve(name, root);
-    if (t.disc) return OpenOnDisc(t.entry, name, handle_out, iosb, disposition, options);
+    if (t.disc || t.disc_folder) return OpenOnDisc(t, name, handle_out, iosb, disposition, options);
     const std::string& host = t.host;
     if (host.empty()) {
         LOGW("NtCreateFile: no mapping for %s", name.c_str());
@@ -437,7 +451,7 @@ KERNEL_EXPORT(202, NtOpenFile, 6) {
     uint32_t root;
     std::string name = ObjectName(attrs, &root);
     Target t = Resolve(name, root);
-    if (t.disc) return OpenOnDisc(t.entry, name, handle_out, iosb, 1, options);
+    if (t.disc || t.disc_folder) return OpenOnDisc(t, name, handle_out, iosb, 1, options);
     const std::string& host = t.host;
     std::error_code ec;
     if (host.empty() || !fs::exists(host, ec)) {
@@ -479,7 +493,7 @@ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
     uint32_t h = a[0], event = a[1], apc = a[2], apc_ctx = a[3], iosb = a[4], buf = a[5], len = a[6], off = a[7];
     auto f = FileFromHandle(h);
     if (!f || (!f->fp && !f->entry)) return kInvalidHandle;
-    if (write && f->entry) return kAccessDenied;
+    if (write && f->read_only) return kAccessDenied;
     ResetEvent(*f);
     std::lock_guard<std::mutex> lock(f->io);
     uint64_t pos = Offset(*f, off);
@@ -556,7 +570,7 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
     uint32_t h = a[0], iosb = a[1], in = a[2], cls = a[4];
     auto f = FileFromHandle(h);
     if (!f) return kInvalidHandle;
-    if (f->entry && cls != 14 && cls != 4) return kAccessDenied;
+    if (f->read_only && cls != 14 && cls != 4) return kAccessDenied;
     std::error_code ec;
     switch (cls) {
         case 14:  // position
@@ -577,7 +591,9 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
         case 10: {  // rename: ReplaceIfExists, RootDirectory, FileName (ANSI_STRING inline)
             uint32_t root = R32(in + 4);
             std::string target = ReadAnsiString(in + 8);
-            std::string host = ResolvePath(target, root);
+            Target t = Resolve(target, root);
+            if (t.disc_folder) return kAccessDenied;
+            const std::string& host = t.host;
             if (host.empty()) return kObjectPathNotFound;
             if (f->fp) std::fflush(f->fp);
             fs::rename(f->host, host, ec);
@@ -694,9 +710,10 @@ KERNEL_EXPORT(210, NtQueryFullAttributesFile, 2) {
 }
 
 KERNEL_EXPORT(195, NtDeleteFile, 1) {
-    std::string host = ResolvePath(ReadAnsiString(R32(a[0] + 4)), R32(a[0]));
+    Target t = Resolve(ReadAnsiString(R32(a[0] + 4)), R32(a[0]));
+    if (t.disc_folder) return kAccessDenied;
     std::error_code ec;
-    if (host.empty() || !fs::remove(host, ec)) return kObjectNameNotFound;
+    if (t.host.empty() || !fs::remove(t.host, ec)) return kObjectNameNotFound;
     return kSuccess;
 }
 

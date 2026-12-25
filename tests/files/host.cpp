@@ -1,7 +1,10 @@
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <string>
 
@@ -78,21 +81,93 @@ uint32_t Call(const char* name, std::initializer_list<uint32_t> args) {
     return context.eax;
 }
 
-uint32_t Create(const std::string& name, char partition = '1') {
-    std::string path = std::string("\\Device\\Harddisk0\\Partition") + partition + "\\" + name;
+void SetName(const std::string& path, uint32_t root = 0) {
     std::memcpy(g_guest + kNameBytes, path.c_str(), path.size() + 1);
     kernel::W16(kName, uint16_t(path.size()));
     kernel::W16(kName + 2, uint16_t(path.size() + 1));
     kernel::W32(kName + 4, kNameBytes);
-    kernel::W32(kAttributes, 0);
+    kernel::W32(kAttributes, root);
     kernel::W32(kAttributes + 4, kName);
-    uint32_t status =
-        Call("NtCreateFile", {kHandleOut, kGenericReadWrite, kAttributes, kIoStatus, 0, 0, 0, kOverwriteIf, kSynchronous});
-    return status == kernel::kSuccess ? kernel::R32(kHandleOut) : 0;
+}
+
+uint32_t CreateFileStatus(uint32_t disposition, uint32_t options = 0) {
+    return Call("NtCreateFile", {kHandleOut, kGenericReadWrite, kAttributes, kIoStatus, 0, 0, 0, disposition,
+                                 kSynchronous | options});
+}
+
+uint32_t Create(const std::string& name, char partition = '1') {
+    SetName(std::string("\\Device\\Harddisk0\\Partition") + partition + "\\" + name);
+    return CreateFileStatus(kOverwriteIf) == kernel::kSuccess ? kernel::R32(kHandleOut) : 0;
 }
 
 uint32_t WriteFromBuffer(uint32_t file, uint32_t bytes) {
     return Call("NtWriteFile", {file, 0, 0, 0, kIoStatus, kBuffer, bytes, 0});
+}
+
+void ExtractedDiscIsReadOnly(const fs::path& game, const fs::path& data) {
+    const char* test = "the extracted disc is read only";
+    constexpr uint32_t kOpen = 1, kCreate = 2, kOpenIf = 3, kDeleteOnClose = 0x1000;
+    auto file = game / "disc.bin";
+    std::ofstream(file, std::ios::binary) << "original";
+    fs::last_write_time(file, fs::file_time_type::clock::now() - std::chrono::hours(24));
+    auto date = fs::last_write_time(file);
+    auto folder_date = fs::last_write_time(game);
+    SetName("D:\\disc.bin");
+    for (uint32_t disposition : {kOpen, kOpenIf}) {
+        Check(CreateFileStatus(disposition) == kernel::kSuccess, test, "open existing with write access");
+        uint32_t h = kernel::R32(kHandleOut);
+        Check(Call("NtReadFile", {h, 0, 0, 0, kIoStatus, kBuffer, 8, 0}) == kernel::kSuccess &&
+                  !std::memcmp(g_guest + kBuffer, "original", 8), test, "read");
+        Check(WriteFromBuffer(h, 1) == kernel::kAccessDenied, test, "write");
+        kernel::W32(kBuffer, kBuffer + 8);
+        Check(Call("NtWriteFileGather", {h, 0, 0, 0, kIoStatus, kBuffer, 1, 0}) == kernel::kAccessDenied, test, "gather");
+        Handles().erase(h);
+    }
+    SetName("\\Device\\CdRom0\\DISC.BIN");
+    Check(Call("NtOpenFile", {kHandleOut, kGenericReadWrite, kAttributes, kIoStatus, 0, kSynchronous}) == kernel::kSuccess,
+          test, "open by device");
+    uint32_t h = kernel::R32(kHandleOut);
+    Check(WriteFromBuffer(h, 1) == kernel::kAccessDenied, test, "write after NtOpenFile");
+    kernel::W64(kBuffer, 1);
+    for (uint32_t cls : {19, 20, 13})
+        Check(Call("NtSetInformationFile", {h, kIoStatus, kBuffer, 8, cls}) == kernel::kAccessDenied, test, "resize or delete");
+    auto rename = [](uint32_t source, const char* target) {
+        SetName(target);
+        kernel::W32(kName - 8, 0);
+        kernel::W32(kName - 4, 0);
+        return Call("NtSetInformationFile", {source, kIoStatus, kName - 8, 16, 10});
+    };
+    Check(rename(h, "D:\\moved") == kernel::kAccessDenied, test, "rename from disc");
+    Handles().erase(h);
+
+    uint32_t cache = Create("cache.bin", '5');
+    Check(WriteFromBuffer(cache, 8) == kernel::kSuccess, test, "write to Z");
+    Check(rename(cache, "D:\\incoming") == kernel::kAccessDenied, test, "rename into disc");
+    Handles().erase(cache);
+    Check(fs::exists(data / "Z/cache.bin") && fs::file_size(data / "Z/cache.bin") == 8, test, "cache size");
+
+    SetName("D:\\disc.bin");
+    for (uint32_t disposition : {0, 2, 4, 5})
+        Check(CreateFileStatus(disposition) == kernel::kAccessDenied, test, "replace existing");
+    Check(CreateFileStatus(kOpen, kDeleteOnClose) == kernel::kAccessDenied, test, "delete on close");
+    Check(Call("NtOpenFile", {kHandleOut, kGenericReadWrite, kAttributes, kIoStatus, 0, kDeleteOnClose}) ==
+              kernel::kAccessDenied, test, "open to delete");
+    Check(Call("NtDeleteFile", {kAttributes}) == kernel::kAccessDenied, test, "delete by name");
+
+    SetName("D:\\");
+    Check(CreateFileStatus(kOpen, 1) == kernel::kSuccess, test, "open disc root");
+    uint32_t root = kernel::R32(kHandleOut);
+    SetName("new", root);
+    Check(CreateFileStatus(kOpen) == kernel::kObjectNameNotFound, test, "missing file");
+    Check(CreateFileStatus(kCreate, 1) == kernel::kAccessDenied, test, "make directory");
+    for (uint32_t disposition : {0, 2, 3, 5})
+        Check(CreateFileStatus(disposition) == kernel::kAccessDenied, test, "create relative to disc");
+    Handles().erase(root);
+
+    std::ifstream input(file, std::ios::binary);
+    Check(std::string(std::istreambuf_iterator<char>(input), {}) == "original", test, "unchanged bytes");
+    Check(fs::exists(file) && fs::last_write_time(file) == date, test, "unchanged file date");
+    Check(fs::last_write_time(game) == folder_date, test, "unchanged directory date");
 }
 
 void AnotherHandleSeesTheWholeWrite(const fs::path& partition) {
@@ -145,6 +220,7 @@ int main(int, char** argv) {
     fs::path partition = folder / "data" / "E";
     kernel::MountDefaults((folder / "game").string(), (folder / "data").string(), (folder / "data").string());
     AnotherHandleSeesTheWholeWrite(partition);
+    ExtractedDiscIsReadOnly(folder / "game", folder / "data");
 #ifdef __linux__
     FullDiskFailsTheWrite(partition);
 #endif
