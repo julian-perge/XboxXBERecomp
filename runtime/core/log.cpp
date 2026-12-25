@@ -59,6 +59,7 @@ static void WriteOutputs(const char* text, size_t n) {
 }
 
 static void StartWriter() {
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::thread([] {
         for (;;) {
             {

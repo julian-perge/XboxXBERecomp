@@ -30,11 +30,35 @@ ENDS = ["return", "exit", "segv", "abort", *(["heap", "heap_in_bridge"] if WINDO
 Reader = Callable[[], bytes]
 
 
+def visual_studio_env() -> dict[str, str]:
+    vswhere = (
+        Path(os.environ["PROGRAMFILES(X86)"])
+        / "Microsoft Visual Studio"
+        / "Installer"
+        / "vswhere.exe"
+    )
+    tools = "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+    query = ["-latest", "-products", "*", "-requires", tools, "-property", "installationPath"]
+    folder = subprocess.check_output([vswhere, *query], text=True).strip()
+    vcvars = Path(folder) / "VC" / "Auxiliary" / "Build" / "vcvars64.bat"
+    listed = subprocess.check_output(f'"{vcvars}" >nul && set', shell=True, text=True)
+    return dict(line.split("=", 1) for line in listed.splitlines() if "=" in line)
+
+
 def build() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    flags = ["-std=c++20", "-O1", "-g", "-DNDEBUG", "-Wall", "-Wextra", "-pthread"]
+    flags = ["-std=c++20", "-O1", "-g", "-DNDEBUG", "-Wall", "-Wextra"]
+    flags += (
+        ["--target=x86_64-pc-windows-msvc", "-D_CRT_SECURE_NO_WARNINGS"]
+        if WINDOWS
+        else ["-pthread"]
+    )
     sources = [HERE / "host.cpp", REPO / "runtime" / "core" / "log.cpp"]
-    subprocess.run(["clang++", *flags, "-I", REPO / "runtime", *sources, "-o", HOST], check=True)
+    subprocess.run(
+        ["clang++", *flags, "-I", REPO / "runtime", *sources, "-o", HOST],
+        env=visual_studio_env() if WINDOWS else None,
+        check=True,
+    )
 
 
 def command(folder: str, end: str, lines: int, width: int) -> list[str]:
