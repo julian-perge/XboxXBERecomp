@@ -121,7 +121,7 @@ On 2026-12-05 the two walks gave 609 states of Bustin' Out and 1841 of The Urbz:
 xemu (commit 04ff7fb, `hw/xbox/nv2a/pgraph/glsl/vsh-prog.c`) and the NV_vertex_program1_1 specification decide these. Ours follows them.
 
 - RCC clamps to 2^64. The reference has 1.884467e19, a typing error. `REFERENCE_CORRECTIONS` in `run.py` corrects the copy that the host is built from. The vendored file stays unchanged.
-- A MUL or MAD product with a zero is +0, also for a negative factor or an infinity ("Vertex Program Floating Point Requirements" in the [NV_vertex_program specification](https://registry.khronos.org/OpenGL/extensions/NV/NV_vertex_program.txt)). The reference multiplies with IEEE rules. `REFERENCE_CORRECTIONS` corrects this in the same copy.
+- A product with a zero is +0 in MUL, MAD, DP3, DPH, DP4 and DST, also for a negative factor or an infinity ("Vertex Program Floating Point Requirements" in the [NV_vertex_program specification](https://registry.khronos.org/OpenGL/extensions/NV/NV_vertex_program.txt)). The reference multiplies with IEEE rules. `REFERENCE_CORRECTIONS` corrects this in the same copy.
 - A write to `oFog` puts the first lanes of the result into the lanes of the mask. The reference writes lane by lane. The fuzz writes `oFog` only with the mask x, where both agree.
 - In an instruction with a MAC and an ILU operation, the MAC cannot write R1. The reference lets it. The fuzz does not make such a write.
 - MUX on the low bit of `r0.a` is defined only for an 8-bit `r0.a`. The fuzz uses it only in stage 0.
@@ -172,6 +172,7 @@ What it runs, each group with seed 1:
 - `vs oracle cases`: the vertex states in `shader_oracle/cases`.
 - `vs formats`, `vs one lane`, `vs transform programs`: each vertex format, `add` and `mad` with one lane read, and programs as the XDK writes them.
 - `vs rcc`: `rcc` of zeros, infinities and other numbers of both signs. It compares both shaders with the values of the NV_vertex_program1_1 specification, not only with each other.
+- `vs zero products`: `dp3`, `dph`, `dp4` and `dst` with zeros times infinities and negative factors, compared with the values of the NV_vertex_program specification in the same way.
 - `vs program fuzz`: three groups of 200 random vertex programs. `wild` adds each vertex format, `a0`, the back colours and missing inputs. `written` writes each temporary register first.
 - `vs fixed transform`, `vs fixed quads`, `vs pretransformed`: the fixed-function vertex pipeline with lights and texture coordinate generation.
 - `equal`: one shader draws the depth, then the other draws with the depth test EQUAL, in both orders.
@@ -181,7 +182,7 @@ What it runs, each group with seed 1:
 
 How it works: `test.cpp` is compiled with the two files under test and draws each state twice on a Vulkan device. For a vertex state it reads back all outputs of both vertex shaders. For a pixel state both pixel shaders draw 16x16 pixels into a float target. Positions must be equal in each bit. The other outputs may differ by 1e-4, and pixels by 2e-3 in at most 12 channel values of a group, because a filter weight can round the other way.
 
-In the three program fuzz groups the generated shader gives a wrong value in a few states, such as 2 for a `mad` or `add` with a lane that is a constant 0. The cause is not known, and no program of the two games showed it. So in these groups the vertex program interpreter of sp00nznet/xboxrecomp judges each difference. A state where the stand-in is wrong fails the group, and so does a position that differs by 1e-5 or less, whatever the interpreter says. Up to 4 percent of the states may have a wrong generated shader. The output gives the counts.
+In the three program fuzz groups the generated shader gives a wrong value in a few states, such as 2 for a `mad` or `add` with a lane that is a constant 0. One state was traced on 2026-12-24: seed 1, `vs program fuzz`, state 93, at the commit "Give a product with a zero +0 in dp3, dph, dp4 and dst". There the Metal source of MoltenVK is right and the compiled shader is wrong: it drops `v10.x` from a `precise` `v10.x + 0`. The fault stays without fast math and without the optimizer of SPIRV-Tools, so it is in the Metal compiler of Apple. The other states were not traced. No program of the two games showed it. So in these groups the vertex program interpreter of sp00nznet/xboxrecomp judges each difference. The fog and the back colours come from the program that `FillStandIn` decoded, run on the CPU in `test.cpp`, so a wrong decode of these outputs is not found here. A state where the stand-in is wrong fails the group, and so does a position that differs by 1e-5 or less, whatever the interpreter says. Up to 4 percent of the states may have a wrong generated shader. The output gives the counts.
 
 With another seed a fuzz group can fail although both files are right, because the shader compiler treats the generated shader in another way than the loop of the stand-in. Of the seeds 1 to 12, two fail on an M2 Pro with MoltenVK 1.4.2, both in `vs program fuzz written`:
 
@@ -192,7 +193,7 @@ In the 175 captured vertex programs of the two games no position comes from `exp
 
 It does not compare:
 
-- Either shader with the NV2A, except in `vs rcc`. A rule that is wrong in both files passes. The shader oracle checks that.
+- Either shader with the NV2A, except in `vs rcc` and `vs zero products`. A rule that is wrong in both files passes. The shader oracle checks that.
 - Draws of points, and states for which `FillStandIn` gives no stand-in.
 - A fuzz program that computes an infinity or a value past 1e15.
 - A pixel state that muxes on the low bit of `r0.a`, where a difference in the last bit picks the other input. The output says how many channel values that were.

@@ -65,10 +65,19 @@ FOG_MASK = 8
 
 # The NV_vertex_program1_1 specification clamps RCC to 2^64, written there as 1.84467e+019:
 # https://registry.khronos.org/OpenGL/extensions/NV/NV_vertex_program1_1.txt
+# A product with a zero is +0 (2.14.1.11):
+# https://registry.khronos.org/OpenGL/extensions/NV/NV_vertex_program.txt
+PRODUCTS = [("i", " * ")] + [(lane, "*") for lane in "0123"] + [("1", " * ")]
 REFERENCE_CORRECTIONS = {
     "nv2a_vsh_interp.c": [
         ("1.884467e19f", "1.84467e19f"),
-        ("a.v[i] * b.v[i]", "(a.v[i] == 0 || b.v[i] == 0 ? 0.0f : a.v[i] * b.v[i])"),
+        *(
+            (
+                f"a.v[{lane}]{times}b.v[{lane}]",
+                f"(a.v[{lane}] == 0 || b.v[{lane}] == 0 ? 0.0f : a.v[{lane}]{times}b.v[{lane}])",
+            )
+            for lane, times in PRODUCTS
+        ),
     ]
 }
 INPUT_REGISTERS = (0, 1, 2, 3, 4, 9, 10, 11, 12)
