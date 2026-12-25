@@ -151,6 +151,8 @@ The launcher has a test mode: `--launcher-script <file>` (or `XBE_LAUNCHER_SCRIP
 
 ## Credits
 
+- [TGP482/XboxXBERecomp](https://github.com/TGP482/XboxXBERecomp) is the origin of this SDK: the recompiler, the runtime, the Xbox kernel and XDK libraries, and the Direct3D 12, Direct3D 11 and Vulkan renderers.
+- [abilliontokens/XboxXBERecomp](https://github.com/abilliontokens/XboxXBERecomp) is the fork of it that this one started from.
 - [XenonRecomp](https://github.com/hedge-dev/XenonRecomp) for the overridable function layout and instruction hooks this follows.
 - [Zydis](https://github.com/zyantific/zydis) for decoding x86 instructions, [toml++](https://github.com/marzer/tomlplusplus) for the configs, [Dear ImGui](https://github.com/ocornut/imgui) for the settings overlay and [SDL](https://github.com/libsdl-org/SDL) for the window, input and controllers.
 - [xemu](https://github.com/xemu-project/xemu) and [Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded) as references for the Xbox's hardware and API behaviour. This project does not use emulation or any emulator code.
