@@ -163,7 +163,8 @@ uv run tests/stand_in/run.py
 It checks that the stand-in shaders of `runtime/gpu/stand_in.cpp` draw the same as the shaders that `runtime/gpu/shaders.cpp` generates for one state.
 The Vulkan renderer draws with a stand-in until the pipeline of a draw is built, so a difference is a draw that changes its look once.
 Run it before you merge a change in `runtime/gpu/shaders.cpp` or `runtime/gpu/stand_in.cpp`: some drawing rules are written in both files, and this test fails when only one of them changes.
-It runs on macOS only, on the GPU of the computer. It needs `uv`, `clang++` (Command Line Tools) and Homebrew with `brew install glslang molten-vk vulkan-headers vulkan-loader`.
+It runs on macOS only, on the GPU of the computer. It needs `uv`, `clang++` (Command Line Tools) and Homebrew with `brew install glslang molten-vk vulkan-loader`.
+The first run downloads the Vulkan headers that `cmake/XbeRecomp.cmake` pins, so it needs `git` and a network connection.
 Each run builds the test into `out/stand_in`.
 
 What it runs, each group with seed 1:
