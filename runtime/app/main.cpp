@@ -267,7 +267,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     bool relaunched = std::wcsstr(GetCommandLineW(), L"--relaunched") != nullptr;
     std::string log = app::kGame.log;
     if (app::Instance() > 1) log += "-" + std::to_string(app::Instance());
-    logx::Init((app::DataDir() / "logs").string(), log, relaunched);
+    if (app::Preparing()) log += "-setup";
+    logx::Init((app::DataDir() / "logs").string(), log, relaunched, !app::Preparing());
+    if (app::Preparing()) return app::Prepare();
     app::StartBridge();
     app::Load();
     if (app::kGame.init) app::kGame.init();

@@ -246,7 +246,9 @@ int main(int argc, char** argv) {
     bool relaunched = std::find(app::g_args.begin(), app::g_args.end(), "--relaunched") != app::g_args.end();
     std::string log = app::kGame.log;
     if (app::Instance() > 1) log += "-" + std::to_string(app::Instance());
-    logx::Init((app::DataDir() / "logs").string(), log, relaunched);
+    if (app::Preparing()) log += "-setup";
+    logx::Init((app::DataDir() / "logs").string(), log, relaunched, !app::Preparing());
+    if (app::Preparing()) return app::Prepare();  // before SDL_Init, which puts an icon in the macOS Dock
     app::StartBridge();
     // The settings and the system lines below ask for the desktop's size, which SDL knows once video is up.
     if (!SDL_Init(SDL_INIT_VIDEO)) {

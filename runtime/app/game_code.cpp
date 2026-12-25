@@ -15,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <fstream>
+#include <optional>
 #include <string_view>
 #include <thread>
 
@@ -92,7 +93,11 @@ struct Progress {
 };
 
 Progress g_progress;
-std::wstring g_failure;  // the step that failed, written by the build thread before it ends
+struct Failure {
+    std::wstring text;
+    CodeFailure cause = CodeFailure::Build;
+};
+Failure g_failure;  // the step that failed, written by the build thread before it ends
 HWND g_window = nullptr;
 bool g_start = false;  // the player picked Start once the game was ready
 bool g_delete_compiler = false;  // ticked on the ready page
@@ -156,11 +161,14 @@ std::vector<uint8_t> ReadBytes(const fs::path& path) {
 }
 
 // keeps the failed step for the message the player sees; false, to return
-bool RecordFailure(const std::wstring& what) {
-    g_failure = what;
+bool RecordFailure(const std::wstring& what, CodeFailure cause = CodeFailure::Build) {
+    g_failure = {what, cause};
     LOGE("Game code: %ls", what.c_str());
     return false;
 }
+
+// how a message to the player ends: the setup step does not start the game
+std::wstring ThenAgain() { return Preparing() ? L"then set the game up again." : L"then start the game."; }
 
 // an image to build, with what its finished DLL is stamped with
 struct Target {
@@ -397,14 +405,14 @@ bool Translate(std::vector<Target>& targets, Processes& run) {
     bool ok = true;
     constexpr DWORD kDllNotFound = 0xC0000135;  // STATUS_DLL_NOT_FOUND, the process never started
 #ifdef __MINGW32__
-    const wchar_t* missing_runtime = L"xbe_recomp.exe is missing a DLL. Extract the whole release again, then start the game.";
+    const wchar_t* missing_runtime = L"xbe_recomp.exe is missing a DLL. Extract the whole release again, ";
 #else
-    const wchar_t* missing_runtime = L"xbe_recomp.exe needs msvcp140.dll, vcruntime140.dll and vcruntime140_1.dll beside it in the compiler folder. Extract the whole release again, then start the game.";
+    const wchar_t* missing_runtime = L"xbe_recomp.exe needs msvcp140.dll, vcruntime140.dll and vcruntime140_1.dll beside it in the compiler folder. Extract the whole release again, ";
 #endif
     for (size_t i = 0; i < processes.size(); i++) {
         DWORD code = Processes::ExitCode(processes[i]);
         const std::string& xbe = targets[i].image->xbe;
-        if (code == kDllNotFound) ok = RecordFailure(missing_runtime);
+        if (code == kDllNotFound) ok = RecordFailure(missing_runtime + ThenAgain(), CodeFailure::Release);
         else if (code) ok = RecordFailure(L"Translating " + std::wstring(xbe.begin(), xbe.end()) + L" failed.");
     }
     return ok;
@@ -510,27 +518,28 @@ bool Build(std::vector<Target>& targets) {
     return true;
 }
 
-// what stops a build before it starts, for the player to fix; empty when nothing does
-std::wstring Blocker(const std::vector<Target>& targets) {
+// what stops a build before it starts, for the player to fix
+std::optional<Failure> Blocker(const std::vector<Target>& targets) {
+    const Failure missing{L"The compiler folder is missing files. Extract the whole release again, " + ThenAgain(),
+                          CodeFailure::Release};
     for (const wchar_t* tool : {L"clang.exe", kLinker, L"xbe_recomp.exe"}) {
         std::error_code ec;
-        if (!fs::exists(CompilerDir() / tool, ec))
-            return L"The compiler folder is missing files. Extract the whole release again, then start the game.";
+        if (!fs::exists(CompilerDir() / tool, ec)) return missing;
     }
     for (const Target& target : targets) {
-        if (target.image->config.empty())
-            return L"The compiler folder is missing files. Extract the whole release again, then start the game.";
+        if (target.image->config.empty()) return missing;
         std::error_code ec;
         fs::create_directories(WorkDir(*target.image), ec);
         if (ec)
-            return L"The game's folder cannot be written to. Move it somewhere you can write to, such as Documents.";
+            return Failure{L"The game's folder cannot be written to. Move it somewhere you can write to, such as Documents.",
+                           CodeFailure::Folder};
     }
     std::error_code ec;
     fs::create_directories(CodeDir(), ec);
     ULARGE_INTEGER free{};
     if (GetDiskFreeSpaceExW(WorkRoot().c_str(), &free, nullptr, nullptr) && free.QuadPart < kDiskNeeded)
-        return L"Preparing the game needs 1 GB of free space on the drive it is on.";
-    return {};
+        return Failure{L"Preparing the game needs 1 GB of free space on the drive it is on.", CodeFailure::NoSpace};
+    return std::nullopt;
 }
 
 std::wstring StageText() {
@@ -746,7 +755,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 CloseWindowWith(hwnd, false);
                 return 0;
             }
-            if (diag::UnattendedStart()) {
+            if (diag::UnattendedStart() || GivenDisc()) {
                 LOGR("Game code: ready, starting the game");
                 CloseWindowWith(hwnd, true);
                 return 0;
@@ -805,7 +814,7 @@ std::wstring CompileLogTail() {
 }
 
 void ShowFailure() {
-    std::wstring text = L"Preparing the game failed. " + g_failure;
+    std::wstring text = L"Preparing the game failed. " + g_failure.text;
     if (std::wstring tail = CompileLogTail(); !tail.empty()) text += L"\n\nThe last lines of the log:\n\n" + tail;
     text += L"\n\nThe full details are in logs\\compile.log.";
     ShowError("Game code", Utf8FromWide(text));
@@ -813,8 +822,8 @@ void ShowFailure() {
 
 // the build on its own thread, the window on this one; false when it failed, the player stopped it, or chose Exit
 bool BuildWithWindow(std::vector<Target>& targets) {
-    if (std::wstring blocker = Blocker(targets); !blocker.empty()) {
-        ShowError("Game code", Utf8FromWide(blocker));
+    if (std::optional<Failure> blocker = Blocker(targets)) {
+        ShowError("Game code", Utf8FromWide(blocker->text));
         return false;
     }
     SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);  // no sleep while it works
@@ -823,7 +832,7 @@ bool BuildWithWindow(std::vector<Target>& targets) {
     bool ok = false;
     std::thread worker([&] {
         ok = Build(targets);
-        if (ok && !diag::UnattendedStart()) g_progress.stage = Stage::Ready;
+        if (ok && !diag::UnattendedStart() && !GivenDisc()) g_progress.stage = Stage::Ready;
         PostMessageW(g_window, kBuildDone, ok, 0);
     });
     MSG msg;
@@ -839,6 +848,20 @@ bool BuildWithWindow(std::vector<Target>& targets) {
 
 }  // namespace
 
+bool LoadGameCode() {
+    for (const Image& image : Images())
+        if (image.xbe == IMAGE_XBE && dispatch::Load(CodeDll(image))) return true;
+    return false;
+}
+
+void DropGameCode() {
+    std::error_code ec;
+    for (const Image& image : Images()) {
+        fs::remove(StampFile(image), ec);
+        fs::remove(CodeDll(image), ec);
+    }
+}
+
 bool PrepareGameCode(const GameFiles& game) {
     // one build at a time: a second copy of the game started meanwhile waits for it, then finds the DLL current
     std::wstring mutex_name = std::wstring(kGame.name) + L"-GameCode";
@@ -851,8 +874,7 @@ bool PrepareGameCode(const GameFiles& game) {
     ReleaseMutex(lock);
     CloseHandle(lock);
     if (!built) return false;
-    for (const Image& image : images)
-        if (image.xbe == IMAGE_XBE && dispatch::Load(CodeDll(image))) return true;
+    if (LoadGameCode()) return true;
     ShowError("Game code", "The game's code could not be loaded, see the log in the logs folder.");
     return false;
 }
@@ -881,7 +903,7 @@ void StartGameCode(const GameFiles& game) {
     g_progress.bytes_done = g_progress.bytes_total = 0;
     g_progress.files_done = g_progress.files_total = 0;
     g_progress.cancel = false;
-    g_failure.clear();
+    g_failure = {};
     b.state = CodeState::Running;
     b.worker = std::thread([&b, &game] {
         std::wstring mutex_name = std::wstring(kGame.name) + L"-GameCode";
@@ -900,7 +922,7 @@ void StartGameCode(const GameFiles& game) {
         for (const Target& target : b.stale) LOGR("Game code: building %ls.dll behind the launcher", target.image->exe.c_str());
         bool ok = true;
         if (!b.stale.empty()) {
-            if (std::wstring blocker = Blocker(b.stale); !blocker.empty()) ok = RecordFailure(blocker);
+            if (std::optional<Failure> blocker = Blocker(b.stale)) ok = RecordFailure(blocker->text, blocker->cause);
             else ok = Build(b.stale);
         }
         if (ok) {
@@ -921,8 +943,9 @@ CodeProgress GameCodeProgress() {
     p.stage = p.state == CodeState::Ready ? "The game is ready." : Utf8FromWide(StageText());
     p.time_left = Utf8FromWide(TimeLeftText());
     if (p.state == CodeState::Failed) {
-        p.failure = Utf8FromWide(g_failure);
-        if (std::wstring tail = CompileLogTail(); !tail.empty()) p.failure += "\n\n" + Utf8FromWide(tail);
+        p.failure = Utf8FromWide(g_failure.text);
+        p.cause = g_failure.cause;
+        p.log_tail = Utf8FromWide(CompileLogTail());
     }
     if (p.state == CodeState::Ready) p.compiler_bytes = g_compiler_bytes;
     return p;

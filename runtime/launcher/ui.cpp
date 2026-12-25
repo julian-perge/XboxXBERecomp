@@ -886,7 +886,8 @@ void Ui::UpdateBuild() {
     doc_->GetElementById("build-fill")->SetProperty("width", std::to_string(int(p.fraction * 100.0f)) + "%");
     doc_->GetElementById("build-percent")->SetInnerRML(failed ? "" : std::to_string(int(p.fraction * 100.0f)) + "%");
     doc_->GetElementById("build-left")->SetInnerRML(Escape(failed ? "" : p.time_left));
-    doc_->GetElementById("build-failure")->SetInnerRML(Escape(p.failure));
+    doc_->GetElementById("build-failure")->SetInnerRML(
+        Escape(p.log_tail.empty() ? p.failure : p.failure + "\n\n" + p.log_tail));
     std::string buttons;
     if (failed) {
         buttons = "<div class=\"button primary nav\" data-action=\"build-back\">Back</div>";
@@ -1469,7 +1470,7 @@ LaunchResult RunLauncher(GameFiles& game, bool relaunched) {
     std::string script_file = ArgumentValue("--launcher-script").value_or(std::string());
     if (const char* env = std::getenv("XBE_LAUNCHER_SCRIPT"); script_file.empty() && env) script_file = env;
     bool forced = !script_file.empty() || std::find(args.begin(), args.end(), "--launcher") != args.end();
-    if (relaunched || Instance() > 0) return LaunchResult::Skipped;
+    if (relaunched || Instance() > 0 || GivenDisc()) return LaunchResult::Skipped;
     bool wanted = kGame.launcher && !Get().skip_launcher && !diag::UnattendedStart();
     input::Init();
     if (!forced && !wanted) {

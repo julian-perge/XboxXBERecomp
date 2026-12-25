@@ -103,6 +103,9 @@ std::filesystem::path DataDir();
 bool HasDataDir();  // --data or the variable named a folder
 // what the game can make again: the folder cache of such a data folder, else beside the executable
 std::filesystem::path CacheDir();
+const std::optional<std::filesystem::path>& GivenDisc();  // --game: start from this disc, without the launcher
+bool Preparing();                                         // --prepare: only set the game up, without a window
+int Prepare();  // the setup step of --prepare; returns the exit code of the program
 inline std::filesystem::path PathFromUtf8(const std::string& text) {
     return std::filesystem::path(std::u8string(text.begin(), text.end()));
 }
@@ -152,14 +155,19 @@ std::string Sha1(const std::vector<uint8_t>& data);  // lower case hex
 // loaded; false after telling the player why the game cannot start, or when they chose not to start it yet
 bool PrepareGameCode(const GameFiles& game);
 enum class CodeState { Idle, Running, Ready, Failed, Stopped };
+enum class CodeFailure { Build, NoSpace, NoCompiler, Release, Folder };
 struct CodeProgress {
     CodeState state = CodeState::Idle;
     float fraction = 0.0f;
     std::string stage;
     std::string time_left;
     std::string failure;
+    CodeFailure cause = CodeFailure::Build;
+    std::string log_tail;  // the last lines of logs/compile.log after a failure
     uint64_t compiler_bytes = 0;
 };
+bool LoadGameCode();  // loads the finished library into this process
+void DropGameCode();  // deletes the library and its stamp, so the next build makes them again
 bool GameCodeStale(const GameFiles& game);
 void StartGameCode(const GameFiles& game);
 CodeProgress GameCodeProgress();
