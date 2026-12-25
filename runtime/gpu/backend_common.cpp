@@ -245,7 +245,7 @@ void RequestTimedCapture(uint64_t presents) {
     }();
     if (!every || (presents + 1) % every) return;
     std::error_code ec;
-    if (!std::filesystem::exists(app::ExeDir() / diag::CaptureDir() / "pause", ec)) g_capture = true;
+    if (!std::filesystem::exists(app::DataDir() / diag::CaptureDir() / "pause", ec)) g_capture = true;
 }
 
 float Bits(uint32_t v) {
@@ -742,7 +742,7 @@ static void ReadSpeedUpFiles() {
     if (diag::CaptureDir().empty()) return;
     static const bool env_state = diag::NoStateDirty(), env_reuse = diag::NoDrawReuse();
     std::error_code ec;
-    std::filesystem::path dir = app::ExeDir() / diag::CaptureDir();
+    std::filesystem::path dir = app::DataDir() / diag::CaptureDir();
     ReadUncappedFile(dir);
     bool state = env_state || std::filesystem::exists(dir / "no_state_dirty", ec);
     bool reuse = env_reuse || std::filesystem::exists(dir / "no_draw_reuse", ec);
@@ -891,7 +891,7 @@ void StartCapture(CaptureLog& cap) {
     std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &tm);
 #endif
     std::error_code ec;
-    cap.dir = std::filesystem::weakly_canonical(app::ExeDir() / diag::CaptureDir() / stamp, ec);
+    cap.dir = std::filesystem::weakly_canonical(app::DataDir() / diag::CaptureDir() / stamp, ec);
     std::filesystem::create_directories(cap.dir, ec);
     cap.file = _wfopen((cap.dir / "frame.txt").c_str(), L"w");
     cap.i = cap.rt = 0;

@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -94,6 +95,14 @@ HdrStatus Hdr();
 void SetHdr(const HdrStatus& status);
 
 std::filesystem::path ExeDir();
+// the command line in UTF-8, the program first (prepare.cpp)
+const std::vector<std::string>& Arguments();
+std::optional<std::string> ArgumentValue(const std::string& name);  // "--name value" or "--name=value"
+// Where the game writes: the folder of --data, else of RECOMPLAUNCHER_DATA, else beside the executable.
+std::filesystem::path DataDir();
+bool HasDataDir();  // --data or the variable named a folder
+// what the game can make again: the folder cache of such a data folder, else beside the executable
+std::filesystem::path CacheDir();
 inline std::filesystem::path PathFromUtf8(const std::string& text) {
     return std::filesystem::path(std::u8string(text.begin(), text.end()));
 }

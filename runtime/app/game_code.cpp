@@ -139,12 +139,15 @@ std::vector<Image> Images() {
     return images;
 }
 
-fs::path WorkDir(const Image& image) { return CompilerDir() / "work" / image.exe; }
-fs::path CodeDll(const Image& image) { return ExeDir() / (image.exe + L".dll"); }
+// The finished DLL goes beside the executable, or to the folder build of a data folder.
+fs::path CodeDir() { return HasDataDir() ? DataDir() / "build" : ExeDir(); }
+fs::path WorkRoot() { return (HasDataDir() ? CacheDir() : CompilerDir()) / "work"; }
+fs::path WorkDir(const Image& image) { return WorkRoot() / image.exe; }
+fs::path CodeDll(const Image& image) { return CodeDir() / (image.exe + L".dll"); }
 // beside the DLL, so deleting the compiler folder keeps it
-fs::path StampFile(const Image& image) { return ExeDir() / (image.exe + L"_built.txt"); }
+fs::path StampFile(const Image& image) { return CodeDir() / (image.exe + L"_built.txt"); }
 std::wstring Quote(const fs::path& path) { return L"\"" + path.wstring() + L"\""; }
-fs::path CompileLog() { return ExeDir() / "logs" / "compile.log"; }
+fs::path CompileLog() { return DataDir() / "logs" / "compile.log"; }
 
 // the bytes of a file, none when it cannot be read
 std::vector<uint8_t> ReadBytes(const fs::path& path) {
@@ -217,6 +220,8 @@ bool Current(const Target& target) {
     if (ec) return false;
     std::ifstream f(StampFile(*target.image));
     bool built_release = target.image->xbe != IMAGE_XBE || Sha1(target.xbe) == kImageSha1;
+    // only build.bat leaves a DLL without a stamp, and never in a data folder: there the build was cut short
+    if (!f && HasDataDir()) return false;
     if (!f) return built_release && built > fs::last_write_time(ExeDir() / (target.image->exe + L".exe"), ec);
     std::string line;
     if (!std::getline(f, line)) return false;
@@ -520,8 +525,10 @@ std::wstring Blocker(const std::vector<Target>& targets) {
         if (ec)
             return L"The game's folder cannot be written to. Move it somewhere you can write to, such as Documents.";
     }
+    std::error_code ec;
+    fs::create_directories(CodeDir(), ec);
     ULARGE_INTEGER free{};
-    if (GetDiskFreeSpaceExW(CompilerDir().c_str(), &free, nullptr, nullptr) && free.QuadPart < kDiskNeeded)
+    if (GetDiskFreeSpaceExW(WorkRoot().c_str(), &free, nullptr, nullptr) && free.QuadPart < kDiskNeeded)
         return L"Preparing the game needs 1 GB of free space on the drive it is on.";
     return {};
 }

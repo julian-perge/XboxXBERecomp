@@ -146,6 +146,7 @@ void LogSystem() {
     LOGR("%ls (%s), %s", kGame.title, IMAGE_XBE, date);
 #ifdef _WIN32
     LOGR("Path: %ls", ExeDir().c_str());
+    if (HasDataDir()) LOGR("Data: %ls", DataDir().c_str());
     LOGR("OS: %s", OsVersion().c_str());
     SYSTEM_INFO si{};
     GetNativeSystemInfo(&si);
@@ -165,6 +166,7 @@ void LogSystem() {
 #else
     // The renderer names the GPU when it picks one: there is no list of adapters to read before that.
     LOGR("Path: %s", ExeDir().string().c_str());
+    if (HasDataDir()) LOGR("Data: %s", DataDir().string().c_str());
     LOGR("OS: %s", OsVersion().c_str());
     LOGR("CPU: %s (%u threads)", CpuName().c_str(), std::thread::hardware_concurrency());
     LOGR("RAM: %.1f GB", double(sysconf(_SC_PHYS_PAGES)) * double(sysconf(_SC_PAGE_SIZE)) / 1073741824.0);
