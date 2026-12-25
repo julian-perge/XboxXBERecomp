@@ -57,6 +57,8 @@ fs::path Library() { return DataDir() / "build" / "game_code"; }
 
 }  // namespace
 
+std::vector<fs::path> GameCodeFolders() { return {DataDir() / "build", CacheDir() / "work", DataDir() / "logs"}; }
+
 bool GameCodeStale(const GameFiles&) { return !fs::exists(Library()); }
 
 void StartGameCode(const GameFiles&) {

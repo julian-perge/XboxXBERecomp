@@ -166,6 +166,7 @@ struct CodeProgress {
     std::string log_tail;  // the last lines of logs/compile.log after a failure
     uint64_t compiler_bytes = 0;
 };
+std::vector<std::filesystem::path> GameCodeFolders();  // where a build writes
 bool LoadGameCode();  // loads the finished library into this process
 void DropGameCode();  // deletes the library and its stamp, so the next build makes them again
 bool GameCodeStale(const GameFiles& game);

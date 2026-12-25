@@ -159,13 +159,18 @@ def ends(s: Setup) -> None:
     last = f"The game's code was built but does not load. The log is {log}"
     s.run("does not load", 8, last, *disc, SETUP_BUILD="damaged")
 
-    blocked = s.root / "blocked"
-    blocked.write_text("a file where the data folder should be")
-    last = f"The game cannot write to its folder: {blocked}"
-    s.run("no folder", 6, last, "--game", s.root / "game.iso", "--data", blocked)
+    for number, folder in enumerate((".", "build", "cache/work", "logs")):
+        s.data = s.root / f"blocked{number}"
+        blocked = s.data / folder
+        blocked.parent.mkdir(parents=True, exist_ok=True)
+        blocked.write_text("a file where the folder should be")
+        last = f"The game cannot write to its folder: {blocked}"
+        s.run(f"blocked {folder}", 6, last, "--game", s.root / "game.iso", "--data", s.data)
 
 
 def wrong_discs(s: Setup) -> None:
+    for name in (".DS_Store", "desktop.ini", "Thumbs.db"):
+        (s.root / "only_xbe" / name).write_text("made by the file manager")
     choose = "Choose the Xbox disc of Test Game."
     image = "This file is no Xbox disc image. Choose the disc image (.iso) of Test Game."
     release = "not the release that this game was made from."

@@ -848,6 +848,12 @@ bool BuildWithWindow(std::vector<Target>& targets) {
 
 }  // namespace
 
+std::vector<fs::path> GameCodeFolders() {
+    std::vector<fs::path> folders{CodeDir(), WorkRoot(), CompileLog().parent_path()};
+    for (const Image& image : Images()) folders.push_back(WorkDir(image));
+    return folders;
+}
+
 bool LoadGameCode() {
     for (const Image& image : Images())
         if (image.xbe == IMAGE_XBE && dispatch::Load(CodeDll(image))) return true;

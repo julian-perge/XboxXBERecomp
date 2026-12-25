@@ -21,8 +21,8 @@ folder), so the folder of the game stays as it is. Without a CASE every case run
   wrong-disc       the image of --other: 2
   empty-file       a file of 0 bytes as the image: 2
   cut-image        the first 3 GB of the image: 2
-  only-xbe         a folder with only default.xbe: 2
-  read-only        a data folder that cannot be written: 6. Not on Windows
+  only-xbe         a folder with only default.xbe and a file that Finder makes: 2
+  read-only        a data folder, or one folder in it, that cannot be written: 6. Not on Windows
   full-drive       a small drive that fills up while it compiles: 5, then 0 once there is room. It
                    needs an empty drive with 1.1 to 2 GB. On macOS the script makes one, on another
                    system --small-drive names its folder
@@ -244,13 +244,18 @@ class Bench:
         folder = self.data("disc-only-xbe")
         for xbe in (self.first() / "cache" / "work").glob("*/default.xbe"):
             shutil.copy(xbe, folder)
+        (folder / ".DS_Store").touch()
         self.wrong("only-xbe", folder)
 
     def read_only(self) -> None:
-        data = self.data("read-only")
-        data.chmod(0o500)
-        self.run("read-only", self.disc, data, 6)
-        data.chmod(0o700)
+        for name in (".", "build", "cache/work", "logs"):
+            data = self.work / f"read-only-{Path(name).name}"
+            folder = data / name
+            folder.mkdir(parents=True)
+            folder.chmod(0o500)
+            setup = self.run(f"read-only {name}", self.disc, data, 6)
+            self.check(setup.last.endswith(f": {folder}"), f"it does not name {folder}")
+            folder.chmod(0o700)
 
     def full_drive(self) -> None:
         if not self.small_drive and sys.platform != "darwin":

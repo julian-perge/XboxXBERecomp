@@ -127,6 +127,12 @@ SetupExit Refuse(const std::string& why) {
     return SetupExit::WrongDisc;
 }
 
+// not a file that Finder or the Explorer of Windows puts into a folder
+bool OfTheDisc(const fs::directory_entry& entry) {
+    std::string name = Utf8Path(entry.path().filename());
+    return !name.starts_with(".") && name != "desktop.ini" && name != "Thumbs.db";
+}
+
 // what is wrong with the disc, empty when nothing is
 std::string DiscProblem(const DiscCheck& check) {
     std::string game = Utf8FromWide(kGame.title);
@@ -146,7 +152,7 @@ std::string DiscProblem(const DiscCheck& check) {
         case DiscState::Ready:
             break;
     }
-    if (!check.image && std::distance(fs::directory_iterator(check.path, ec), fs::directory_iterator()) < 2)
+    if (!check.image && std::count_if(fs::directory_iterator(check.path, ec), fs::directory_iterator(), OfTheDisc) < 2)
         return std::string("This folder has only ") + IMAGE_XBE + ". Choose the folder with all files of the disc.";
     return {};
 }
@@ -234,9 +240,11 @@ SetupExit SetUp() {
         SayProgress(1.0f, "Already built");
         return SetupExit::Done;
     }
-    if (!CanWrite(DataDir())) {
+    std::vector<fs::path> folders = GameCodeFolders();
+    folders.insert(folders.begin(), DataDir());
+    if (auto it = std::find_if_not(folders.begin(), folders.end(), CanWrite); it != folders.end()) {
         bool full = DriveFull();
-        Say(full ? kDriveFull : "The game cannot write to its folder: " + Utf8Path(DataDir()));
+        Say(full ? kDriveFull : "The game cannot write to its folder: " + Utf8Path(*it));
         return full ? SetupExit::NoSpace : SetupExit::Folder;
     }
     if (!stale) DropGameCode();  // its stamp is right, but the library is damaged
