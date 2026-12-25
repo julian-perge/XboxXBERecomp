@@ -31,6 +31,7 @@ public:
     // at a position in the file, from any thread; the count read, short at the file's end
     uint32_t Read(const Entry& file, uint64_t pos, void* out, uint32_t len) const;
     bool Load(std::string_view path, std::vector<uint8_t>& out) const;
+    bool Whole() const;  // every file ends inside the image: false for a copy that was cut short
     uint64_t Time() const { return time_; }  // the volume's FILETIME, the only time the disc keeps
     const std::filesystem::path& Path() const { return path_; }
 

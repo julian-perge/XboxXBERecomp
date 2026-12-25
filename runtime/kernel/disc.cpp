@@ -181,6 +181,20 @@ bool Disc::Load(std::string_view path, std::vector<uint8_t>& out) const {
     return Read(*e, 0, out.data(), e->size) == e->size;
 }
 
+bool Disc::Whole() const {
+    std::error_code ec;
+    uint64_t end = std::filesystem::file_size(path_, ec);
+    if (ec) return false;
+    std::vector<const Entry*> todo{&root_};
+    while (!todo.empty()) {
+        const Entry* e = todo.back();
+        todo.pop_back();
+        if (e->size && e->offset + e->size > end) return false;
+        for (const Entry& child : e->children) todo.push_back(&child);
+    }
+    return true;
+}
+
 void MountDisc(std::unique_ptr<Disc> disc) { g_mounted = std::move(disc); }
 
 const Disc* MountedDisc() { return g_mounted.get(); }

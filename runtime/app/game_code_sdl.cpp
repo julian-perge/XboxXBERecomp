@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <string_view>
 #include <thread>
 
@@ -93,7 +94,11 @@ struct Progress {
 };
 
 Progress g_progress;
-std::string g_failure;  // the step that failed, written by the build thread before it ends
+struct Failure {
+    std::string text;
+    CodeFailure cause = CodeFailure::Build;
+};
+Failure g_failure;      // the step that failed, written by the build thread before it ends
 bool g_start = false;   // the player picked Start once the game was ready
 bool g_delete_compiler = false;  // ticked on the ready page
 uint64_t g_compiler_bytes = 0;
@@ -135,13 +140,16 @@ std::vector<Image> Images() {
     return images;
 }
 
-fs::path WorkDir(const Image& image) { return CompilerDir() / "work" / image.exe; }
-fs::path CodeLibrary(const Image& image) { return ExeDir() / (image.exe + kLibrarySuffix); }
+// The finished library goes beside the executable, or to the folder build of a data folder.
+fs::path CodeDir() { return HasDataDir() ? DataDir() / "build" : ExeDir(); }
+fs::path WorkRoot() { return (HasDataDir() ? CacheDir() : CompilerDir()) / "work"; }
+fs::path WorkDir(const Image& image) { return WorkRoot() / image.exe; }
+fs::path CodeLibrary(const Image& image) { return CodeDir() / (image.exe + kLibrarySuffix); }
 // beside the library, so deleting the compiler folder keeps it
-fs::path StampFile(const Image& image) { return ExeDir() / (image.exe + "_built.txt"); }
+fs::path StampFile(const Image& image) { return CodeDir() / (image.exe + "_built.txt"); }
 // cpu/x86_binding.h: the library's end of what it shares with this executable, written when the executable was built
 fs::path HostSource(const Image& image) { return CompilerDir() / (image.exe + "_host.cpp"); }
-fs::path CompileLog() { return ExeDir() / "logs" / "compile.log"; }
+fs::path CompileLog() { return DataDir() / "logs" / "compile.log"; }
 
 // the bytes of a file, none when it cannot be read
 std::vector<uint8_t> ReadFile(const fs::path& path) {
@@ -150,11 +158,14 @@ std::vector<uint8_t> ReadFile(const fs::path& path) {
 }
 
 // keeps the failed step for the message the player sees; false, to return
-bool RecordFailure(const std::string& what) {
-    g_failure = what;
+bool RecordFailure(const std::string& what, CodeFailure cause = CodeFailure::Build) {
+    g_failure = {what, cause};
     LOGE("Game code: %s", what.c_str());
     return false;
 }
+
+// how a message to the player ends: the setup step does not start the game
+std::string ThenAgain() { return Preparing() ? "then set the game up again" : "then start the game"; }
 
 // what compiles and links the game code on this machine
 struct Toolchain {
@@ -233,6 +244,8 @@ bool Current(const Target& target) {
     if (ec) return false;
     std::ifstream f(StampFile(*target.image));
     bool built_release = target.image->xbe != IMAGE_XBE || target.xbe_sha1 == kImageSha1;
+    // only build.sh leaves a library without a stamp, and never in a data folder: there the build was cut short
+    if (!f && HasDataDir()) return false;
     if (!f) return built_release && built > fs::last_write_time(ExeDir() / target.image->exe, ec);
     std::string host, xbe_sha1, compiler;
     f >> host >> xbe_sha1 >> std::ws;
@@ -517,6 +530,11 @@ bool WaitForToolchain(Toolchain& tools, Processes& run) {
     tools = FindToolchain();
     if (!tools.clang.empty()) return true;
 #ifdef __APPLE__
+    auto give_up = [] {
+        return RecordFailure("Apple's Command Line Tools are not installed. Run xcode-select --install in Terminal, wait for "
+                             "the install to finish, " + ThenAgain() + ".", CodeFailure::NoCompiler);
+    };
+    if (Preparing()) return give_up();
     g_progress.stage = Stage::Tools;
     LOGR("Game code: no Command Line Tools on this Mac, asking macOS to install them");
     // macOS shows its own install window; the command itself returns at once
@@ -532,11 +550,11 @@ bool WaitForToolchain(Toolchain& tools, Processes& run) {
         LOGR("Game code: Command Line Tools found, %s", tools.clang.string().c_str());
         return true;
     }
-    return RecordFailure("Apple's Command Line Tools are not installed. Run xcode-select --install in Terminal, wait for "
-                         "the install to finish, then start the game.");
+    return give_up();
 #else
     (void)run;
-    return RecordFailure("The compiler folder is missing files. Extract the whole release again, then start the game.");
+    return RecordFailure("The compiler folder is missing files. Extract the whole release again, " + ThenAgain() + ".",
+                         CodeFailure::Release);
 #endif
 }
 
@@ -693,9 +711,10 @@ bool Build(std::vector<Target>& targets) {
     return true;
 }
 
-// what stops a build before it starts, for the player to fix; empty when nothing does
-std::string Blocker(const std::vector<Target>& targets) {
-    const char* missing = "The compiler folder is missing files. Extract the whole release again, then start the game.";
+// what stops a build before it starts, for the player to fix
+std::optional<Failure> Blocker(const std::vector<Target>& targets) {
+    const Failure missing{"The compiler folder is missing files. Extract the whole release again, " + ThenAgain() + ".",
+                          CodeFailure::Release};
     std::error_code ec;
     for (const char* file : {"xbe_recomp", "clang_compile.txt", "clang_link.txt"})
         if (!fs::exists(CompilerDir() / file, ec)) return missing;
@@ -703,19 +722,24 @@ std::string Blocker(const std::vector<Target>& targets) {
     // macOS does not start a downloaded program that still has this flag
     std::string recomp = (CompilerDir() / "xbe_recomp").string();
     if (getxattr(recomp.c_str(), "com.apple.quarantine", nullptr, 0, 0, 0) >= 0)
-        return "macOS still marks the game's files as downloaded. Run this in Terminal, then start the game:\n\n"
-               "xattr -dr com.apple.quarantine \"" + ExeDir().string() + "\"";
+        return Failure{"macOS still marks the game's files as downloaded. Run this in Terminal, " + ThenAgain() +
+                           ":\n\nxattr -dr com.apple.quarantine \"" + ExeDir().string() + "\"",
+                       CodeFailure::Release};
 #else
     if (FindToolchain().clang.empty()) return missing;
 #endif
     for (const Target& target : targets) {
         if (target.image->config.empty() || !fs::exists(HostSource(*target.image), ec)) return missing;
         fs::create_directories(WorkDir(*target.image), ec);
-        if (ec) return "The game's folder cannot be written to. Move it somewhere you can write to, such as Documents.";
+        if (ec)
+            return Failure{"The game's folder cannot be written to. Move it somewhere you can write to, such as Documents.",
+                           CodeFailure::Folder};
     }
-    fs::space_info space = fs::space(CompilerDir(), ec);
-    if (!ec && space.available < kDiskNeeded) return "Preparing the game needs 1 GB of free space on the drive it is on.";
-    return {};
+    fs::create_directories(CodeDir(), ec);
+    fs::space_info space = fs::space(WorkRoot(), ec);
+    if (!ec && space.available < kDiskNeeded)
+        return Failure{"Preparing the game needs 1 GB of free space on the drive it is on.", CodeFailure::NoSpace};
+    return std::nullopt;
 }
 
 std::string StageText() {
@@ -1054,7 +1078,7 @@ std::string CompileLogTail() {
 }
 
 void ShowFailure() {
-    std::string text = "Preparing the game failed. " + g_failure;
+    std::string text = "Preparing the game failed. " + g_failure.text;
     if (std::string tail = CompileLogTail(); !tail.empty()) text += "\n\nThe last lines of the log:\n\n" + tail;
     text += "\n\nThe full details are in logs/compile.log.";
     ShowError("Game code", text);
@@ -1062,15 +1086,15 @@ void ShowFailure() {
 
 // the build on its own thread, the window on this one; false when it failed, the player stopped it, or chose Exit
 bool BuildWithWindow(std::vector<Target>& targets) {
-    if (std::string blocker = Blocker(targets); !blocker.empty()) {
-        ShowError("Game code", blocker);
+    if (std::optional<Failure> blocker = Blocker(targets)) {
+        ShowError("Game code", blocker->text);
         return false;
     }
     SDL_DisableScreenSaver();  // no sleep while it works
     input::Init();
     Window w;
     bool window = OpenWindow(w);
-    bool unattended = diag::UnattendedStart();
+    bool unattended = diag::UnattendedStart() || GivenDisc();
     std::atomic<int> done{0};  // 1 built, 2 failed or stopped
     std::thread worker([&] {
         host::NameThread("game code");
@@ -1119,11 +1143,31 @@ bool BuildWithWindow(std::vector<Target>& targets) {
 
 }  // namespace
 
+std::vector<fs::path> GameCodeFolders() {
+    std::vector<fs::path> folders{CodeDir(), WorkRoot(), CompileLog().parent_path()};
+    for (const Image& image : Images()) folders.push_back(WorkDir(image));
+    return folders;
+}
+
+bool LoadGameCode() {
+    for (const Image& image : Images())
+        if (image.xbe == IMAGE_XBE && dispatch::Load(CodeLibrary(image))) return true;
+    return false;
+}
+
+void DropGameCode() {
+    std::error_code ec;
+    for (const Image& image : Images()) {
+        fs::remove(StampFile(image), ec);
+        fs::remove(CodeLibrary(image), ec);
+    }
+}
+
 bool PrepareGameCode(const GameFiles& game) {
     // one build at a time: a second copy of the game started meanwhile waits for it, then finds the library current
     std::error_code ec;
-    fs::create_directories(ExeDir() / "logs", ec);
-    int lock = open((ExeDir() / "logs" / "game_code.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    fs::create_directories(DataDir() / "logs", ec);
+    int lock = open((DataDir() / "logs" / "game_code.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (lock >= 0) flock(lock, LOCK_EX);
     std::vector<Image> images = Images();
     std::vector<Target> stale = StaleTargets(game, images);
@@ -1131,8 +1175,7 @@ bool PrepareGameCode(const GameFiles& game) {
     bool built = stale.empty() || BuildWithWindow(stale);
     if (lock >= 0) close(lock);
     if (!built) return false;
-    for (const Image& image : images)
-        if (image.xbe == IMAGE_XBE && dispatch::Load(CodeLibrary(image))) return true;
+    if (LoadGameCode()) return true;
     ShowError("Game code", "The game's code could not be loaded, see the log in the logs folder.");
     return false;
 }
@@ -1160,13 +1203,13 @@ void StartGameCode(const GameFiles& game) {
     g_progress.bytes_done = g_progress.bytes_total = 0;
     g_progress.files_done = g_progress.files_total = 0;
     g_progress.cancel = false;
-    g_failure.clear();
+    g_failure = {};
     b.state = CodeState::Running;
     b.worker = std::thread([&b, &game] {
         host::NameThread("game code");
         std::error_code ec;
-        fs::create_directories(ExeDir() / "logs", ec);
-        int lock = open((ExeDir() / "logs" / "game_code.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        fs::create_directories(DataDir() / "logs", ec);
+        int lock = open((DataDir() / "logs" / "game_code.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
         if (lock >= 0)
             while (flock(lock, LOCK_EX | LOCK_NB) != 0 && (errno == EWOULDBLOCK || errno == EINTR)) {
                 if (g_progress.cancel) {
@@ -1182,7 +1225,7 @@ void StartGameCode(const GameFiles& game) {
             LOGR("Game code: building %s%s behind the launcher", target.image->exe.c_str(), kLibrarySuffix);
         bool ok = true;
         if (!b.stale.empty()) {
-            if (std::string blocker = Blocker(b.stale); !blocker.empty()) ok = RecordFailure(blocker);
+            if (std::optional<Failure> blocker = Blocker(b.stale)) ok = RecordFailure(blocker->text, blocker->cause);
             else ok = Build(b.stale);
         }
         if (ok) {
@@ -1201,8 +1244,9 @@ CodeProgress GameCodeProgress() {
     p.stage = p.state == CodeState::Ready ? "The game is ready." : StageText();
     p.time_left = TimeLeftText();
     if (p.state == CodeState::Failed) {
-        p.failure = g_failure;
-        if (std::string tail = CompileLogTail(); !tail.empty()) p.failure += "\n\n" + tail;
+        p.failure = g_failure.text;
+        p.cause = g_failure.cause;
+        p.log_tail = CompileLogTail();
     }
     if (p.state == CodeState::Ready) p.compiler_bytes = g_compiler_bytes;
     return p;

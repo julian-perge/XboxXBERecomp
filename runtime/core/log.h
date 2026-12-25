@@ -10,7 +10,7 @@ namespace logx {
 enum class Level { Debug, Info, Warn, Error, Report };
 
 // release: dir/prefix.log, carried on when append; debug: dir/prefix_NNN.log per run, newest 30 kept
-void Init(const std::string& dir, const std::string& prefix, bool append = false);
+void Init(const std::string& dir, const std::string& prefix, bool append = false, bool to_stderr = true);
 void Write(Level lv, const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 void Flush();
 [[noreturn]] void Exit(int code);

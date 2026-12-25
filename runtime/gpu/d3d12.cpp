@@ -893,7 +893,7 @@ void D3D12Backend::OpenShaderCache() {
         LOGR("d3d12: shader cache off (XBE_NO_SHADER_CACHE)");
         return;
     }
-    cache_dir_ = app::ExeDir() / "shadercache";
+    cache_dir_ = app::CacheDir() / "shadercache";
     RemoveStaleTempFiles(cache_dir_);
     RemoveStaleTempFiles(cache_dir_ / kDxbcFiles.folder);
     std::string id = DxbcCompilerId();

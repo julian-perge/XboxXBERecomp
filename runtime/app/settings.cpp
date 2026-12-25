@@ -47,7 +47,7 @@ Renderer ParseRenderer(const toml::table& t, Renderer fallback) {
 const float kAspects[] = {0.0f, 4.0f / 3.0f, 16.0f / 9.0f, 16.0f / 10.0f, 21.0f / 9.0f, 32.0f / 9.0f};
 constexpr float kWide = 16.0f / 9.0f;  // the title's own widescreen picture
 
-std::filesystem::path File() { return ExeDir() / kGame.settings; }
+std::filesystem::path File() { return DataDir() / kGame.settings; }
 
 }  // namespace
 

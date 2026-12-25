@@ -122,6 +122,13 @@ std::string Sha1(const std::vector<uint8_t>& data) {
 }
 
 bool FindGame(GameFiles& game) {
+    if (const std::optional<fs::path>& given = GivenDisc()) {
+        DiscCheck check = CheckDisc(*given);
+        LOGR("Game: the given disc %s: %s", Utf8Path(*given).c_str(), check.why.c_str());
+        if (check.state == DiscState::Ready) return OpenGame(check.path, game);
+        ShowError("game", "The game cannot start from " + Utf8Path(*given) + "\n\n" + check.why);
+        return false;
+    }
     if (const std::string& chosen = Get().disc; !chosen.empty()) {
         DiscCheck check = CheckDisc(PathFromUtf8(chosen));
         LOGR("Game: the chosen disc %s: %s", chosen.c_str(), check.why.c_str());
