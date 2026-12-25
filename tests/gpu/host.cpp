@@ -1,3 +1,7 @@
+#include <array>
+#include <atomic>
+#include <barrier>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -5,8 +9,10 @@
 #include <optional>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "gpu/build_threads.h"
 #include "gpu/free_ranges.h"
 #include "gpu/pipeline_list.h"
 #include "gpu/shader_files.h"
@@ -24,6 +30,43 @@ void Check(bool ok, const char* what) {
     if (ok) return;
     failures++;
     printf("FAIL: %s\n", what);
+}
+
+void TestSharedBuild() {
+    constexpr int rounds = 1000, readers = 8;
+    std::array<int, readers> results{};
+    std::barrier gate(readers + 1);
+    std::barrier entering_get(readers + 1);
+    Build<int>* current = nullptr;
+    std::vector<std::thread> threads;
+    for (int i = 0; i < readers; ++i) {
+        threads.emplace_back([&, i] {
+            for (int round = 0; round < rounds; ++round) {
+                gate.arrive_and_wait();
+                (void)entering_get.arrive();
+                results[i] = current->Get();
+                gate.arrive_and_wait();
+            }
+        });
+    }
+    auto start = std::chrono::steady_clock::now();
+    for (int round = 1; round <= rounds; ++round) {
+        std::atomic<int> calls{0};
+        Build<int> build([&] {
+            ++calls;
+            entering_get.arrive_and_wait();
+            return round;
+        });
+        current = &build;
+        gate.arrive_and_wait();
+        gate.arrive_and_wait();
+        Check(calls == 1, "only one reader builds the result");
+        for (int result : results) Check(result == round, "every reader gets this round's result");
+    }
+    auto elapsed = std::chrono::steady_clock::now() - start;
+    for (auto& thread : threads) thread.join();
+    printf("%d readers, %d rounds in %.3f s\n", readers, rounds, std::chrono::duration<double>(elapsed).count());
+    Check(elapsed < std::chrono::seconds(1), "all rounds finish in under a second");
 }
 
 // ---------------------------------------------------------------- free ranges
@@ -151,6 +194,7 @@ void TestMostRecent() {
 
 int main(int argc, char** argv) {
     if (argc != 2) return 2;
+    TestSharedBuild();
     TestFreeRanges();
     TestListFile(fs::path(argv[1]));
     TestMostRecent();

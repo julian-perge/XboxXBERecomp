@@ -24,6 +24,12 @@ FIX = re.compile(
     r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b.{0,100}?(?:#|/issues/)\d+", re.IGNORECASE
 )
 UNTESTED = re.compile(r"^Untested: \S.{19,}", re.MULTILINE)
+ATOMIC = re.compile(r"\bstd::atomic(?:\s*<[^;{}]+?>|_\w+)?(?:\s*[*&]\s*|\s+)(\w+)")
+WAIT = re.compile(
+    r"\bstd::(?:latch|barrier|counting_semaphore|binary_semaphore)\b"
+    r"|\bstd::atomic_(?:flag_)?(?:wait(?:_explicit)?|notify_one|notify_all)\s*\("
+    r"|(?P<object>\b\w+)\s*(?:\.|->)\s*(?:wait|notify_one|notify_all)\s*\("
+)
 
 
 class Ban(NamedTuple):
@@ -59,16 +65,29 @@ def git(root: Path, *args: str) -> str:
 
 def banned_calls(root: Path) -> list[str]:
     found = []
+    atomics = set()
+    waits = []
     for path in sorted((root / "runtime").rglob("*")):
         name = path.relative_to(root).as_posix()
         if path.suffix not in SOURCE_SUFFIXES:
             continue
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        source = path.read_text(encoding="utf-8")
+        atomics.update(ATOMIC.findall(source))
+        for match in WAIT.finditer(source):
+            number = source.count("\n", 0, match.start()) + 1
+            waits.append((name, number, match))
+        for number, line in enumerate(source.splitlines(), 1):
             found += [
                 f"{name}:{number}: {match.group().rstrip('( ')} belongs in {ban.owner}: {ban.use}"
                 for ban in BANS
                 if name != ban.owner and (match := ban.pattern.search(line))
             ]
+    for name, number, match in waits:
+        if match["object"] is None or match["object"] in atomics:
+            found.append(
+                f"{name}:{number}: {match.group().rstrip('( ')}: use std::mutex and"
+                " std::condition_variable to avoid importing MSVCP140_ATOMIC_WAIT.dll on Windows"
+            )
     return found
 
 
