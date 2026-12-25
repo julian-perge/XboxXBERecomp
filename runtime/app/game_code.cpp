@@ -22,6 +22,7 @@
 #include <toml++/toml.hpp>
 
 #include "app/app.h"
+#include "app/game_code_stamp.h"
 #include "app/message.h"
 #include "core/diag.h"
 #include "core/input.h"
@@ -175,7 +176,8 @@ struct Target {
     const Image* image = nullptr;
     std::vector<uint8_t> xbe;
     std::string linked;  // the executable and the xbe
-    std::string stamp;   // those two and ObjectsKey
+    std::string recompiler;
+    std::string stamp;
 };
 
 // Names what every object is compiled from besides the files of its work folder: the flags, the headers of the
@@ -208,14 +210,11 @@ std::string ObjectsKey() {
     return key;
 }
 
-// A DLL serves the executable it was linked against, the xbe it was translated from and the inputs its objects were
-// compiled from. The stamp names the first two by a SHA-1 of their content, then has ObjectsKey. The size and the time
-// of the executable are not used: a copy of the game's folder can change the time.
 bool StampFor(const Image& image, const std::string& key, Target& target) {
     std::vector<uint8_t> exe = ReadBytes(ExeDir() / (image.exe + L".exe"));
     if (exe.empty()) return false;
     target.linked = Sha1(exe) + " " + Sha1(target.xbe);
-    target.stamp = target.linked + " " + key;
+    target.stamp = target.linked + " " + key + " " + target.recompiler;
     return true;
 }
 
@@ -255,8 +254,10 @@ bool ReadXbe(const GameFiles& game, const char* name, std::vector<uint8_t>& out)
 std::vector<Target> StaleTargets(const GameFiles& game, std::vector<Image>& images) {
     std::vector<Target> stale;
     std::string key = ObjectsKey();
+    std::string recompiler = RecompilerKey(CompilerDir());
     for (Image& image : images) {
         Target target{&image};
+        target.recompiler = recompiler;
         if (!ReadXbe(game, image.xbe.c_str(), target.xbe)) {
             LOGR("Game code: no %s in the game files, %ls is not built", image.xbe.c_str(), image.exe.c_str());
             continue;
@@ -491,6 +492,10 @@ bool Link(const Target& target, Processes& run) {
     command += L" " + Quote(CompilerDir() / (image.exe + L".lib")) + L" x86_func_mapping.obj";
     for (uint32_t i = 0; i < PartitionCount(image); i++) command += L" x86_recomp." + std::to_wstring(i) + L".obj";
     std::wstring dll = CodeDll(image).filename().wstring();
+    fs::path stamp = StampFile(image);
+    std::error_code ec;
+    fs::remove(stamp, ec);
+    if (ec) return RecordFailure(L"Removing " + stamp.filename().wstring() + L" failed.");
     std::vector<HANDLE> process{run.Start(command, work)};
     if (!process[0]) return RecordFailure(std::wstring(kLinker) + L" could not be started.");
     if (!run.WaitAll(process)) return false;
@@ -498,7 +503,7 @@ bool Link(const Target& target, Processes& run) {
         std::wstring hint = L" If the game is already running, close it, then start it again.";
         return RecordFailure(L"Linking " + dll + L" failed." + hint);
     }
-    std::ofstream(StampFile(image)) << target.stamp << "\n";
+    if (!WriteStamp(stamp, target.stamp)) return RecordFailure(L"Saving " + stamp.filename().wstring() + L" failed.");
     return true;
 }
 
@@ -527,7 +532,7 @@ std::optional<Failure> Blocker(const std::vector<Target>& targets) {
         if (!fs::exists(CompilerDir() / tool, ec)) return missing;
     }
     for (const Target& target : targets) {
-        if (target.image->config.empty()) return missing;
+        if (target.recompiler.empty() || target.image->config.empty()) return missing;
         std::error_code ec;
         fs::create_directories(WorkDir(*target.image), ec);
         if (ec)
