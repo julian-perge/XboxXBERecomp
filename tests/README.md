@@ -171,6 +171,7 @@ What it runs, each group with seed 1:
 
 - `vs oracle cases`: the vertex states in `shader_oracle/cases`.
 - `vs formats`, `vs one lane`, `vs transform programs`: each vertex format, `add` and `mad` with one lane read, and programs as the XDK writes them.
+- `vs rcc`: `rcc` of zeros, infinities and other numbers of both signs. It compares both shaders with the values of the NV_vertex_program1_1 specification, not only with each other.
 - `vs program fuzz`: three groups of 200 random vertex programs. `wild` adds each vertex format, `a0`, the back colours and missing inputs. `written` writes each temporary register first.
 - `vs fixed transform`, `vs fixed quads`, `vs pretransformed`: the fixed-function vertex pipeline with lights and texture coordinate generation.
 - `equal`: one shader draws the depth, then the other draws with the depth test EQUAL, in both orders.
@@ -191,7 +192,7 @@ In the 175 captured vertex programs of the two games no position comes from `exp
 
 It does not compare:
 
-- Either shader with the NV2A. A rule that is wrong in both files passes. The shader oracle checks that.
+- Either shader with the NV2A, except in `vs rcc`. A rule that is wrong in both files passes. The shader oracle checks that.
 - Draws of points, and states for which `FillStandIn` gives no stand-in.
 - A fuzz program that computes an infinity or a value past 1e15.
 - A pixel state that muxes on the low bit of `r0.a`, where a difference in the last bit picks the other input. The output says how many channel values that were.

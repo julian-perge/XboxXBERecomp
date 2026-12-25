@@ -93,6 +93,7 @@ struct Scene {
     DrawShaders sh;
     DrawConstants dc{};
     std::string label;
+    std::vector<float> tc0_x;  // what both shaders must give for each vertex, empty when only their difference counts
 };
 using ScenePtr = std::unique_ptr<Scene>;
 
@@ -611,6 +612,28 @@ ScenePtr LaneScene(uint32_t mac, uint32_t lane, bool temps) {
     return sc;
 }
 
+// rcc keeps the sign bit of its operand, also of a zero and an infinity (2.14.1.10.19 of NV_vertex_program1_1)
+ScenePtr RccScene() {
+    constexpr float kLargest = 0x1p64f, kSmallest = 0x1p-64f;
+    constexpr float kOperands[] = {0.0f, -0.0f, INFINITY, -INFINITY, 1, -1, 4, -4};
+    auto sc = std::make_unique<Scene>();
+    auto vs = std::make_shared<VertexShader>();
+    Emit(vs->program, {.ilu = 3, .input = 1, .c = In(0), .out_mask = 0xF, .out = 9, .out_ilu = 1});
+    Emit(vs->program, {.mac = 1, .a = In(), .out_mask = 0xF, .last = 1});
+    sc->s.vs = vs;
+    sc->tc0_x = {kLargest, -kLargest, kSmallest, -kSmallest, 1, -1, 0.25f, -0.25f};
+    uint32_t vertices = uint32_t(std::size(kOperands));
+    Declare(*sc, 3, [](uint32_t) { return 0x42u; }, vertices, [&](uint32_t r, uint32_t v, uint8_t* at) {
+        float x = r == 1 ? kOperands[v] : 1;
+        float f[4] = {x, x, x, x};
+        std::memcpy(at, f, sizeof(f));
+    });
+    Classify(*sc, vertices);
+    Constants(*sc);
+    sc->label = "rcc";
+    return sc;
+}
+
 // a vertex state in the format of tests/shader_oracle
 ScenePtr VertexState(const std::filesystem::path& path) {
     std::ifstream in(path);
@@ -1085,6 +1108,15 @@ void RunVertexGroup(const char* name, std::vector<ScenePtr> scenes, Differences 
             std::memcpy(o, ours[i].cpu + size_t(v) * kSinkBytes, kSinkBytes);
             std::memcpy(r, refs[i].cpu + size_t(v) * kSinkBytes, kSinkBytes);
             gr.samples++;
+            if (!sc.tc0_x.empty()) {
+                constexpr uint32_t kTc0X = 20;
+                float want = sc.tc0_x[v];
+                auto is_off = [&](float got) { return !(std::fabs(got / want - 1) < 1e-5f); };
+                if (is_off(o[kTc0X]) || is_off(r[kTc0X])) {
+                    gr.unlike++;
+                    printf("  %s vertex %u tc0.x: stand-in %.9g specialised %.9g, want %.9g\n", label.c_str(), v, o[kTc0X], r[kTc0X], want);
+                }
+            }
             bool position_off = PositionOff(o, r);
             gr.positions_off += position_off;
             state_position_off |= position_off;
@@ -1951,6 +1983,7 @@ int main(int argc, char** argv) {
         uint32_t at = k++;
         return LaneScene(3 + (at & 1), at >> 2, at >> 1 & 1);
     });
+    vertices("vs rcc", 1, RccScene);
     auto dumped_vertices = ReadStates(dumped, VertexState);
     if (!dumped_vertices.empty() && wanted("vs dumped")) RunVertexGroup("vs dumped", std::move(dumped_vertices));
     vertices("vs transform programs", 60, transforms);
