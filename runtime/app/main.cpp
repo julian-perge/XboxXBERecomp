@@ -50,6 +50,7 @@ LONG WINAPI WriteCrashDump(EXCEPTION_POINTERS* e) {
         }
         kernel::LogGuestStack(*t->ctx, 256);
     }
+    logx::Flush();
     auto dir = ExeDir() / "CrashDumps";
     CreateDirectoryW(dir.c_str(), nullptr);
     SYSTEMTIME t;
@@ -65,7 +66,6 @@ LONG WINAPI WriteCrashDump(EXCEPTION_POINTERS* e) {
                                     MiniDumpWithUnloadedModules | MiniDumpWithIndirectlyReferencedMemory),
                       e ? &info : nullptr, nullptr, nullptr);
     CloseHandle(f);
-    logx::Flush();
     return EXCEPTION_CONTINUE_SEARCH;
 }
 

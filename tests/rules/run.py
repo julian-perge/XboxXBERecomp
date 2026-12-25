@@ -41,6 +41,12 @@ BANS = [
         "call app::ShowError or app::Ask of app/message.h, because a box of its own hangs an"
         " unattended start",
     ),
+    Ban(
+        re.compile(r"\bstd::_Exit\s*\("),
+        "runtime/core/log.cpp",
+        "call logx::Exit of core/log.h, because std::_Exit loses the log lines that still wait for"
+        " the writer thread",
+    ),
 ]
 
 
