@@ -120,7 +120,9 @@ void Save() {
     std::filesystem::path tmp = File();
     tmp += ".tmp";
     std::ofstream f(tmp);
-    f << Table() << "\n";
+    // RecompLauncher only recognizes double quotes when it edits a value with spaces.
+    constexpr auto flags = toml::toml_formatter::default_flags & ~toml::format_flags::allow_literal_strings;
+    f << toml::toml_formatter{Table(), flags} << "\n";
     f.close();
 #ifdef _WIN32
     if (f) MoveFileExW(tmp.c_str(), File().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
