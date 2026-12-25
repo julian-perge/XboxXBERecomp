@@ -634,6 +634,48 @@ ScenePtr RccScene() {
     return sc;
 }
 
+// a product with a zero is +0, also with an infinity or a negative factor (2.14.1.11 of NV_vertex_program)
+struct ZeroProduct {
+    const char* name;
+    uint32_t mac, lane;
+    std::array<float, 4> a, b;
+    bool reciprocal;  // rcc of the result, which shows the sign of a zero
+    float want;
+};
+constexpr uint32_t kDp3 = 5, kDph = 6, kDp4 = 7, kDst = 8;
+constexpr ZeroProduct kZeroProducts[] = {
+    {"dp3 with infinities", kDp3, 0, {0, 2, -0.0f, 1}, {INFINITY, 3, -INFINITY, 1}, false, 6},
+    {"dph with infinities", kDph, 0, {0, 2, -0.0f, 9}, {INFINITY, 3, -INFINITY, 5}, false, 11},
+    {"dp4 with infinities", kDp4, 0, {0, 2, -0.0f, 0}, {INFINITY, 3, -INFINITY, INFINITY}, false, 6},
+    {"dst with an infinity", kDst, 1, {1, 0, 7, 1}, {1, INFINITY, 1, 5}, false, 0},
+    {"rcc of dp3 with negative factors", kDp3, 0, {0, 0, 0, 0}, {-1, -1, -1, -1}, true, 0x1p64f},
+    {"rcc of dph with negative factors", kDph, 0, {0, 0, 0, 0}, {-1, -1, -1, -0.0f}, true, 0x1p64f},
+    {"rcc of dp4 with negative factors", kDp4, 0, {0, 0, 0, 0}, {-1, -1, -1, -1}, true, 0x1p64f},
+    {"rcc of dst with a negative factor", kDst, 1, {0, 0, 0, 0}, {-1, -1, -1, -1}, true, 0x1p64f},
+};
+
+ScenePtr ZeroProductScene(const ZeroProduct& z) {
+    constexpr uint32_t kConstant = 141, kProduct = 2, kTc0 = 9, kVertices = 3;
+    auto sc = std::make_unique<Scene>();
+    auto vs = std::make_shared<VertexShader>();
+    Op lane = Temp(kProduct, z.lane * 0x55);
+    Emit(vs->program, {.mac = z.mac, .constant = kConstant, .input = 1, .a = In(), .b = Const(), .mac_mask = 0xF, .temp = kProduct});
+    if (z.reciprocal) Emit(vs->program, {.ilu = 3, .c = lane, .out_mask = 0xF, .out = kTc0, .out_ilu = 1});
+    else Emit(vs->program, {.mac = 1, .a = lane, .out_mask = 0xF, .out = kTc0});
+    Emit(vs->program, {.mac = 1, .a = In(), .out_mask = 0xF, .last = 1});
+    sc->s.vs = vs;
+    std::memcpy(sc->s.vsc[kConstant].data(), z.b.data(), sizeof(z.b));
+    sc->tc0_x.assign(kVertices, z.want);
+    Declare(*sc, 3, [](uint32_t) { return 0x42u; }, kVertices, [&](uint32_t r, uint32_t, uint8_t* at) {
+        std::array<float, 4> position{1, 1, 1, 1};
+        std::memcpy(at, r == 1 ? z.a.data() : position.data(), sizeof(position));
+    });
+    Classify(*sc, kVertices);
+    Constants(*sc);
+    sc->label = z.name;
+    return sc;
+}
+
 // a vertex state in the format of tests/shader_oracle
 ScenePtr VertexState(const std::filesystem::path& path) {
     std::ifstream in(path);
@@ -1122,7 +1164,7 @@ void RunVertexGroup(const char* name, std::vector<ScenePtr> scenes, Differences 
             if (!sc.tc0_x.empty()) {
                 constexpr uint32_t kTc0X = 20;
                 float want = sc.tc0_x[v];
-                auto is_off = [&](float got) { return !(std::fabs(got / want - 1) < 1e-5f); };
+                auto is_off = [&](float got) { return want == 0 ? got != 0 : !(std::fabs(got / want - 1) < 1e-5f); };
                 if (is_off(o[kTc0X]) || is_off(r[kTc0X])) {
                     gr.unlike++;
                     printf("  %s vertex %u tc0.x: stand-in %.9g specialised %.9g, want %.9g\n", label.c_str(), v, o[kTc0X], r[kTc0X], want);
@@ -1995,6 +2037,7 @@ int main(int argc, char** argv) {
         return LaneScene(3 + (at & 1), at >> 2, at >> 1 & 1);
     });
     vertices("vs rcc", 1, RccScene);
+    vertices("vs zero products", std::size(kZeroProducts), [k = 0u]() mutable { return ZeroProductScene(kZeroProducts[k++]); });
     auto dumped_vertices = ReadStates(dumped, VertexState);
     if (!dumped_vertices.empty() && wanted("vs dumped")) RunVertexGroup("vs dumped", std::move(dumped_vertices));
     vertices("vs transform programs", 60, transforms);
