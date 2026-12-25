@@ -80,8 +80,10 @@ class Site(ThreadingHTTPServer):
             ]
             release = {"tag_name": tag.name, "name": tag.name, "draft": False, "prerelease": False}
             release |= {"published_at": when, "body": ""}
-            found.append({**release, **extra, "assets": assets})
-        return sorted(found, key=lambda release: release["published_at"], reverse=True)
+            # published_at has whole seconds, as on GitHub, so the folder time decides within one.
+            found.append(({**release, **extra, "assets": assets}, tag.stat().st_mtime_ns))
+        found.sort(key=lambda pair: (pair[0]["published_at"], pair[1]), reverse=True)
+        return [release for release, _ in found]
 
     def catalog(self) -> dict:
         apps = list(self.base.get("apps", []))

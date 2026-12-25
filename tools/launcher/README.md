@@ -12,7 +12,7 @@ It reads the `recomplauncher.json` of a `.zip` or `.tar.zst`. The launcher skips
 
 | Line starts with | Rule |
 | --- | --- |
-| `recomplauncher.json` | The file is beside the program, and it is JSON. The launcher removes a folder that holds the whole package, so in a tarball with such a folder the file belongs inside it. |
+| `recomplauncher.json` | The file is beside the program, and it is JSON in UTF-8. The launcher removes a folder that holds the whole package, so in a tarball with such a folder the file belongs inside it. |
 | `schema` | The file fits `recomplauncher.schema.json`, a copy of the launcher's `docs/recomplauncher.schema.json`. |
 | `start.program`, `prepare.program` | The package has one of the listed programs. |
 | `start.args`, `prepare.args` | `--game={input:game}` is there as one word. |

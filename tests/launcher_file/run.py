@@ -163,10 +163,20 @@ class Packages(InAFolder):
                     "recomplauncher.json: lies at docs/",
                 ),
                 ({**without, place: data[:-1]}, "recomplauncher.json: is not JSON"),
+                (
+                    {**without, place: data.decode().encode("utf-16")},
+                    "recomplauncher.json: is not JSON in UTF-8",
+                ),
             ):
                 with self.subTest(draft, line=line):
                     found = problems(pack(self.new_folder() / package_name(draft), files))
                     self.assertTrue(found[0].startswith(line), found[0])
+
+    def test_a_manifest_with_a_utf_8_byte_order_mark_passes(self) -> None:
+        data = json.dumps(DRAFTS["urbz-windows"]).encode("utf-8-sig")
+        name = package_name("urbz-windows")
+        package = pack(self.new_folder() / name, layout("urbz-windows", data))
+        self.assertEqual(problems(package), [])
 
     def test_a_manifest_beside_the_folder_of_a_tarball_fails(self) -> None:
         manifest = json.dumps(DRAFTS["urbz-linux"]).encode()
@@ -223,7 +233,7 @@ class StandInSite(InAFolder):
     def test_the_newer_of_two_tag_folders_is_the_latest_release(self) -> None:
         folder = self.new_folder()
         project = folder / "julian-perge__urbz-recomp"
-        for tag, when in (("v0.6.0-jp.9", 1_000_000), ("v0.6.0-jp.10", 2_000_000)):
+        for tag, when in (("v0.6.0-jp.9", 1_000_000.3), ("v0.6.0-jp.10", 1_000_000.4)):
             (project / tag).mkdir(parents=True)
             (project / tag / "Urbz.zip").write_bytes(tag.encode())
             os.utime(project / tag, (when, when))

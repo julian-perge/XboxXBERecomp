@@ -122,9 +122,10 @@ def problems(package: Path, settings: Path | None = None) -> list[str]:
         )
         return [f"{MANIFEST}: {where}"]
     try:
-        manifest = json.loads(data)
+        # The launcher reads UTF-8 only, with or without a byte order mark.
+        manifest = json.loads(data.decode("utf-8-sig"))
     except ValueError as error:
-        return [f"{MANIFEST}: is not JSON: {error}"]
+        return [f"{MANIFEST}: is not JSON in UTF-8: {error}"]
     schema = json.loads((Path(__file__).parent / "recomplauncher.schema.json").read_text("utf-8"))
     if errors := list(Draft7Validator(schema).iter_errors(manifest)):
         return [
