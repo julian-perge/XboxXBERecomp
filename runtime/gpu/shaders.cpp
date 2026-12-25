@@ -73,8 +73,8 @@ std::string Common() { return kCommonHead + Hooks().Constants() + kCommonTail; }
 const char* kVsHelpers = R"(
 float4 mac_mul(float4 a, float4 b) { return (a == 0 || b == 0) ? (float4)0 : a * b; }
 int mac_arl(float v) { return (int)floor(v + 1e-3); }
-// magnitude clamped between 1 / 2^64 and 2^64, sign kept
-float magclamp(float v) { float m = clamp(abs(v), 5.42101e-20, 1.84467e+19); return v < 0 ? -m : m; }
+// magnitude clamped between 1 / 2^64 and 2^64, with the sign bit of v, which a comparison with 0 misses for -0
+float magclamp(float v) { float m = clamp(abs(v), 5.42101e-20, 1.84467e+19); return asfloat(asuint(m) | (asuint(v) & 0x80000000)); }
 float4 ilu_rcp(float v) { return (1.0 / v).xxxx; }
 float4 ilu_rcc(float v) { return magclamp(1.0 / v).xxxx; }
 float4 ilu_rsq(float v) { return v == 0 ? (1.#INF).xxxx : (rsqrt(abs(v))).xxxx; }
