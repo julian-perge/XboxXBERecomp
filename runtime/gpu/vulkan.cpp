@@ -15,6 +15,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -46,6 +47,7 @@
 #include "core/log.h"
 #include "gpu/backend_common.h"
 #include "gpu/build_threads.h"
+#include "gpu/free_ranges.h"
 #include "gpu/shader_files.h"
 #include "gpu/spirv.h"
 #include "gpu/stand_in.h"
@@ -342,11 +344,10 @@ private:
         uint32_t type = 0;
         bool linear = false;
         bool own = false;
-        std::map<VkDeviceSize, VkDeviceSize> free;  // offset to size
+        FreeRanges free;
     };
     int Type(uint32_t bits, VkMemoryPropertyFlags want) const;
     int NewBlock(uint32_t type, VkDeviceSize size, bool linear, bool own);
-    static bool Carve(Block& b, const VkMemoryRequirements& r, VkDeviceSize& at);
 
     VkDevice dev_ = VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties props_{};
@@ -375,7 +376,7 @@ int Memory::NewBlock(uint32_t type, VkDeviceSize size, bool linear, bool own) {
     b.type = type;
     b.linear = linear;
     b.own = own;
-    if (!own) b.free[0] = size;
+    if (!own) b.free = FreeRanges(size);
     auto empty = std::find_if(blocks_.begin(), blocks_.end(), [](const Block& o) { return !o.memory; });
     if (empty != blocks_.end()) {
         *empty = std::move(b);
@@ -385,32 +386,16 @@ int Memory::NewBlock(uint32_t type, VkDeviceSize size, bool linear, bool own) {
     return int(blocks_.size() - 1);
 }
 
-// first fit of r in b's free ranges, the rest of the range kept free
-bool Memory::Carve(Block& b, const VkMemoryRequirements& r, VkDeviceSize& at) {
-    for (auto it = b.free.begin(); it != b.free.end(); ++it) {
-        VkDeviceSize first = it->first;
-        VkDeviceSize end = first + it->second;
-        VkDeviceSize start = (first + r.alignment - 1) & ~(r.alignment - 1);
-        if (start + r.size > end) continue;
-        b.free.erase(it);
-        if (start > first) b.free[first] = start - first;
-        if (start + r.size < end) b.free[start + r.size] = end - start - r.size;
-        at = start;
-        return true;
-    }
-    return false;
-}
-
 bool Memory::Allocate(const VkMemoryRequirements& r, VkMemoryPropertyFlags want, bool linear, Allocation& out) {
     int type = Type(r.memoryTypeBits, want);
     if (type < 0) return false;
     bool own = r.size > kBlockBytes / 2;
-    VkDeviceSize at = 0;
+    std::optional<uint64_t> at;
     int index = -1;
     for (size_t i = 0; !own && i < blocks_.size(); i++) {
         Block& b = blocks_[i];
         bool fits = b.memory && !b.own && b.type == uint32_t(type) && b.linear == linear;
-        if (fits && Carve(b, r, at)) {
+        if (fits && (at = b.free.Take(r.size, r.alignment))) {
             index = int(i);
             break;
         }
@@ -418,14 +403,15 @@ bool Memory::Allocate(const VkMemoryRequirements& r, VkMemoryPropertyFlags want,
     if (index < 0) {
         index = NewBlock(uint32_t(type), own ? r.size : kBlockBytes, linear, own);
         if (index < 0) return false;
-        if (!own && !Carve(blocks_[size_t(index)], r, at)) return false;
+        at = own ? 0 : blocks_[size_t(index)].free.Take(r.size, r.alignment);
+        if (!at) return false;
     }
     Block& b = blocks_[size_t(index)];
-    out = {b.memory, at, r.size, b.map ? b.map + at : nullptr, index};
+    out = {b.memory, *at, r.size, b.map ? b.map + *at : nullptr, index};
     return true;
 }
 
-// the range goes back, joined to its free neighbours; a block of its own goes whole
+// the range goes back to its block; a block of its own goes whole
 void Memory::Free(Allocation& a) {
     if (a.block < 0) return;
     Block& b = blocks_[size_t(a.block)];
@@ -435,22 +421,7 @@ void Memory::Free(Allocation& a) {
         a = {};
         return;
     }
-    VkDeviceSize start = a.offset;
-    VkDeviceSize size = a.size;
-    auto next = b.free.lower_bound(start);
-    if (next != b.free.begin()) {
-        auto prev = std::prev(next);
-        if (prev->first + prev->second == start) {
-            start = prev->first;
-            size += prev->second;
-            b.free.erase(prev);
-        }
-    }
-    if (next != b.free.end() && start + size == next->first) {
-        size += next->second;
-        b.free.erase(next);
-    }
-    b.free[start] = size;
+    b.free.Give(a.offset, a.size);
     a = {};
 }
 

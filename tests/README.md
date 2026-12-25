@@ -230,6 +230,21 @@ uv run tests/windows_round/run.py
 It checks that `tools/windows_round.py` stops before its first build when it calls a mode that `tools/check_windows.sh` of a game does not have, or when an `--only` matches no step.
 Run it before you merge a change in `tools/windows_round.py`. It needs `uv`, starts no game and takes less than a second.
 
+## Parts of the renderers
+
+```
+uv run tests/gpu/run.py
+```
+
+It checks the parts of `runtime/gpu` that work without a GPU: the ranges of a memory block that textures share (`free_ranges.h`).
+Run it before you merge a change in them. It needs `uv` and `clang++` on PATH, and takes about 10 seconds with the build.
+
+What it checks:
+
+- 20000 random takes and returns of ranges give the same places as a map of the block does, and the block is whole again at the end.
+
+It does not make a texture. How long a frame takes with them shows only in a game: `tools/check_windows.sh household` of bustinout-recomp counts the late frames in Direct3D 12.
+
 ## Guest memory
 
 ```
