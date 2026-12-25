@@ -1,8 +1,9 @@
 # clang and ld.lld for the compiler folder of a Linux build (runtime/app/game_code_sdl.cpp runs them on the player's
 # machine). Both come from LLVM's Linux release, at the version of the Windows compiler folder, so a package does not
 # depend on the LLVM of the machine that built it. The two programs need only glibc 2.34, libstdc++, libgcc_s and libz
-# of the system, which the game needs too. XBE_LLVM_LINUX_DIR names a folder that already holds clang and ld.lld, and
-# then nothing is downloaded: the bin folder of an installed LLVM is such a folder.
+# of the system, which the game needs too. All build folders of a user share one copy, in $XDG_CACHE_HOME/xbe-recomp or
+# ~/.cache/xbe-recomp. XBE_LLVM_LINUX_DIR names a folder that already holds clang and ld.lld, and then nothing is
+# downloaded: the bin folder of an installed LLVM is such a folder.
 include_guard(GLOBAL)
 
 set(XBE_LLVM_LINUX_VERSION 23.1.7)
@@ -17,12 +18,19 @@ elseif(NOT XBE_LLVM_LINUX_DIR)
         "-DXBE_LLVM_LINUX_DIR=<folder with clang and ld.lld> for the compiler folder.")
 endif()
 if(NOT XBE_LLVM_LINUX_DIR)
-    set(XBE_LLVM_LINUX_DIR ${CMAKE_BINARY_DIR}/_deps/${llvm_name})
+    set(llvm_cache $ENV{XDG_CACHE_HOME})
+    if(NOT llvm_cache)
+        set(llvm_cache $ENV{HOME}/.cache)
+    endif()
+    string(APPEND llvm_cache /xbe-recomp)
+    set(XBE_LLVM_LINUX_DIR ${llvm_cache}/${llvm_name})
+    # a second build folder that is configured at the same time waits here, and then finds the finished copy
+    file(LOCK ${llvm_cache}/${llvm_name}.lock)
     if(NOT EXISTS ${XBE_LLVM_LINUX_DIR}/clang OR NOT EXISTS ${XBE_LLVM_LINUX_DIR}/ld.lld)
         # CMake cannot unpack this archive itself: it is compressed with a 2 GB zstd window, which CMake refuses
         find_program(XBE_ZSTD zstd REQUIRED)
         find_program(XBE_TAR tar REQUIRED)
-        set(llvm_archive ${CMAKE_BINARY_DIR}/_deps/${llvm_name}.tar.zst)
+        set(llvm_archive ${llvm_cache}/${llvm_name}.tar.zst)
         message(STATUS "Downloading ${llvm_name}.tar.zst (1.2 GB) for the compiler folder")
         file(DOWNLOAD
             https://github.com/llvm/llvm-project/releases/download/llvmorg-${XBE_LLVM_LINUX_VERSION}/${llvm_name}.tar.zst
@@ -42,6 +50,7 @@ if(NOT XBE_LLVM_LINUX_DIR)
         file(RENAME ${XBE_LLVM_LINUX_DIR}.tmp ${XBE_LLVM_LINUX_DIR})
         file(REMOVE ${llvm_archive})
     endif()
+    file(LOCK ${llvm_cache}/${llvm_name}.lock RELEASE)
 elseif(NOT EXISTS ${XBE_LLVM_LINUX_DIR}/clang OR NOT EXISTS ${XBE_LLVM_LINUX_DIR}/ld.lld)
     message(FATAL_ERROR "XBE_LLVM_LINUX_DIR=${XBE_LLVM_LINUX_DIR} does not hold clang and ld.lld")
 endif()
