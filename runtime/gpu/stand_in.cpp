@@ -287,10 +287,10 @@ float4 Mac(uint op, float4 x, float4 y, float4 z) {
         case 2: v = mac_mul(x, y); break;
         case 3: v = x + z; break;
         case 4: v = mac_mul(x, y) + z; break;
-        case 5: v = dot(x.xyz, y.xyz).xxxx; break;
-        case 6: v = dot(float4(x.xyz, 1), y).xxxx; break;
-        case 7: v = dot(x, y).xxxx; break;
-        case 8: v = float4(1, x.y * y.y, x.z, y.w); break;
+        case 5: v = mac_dp3(x, y); break;
+        case 6: v = mac_dph(x, y); break;
+        case 7: v = mac_dp4(x, y); break;
+        case 8: v = mac_dst(x, y); break;
         case 9: v = min(x, y); break;
         case 10: v = max(x, y); break;
         case 11: v = (float4)(x < y); break;

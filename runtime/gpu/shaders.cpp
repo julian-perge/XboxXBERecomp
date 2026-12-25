@@ -71,7 +71,12 @@ std::string Common() { return kCommonHead + Hooks().Constants() + kCommonTail; }
 // vertex programs
 
 const char* kVsHelpers = R"(
+// a product with a zero is +0, also with an infinity: a light at distance 0 multiplies the two
 float4 mac_mul(float4 a, float4 b) { return (a == 0 || b == 0) ? (float4)0 : a * b; }
+float4 mac_dp3(float4 a, float4 b) { precise float4 p = mac_mul(a, b); precise float sum = p.x + p.y + p.z; return sum.xxxx; }
+float4 mac_dph(float4 a, float4 b) { precise float sum = mac_dp3(a, b).x + b.w; return sum.xxxx; }
+float4 mac_dp4(float4 a, float4 b) { precise float4 p = mac_mul(a, b); precise float sum = p.x + p.y + p.z + p.w; return sum.xxxx; }
+float4 mac_dst(float4 a, float4 b) { return float4(1, mac_mul(a, b).y, a.z, b.w); }
 int mac_arl(float v) { return (int)floor(v + 1e-3); }
 // magnitude clamped between 1 / 2^64 and 2^64, with the sign bit of v, which a comparison with 0 misses for -0
 float magclamp(float v) { float m = clamp(abs(v), 5.42101e-20, 1.84467e+19); return asfloat(asuint(m) | (asuint(v) & 0x80000000)); }
@@ -128,10 +133,10 @@ std::string MacExpr(uint32_t op, const std::string& a, const std::string& b, con
         case 2: return "mac_mul(" + a + ", " + b + ")";
         case 3: return "(" + a + " + " + c + ")";
         case 4: return "(mac_mul(" + a + ", " + b + ") + " + c + ")";
-        case 5: return "dot(" + a + ".xyz, " + b + ".xyz).xxxx";
-        case 6: return "dot(float4(" + a + ".xyz, 1), " + b + ").xxxx";
-        case 7: return "dot(" + a + ", " + b + ").xxxx";
-        case 8: return "float4(1, " + a + ".y * " + b + ".y, " + a + ".z, " + b + ".w)";
+        case 5: return "mac_dp3(" + a + ", " + b + ")";
+        case 6: return "mac_dph(" + a + ", " + b + ")";
+        case 7: return "mac_dp4(" + a + ", " + b + ")";
+        case 8: return "mac_dst(" + a + ", " + b + ")";
         case 9: return "min(" + a + ", " + b + ")";
         case 10: return "max(" + a + ", " + b + ")";
         case 11: return "(float4)(" + a + " < " + b + ")";
