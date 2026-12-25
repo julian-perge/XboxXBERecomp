@@ -56,6 +56,7 @@ struct Settings {
 };
 
 Settings& Get();
+DisplayMode EffectiveDisplayMode();
 void Load();
 void Save();
 bool SettingsFileExists();

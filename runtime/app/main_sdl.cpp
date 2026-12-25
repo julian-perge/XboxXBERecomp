@@ -24,6 +24,7 @@
 #include "app/app.h"
 #include "app/message.h"
 #include "app/platform.h"
+#include "app/window_rect.h"
 #include "core/host.h"
 #include "core/input.h"
 #include "core/log.h"
@@ -96,12 +97,23 @@ void CacheWindow() {
 }
 
 // Only the window thread calls this.
+void FitWindowToDisplay(SDL_DisplayID display) {
+    SDL_Rect work{};
+    if (!SDL_GetDisplayUsableBounds(display, &work)) return;
+    int top, left, bottom, right;
+    SDL_GetWindowBordersSize(g_window, &top, &left, &bottom, &right);
+    auto r = FitWindow({work.x, work.y, work.w, work.h}, Output(), left + right, top + bottom);
+    SDL_SetWindowSize(g_window, r.w, r.h);
+    SDL_SetWindowPosition(g_window, r.x + left, r.y + top);
+}
+
 void ApplyNow() {
+    DisplayMode display_mode = EffectiveDisplayMode();
     const Settings& s = Get();
     // A window that is held back for a splash or a handover stays hidden.
     bool hidden = (SDL_GetWindowFlags(g_window) & SDL_WINDOW_HIDDEN) != 0;
     SDL_DisplayID display = SDL_GetDisplayForWindow(g_window);
-    if (s.display_mode == DisplayMode::Fullscreen) {
+    if (display_mode == DisplayMode::Fullscreen) {
         // a size no mode of the display has, and no size, are the desktop's own mode
         SDL_DisplayMode mode{};
         bool own = s.width && s.height &&
@@ -110,16 +122,13 @@ void ApplyNow() {
         SDL_SetWindowFullscreen(g_window, true);
     } else {
         SDL_SetWindowFullscreen(g_window, false);
-        bool windowed = s.display_mode == DisplayMode::Windowed;
+        bool windowed = display_mode == DisplayMode::Windowed;
         SDL_SetWindowBordered(g_window, windowed);
         SDL_SetWindowResizable(g_window, windowed);
         SDL_Rect bounds{};
-        SDL_GetDisplayBounds(display, &bounds);
         if (windowed) {
-            Mode out = Output();
-            SDL_SetWindowSize(g_window, int(std::max(out.width, 1u)), int(std::max(out.height, 1u)));
-            SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED_DISPLAY(display), SDL_WINDOWPOS_CENTERED_DISPLAY(display));
-        } else if (bounds.w > 0 && bounds.h > 0) {
+            FitWindowToDisplay(display);
+        } else if (SDL_GetDisplayBounds(display, &bounds) && bounds.w > 0 && bounds.h > 0) {
             SDL_SetWindowPosition(g_window, bounds.x, bounds.y);
             SDL_SetWindowSize(g_window, bounds.w, bounds.h);
         }
@@ -127,7 +136,7 @@ void ApplyNow() {
     if (hidden) SDL_HideWindow(g_window);
     SDL_SyncWindow(g_window);
     CacheWindow();
-    LOGI("display: mode %u, %ux%u pixels on a %ux%u desktop", uint32_t(s.display_mode), g_client_w.load(), g_client_h.load(),
+    LOGI("display: mode %u, %ux%u pixels on a %ux%u desktop", uint32_t(display_mode), g_client_w.load(), g_client_h.load(),
          g_desktop_w.load(), g_desktop_h.load());
 }
 
@@ -154,6 +163,10 @@ bool OnEvent(const SDL_Event& e) {
             return e.window.windowID == SDL_GetWindowID(g_window);
         case SDL_EVENT_KEY_DOWN:
             if (e.key.scancode == SDL_SCANCODE_F3 && !e.key.repeat) DumpThreads();
+            break;
+        case SDL_EVENT_WINDOW_SHOWN:
+            if (e.window.windowID == SDL_GetWindowID(g_window) && EffectiveDisplayMode() == DisplayMode::Windowed)
+                FitWindowToDisplay(SDL_GetDisplayForWindow(g_window));
             break;
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
         case SDL_EVENT_WINDOW_FOCUS_LOST:
