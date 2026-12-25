@@ -6,6 +6,7 @@
 import argparse
 import concurrent.futures
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,7 @@ ORACLE = REPO / "tests" / "shader_oracle"
 REFERENCE = ORACLE / "third_party" / "xboxrecomp" / "src" / "kernel"
 DEFAULT_DUMPS = Path.home() / ".local" / "share" / "xbe-shader-oracle" / "dumps"
 OUT = REPO / "out" / "stand_in"
-BREW_PACKAGES = ("glslang", "molten-vk", "vulkan-headers", "vulkan-loader")
+BREW_PACKAGES = ("glslang", "molten-vk", "vulkan-loader")
 UNDER_TEST = ("shaders", "spirv", "stand_in", "vertex", "backend_common")
 TEST = ("test", "gpu", "stubs")
 CXX_FLAGS = ["-std=c++20", "-O1", "-g", "-fno-strict-aliasing", "-DNDEBUG"]
@@ -53,6 +54,24 @@ def homebrew():
     return prefix
 
 
+def vulkan_headers():
+    """The headers that the game is built with: those of Homebrew no longer have
+    VK_KHR_portability_subset, which MoltenVK needs."""
+    cmake = (REPO / "cmake" / "XbeRecomp.cmake").read_text(encoding="utf-8")
+    pin = re.search(r"GIT_REPOSITORY (\S+/Vulkan-Headers\.git) GIT_TAG ([^\s)]+)", cmake)
+    if not pin:
+        die("cmake/XbeRecomp.cmake no longer pins Vulkan-Headers by GIT_REPOSITORY and GIT_TAG")
+    url, tag = pin.groups()
+    folder = OUT / f"vulkan-headers-{tag}"
+    if not folder.exists():
+        partial = OUT / "vulkan-headers-partial"
+        shutil.rmtree(partial, ignore_errors=True)
+        quiet = ["-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1"]
+        sh(["git", *quiet, "--branch", tag, url, partial])
+        partial.rename(folder)
+    return folder / "include"
+
+
 def corrected_reference(stage):
     wrong, right = REFERENCE_CORRECTION
     text = (REFERENCE / "nv2a_vsh_interp.c").read_text(encoding="utf-8")
@@ -67,7 +86,8 @@ def build_host(jobs):
     prefix = homebrew()
     stage = OUT / "build"
     stage.mkdir(parents=True, exist_ok=True)
-    includes = ["-I", REPO / "runtime", "-I", REFERENCE, "-I", prefix / "include"]
+    includes = ["-I", REPO / "runtime", "-I", REFERENCE, "-I", vulkan_headers()]
+    includes += ["-I", prefix / "include"]
     sources = [(corrected_reference(stage), "clang", C_FLAGS)]
     sources += [(GPU / f"{name}.cpp", "clang++", CXX_FLAGS) for name in UNDER_TEST]
     sources += [(HERE / f"{name}.cpp", "clang++", CXX_FLAGS) for name in TEST]
