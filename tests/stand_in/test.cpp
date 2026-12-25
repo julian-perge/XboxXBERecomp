@@ -945,6 +945,14 @@ bool OnlyLowPositionBitsOff(const float* ours, const float* spec) {
 }
 
 enum Verdict { kAgree, kStandInRight, kSpecialisedRight, kNeither, kNotFinite, kPositionBitsOff, kVerdicts };
+// fogfactor of runtime/gpu/shaders.cpp on the CPU
+float FogFactor(const float (&fog)[4], float d) {
+    if (fog[3] == 3) return (fog[1] - d) / (fog[1] - fog[0]);
+    if (fog[3] == 1) return std::exp(-d * fog[2]);
+    if (fog[3] == 2) return std::exp(-(d * fog[2]) * (d * fog[2]));
+    return 1;
+}
+
 // the reference program of tests/shader_oracle on one vertex, against both outputs, in the lanes where they differ
 Verdict Judge(const Scene& sc, uint32_t vertex, const float* ours, const float* spec) {
     float in[16][4];
@@ -972,6 +980,9 @@ Verdict Judge(const Scene& sc, uint32_t vertex, const float* ours, const float* 
     }
     for (int i = 0; i < 8; i++) want[12 + i] = std::clamp(reg[17 + i / 4][i % 4], 0.0f, 1.0f), judged[12 + i] = true;
     for (int i = 0; i < 16; i++) want[20 + i] = ref.tex[i / 4][i % 4], judged[20 + i] = true;
+    // from the decoded program: the reference writes oFog lane by lane
+    want[36] = FogFactor(sc.dc.fog, reg[15][0]);
+    judged[36] = std::fabs(want[36]) < 1e15f;  // a larger fog must not end the judgement of the other outputs
     float w = ref.pos[3] == 0 ? 1 : std::copysign(std::clamp(std::fabs(ref.pos[3]), 5.42101e-20f, 1.84467e+19f), ref.pos[3]);
     want[0] = (ref.pos[0] * 2 / sc.dc.surf[0] - 1) * (1 - sc.dc.sides[0]) * w;
     want[1] = (1 - ref.pos[1] * 2 / sc.dc.surf[1]) * w;
