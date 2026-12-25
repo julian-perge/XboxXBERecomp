@@ -41,13 +41,13 @@ std::string Utf8FromWide(const std::wstring& wide) {
 
 void ShowError(const char* log_area, const std::string& utf8) {
     LOGE("%s: %s", log_area, utf8.c_str());
-    if (diag::UnattendedStart()) return;
+    if (diag::UnattendedStart() || GivenDisc()) return;
     MessageBoxW(nullptr, Wide(utf8).c_str(), kGame.short_title, MB_ICONERROR | MB_TOPMOST);
 }
 
 bool Ask(const std::string& utf8_question, Unattended unattended, void* owner_window) {
     bool yes_is_default = unattended == Unattended::AnswersYes;
-    if (yes_is_default && diag::UnattendedStart()) return true;
+    if (GivenDisc() || (yes_is_default && diag::UnattendedStart())) return yes_is_default;
     UINT style = MB_YESNO | (yes_is_default ? MB_ICONQUESTION : MB_ICONWARNING | MB_DEFBUTTON2);
     return MessageBoxW(static_cast<HWND>(owner_window), Wide(utf8_question).c_str(), kGame.short_title, style) == IDYES;
 }
@@ -58,7 +58,7 @@ std::string Utf8FromWide(const std::wstring& wide) { return host::Utf8(wide); }
 
 void ShowError(const char* log_area, const std::string& utf8) {
     LOGE("%s: %s", log_area, utf8.c_str());
-    if (diag::UnattendedStart()) return;
+    if (diag::UnattendedStart() || GivenDisc()) return;
     // SDL shows a message box without a parent window only from the main thread (https://wiki.libsdl.org/SDL3/SDL_ShowSimpleMessageBox).
     SDL_RunOnMainThread(
         [](void* p) {
@@ -70,7 +70,7 @@ void ShowError(const char* log_area, const std::string& utf8) {
 
 bool Ask(const std::string& utf8_question, Unattended unattended, void* owner_window) {
     bool yes_is_default = unattended == Unattended::AnswersYes;
-    if (yes_is_default && diag::UnattendedStart()) return true;
+    if (GivenDisc() || (yes_is_default && diag::UnattendedStart())) return yes_is_default;
     constexpr SDL_MessageBoxButtonFlags kReturn = SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT;
     constexpr SDL_MessageBoxButtonFlags kEscape = SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT;
     const SDL_MessageBoxButtonData buttons[] = {{yes_is_default ? kEscape : kEscape | kReturn, 0, "No"}, {yes_is_default ? kReturn : 0, 1, "Yes"}};

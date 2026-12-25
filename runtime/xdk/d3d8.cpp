@@ -371,7 +371,7 @@ void SetFrameBuffers(const char* caller, uint32_t pp) {
             LOGE("d3d: renderer init failed");
             app::ShowError("d3d", std::string(app::RendererName(renderer)) +
                                       " could not be started. Make sure your graphics card supports it and its driver is up to date.");
-            kernel::Shutdown(1);
+            kernel::Shutdown(int(app::StartFailure::NoGraphics));
         }
     }
     Set(g_state.viewport, {0, 0, w, h, 0.0f, 1.0f});
