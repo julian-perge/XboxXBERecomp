@@ -236,14 +236,16 @@ Run it before you merge a change in `tools/windows_round.py`. It needs `uv`, sta
 uv run tests/gpu/run.py
 ```
 
-It checks the parts of `runtime/gpu` that work without a GPU: the ranges of a memory block that textures share (`free_ranges.h`).
-Run it before you merge a change in them. It needs `uv` and `clang++` on PATH, and takes about 10 seconds with the build.
+It checks the parts of `runtime/gpu` that work without a GPU: the ranges of a memory block that textures share (`free_ranges.h`), and the list of pipelines that the Direct3D 12 renderer keeps between runs (`pipeline_list.cpp`).
+Run it before you merge a change in one of them. It needs `uv` and `clang++` on PATH, and takes about 10 seconds with the build.
 
 What it checks:
 
 - 20000 random takes and returns of ranges give the same places as a map of the block does, and the block is whole again at the end.
+- The list comes back from its file in the same order. A file with one changed byte, a shorter file and no file give an empty list.
+- The pipelines of the last run come first, and a full list drops the ones that were not needed for the longest time.
 
-It does not make a texture. How long a frame takes with them shows only in a game: `tools/check_windows.sh household` of bustinout-recomp counts the late frames in Direct3D 12.
+It does not make a pipeline or a texture. How long a frame takes with them shows only in a game: `tools/check_windows.sh household` of bustinout-recomp counts the late frames in Direct3D 12.
 
 ## Guest memory
 

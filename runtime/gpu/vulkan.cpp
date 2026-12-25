@@ -108,9 +108,6 @@ namespace fs = std::filesystem;
 constexpr ShaderFileKind kSpirvFiles{
     .folder = "spirv", .extension = ".spv", .file_magic = 0x31565053, .code_magic = 0x07230203};
 constexpr char kPipelineFileMagic[8] = {'X', 'B', 'E', 'P', 'I', 'P', 'E', '1'};
-// The pipeline cache is written once no new pipeline was made for this long, so that a scene that makes many
-// pipelines at once is written once, after it loaded.
-constexpr auto kPipelineQuiet = std::chrono::seconds(2);
 
 // Vulkan's own header at the start of the data names the device and the driver. This head adds the driver version
 // and the pointer size, which a driver can leave out of its cache UUID.
@@ -1531,7 +1528,7 @@ bool VulkanBackend::InitUi() {
 
 void VulkanBackend::StartBuilds() {
     auto t = PerfClock::now();
-    unsigned threads = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 6u);
+    unsigned threads = BuildThreadCount();
     builds_ = std::make_unique<BuildThreads>(threads);
     std::vector<StandInKey> stand_ins = CommonStandIns();
     PipelineBuild opaque = EnsureStandIn(stand_ins.front());

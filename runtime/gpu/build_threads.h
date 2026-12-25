@@ -1,5 +1,7 @@
 #pragma once
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <functional>
@@ -13,6 +15,9 @@ namespace gpu {
 
 template <typename T>
 class Build {
+    static_assert(!requires(T t) { t->GetBufferPointer(); },
+                  "threads share the result, and a D3D blob counts its references without a lock: keep the bytes");
+
 public:
     explicit Build(std::function<T()> make) : make_(std::move(make)) {}
 
@@ -40,6 +45,13 @@ private:
     std::atomic<bool> ready_{false};
     T result_{};
 };
+
+// the threads a renderer builds its shaders and pipelines on
+inline unsigned BuildThreadCount() { return std::clamp(std::thread::hardware_concurrency() / 2, 1u, 6u); }
+
+// A renderer writes its pipelines to disk once it needed no new one for this long, so that a scene that needs many at
+// once is written once, after it loaded.
+constexpr auto kPipelineQuiet = std::chrono::seconds(2);
 
 class BuildThreads {
 public:
