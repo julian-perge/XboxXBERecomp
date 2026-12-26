@@ -15,41 +15,51 @@ every key of the manifest must be in it. The exit code is 0 when no rule is brok
 
 import argparse
 import json
+import stat
 import sys
 import tarfile
 import tomllib
 import zipfile
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
 from jsonschema import Draft7Validator
-from release_file import best
+from release_file import app_executable, best
 
 MANIFEST = "recomplauncher.json"
 DISC = "--game={input:game}"
 # A crash can come in as 3, 5 or 9, and a signal or a cut code as more than 125.
 EXIT_CODES = {str(code) for code in range(1, 126)} - {"3", "5", "9"}
 
-type Entries = dict[PurePosixPath, bytes | None]
+
+class File(NamedTuple):
+    data: bytes = b""
+    mode: int = 0
+
+
+type Entries = dict[PurePosixPath, File | None]
 
 
 def read(package: Path) -> Entries:
-    """Each path of the package. A folder has None, and only the manifest has its content."""
+    """A folder has None. Read only the manifest and the property lists."""
     entries: Entries = {}
     if package.suffix == ".zip":
         with zipfile.ZipFile(package) as archive:
             for info in archive.infolist():
                 path = PurePosixPath(info.filename)
-                entries[path] = None if info.is_dir() else b""
-                if path.name == MANIFEST and not info.is_dir():
-                    entries[path] = archive.read(info)
+                if info.is_dir():
+                    entries[path] = None
+                else:
+                    data = archive.read(info) if path.name in (MANIFEST, "Info.plist") else b""
+                    entries[path] = File(data, info.external_attr >> 16)
     else:
         with tarfile.open(package) as archive:
             for member in archive:
                 path = PurePosixPath(member.name)
-                entries[path] = None if member.isdir() else b""
+                entries[path] = None if member.isdir() else File()
                 if path.name == MANIFEST and member.isfile():
-                    entries[path] = archive.extractfile(member).read()
+                    entries[path] = File(archive.extractfile(member).read())
     entries.pop(PurePosixPath("."), None)
     return entries
 
@@ -58,6 +68,7 @@ def installed(entries: Entries) -> Entries:
     """The paths after the install: the launcher removes a folder that holds the whole package."""
     while (
         len(tops := {path.parts[0] for path in entries}) == 1
+        and not next(iter(tops)).endswith(".app")
         and entries.get(PurePosixPath(*tops)) is None
     ):
         entries = {
@@ -66,6 +77,23 @@ def installed(entries: Entries) -> Entries:
             if len(path.parts) > 1
         }
     return entries
+
+
+def check_app(entries: Entries, app: str) -> str:
+    root = PurePosixPath(app)
+    if entries.get(root) is not None:
+        raise ValueError(f"{app} is not a folder")
+    plist = root / "Contents/Info.plist"
+    if not (info := entries.get(plist)):
+        raise ValueError(f"missing {plist}")
+    name = app_executable(info.data)
+    path = root / "Contents/MacOS" / name
+    program = entries.get(path)
+    if not program or stat.S_IFMT(program.mode) not in (0, stat.S_IFREG):
+        raise ValueError(f"missing regular file {path}")
+    if not program.mode & stat.S_IXUSR:
+        raise ValueError(f"{path} is not executable")
+    return name
 
 
 def written_paths(manifest: dict) -> Iterator[tuple[str, str]]:
@@ -112,8 +140,8 @@ def problems(package: Path, settings: Path | None = None) -> list[str]:
     """One line for each broken rule. A manifest that cannot be read gives only that."""
     packed = read(package)
     entries = installed(packed)
-    data = entries.get(PurePosixPath(MANIFEST))
-    if data is None:
+    file = entries.get(PurePosixPath(MANIFEST))
+    if file is None:
         elsewhere = [str(path) for path in packed if path.name == MANIFEST]
         where = (
             f"lies at {', '.join(elsewhere)}, not beside the program"
@@ -123,7 +151,7 @@ def problems(package: Path, settings: Path | None = None) -> list[str]:
         return [f"{MANIFEST}: {where}"]
     try:
         # The launcher reads UTF-8 only, with or without a byte order mark.
-        manifest = json.loads(data.decode("utf-8-sig"))
+        manifest = json.loads(file.data.decode("utf-8-sig"))
     except ValueError as error:
         return [f"{MANIFEST}: is not JSON in UTF-8: {error}"]
     schema = json.loads((Path(__file__).parent / "recomplauncher.schema.json").read_text("utf-8"))
@@ -134,22 +162,34 @@ def problems(package: Path, settings: Path | None = None) -> list[str]:
 
     found = []
     files = {str(path) for path, content in entries.items() if content is not None}
-    programs = {}
+    files.update(path.parts[0] for path in entries if path.parts[0].endswith(".app"))
     for name in ("start", "prepare"):
         step = manifest.get(name, {"program": []})
-        programs[name] = next((p for p in step["program"] if p in files), None)
-        if not programs[name]:
+        if DISC not in step.get("args", []):
+            found.append(f"{name}.args: {DISC} is not there as one word")
+        program = next((p for p in step["program"] if p in files), None)
+        if not program:
             elsewhere = [str(path) for path in entries if path.name in step["program"]]
             found.append(
                 f"{name}.program: none of {step['program']} is beside {MANIFEST}"
                 + (f", but at {', '.join(elsewhere)}" if elsewhere else "")
             )
-        if DISC not in step.get("args", []):
-            found.append(f"{name}.args: {DISC} is not there as one word")
-    if program := programs["prepare"]:
-        stamp = f"{{data}}/build/{PurePosixPath(program).name.removesuffix('.exe')}_built.txt"
-        if stamp not in manifest["prepare"].get("done", []):
-            found.append(f"prepare.done: does not name {stamp}")
+            continue
+        executable = PurePosixPath(program).name.removesuffix(".exe")
+        if program.endswith(".app"):
+            try:
+                executable = check_app(entries, program)
+            except ValueError as error:
+                found.append(f"{name}.program: {error}")
+                continue
+        if name == "start":
+            suffix = PurePosixPath(program).suffix
+            system = {".exe": "windows", ".app": "macos"}.get(suffix, "linux")
+            found += release_problems(package, system)
+        else:
+            stamp = f"{{data}}/build/{executable}_built.txt"
+            if stamp not in step.get("done", []):
+                found.append(f"prepare.done: does not name {stamp}")
     found += [
         f"{n}: {p} is not below {{data}}" for n, p in written_paths(manifest) if not below_data(p)
     ]
@@ -164,8 +204,6 @@ def problems(package: Path, settings: Path | None = None) -> list[str]:
             f"settings: the game did not save the key {key}"
             for key in sorted(setting_keys(manifest) - saved.keys())
         ]
-    if program := programs["start"]:
-        found += release_problems(package, "windows" if program.endswith(".exe") else "linux")
     return found
 
 
