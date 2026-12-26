@@ -20,7 +20,8 @@ inline std::string RecompilerKey(const std::filesystem::path& compiler) {
     for (const char* dir : {"config", "xdk"}) {
         fs::recursive_directory_iterator it(compiler / dir, ec);
         while (!ec && it != fs::recursive_directory_iterator{}) {
-            if (it->is_regular_file(ec)) inputs.push_back(it->path().lexically_relative(compiler));
+            if (it->is_regular_file(ec) && it->path().filename() != ".DS_Store")
+                inputs.push_back(it->path().lexically_relative(compiler));
             if (ec) return {};
             it.increment(ec);
         }

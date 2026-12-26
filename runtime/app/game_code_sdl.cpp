@@ -662,7 +662,6 @@ bool Compile(std::vector<Job>& jobs, const Toolchain& tools, Processes& run) {
 bool Link(const Target& target, const Toolchain& tools, Processes& run) {
     const Image& image = *target.image;
     fs::path library = CodeLibrary(image);
-    // beside its final name first: a game that is running keeps the library it loaded
     fs::path temp = library;
     temp += ".tmp";
     std::vector<std::string> command{tools.clang.string(), "@" + (CompilerDir() / "clang_link.txt").string()};
@@ -671,11 +670,14 @@ bool Link(const Target& target, const Toolchain& tools, Processes& run) {
     for (const Job& job : ImageJobs(image)) command.push_back(job.object.string());
     fs::path stamp = StampFile(image);
     std::error_code ec;
+    fs::remove(library, ec);
+    if (ec) return RecordFailure("Removing " + library.filename().string() + " failed.");
     fs::remove(stamp, ec);
     if (ec) return RecordFailure("Removing " + stamp.filename().string() + " failed.");
     pid_t process = run.Start(command);
     std::string name = library.filename().string();
     if (!process) return RecordFailure("The linker could not be started.");
+    g_progress.stage = Stage::Linking;
     std::vector<bool> ok;
     if (!run.WaitAll({process}, ok)) return false;
     if (ok[0]) fs::rename(temp, library, ec);
@@ -701,7 +703,6 @@ bool Build(std::vector<Target>& targets) {
         AddJobs(*target.image, jobs);
     }
     if (!Compile(jobs, tools, run)) return false;
-    g_progress.stage = Stage::Linking;
     LOGR("Game code: linking");
     for (const Target& target : targets)
         if (!Link(target, tools, run)) return false;

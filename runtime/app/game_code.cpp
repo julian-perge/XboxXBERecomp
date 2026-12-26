@@ -483,26 +483,32 @@ bool Compile(std::vector<Job>& jobs, Processes& run) {
 bool Link(const Target& target, Processes& run) {
     const Image& image = *target.image;
     fs::path work = WorkDir(image);
+    fs::path library = CodeDll(image);
+    fs::path temp = library;
+    temp += ".tmp";
     std::wstring command = Quote(CompilerDir() / kLinker) + L" " + kLinkFlags;
 #ifdef __MINGW32__
-    command += L" exports.def -o " + Quote(CodeDll(image));
+    command += L" exports.def -o " + Quote(temp);
 #else
-    command += L" /def:exports.def /implib:code.lib /out:" + Quote(CodeDll(image));
+    command += L" /def:exports.def /implib:code.lib /out:" + Quote(temp);
 #endif
     command += L" " + Quote(CompilerDir() / (image.exe + L".lib")) + L" x86_func_mapping.obj";
     for (uint32_t i = 0; i < PartitionCount(image); i++) command += L" x86_recomp." + std::to_wstring(i) + L".obj";
-    std::wstring dll = CodeDll(image).filename().wstring();
+    std::wstring failed = L"Linking " + library.filename().wstring() +
+                          L" failed. If the game is already running, close it, then start it again.";
     fs::path stamp = StampFile(image);
     std::error_code ec;
+    fs::remove(library, ec);
+    if (ec) return RecordFailure(failed);
     fs::remove(stamp, ec);
     if (ec) return RecordFailure(L"Removing " + stamp.filename().wstring() + L" failed.");
     std::vector<HANDLE> process{run.Start(command, work)};
     if (!process[0]) return RecordFailure(std::wstring(kLinker) + L" could not be started.");
+    g_progress.stage = Stage::Linking;
     if (!run.WaitAll(process)) return false;
-    if (!Processes::Succeeded(process[0])) {
-        std::wstring hint = L" If the game is already running, close it, then start it again.";
-        return RecordFailure(L"Linking " + dll + L" failed." + hint);
-    }
+    if (!Processes::Succeeded(process[0])) return RecordFailure(failed);
+    fs::rename(temp, library, ec);
+    if (ec) return RecordFailure(failed);
     if (!WriteStamp(stamp, target.stamp)) return RecordFailure(L"Saving " + stamp.filename().wstring() + L" failed.");
     return true;
 }
@@ -517,7 +523,6 @@ bool Build(std::vector<Target>& targets) {
         AddJobs(*target.image, jobs);
     }
     if (!Compile(jobs, run)) return false;
-    g_progress.stage = Stage::Linking;
     for (const Target& target : targets)
         if (!Link(target, run)) return false;
     return true;

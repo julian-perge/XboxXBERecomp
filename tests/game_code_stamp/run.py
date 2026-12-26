@@ -34,6 +34,8 @@ def main() -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"\x00ab")
         original = key(compiler)
+        (config.parent / ".DS_Store").touch()
+        assert key(compiler) == original, "Finder metadata"
         for path in (tool, config, symbol):
             path.write_bytes(b"\x00ac")
             assert key(compiler) != original, path
