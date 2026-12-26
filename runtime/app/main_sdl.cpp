@@ -322,6 +322,10 @@ int main(int argc, char** argv) {
     } else if (!splash) {
         app::ApplyNow();
         SDL_ShowWindow(app::g_window);
+#ifdef __APPLE__
+        // macOS shows the window behind the app that started the game, such as RecompLauncher.
+        SDL_RaiseWindow(app::g_window);
+#endif
         app::CacheWindow();
     }
     app::g_focus = SDL_GetKeyboardFocus() == app::g_window;

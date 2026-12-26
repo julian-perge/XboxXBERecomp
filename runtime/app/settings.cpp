@@ -89,6 +89,11 @@ void Load() {
     s.renderer = Renderer::Vulkan;  // A settings file from Windows may name a Direct3D renderer.
 #endif
     if (kGame.load) kGame.load(&t);
+#ifndef _WIN32
+    // Earlier releases offered 1 and 2 here too. RecompLauncher shows such a value as a bare number and marks no
+    // choice, so the file takes the value that plays.
+    if (auto saved = t["audio_output"].value<int64_t>(); saved && *saved != s.audio_output) Save();
+#endif
     audio::SetOutputMode(s.audio_output);
 }
 
