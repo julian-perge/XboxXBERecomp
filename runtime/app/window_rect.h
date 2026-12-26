@@ -1,10 +1,16 @@
 #pragma once
 
 #include <algorithm>
+#include <string_view>
 
 #include "app/app.h"
 
 namespace app {
+
+constexpr bool UseFullscreen(DisplayMode mode, std::string_view driver) {
+    // Wayland leaves the position of ordinary windows to the compositor.
+    return mode == DisplayMode::Fullscreen || (mode == DisplayMode::Borderless && driver == "wayland");
+}
 
 struct WindowRect {
     int x, y, w, h;
