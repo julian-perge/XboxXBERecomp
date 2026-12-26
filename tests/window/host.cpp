@@ -23,6 +23,14 @@ const GameInfo kGame{.settings = "settings.toml"};
 std::filesystem::path DataDir() { return "."; }
 std::filesystem::path ExeDir() { return "."; }
 
+static_assert(UseFullscreen(DisplayMode::Borderless, "wayland"));
+static_assert(!UseFullscreen(DisplayMode::Windowed, "wayland"));
+static_assert(UseFullscreen(DisplayMode::Fullscreen, "wayland"));
+static_assert(!UseFullscreen(DisplayMode::Borderless, "x11"));
+static_assert(UseFullscreen(DisplayMode::Fullscreen, "x11"));
+static_assert(!UseFullscreen(DisplayMode::Borderless, "cocoa"));
+static_assert(!UseFullscreen(DisplayMode::Borderless, "offscreen"));
+
 }
 
 constexpr bool Fits(app::Mode screen, app::Mode size) {

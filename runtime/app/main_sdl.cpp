@@ -118,10 +118,10 @@ void ApplyNow() {
     // A window that is held back for a splash or a handover stays hidden.
     bool hidden = (SDL_GetWindowFlags(g_window) & SDL_WINDOW_HIDDEN) != 0;
     SDL_DisplayID display = SDL_GetDisplayForWindow(g_window);
-    if (display_mode == DisplayMode::Fullscreen) {
-        // a size no mode of the display has, and no size, are the desktop's own mode
+    if (UseFullscreen(display_mode, SDL_GetCurrentVideoDriver())) {
+        // Borderless always uses the desktop mode, even with a saved window size.
         SDL_DisplayMode mode{};
-        bool own = s.width && s.height &&
+        bool own = display_mode == DisplayMode::Fullscreen && s.width && s.height &&
                    SDL_GetClosestFullscreenDisplayMode(display, int(s.width), int(s.height), 0.0f, false, &mode);
         SDL_SetWindowFullscreenMode(g_window, own ? &mode : nullptr);
         SDL_SetWindowFullscreen(g_window, true);
