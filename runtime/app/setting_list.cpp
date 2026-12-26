@@ -112,10 +112,16 @@ void AddSdkSettings(SettingList& l) {
           {"Graphics", "Textures", "Saved texture format", "The file type of the saved textures."})
         .locked = [] { return OnWindowsOnly("Saving textures works"); };
     l.Add(Text("join_ip", s.join_ip));
+#ifdef _WIN32
     l.Add(NumberChoice("audio_output", s.audio_output,
                        {{"0", "Automatic"}, {"1", "Stereo"}, {"2", "5.1 surround"}, {"3", "Mono"}}),
           {"Audio", "Output", "Speakers",
            "Automatic follows the output device. Surround plays the game's 5.1 mix where the game has one."});
+#else
+    l.Add(NumberChoice("audio_output", s.audio_output, {{"0", "Stereo"}, {"3", "Mono"}}),
+          {"Audio", "Output", "Speakers",
+           "Mono plays the same sound on both speakers. 5.1 surround works on Windows only."});
+#endif
     std::vector<SettingChoice> aspects;
     constexpr const char* kAspectLabels[] = {"Automatic", "4:3", "16:9", "16:10", "21:9", "32:9"};
     for (size_t i = 0; i < std::size(kAspectNames); i++) aspects.push_back({kAspectNames[i], kAspectLabels[i]});

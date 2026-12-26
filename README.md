@@ -134,7 +134,7 @@ The launcher has a test mode: `--launcher-script <file>` (or `XBE_LAUNCHER_SCRIP
 
 ### Audio
 - **DirectSound** - Mixes sound in software through XAudio2, with Xbox ADPCM, streams, mix bins and the effects image.
-- **Audio Output** - Plays in 5.1 surround, stereo or mono.
+- **Audio Output** - Plays in 5.1 surround, stereo or mono on Windows, and in stereo or mono on Linux and macOS.
 
 ### Input
 - **Controller** - Supports Xbox, PlayStation and Switch controllers through SDL3, with hot plugging and rumble.
