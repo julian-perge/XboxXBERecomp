@@ -96,12 +96,16 @@ HdrStatus Hdr();
 void SetHdr(const HdrStatus& status);
 
 std::filesystem::path ExeDir();
+// the folder Contents of the macOS app that the program is in, empty outside an app. Nothing is written into it,
+// because that breaks the app's signature.
+std::filesystem::path AppContents();
 // the command line in UTF-8, the program first (prepare.cpp)
 const std::vector<std::string>& Arguments();
 std::optional<std::string> ArgumentValue(const std::string& name);  // "--name value" or "--name=value"
-// Where the game writes: the folder of --data, else of RECOMPLAUNCHER_DATA, else beside the executable.
+// Where the game writes: the folder of --data, else of RECOMPLAUNCHER_DATA, else for a macOS app
+// ~/Library/Application Support/<file name of the program>, else beside the executable.
 std::filesystem::path DataDir();
-bool HasDataDir();  // --data or the variable named a folder
+bool HasDataDir();  // false when that is beside the executable
 // what the game can make again: the folder cache of such a data folder, else beside the executable
 std::filesystem::path CacheDir();
 // --game: start from this disc, without the launcher and without message boxes, because a controller cannot close one

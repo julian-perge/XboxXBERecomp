@@ -850,7 +850,7 @@ void Ui::Play(bool confirmed) {
     StartGameCode(game_);
     ShowPage("build");
     UpdateBuild();
-    SetFocus("build-delete", false);
+    SetFocus(AppContents().empty() ? "build-delete" : "build-stop", false);
 }
 
 void Ui::UpdateBuild() {
@@ -892,9 +892,10 @@ void Ui::UpdateBuild() {
     if (failed) {
         buttons = "<div class=\"button primary nav\" data-action=\"build-back\">Back</div>";
     } else {
-        buttons = std::string("<div class=\"button check nav") + (delete_compiler_ ? " on" : "") +
-                  "\" data-action=\"build-delete\"><span class=\"box\"></span><span>Delete the compiler files when done</span></div>"
-                  "<div class=\"button nav\" data-action=\"build-stop\">Stop</div>";
+        if (AppContents().empty())
+            buttons = std::string("<div class=\"button check nav") + (delete_compiler_ ? " on" : "") +
+                      "\" data-action=\"build-delete\"><span class=\"box\"></span><span>Delete the compiler files when done</span></div>";
+        buttons += "<div class=\"button nav\" data-action=\"build-stop\">Stop</div>";
     }
     if (buttons != build_buttons_) {
         build_buttons_ = buttons;

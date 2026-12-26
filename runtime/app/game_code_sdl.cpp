@@ -3,8 +3,8 @@
 // C++, clang compiles that and links it into <exe>.dylib or <exe>.so beside the executables, all from the compiler
 // folder. The first start does this behind a progress window. Finished objects are kept, so a closed window or a crash
 // loses only the files in progress and the next start carries on. On Linux clang and ld.lld are in the compiler
-// folder. On macOS they are Apple's Command Line Tools, which the first start asks macOS to install when they are
-// missing.
+// folder, and in a macOS app too. Outside an app on macOS they are Apple's Command Line Tools, which the first start
+// asks macOS to install when they are missing.
 #include <SDL3/SDL.h>
 
 #include <fcntl.h>
@@ -109,7 +109,10 @@ int64_t NowMs() {
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
-fs::path CompilerDir() { return ExeDir() / "compiler"; }
+fs::path CompilerDir() {
+    fs::path contents = AppContents();
+    return contents.empty() ? ExeDir() / "compiler" : contents / "Resources" / "compiler";
+}
 
 uint32_t EntryOf(const std::vector<uint8_t>& xbe) {
     xbe::Image image;
@@ -176,10 +179,20 @@ struct Toolchain {
 };
 
 #ifdef __APPLE__
-// Apple's Command Line Tools, else the Xcode that xcode-select names. The compile reads no header of the SDK, and the
-// link needs its libSystem. DEVELOPER_DIR keeps a selected Xcode's linker away from the SDK of another install.
-// XBE_DEVELOPER_DIR is a test switch: only that folder is searched, so a test can show a Mac without the tools.
+// An app brings clang, its linker and a stub of libSystem, which every library must name. What the game code calls
+// resolves against the C and C++ libraries that the executable has loaded.
+Toolchain AppToolchain() {
+    fs::path clang = CompilerDir() / "clang", linker = CompilerDir() / "ld64.lld", system = CompilerDir() / "libSystem.tbd";
+    std::error_code ec;
+    if (!fs::exists(clang, ec) || !fs::exists(linker, ec) || !fs::exists(system, ec)) return {};
+    return {clang, {"-nostdlib", "-Wl,-undefined,dynamic_lookup", "--ld-path=" + linker.string(), system.string()}, {}};
+}
+
+// Outside an app: Apple's Command Line Tools, else the Xcode that xcode-select names. The compile reads no header of
+// the SDK, and the link needs its libSystem. DEVELOPER_DIR keeps a selected Xcode's linker away from the SDK of another
+// install. XBE_DEVELOPER_DIR is a test switch: only that folder is searched, so a test can show a Mac without the tools.
 Toolchain FindToolchain() {
+    if (!AppContents().empty()) return AppToolchain();
     std::vector<fs::path> dirs;
     std::error_code ec;
     if (const char* only = std::getenv("XBE_DEVELOPER_DIR")) {
@@ -218,12 +231,13 @@ std::string ToolchainId() {
     if (tools.clang.empty() || !fs::exists(CompilerDir() / "xbe_recomp", ec)) return {};
     uint64_t size = fs::file_size(tools.clang, ec);
 #ifdef __APPLE__
-    int64_t time = fs::last_write_time(tools.clang, ec).time_since_epoch().count();
-    return tools.clang.string() + " " + std::to_string(size) + " " + std::to_string(time);
-#else
+    if (AppContents().empty()) {
+        int64_t time = fs::last_write_time(tools.clang, ec).time_since_epoch().count();
+        return tools.clang.string() + " " + std::to_string(size) + " " + std::to_string(time);
+    }
+#endif
     // the compiler folder's own clang, by its size alone: a copy of the game's folder has another path and other times
     return "clang " + std::to_string(size);
-#endif
 }
 
 struct Target {
@@ -717,9 +731,10 @@ std::optional<Failure> Blocker(const std::vector<Target>& targets) {
     for (const char* file : {"xbe_recomp", "clang_compile.txt", "clang_link.txt"})
         if (!fs::exists(CompilerDir() / file, ec)) return missing;
 #ifdef __APPLE__
-    // macOS does not start a downloaded program that still has this flag
+    if (!AppContents().empty() && FindToolchain().clang.empty()) return missing;
+    // macOS does not start a downloaded program that still has this flag, unless the player has allowed its app
     std::string recomp = (CompilerDir() / "xbe_recomp").string();
-    if (getxattr(recomp.c_str(), "com.apple.quarantine", nullptr, 0, 0, 0) >= 0)
+    if (AppContents().empty() && getxattr(recomp.c_str(), "com.apple.quarantine", nullptr, 0, 0, 0) >= 0)
         return Failure{"macOS still marks the game's files as downloaded. Run this in Terminal, " + ThenAgain() +
                            ":\n\nxattr -dr com.apple.quarantine \"" + ExeDir().string() + "\"",
                        CodeFailure::Release};
@@ -845,6 +860,7 @@ void PaintChoices(const Window& w, const Layout& l) {
     DrawLine(w, l.start, "Start (A)", kBackground, Align::Centre);
     FillBox(l.exit, kBarEmpty);
     DrawLine(w, l.exit, "Exit (B)", kText, Align::Centre);
+    if (!AppContents().empty()) return;
     float middle = (l.delete_toggle.top + l.delete_toggle.bottom) / 2;
     Box box{l.delete_toggle.left, middle - w.unit / 2, l.delete_toggle.left + w.unit, middle + w.unit / 2};
     FillBox(box, kBarEmpty);
@@ -1015,6 +1031,9 @@ void DeleteCompiler() {
     else LOGR("Game code: compiler folder deleted");
 }
 
+// not in an app, which keeps its compiler
+void ToggleDelete() { g_delete_compiler = AppContents().empty() && !g_delete_compiler; }
+
 bool AskToStop(const Window& w) {
     return Ask("Stop preparing the game? What is done so far is kept, and the next start carries on.", Unattended::AnswersYes, w.window);
 }
@@ -1033,14 +1052,14 @@ bool OnWindowEvent(const Window& w, const SDL_Event& e) {
             return ready;
         case SDL_EVENT_KEY_DOWN:
             if (!ready) return false;
-            if (e.key.key == SDLK_SPACE) g_delete_compiler = !g_delete_compiler;
+            if (e.key.key == SDLK_SPACE) ToggleDelete();
             if (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER) g_start = true;
             return g_start || e.key.key == SDLK_ESCAPE;
         case SDL_EVENT_MOUSE_BUTTON_UP: {
             if (!ready || e.button.button != SDL_BUTTON_LEFT) return false;
             Layout l = Arrange(w.width, w.unit);
             float x = e.button.x * w.pixels_per_point, y = e.button.y * w.pixels_per_point;
-            if (l.delete_toggle.Holds(x, y)) g_delete_compiler = !g_delete_compiler;
+            if (l.delete_toggle.Holds(x, y)) ToggleDelete();
             if (l.start.Holds(x, y)) g_start = true;
             return g_start || l.exit.Holds(x, y);
         }
@@ -1057,7 +1076,7 @@ bool PollController() {
     uint16_t pressed = now & ~held;
     held = now;
     if (g_progress.stage != Stage::Ready) return false;
-    if (pressed & kX) g_delete_compiler = !g_delete_compiler;
+    if (pressed & kX) ToggleDelete();
     if (pressed & kA) g_start = true;
     return (pressed & (kA | kB)) != 0;
 }
