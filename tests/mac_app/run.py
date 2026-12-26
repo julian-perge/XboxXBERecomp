@@ -66,6 +66,7 @@ class Mac:
         self.home = root / "home"
         self.app = root / "The Game.app"
         self.plain = root / "plain"
+        self.lookalike = root / "Games" / "Contents" / "MacOS"
         self.checks = 0
         self.failed: list[str] = []
         put(root / "assets" / "default.xbe", GAME.decode())
@@ -75,6 +76,7 @@ class Mac:
         for program, compiler in (
             (contents / "MacOS" / "Game", contents / "Resources" / "compiler"),
             (self.plain / "Game", self.plain / "compiler"),
+            (self.lookalike / "Game", self.lookalike / "compiler"),
         ):
             program.parent.mkdir(parents=True)
             shutil.copy2(HOST, program)
@@ -181,8 +183,9 @@ def in_an_app(mac: Mac) -> None:
 def outside_an_app(mac: Mac) -> None:
     program, given = mac.plain / "Game", mac.root / "given"
     tools = (mac.apple / "usr" / "bin" / "clang++", LOADER)
-    use = Folders(mac.plain, mac.plain, mac.plain / "compiler" / "work", *tools)
-    starts(mac, "plain", program, use)
+    for name, folder in (("plain", mac.plain), ("plain, in Contents/MacOS", mac.lookalike)):
+        use = Folders(folder, folder, folder / "compiler" / "work", *tools)
+        starts(mac, name, folder / "Game", use)
     use = Folders(given / "build", given, given / "cache" / "work", *tools)
     starts(mac, "plain with the variable", program, use, RECOMPLAUNCHER_DATA=given)
 

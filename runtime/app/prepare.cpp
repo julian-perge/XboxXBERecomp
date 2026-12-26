@@ -63,7 +63,9 @@ std::optional<std::string> ArgumentValue(const std::string& name) {
 
 fs::path AppContents() {
     fs::path contents = ExeDir().parent_path();
-    return ExeDir().filename() == "MacOS" && contents.filename() == "Contents" ? contents : fs::path();
+    bool app = ExeDir().filename() == "MacOS" && contents.filename() == "Contents" &&
+               contents.parent_path().extension() == ".app";
+    return app ? contents : fs::path();
 }
 
 namespace {
