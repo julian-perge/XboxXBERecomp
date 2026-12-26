@@ -853,8 +853,8 @@ void Ui::Play(bool confirmed) {
     build_buttons_.clear();
     StartGameCode(game_);
     ShowPage("build");
-    UpdateBuild();
     SetFocus(AppContents().empty() ? "build-delete" : "build-stop", false);
+    UpdateBuild();
 }
 
 void Ui::UpdateBuild() {
