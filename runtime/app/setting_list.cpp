@@ -234,6 +234,10 @@ SettingList& Registry() {
         for (const Option& o : kGame.options)
             l.Add(o.flag ? Toggle(o.key, *o.flag) : Number(o.key, *o.value, 0, UINT32_MAX));
         if (kGame.launcher && kGame.launcher->settings) kGame.launcher->settings(l);
+#ifdef __APPLE__
+        // only now, because a game adds its own values to the presets of the SDK
+        std::erase_if(l.presets, [](const Preset& preset) { return preset.name == "Steam Deck"; });
+#endif
         return l;
     }();
     return list;

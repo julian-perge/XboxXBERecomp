@@ -10,6 +10,9 @@ Python's standard library only, for Windows, Linux and macOS.
                  [--first-run]          starts the launcher and waits until its window answers
   rlctl.py call  <state folder> <tool> [JSON]     one tool, prints its answer
   rlctl.py snap  <state folder> [--text]          what is on screen, short: page, headings, messages, buttons
+  rlctl.py click <state folder> <label prefix>    first enabled match
+  rlctl.py pick  <state folder> <setting> <choice>
+  rlctl.py wait  <state folder> <seconds> <text>...   until any text appears
   rlctl.py press <state folder> <button>...       controller buttons, one after another ("down*3" repeats)
   rlctl.py shot  <state folder> <file.png> [--screen]   Windows only
   rlctl.py stop  <state folder>
@@ -180,6 +183,44 @@ def start(a):
     sys.exit("the window never answered in 120 s")
 
 
+def elements(snapshot):
+    return snapshot.get("elements") or snapshot.get("items") or []
+
+
+def click(control, label):
+    for item in elements(control.call("ui_snapshot")):
+        if not item.get("disabled") and item.get("label", "").startswith(label):
+            control.call("ui_click", {"ref": item["ref"]})
+            return item["label"]
+    sys.exit(f"no enabled element starting with {label!r}")
+
+
+def pick(control, setting, choice):
+    # The first click may scroll the row into view and close the list.
+    for _ in range(3):
+        click(control, setting + ":")
+        options = [e for e in elements(control.call("ui_snapshot")) if e.get("role") == "option"]
+        for option in options:
+            if option.get("label") == choice and not option.get("disabled"):
+                control.call("ui_click", {"ref": option["ref"]})
+                return
+        if options:
+            break
+    sys.exit(f"no choice {choice!r} for {setting!r}")
+
+
+def wait(control, seconds, texts):
+    end = time.monotonic() + seconds
+    while (left := end - time.monotonic()) > 0:
+        snapshot = control.call("ui_snapshot", {"text": True}, timeout=left)
+        screen = [snapshot.get("text", ""), *(e.get("label", "") for e in elements(snapshot))]
+        for text in texts:
+            if any(text in line for line in screen):
+                return text
+        time.sleep(min(0.5, left))
+    sys.exit(f"did not see {texts} in {seconds} s")
+
+
 def short(value, text):
     keep = (
         ("page", "front", "title", "heading", "headings", "messages", "text")
@@ -189,7 +230,7 @@ def short(value, text):
     if not isinstance(value, dict):
         return str(value)
     lines = [f"{k}: {json.dumps(value[k], ensure_ascii=False)}" for k in keep if value.get(k)]
-    for item in value.get("elements") or value.get("items") or []:
+    for item in elements(value):
         lines.append(json.dumps(item, ensure_ascii=False)[:220])
     return "\n".join(lines) or json.dumps(value, ensure_ascii=False)[:4000]
 
@@ -215,6 +256,12 @@ def main():
     q.add_argument("state"), q.add_argument("tool"), q.add_argument("args", nargs="?", default="{}")
     q = s.add_parser("snap")
     q.add_argument("state"), q.add_argument("--text", action="store_true")
+    q = s.add_parser("click")
+    q.add_argument("state"), q.add_argument("label")
+    q = s.add_parser("pick")
+    q.add_argument("state"), q.add_argument("setting"), q.add_argument("choice")
+    q = s.add_parser("wait")
+    q.add_argument("state"), q.add_argument("seconds", type=float), q.add_argument("texts", nargs="+")
     q = s.add_parser("press")
     q.add_argument("state"), q.add_argument("buttons", nargs="+")
     q = s.add_parser("shot")
@@ -231,6 +278,13 @@ def main():
         print(got if isinstance(got, str) else json.dumps(got, indent=1, ensure_ascii=False))
     elif a.command == "snap":
         print(short(control.call("ui_snapshot", {"text": a.text}), a.text))
+    elif a.command == "click":
+        print("clicked", click(control, a.label))
+    elif a.command == "pick":
+        pick(control, a.setting, a.choice)
+        print(f"{a.setting}: {a.choice}")
+    elif a.command == "wait":
+        print("saw", wait(control, a.seconds, a.texts))
     elif a.command == "press":
         for button in a.buttons:
             name, _, times = button.partition("*")

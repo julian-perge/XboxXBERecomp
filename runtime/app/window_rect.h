@@ -8,8 +8,8 @@
 namespace app {
 
 constexpr bool UseFullscreen(DisplayMode mode, std::string_view driver) {
-    // Wayland leaves the position of ordinary windows to the compositor.
-    return mode == DisplayMode::Fullscreen || (mode == DisplayMode::Borderless && driver == "wayland");
+    return mode == DisplayMode::Fullscreen ||
+           (mode == DisplayMode::Borderless && (driver == "wayland" || driver == "cocoa"));
 }
 
 struct WindowRect {

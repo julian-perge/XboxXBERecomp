@@ -753,6 +753,12 @@ static void ReadSpeedUpFiles() {
          reuse ? "on" : "off");
 }
 
+void LogGameSpeed(double dt) {
+    if (!diag::Perf()) return;
+    static GameSpeed speed;
+    speed.Step(dt, PerfClock::now());
+}
+
 void LogPerf() {
     static PerfClock::time_point perf_start = PerfClock::now();
     static uint64_t perf_frames = 0;

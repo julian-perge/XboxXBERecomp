@@ -8,16 +8,18 @@
   uv run tools/launcher/setup_cases.py GAME --disc DISC [--other DISC] [--work DIR]
                                        [--small-drive DIR] [CASE ...]
 
-GAME is the program in an unpacked release, DISC the image of its disc, and --other the image of
-another Xbox game. Each case gets a data folder of its own below --work (default: a new temporary
-folder), so the folder of the game stays as it is. Without a CASE every case runs:
+GAME is the program or .app in an unpacked test copy. On macOS this removes the quarantine mark
+from that app before each start. DISC is the disc image, and --other the image of another Xbox game.
+Each case gets a data folder below --work (default: a new temporary folder). Without a CASE every
+case runs:
 
   first            an empty data folder: exit code 0
   second           the same folder again: 0, and "Already built" is the only line
   kill-translate   killed in that step, then run again: 0
   kill-compile     the same while it compiles
   kill-link        the same while it links
-  kill-update      interrupt a relink with and without --data, then check that both rebuild
+  kill-update      interrupt a relink with and without --data, then check that both rebuild.
+                   For an app the second run sets RECOMPLAUNCHER_DATA to keep the test private.
   two-at-once      two setups of one folder at the same time: 0 and 0
   wrong-disc       the image of --other: 2
   empty-file       a file of 0 bytes as the image: 2
@@ -47,6 +49,8 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from release_file import app_executable
 
 WINDOWS = os.name == "nt"
 PROGRESS = re.compile(r"progress [01]\.\d{3} \S.*")
@@ -82,15 +86,26 @@ class Setup:
         data: Path | None,
         at: str = "",
         then: Callable[[Setup], None] | None = None,
+        *,
+        via_env: bool = False,
     ) -> None:
         """Starts it. The first line that matches `at` calls `then`."""
         env = {k: v for k, v in os.environ.items() if k != "RECOMPLAUNCHER_DATA"}
+        if game.suffix == ".app":
+            contents = game / "Contents"
+            name = app_executable((contents / "Info.plist").read_bytes())
+            if sys.platform == "darwin":
+                subprocess.run(["/usr/bin/xattr", "-dr", "com.apple.quarantine", game], check=True)
+            game = contents / "MacOS" / name
         self.lines: list[str] = []
         self.stderr = b""
         self.began = time.monotonic()
+        self.program = game
         self.build = data / "build" if data else game.parent
         command = [game, "--prepare", "--game", disc]
-        if data:
+        if via_env:
+            env["RECOMPLAUNCHER_DATA"] = str(data)
+        elif data:
             command.extend(["--data", data])
         self.process = subprocess.Popen(
             command,
@@ -212,29 +227,39 @@ class Bench:
     def kill_update(self) -> None:
         first = shutil.copytree(self.first(), self.work / "update-data")
         install = self.data("kill-update")
-        game = install / self.game.name
-        for path in self.game.parent.iterdir():
-            if path == self.game or path.suffix in {".dll", ".so", ".dylib"}:
-                shutil.copy2(path, install)
-        compiler = install / "compiler"
-        shutil.copytree(
-            self.game.parent / "compiler", compiler, ignore=shutil.ignore_patterns("work")
-        )
-        shutil.copytree(first / "build", install, dirs_exist_ok=True)
-        shutil.copytree(first / "cache" / "work", compiler / "work")
-        with (compiler / "config" / "game.toml").open("ab") as config:
-            config.write(b"\n# update\n")
+        if self.game.suffix == ".app":
+            # Change the recorded compiler key instead of editing the signed app.
+            game = self.game
+            for stamp in (first / "build").glob("*_built.txt"):
+                stamp.write_bytes(stamp.read_bytes().rstrip() + b" old")
+            shutil.copytree(first, install, dirs_exist_ok=True)
+            second = install
+        else:
+            game = install / self.game.name
+            for path in self.game.parent.iterdir():
+                if path == self.game or path.suffix in {".dll", ".so", ".dylib"}:
+                    shutil.copy2(path, install)
+            compiler = install / "compiler"
+            shutil.copytree(
+                self.game.parent / "compiler", compiler, ignore=shutil.ignore_patterns("work")
+            )
+            shutil.copytree(first / "build", install, dirs_exist_ok=True)
+            shutil.copytree(first / "cache" / "work", compiler / "work")
+            with (compiler / "config" / "game.toml").open("ab") as config:
+                config.write(b"\n# update\n")
+            second = None
         suffix = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
-        for label, data in (("with --data", first), ("without --data", None)):
-            setup = Setup(game, self.disc, data, "Linking", Setup.kill)
+        for label, data in (("with --data", first), ("without --data", second)):
+            via_env = data == install
+            setup = Setup(game, self.disc, data, "Linking", Setup.kill, via_env=via_env)
             code = setup.wait()
             print(f"     {label}: exit {code}, {setup.last}", flush=True)
             self.check(code != 0 and "Linking" in setup.last, f"{label}: did not kill the link")
             self.check(not self.left_behind(self.work), f"{label}: process left after kill")
             self.check(not list(setup.build.glob("*_built.txt")), f"{label}: stamp survived")
-            library = setup.build / (game.stem + suffix)
+            library = setup.build / (setup.program.stem + suffix)
             self.check(not library.exists(), f"{label}: library survived")
-            retry = Setup(game, self.disc, data)
+            retry = Setup(game, self.disc, data, via_env=via_env)
             self.report(f"retry {label}", retry, 0)
             self.check(retry.last == "progress 1.000 Ready to play", f"{label}: no rebuild")
 
