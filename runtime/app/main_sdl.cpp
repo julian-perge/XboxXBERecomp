@@ -98,11 +98,16 @@ void CacheWindow() {
 
 // Only the window thread calls this.
 void FitWindowToDisplay(SDL_DisplayID display) {
+    Mode out = Output();
+    if (std::strcmp(SDL_GetCurrentVideoDriver(), "offscreen") == 0) {
+        SDL_SetWindowSize(g_window, int(std::max(out.width, 1u)), int(std::max(out.height, 1u)));
+        return;
+    }
     SDL_Rect work{};
     if (!SDL_GetDisplayUsableBounds(display, &work)) return;
     int top, left, bottom, right;
     SDL_GetWindowBordersSize(g_window, &top, &left, &bottom, &right);
-    auto r = FitWindow({work.x, work.y, work.w, work.h}, Output(), left + right, top + bottom);
+    auto r = FitWindow({work.x, work.y, work.w, work.h}, out, left + right, top + bottom);
     SDL_SetWindowSize(g_window, r.w, r.h);
     SDL_SetWindowPosition(g_window, r.x + left, r.y + top);
 }
