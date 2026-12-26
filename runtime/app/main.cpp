@@ -279,8 +279,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     app::GameFiles game;
     app::LaunchResult launch = app::RunLauncher(game, relaunched);
     if (launch == app::LaunchResult::Quit) return 0;
-    if (launch == app::LaunchResult::Skipped && !app::FindGame(game)) return 1;
-    if (!app::PrepareGameCode(game)) return 1;
+    if (launch == app::LaunchResult::Skipped)
+        if (std::optional<app::StartFailure> failure = app::FindGame(game)) return int(*failure);
+    if (!app::PrepareGameCode(game)) return int(app::StartFailure::NoGameCode);
 
     bool splash = app::OpenSplash(), handover = app::StartHandover();
 

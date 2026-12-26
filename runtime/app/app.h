@@ -103,8 +103,9 @@ std::filesystem::path DataDir();
 bool HasDataDir();  // --data or the variable named a folder
 // what the game can make again: the folder cache of such a data folder, else beside the executable
 std::filesystem::path CacheDir();
-const std::optional<std::filesystem::path>& GivenDisc();  // --game: start from this disc, without the launcher
-bool Preparing();                                         // --prepare: only set the game up, without a window
+// --game: start from this disc, without the launcher and without message boxes, because a controller cannot close one
+const std::optional<std::filesystem::path>& GivenDisc();
+bool Preparing();  // --prepare: only set the game up, without a window
 int Prepare();  // the setup step of --prepare; returns the exit code of the program
 inline std::filesystem::path PathFromUtf8(const std::string& text) {
     return std::filesystem::path(std::u8string(text.begin(), text.end()));
@@ -113,13 +114,16 @@ inline std::string Utf8Path(const std::filesystem::path& path) {
     std::u8string text = path.u8string();
     return std::string(text.begin(), text.end());
 }
+// How the program ends when the game does not start. A launcher's manifest explains each number to the player, so a
+// number keeps its meaning. The setup step has other numbers (SetupExit in prepare.cpp).
+enum class StartFailure { NoDisc = 20, OtherRelease = 21, NoGameCode = 22, NoGraphics = 23 };
 // the game in assets (game_files.cpp): its folder and this executable's xbe, from the extracted files or a disc
-// image (.iso), which it mounts as D:; false after telling the player what is missing
+// image (.iso), which it mounts as D:; a failure after telling the player what is missing
 struct GameFiles {
     std::filesystem::path dir;
     std::vector<uint8_t> xbe;
 };
-bool FindGame(GameFiles& game);
+std::optional<StartFailure> FindGame(GameFiles& game);
 
 enum class DiscState { Ready, OtherRelease, NoXbe, NotADisc, Missing };
 struct DiscCheck {

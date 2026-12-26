@@ -253,7 +253,7 @@ int main(int argc, char** argv) {
     // The settings and the system lines below ask for the desktop's size, which SDL knows once video is up.
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         LOGE("sdl: video failed to start: %s", SDL_GetError());
-        return 1;
+        return int(app::StartFailure::NoGraphics);
     }
     app::CacheWindow();
     app::Load();
@@ -264,8 +264,9 @@ int main(int argc, char** argv) {
     app::GameFiles game;
     app::LaunchResult launch = app::RunLauncher(game, relaunched);
     if (launch == app::LaunchResult::Quit) return 0;
-    if (launch == app::LaunchResult::Skipped && !app::FindGame(game)) return 1;
-    if (!app::PrepareGameCode(game)) return 1;
+    if (launch == app::LaunchResult::Skipped)
+        if (std::optional<app::StartFailure> failure = app::FindGame(game)) return int(*failure);
+    if (!app::PrepareGameCode(game)) return int(app::StartFailure::NoGameCode);
 
     bool splash = app::OpenSplash(), handover = app::StartHandover();
 
@@ -278,7 +279,7 @@ int main(int argc, char** argv) {
     if (!SDL_Vulkan_LoadLibrary(vulkan)) {
         LOGE("sdl: no Vulkan loader: %s", SDL_GetError());
         app::ShowError("sdl", "Vulkan was not found on this system.");
-        return 1;
+        return int(app::StartFailure::NoGraphics);
     }
     // A relaunched instance gets the previous instance's window rectangle from kernel::Relaunch, so it opens on the
     // same monitor.
@@ -290,7 +291,7 @@ int main(int argc, char** argv) {
     app::g_window = SDL_CreateWindow(title.c_str(), start.w, start.h, SDL_WINDOW_VULKAN | SDL_WINDOW_BORDERLESS | SDL_WINDOW_HIDDEN);
     if (!app::g_window) {
         LOGE("sdl: no window: %s", SDL_GetError());
-        return 1;
+        return int(app::StartFailure::NoGraphics);
     }
     SDL_SetWindowPosition(app::g_window, start.x, start.y);
     // The renderer reads the cached size at its start, which can come before the window is shown.
