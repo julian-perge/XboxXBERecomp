@@ -1,8 +1,8 @@
 #pragma once
 #include <array>
-#include <atomic>
 #include <cstdint>
 #include <cstdlib>
+#include <optional>
 
 union SDL_Event;
 
@@ -20,16 +20,22 @@ struct Pad {
 };
 
 // RecompLauncher can start a game behind another window, and a player with only a controller cannot bring it to the
-// front. So a game that never had the focus counts as in front.
+// front. So a game counts as in front until it kept the focus for a while: the launcher's window can also take it from a
+// game that has just opened.
 class FrontState {
 public:
-    bool InFront(bool focused) {
-        if (focused) had_focus_ = true;
-        return focused || !had_focus_;
+    bool InFront(uint64_t now_ms, bool focused) {
+        constexpr uint64_t kKeptMs = 3000;
+        if (kept_) return focused;
+        if (!focused) since_.reset();
+        else if (!since_) since_ = now_ms;
+        kept_ = since_ && now_ms - *since_ >= kKeptMs;
+        return true;
     }
 
 private:
-    std::atomic<bool> had_focus_{false};
+    bool kept_ = false;
+    std::optional<uint64_t> since_;
 };
 
 // What a controller held while the game read nothing counts again only after a release.
@@ -66,7 +72,7 @@ uint16_t HeldOnAnyController();  // face buttons as XINPUT_GAMEPAD_A/B/X/Y masks
 // not InFront
 Pad Poll(int port);
 bool StartedByLauncher();
-bool InFront();  // the game window has the focus, or never had it
+bool InFront();  // FrontState of the game window
 std::array<Pad, 4> Controllers();  // as they are, without GameInfo::pad
 void SetMuted(bool muted);
 void SetBridgePad(const Pad& pad);

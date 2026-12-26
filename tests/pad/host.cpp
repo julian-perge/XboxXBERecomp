@@ -51,10 +51,15 @@ struct Game {
 
     void Hold(const input::Pad& pad, int ms) {
         for (const uint64_t end = now + uint64_t(ms); now < end; now += kFrameMs) {
-            const bool in_front = front.InFront(focused);
+            const bool in_front = front.InFront(now, focused);
             quit |= prompt.Step(now, in_front, {pad, second, {}, {}});
             leaked |= !Quiet(gate.Pass(pad, prompt.Open() || !in_front));
         }
+    }
+    // the player goes to another window after a while in the game
+    void Leave() {
+        Hold(kNothing, 3100);
+        focused = false;
     }
     void Tap(const input::Pad& pad) {
         Hold(pad, 100);
@@ -192,8 +197,7 @@ const std::vector<Case> kCases = {
      }},
     {"both stick clicks open nothing while the game is not in front",
      [](Game& g) {
-         g.Hold(kNothing, 100);
-         g.focused = false;
+         g.Leave();
          g.Hold(kClicks, 3000);
          g.focused = true;
          g.Hold(kClicks, 3000);
@@ -203,7 +207,7 @@ const std::vector<Case> kCases = {
      [](Game& g) {
          g.Open();
          g.Tap(Pressed(kDpadRight));
-         g.focused = false;
+         g.Leave();
          g.Tap(kA);
          g.Hold(kA, 100);
          g.focused = true;
@@ -213,7 +217,7 @@ const std::vector<Case> kCases = {
     {"what is held when a minimized game comes back answers no prompt",
      [](Game& g) {
          g.Open();
-         g.focused = false;
+         g.Leave();
          g.Hold(kNothing, kFrameMs);  // the last frame before the window draws no more
          g.focused = true;
          g.Hold(kB, 100);
@@ -247,11 +251,19 @@ const std::vector<Case> kCases = {
          g.focused = false;
          g.Tap(kA);
          g.focused = true;
-         g.Hold(kNothing, 100);
          g.leaked = false;
-         g.focused = false;
+         g.Leave();
          g.Tap(kA);
          return !g.leaked;
+     }},
+    {"a game that lost the focus right after its start reads every press",
+     [](Game& g) {
+         g.Hold(kNothing, 500);
+         g.focused = false;
+         g.Hold(kNothing, 5000);
+         if (g.leaked) return false;
+         g.Hold(kA, 100);
+         return g.leaked;
      }},
     {"the game reads nothing while the prompt is open, nor the A that closed it",
      [](Game& g) {
@@ -266,8 +278,7 @@ const std::vector<Case> kCases = {
      }},
     {"the game reads nothing while it is not in front, nor what is held when it comes back",
      [](Game& g) {
-         g.Hold(kNothing, 100);
-         g.focused = false;
+         g.Leave();
          input::Pad all = Pressed(0xFF, true, true);
          for (uint8_t& v : all.analog) v = 0xFF;
          all.lx = all.ry = 32767;
@@ -280,8 +291,7 @@ const std::vector<Case> kCases = {
      }},
     {"a control that is held when the game comes back does not hold back another one",
      [](Game& g) {
-         g.Hold(kNothing, 100);
-         g.focused = false;
+         g.Leave();
          g.Hold(kA, 100);
          g.focused = true;
          g.Hold(kA, 100);
@@ -298,8 +308,7 @@ const std::vector<Case> kCases = {
      }},
     {"a stick that rests beside its middle plays again at once",
      [](Game& g) {
-         g.Hold(kNothing, 100);
-         g.focused = false;
+         g.Leave();
          g.Hold(Tilted(3000), 100);
          return g.gate.Pass(Tilted(3000), false).lx == 3000 && g.gate.Pass(Tilted(30000), false).lx == 30000;
      }},
