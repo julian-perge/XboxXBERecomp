@@ -95,7 +95,7 @@ void AttachVirtualPad() {
         LOGE("input: XBE_VIRTUAL_PAD is set but SDL attached no virtual gamepad: %s", SDL_GetError());
         return;
     }
-    g_virtual.file = app::ExeDir() / v;
+    g_virtual.file = app::DataDir() / v;
     LOGR("input: virtual pad attached, states come from %s", g_virtual.file.string().c_str());
 }
 

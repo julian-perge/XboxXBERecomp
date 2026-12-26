@@ -78,8 +78,8 @@ uint32_t Call(const char* name, std::initializer_list<uint32_t> args) {
     return context.eax;
 }
 
-uint32_t Create(const std::string& name) {
-    std::string path = "\\Device\\Harddisk0\\Partition1\\" + name;
+uint32_t Create(const std::string& name, char partition = '1') {
+    std::string path = std::string("\\Device\\Harddisk0\\Partition") + partition + "\\" + name;
     std::memcpy(g_guest + kNameBytes, path.c_str(), path.size() + 1);
     kernel::W16(kName, uint16_t(path.size()));
     kernel::W16(kName + 2, uint16_t(path.size() + 1));
@@ -112,6 +112,19 @@ void AnotherHandleSeesTheWholeWrite(const fs::path& partition) {
     Handles().erase(file);
 }
 
+void EachDriveWritesToItsFolder(const char* test, const fs::path& folder, const fs::path& data, const fs::path& cache) {
+    kernel::MountDefaults((folder / "game").string(), data.string(), cache.string());
+    const struct {
+        char partition;
+        fs::path drive;
+    } drives[] = {{'1', data / "E"}, {'2', data / "C"}, {'3', cache / "X"}, {'4', cache / "Y"}, {'5', cache / "Z"}};
+    for (const auto& [partition, drive] : drives) {
+        uint32_t file = Create("drive.bin", partition);
+        Check(file != 0 && fs::exists(drive / "drive.bin"), test, drive.string().c_str());
+        Handles().erase(file);
+    }
+}
+
 #ifdef __linux__
 void FullDiskFailsTheWrite(const fs::path& partition) {
     const char* test = "a full disk fails the write that hits it";
@@ -130,11 +143,16 @@ void FullDiskFailsTheWrite(const fs::path& partition) {
 int main(int, char** argv) {
     fs::path folder = argv[1];
     fs::path partition = folder / "data" / "E";
-    kernel::MountDefaults((folder / "game").string(), (folder / "data").string());
+    kernel::MountDefaults((folder / "game").string(), (folder / "data").string(), (folder / "data").string());
     AnotherHandleSeesTheWholeWrite(partition);
 #ifdef __linux__
     FullDiskFailsTheWrite(partition);
 #endif
+    EachDriveWritesToItsFolder("without a data folder one folder holds every drive", folder, folder / "hdd", folder / "hdd");
+    fs::path cache = folder / "given" / "cache" / "hdd";
+    EachDriveWritesToItsFolder("a data folder keeps X, Y and Z in its cache", folder, folder / "given" / "hdd", cache);
+    for (const char* drive : {"X", "Y", "Z"})
+        Check(!fs::exists(folder / "given" / "hdd" / drive), "a data folder keeps X, Y and Z in its cache", drive);
     std::printf("%s: %d checks, %d failed\n", g_failed ? "FAIL" : "PASS", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

@@ -190,22 +190,23 @@ std::string ReadCString(uint32_t va, size_t max) {
     return s;
 }
 
-void MountDefaults(const std::string& game_dir, const std::string& data_dir) {
+void MountDefaults(const std::string& game_dir, const std::string& data_dir, const std::string& cache_dir) {
     std::lock_guard<std::mutex> lock(g_links_lock);
-    fs::path d = data_dir;
+    fs::path d = data_dir, cache = cache_dir;
     g_devices[kCdRom] = game_dir;
     g_devices["\\DEVICE\\HARDDISK0\\PARTITION1"] = d / "E";
     g_devices["\\DEVICE\\HARDDISK0\\PARTITION2"] = d / "C";
-    g_devices["\\DEVICE\\HARDDISK0\\PARTITION3"] = d / "X";
-    g_devices["\\DEVICE\\HARDDISK0\\PARTITION4"] = d / "Y";
-    g_devices["\\DEVICE\\HARDDISK0\\PARTITION5"] = d / "Z";
+    g_devices["\\DEVICE\\HARDDISK0\\PARTITION3"] = cache / "X";
+    g_devices["\\DEVICE\\HARDDISK0\\PARTITION4"] = cache / "Y";
+    g_devices["\\DEVICE\\HARDDISK0\\PARTITION5"] = cache / "Z";
     for (auto& [k, v] : g_devices) {
         std::error_code ec;
         fs::create_directories(v, ec);
     }
     g_links["\\??\\D:"] = "\\Device\\CdRom0";
     const Disc* disc = MountedDisc();
-    LOGI("files: D: is %s, hard disk under %s", disc ? disc->Path().string().c_str() : game_dir.c_str(), data_dir.c_str());
+    LOGI("files: D: is %s, hard disk under %s, its cache drives under %s", disc ? disc->Path().string().c_str() : game_dir.c_str(),
+         data_dir.c_str(), cache_dir.c_str());
 }
 
 bool CreateSymbolicLink(const std::string& link, const std::string& target) {

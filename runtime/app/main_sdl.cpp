@@ -246,7 +246,9 @@ int main(int argc, char** argv) {
     bool relaunched = std::find(app::g_args.begin(), app::g_args.end(), "--relaunched") != app::g_args.end();
     std::string log = app::kGame.log;
     if (app::Instance() > 1) log += "-" + std::to_string(app::Instance());
-    logx::Init((app::ExeDir() / "logs").string(), log, relaunched);
+    if (app::Preparing()) log += "-setup";
+    logx::Init((app::DataDir() / "logs").string(), log, relaunched, !app::Preparing());
+    if (app::Preparing()) return app::Prepare();  // before SDL_Init, which puts an icon in the macOS Dock
     app::StartBridge();
     // The settings and the system lines below ask for the desktop's size, which SDL knows once video is up.
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -314,7 +316,8 @@ int main(int argc, char** argv) {
     if (app::kGame.window) app::kGame.window(app::g_window);
     std::string hdd = app::Instance() > 1 ? "hdd" + std::to_string(app::Instance()) : "hdd";
     if (app::Instance()) SDL_SetWindowTitle(app::g_window, (title + " [" + std::to_string(app::Instance()) + "]").c_str());
-    if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), (app::ExeDir() / hdd).string())) {
+    if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), (app::DataDir() / hdd).string(),
+                      (app::CacheDir() / hdd).string())) {
         app::ShowError("game", "The game failed to start, see the log in the logs folder.");
         return 1;
     }

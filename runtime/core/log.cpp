@@ -45,6 +45,7 @@ struct Queue {
 struct Outputs {
     std::mutex mutex;
     FILE* file = nullptr;
+    bool to_stderr = true;
     std::string batch;
     Outputs() { batch.reserve(kQueueBytes); }
 };
@@ -55,7 +56,7 @@ static std::mutex g_line_order;
 
 static void WriteOutputs(const char* text, size_t n) {
     if (g_outputs.file) std::fwrite(text, 1, n, g_outputs.file);
-    std::fwrite(text, 1, n, stderr);
+    if (g_outputs.to_stderr) std::fwrite(text, 1, n, stderr);
 }
 
 static void StartWriter() {
@@ -96,7 +97,8 @@ static int RunNumber(const fs::path& file, const std::string& prefix) {
     return std::atoi(name.c_str() + prefix.size() + 1);
 }
 
-void Init(const std::string& dir, const std::string& prefix, bool append) {
+void Init(const std::string& dir, const std::string& prefix, bool append, bool to_stderr) {
+    g_outputs.to_stderr = to_stderr;
     StartWriter();
     std::lock_guard<std::mutex> writing(g_outputs.mutex);
     std::error_code ec;

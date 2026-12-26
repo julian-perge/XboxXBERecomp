@@ -47,7 +47,7 @@ Renderer ParseRenderer(const toml::table& t, Renderer fallback) {
 const float kAspects[] = {0.0f, 4.0f / 3.0f, 16.0f / 9.0f, 16.0f / 10.0f, 21.0f / 9.0f, 32.0f / 9.0f};
 constexpr float kWide = 16.0f / 9.0f;  // the title's own widescreen picture
 
-std::filesystem::path File() { return ExeDir() / kGame.settings; }
+std::filesystem::path File() { return DataDir() / kGame.settings; }
 
 }  // namespace
 
@@ -120,7 +120,9 @@ void Save() {
     std::filesystem::path tmp = File();
     tmp += ".tmp";
     std::ofstream f(tmp);
-    f << Table() << "\n";
+    // RecompLauncher only recognizes double quotes when it edits a value with spaces.
+    constexpr auto flags = toml::toml_formatter::default_flags & ~toml::format_flags::allow_literal_strings;
+    f << toml::toml_formatter{Table(), flags} << "\n";
     f.close();
 #ifdef _WIN32
     if (f) MoveFileExW(tmp.c_str(), File().c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);

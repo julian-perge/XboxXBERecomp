@@ -2033,7 +2033,7 @@ void VulkanBackend::OpenShaderCache() {
         LOGR("vulkan: shader cache off (XBE_NO_SHADER_CACHE)");
         return;
     }
-    cache_dir_ = app::ExeDir() / "shadercache";
+    cache_dir_ = app::CacheDir() / "shadercache";
     RemoveStaleTempFiles(cache_dir_);
     RemoveStaleTempFiles(cache_dir_ / kSpirvFiles.folder);
     std::string id = SpirvCompilerId();

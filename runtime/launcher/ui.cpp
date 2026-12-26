@@ -6,7 +6,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <shellapi.h>
 #elif defined(__APPLE__)
 #include <CoreGraphics/CoreGraphics.h>
 #else
@@ -52,28 +51,6 @@ std::string Narrow(const std::wstring& wide) {
 #else
     return host::Utf8(wide);
 #endif
-}
-
-std::vector<std::string> Arguments() {
-#ifdef _WIN32
-    int count = 0;
-    std::vector<std::string> args;
-    if (wchar_t** wide = CommandLineToArgvW(GetCommandLineW(), &count)) {
-        for (int i = 0; i < count; i++) args.push_back(Narrow(wide[i]));
-        LocalFree(wide);
-    }
-    return args;
-#else
-    return host::CommandLine();
-#endif
-}
-
-std::string ArgumentValue(const std::vector<std::string>& args, const std::string& name) {
-    for (size_t i = 1; i < args.size(); i++) {
-        if (args[i] == name && i + 1 < args.size()) return args[i + 1];
-        if (args[i].rfind(name + "=", 0) == 0) return args[i].substr(name.size() + 1);
-    }
-    return {};
 }
 
 bool ShiftHeld() {
@@ -909,7 +886,8 @@ void Ui::UpdateBuild() {
     doc_->GetElementById("build-fill")->SetProperty("width", std::to_string(int(p.fraction * 100.0f)) + "%");
     doc_->GetElementById("build-percent")->SetInnerRML(failed ? "" : std::to_string(int(p.fraction * 100.0f)) + "%");
     doc_->GetElementById("build-left")->SetInnerRML(Escape(failed ? "" : p.time_left));
-    doc_->GetElementById("build-failure")->SetInnerRML(Escape(p.failure));
+    doc_->GetElementById("build-failure")->SetInnerRML(
+        Escape(p.log_tail.empty() ? p.failure : p.failure + "\n\n" + p.log_tail));
     std::string buttons;
     if (failed) {
         buttons = "<div class=\"button primary nav\" data-action=\"build-back\">Back</div>";
@@ -1488,11 +1466,11 @@ void Ui::Close() {
 }  // namespace
 
 LaunchResult RunLauncher(GameFiles& game, bool relaunched) {
-    std::vector<std::string> args = Arguments();
-    std::string script_file = ArgumentValue(args, "--launcher-script");
+    const std::vector<std::string>& args = Arguments();
+    std::string script_file = ArgumentValue("--launcher-script").value_or(std::string());
     if (const char* env = std::getenv("XBE_LAUNCHER_SCRIPT"); script_file.empty() && env) script_file = env;
     bool forced = !script_file.empty() || std::find(args.begin(), args.end(), "--launcher") != args.end();
-    if (relaunched || Instance() > 0) return LaunchResult::Skipped;
+    if (relaunched || Instance() > 0 || GivenDisc()) return LaunchResult::Skipped;
     bool wanted = kGame.launcher && !Get().skip_launcher && !diag::UnattendedStart();
     input::Init();
     if (!forced && !wanted) {

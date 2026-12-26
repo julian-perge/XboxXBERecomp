@@ -25,10 +25,16 @@ public:
         if (begun_.exchange(true)) return;
         result_ = make_();
         make_ = nullptr;
-        ready_.store(true, std::memory_order_release);
-        ready_.notify_all();
+        {
+            std::lock_guard lock(m_);
+            ready_.store(true, std::memory_order_release);
+        }
+        cv_.notify_all();
     }
-    void Wait() const { ready_.wait(false, std::memory_order_acquire); }
+    void Wait() const {
+        std::unique_lock lock(m_);
+        cv_.wait(lock, [this] { return Ready(); });
+    }
     bool Ready() const { return ready_.load(std::memory_order_acquire); }
     T Get() {
         if (!Ready()) {
@@ -43,6 +49,8 @@ private:
     std::function<T()> make_;
     std::atomic<bool> begun_{false};
     std::atomic<bool> ready_{false};
+    mutable std::mutex m_;
+    mutable std::condition_variable cv_;
     T result_{};
 };
 
