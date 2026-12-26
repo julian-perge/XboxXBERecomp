@@ -35,6 +35,7 @@
 #include <toml++/toml.hpp>
 
 #include "app/app.h"
+#include "app/game_code_stamp.h"
 #include "app/message.h"
 #include "core/diag.h"
 #include "core/host.h"
@@ -225,14 +226,12 @@ std::string ToolchainId() {
 #endif
 }
 
-// An image to build, with the two things its finished library is stamped with. The library serves the build of the
-// executable that <exe>_host.cpp names (cmake/XbeBinding.cmake gives each build an id and writes it there) and the xbe
-// it was translated from. File sizes and times are not used: a copy of the game's folder changes them.
 struct Target {
     const Image* image = nullptr;
     std::vector<uint8_t> xbe;
     std::string host;      // SHA-1 of <exe>_host.cpp, empty when the compiler folder is deleted
     std::string xbe_sha1;
+    std::string recompiler;
 };
 
 // build.sh's library has no stamp: it is current when newer than the executable it was built with and the game is the
@@ -252,7 +251,7 @@ bool Current(const Target& target) {
     std::getline(f, compiler);
     if (xbe_sha1 != target.xbe_sha1) return false;
     std::string now = ToolchainId();
-    return now.empty() || (host == target.host && compiler == now);
+    return now.empty() || (host == target.host && compiler == now + " " + target.recompiler);
 }
 
 // an image's xbe from the game in assets: the extracted file, else the mounted disc image
@@ -272,8 +271,10 @@ bool ReadXbe(const GameFiles& game, const char* name, std::vector<uint8_t>& out)
 
 std::vector<Target> StaleTargets(const GameFiles& game, std::vector<Image>& images) {
     std::vector<Target> stale;
+    std::string recompiler = RecompilerKey(CompilerDir());
     for (Image& image : images) {
         Target target{&image};
+        target.recompiler = recompiler;
         if (!ReadXbe(game, image.xbe.c_str(), target.xbe)) {
             LOGR("Game code: no %s in the game files, %s is not built", image.xbe.c_str(), image.exe.c_str());
             continue;
@@ -661,30 +662,28 @@ bool Compile(std::vector<Job>& jobs, const Toolchain& tools, Processes& run) {
 bool Link(const Target& target, const Toolchain& tools, Processes& run) {
     const Image& image = *target.image;
     fs::path library = CodeLibrary(image);
-    // beside its final name first: a game that is running keeps the library it loaded
     fs::path temp = library;
     temp += ".tmp";
     std::vector<std::string> command{tools.clang.string(), "@" + (CompilerDir() / "clang_link.txt").string()};
     command.insert(command.end(), tools.link.begin(), tools.link.end());
     command.insert(command.end(), {"-o", temp.string()});
     for (const Job& job : ImageJobs(image)) command.push_back(job.object.string());
+    fs::path stamp = StampFile(image);
+    std::error_code ec;
+    fs::remove(library, ec);
+    if (ec) return RecordFailure("Removing " + library.filename().string() + " failed.");
+    fs::remove(stamp, ec);
+    if (ec) return RecordFailure("Removing " + stamp.filename().string() + " failed.");
     pid_t process = run.Start(command);
     std::string name = library.filename().string();
     if (!process) return RecordFailure("The linker could not be started.");
+    g_progress.stage = Stage::Linking;
     std::vector<bool> ok;
     if (!run.WaitAll({process}, ok)) return false;
-    std::error_code ec;
     if (ok[0]) fs::rename(temp, library, ec);
     if (!ok[0] || ec) return RecordFailure("Linking " + name + " failed.");
-    // the stamp too is whole or absent: half of one would make every start build again
-    fs::path stamp = StampFile(image);
-    fs::path stamp_temp = stamp;
-    stamp_temp += ".tmp";
-    std::ofstream out(stamp_temp);
-    out << target.host << " " << target.xbe_sha1 << "\n" << ToolchainId() << "\n";
-    out.close();
-    if (out) fs::rename(stamp_temp, stamp, ec);
-    if (!out || ec) return RecordFailure("Saving " + stamp.filename().string() + " failed.");
+    std::string text = target.host + " " + target.xbe_sha1 + "\n" + ToolchainId() + " " + target.recompiler;
+    if (!WriteStamp(stamp, text)) return RecordFailure("Saving " + stamp.filename().string() + " failed.");
     return true;
 }
 
@@ -704,7 +703,6 @@ bool Build(std::vector<Target>& targets) {
         AddJobs(*target.image, jobs);
     }
     if (!Compile(jobs, tools, run)) return false;
-    g_progress.stage = Stage::Linking;
     LOGR("Game code: linking");
     for (const Target& target : targets)
         if (!Link(target, tools, run)) return false;
@@ -729,7 +727,8 @@ std::optional<Failure> Blocker(const std::vector<Target>& targets) {
     if (FindToolchain().clang.empty()) return missing;
 #endif
     for (const Target& target : targets) {
-        if (target.image->config.empty() || !fs::exists(HostSource(*target.image), ec)) return missing;
+        if (target.recompiler.empty() || target.image->config.empty() || !fs::exists(HostSource(*target.image), ec))
+            return missing;
         fs::create_directories(WorkDir(*target.image), ec);
         if (ec)
             return Failure{"The game's folder cannot be written to. Move it somewhere you can write to, such as Documents.",

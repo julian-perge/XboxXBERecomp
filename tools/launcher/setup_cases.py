@@ -17,6 +17,7 @@ folder), so the folder of the game stays as it is. Without a CASE every case run
   kill-translate   killed in that step, then run again: 0
   kill-compile     the same while it compiles
   kill-link        the same while it links
+  kill-update      interrupt a relink with and without --data, then check that both rebuild
   two-at-once      two setups of one folder at the same time: 0 and 0
   wrong-disc       the image of --other: 2
   empty-file       a file of 0 bytes as the image: 2
@@ -78,7 +79,7 @@ class Setup:
         self,
         game: Path,
         disc: Path,
-        data: Path,
+        data: Path | None,
         at: str = "",
         then: Callable[[Setup], None] | None = None,
     ) -> None:
@@ -87,8 +88,12 @@ class Setup:
         self.lines: list[str] = []
         self.stderr = b""
         self.began = time.monotonic()
+        self.build = data / "build" if data else game.parent
+        command = [game, "--prepare", "--game", disc]
+        if data:
+            command.extend(["--data", data])
         self.process = subprocess.Popen(
-            [game, "--prepare", "--game", disc, "--data", data],
+            command,
             cwd=game.parent,
             env=env,
             stdout=subprocess.PIPE,
@@ -159,8 +164,8 @@ class Bench:
         self.check(not wrong, f"{name}: it tells the player to start the game")
         if code == 0:
             self.check(setup.last.startswith("progress 1.000 "), f"{name}: it did not finish")
-            stamps = list((setup.process.args[-1] / "build").glob("*_built.txt"))
-            self.check(bool(stamps), f"{name}: no stamp in the folder build")
+            stamps = list(setup.build.glob("*_built.txt"))
+            self.check(bool(stamps), f"{name}: no stamp in {setup.build}")
         if code == 2:
             refused = setup.last.startswith("wrong-input game ")
             self.check(refused and len(setup.lines) == 1, f"{name}: it printed {setup.lines}")
@@ -203,6 +208,35 @@ class Bench:
         left = self.left_behind(data)
         self.check(not left, f"killed: still running: {left}")
         self.run("run after the kill", self.disc, data, 0)
+
+    def kill_update(self) -> None:
+        first = shutil.copytree(self.first(), self.work / "update-data")
+        install = self.data("kill-update")
+        game = install / self.game.name
+        for path in self.game.parent.iterdir():
+            if path == self.game or path.suffix in {".dll", ".so", ".dylib"}:
+                shutil.copy2(path, install)
+        compiler = install / "compiler"
+        shutil.copytree(
+            self.game.parent / "compiler", compiler, ignore=shutil.ignore_patterns("work")
+        )
+        shutil.copytree(first / "build", install, dirs_exist_ok=True)
+        shutil.copytree(first / "cache" / "work", compiler / "work")
+        with (compiler / "config" / "game.toml").open("ab") as config:
+            config.write(b"\n# update\n")
+        suffix = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
+        for label, data in (("with --data", first), ("without --data", None)):
+            setup = Setup(game, self.disc, data, "Linking", Setup.kill)
+            code = setup.wait()
+            print(f"     {label}: exit {code}, {setup.last}", flush=True)
+            self.check(code != 0 and "Linking" in setup.last, f"{label}: did not kill the link")
+            self.check(not self.left_behind(self.work), f"{label}: process left after kill")
+            self.check(not list(setup.build.glob("*_built.txt")), f"{label}: stamp survived")
+            library = setup.build / (game.stem + suffix)
+            self.check(not library.exists(), f"{label}: library survived")
+            retry = Setup(game, self.disc, data)
+            self.report(f"retry {label}", retry, 0)
+            self.check(retry.last == "progress 1.000 Ready to play", f"{label}: no rebuild")
 
     def left_behind(self, data: Path) -> dict[int, str]:
         for _ in range(LEFT_AFTER_S * 10):
@@ -314,6 +348,7 @@ CASES: dict[str, Callable[[Bench], object]] = {
     "kill-translate": lambda b: b.killed("kill-translate", "Translating", "Translating", 0.2),
     "kill-compile": lambda b: b.killed("kill-compile", r", file [2-4]\d of ", "Compiling"),
     "kill-link": lambda b: b.killed("kill-link", "Linking", "Linking"),
+    "kill-update": Bench.kill_update,
     "two-at-once": Bench.two_at_once,
     "wrong-disc": Bench.wrong_disc,
     "empty-file": Bench.empty_file,

@@ -121,18 +121,18 @@ std::string Sha1(const std::vector<uint8_t>& data) {
     return hex;
 }
 
-bool FindGame(GameFiles& game) {
+std::optional<StartFailure> FindGame(GameFiles& game) {
     if (const std::optional<fs::path>& given = GivenDisc()) {
         DiscCheck check = CheckDisc(*given);
         LOGR("Game: the given disc %s: %s", Utf8Path(*given).c_str(), check.why.c_str());
-        if (check.state == DiscState::Ready) return OpenGame(check.path, game);
+        if (check.state == DiscState::Ready) return OpenGame(check.path, game) ? std::nullopt : std::optional(StartFailure::NoDisc);
         ShowError("game", "The game cannot start from " + Utf8Path(*given) + "\n\n" + check.why);
-        return false;
+        return check.state == DiscState::OtherRelease ? StartFailure::OtherRelease : StartFailure::NoDisc;
     }
     if (const std::string& chosen = Get().disc; !chosen.empty()) {
         DiscCheck check = CheckDisc(PathFromUtf8(chosen));
         LOGR("Game: the chosen disc %s: %s", chosen.c_str(), check.why.c_str());
-        if (check.state == DiscState::Ready) return OpenGame(check.path, game);
+        if (check.state == DiscState::Ready) return OpenGame(check.path, game) ? std::nullopt : std::optional(StartFailure::NoDisc);
     }
     fs::path assets = FindAssets();
     std::vector<fs::path> isos;
@@ -168,9 +168,9 @@ bool FindGame(GameFiles& game) {
 
     std::vector<uint8_t> xbe;
 #ifdef _WIN32
-    if (!assets.empty() && ReadHostFile(assets / IMAGE_XBE, xbe) && consider(assets, std::move(xbe), nullptr)) return true;
+    if (!assets.empty() && ReadHostFile(assets / IMAGE_XBE, xbe) && consider(assets, std::move(xbe), nullptr)) return std::nullopt;
 #else
-    if (!assets.empty() && ReadHostFile(FindXbe(assets), xbe) && consider(assets, std::move(xbe), nullptr)) return true;
+    if (!assets.empty() && ReadHostFile(FindXbe(assets), xbe) && consider(assets, std::move(xbe), nullptr)) return std::nullopt;
 #endif
     for (const fs::path& iso : isos) {
         auto disc = std::make_unique<kernel::Disc>();
@@ -183,22 +183,22 @@ bool FindGame(GameFiles& game) {
             LOGW("game: %s has no %s", iso.string().c_str(), IMAGE_XBE);
             continue;
         }
-        if (consider(iso, std::move(xbe), std::move(disc))) return true;
+        if (consider(iso, std::move(xbe), std::move(disc))) return std::nullopt;
     }
 
     if (other_name.empty()) {
         ShowError("game", Utf8FromWide(kGame.missing));
-        return false;
+        return StartFailure::NoDisc;
     }
     std::string name = Utf8Path(other_name.filename());
     if (!Ask(name + " is a different release of the game than this build was made from, and will most likely crash.\n\nStart it anyway?",
              Unattended::WaitsForAPerson)) {
         LOGE("game: %s is a different release, not started", name.c_str());
-        return false;
+        return StartFailure::OtherRelease;
     }
     game = std::move(other);
     kernel::MountDisc(std::move(other_disc));
-    return true;
+    return std::nullopt;
 }
 
 bool HasXbe(const fs::path& dir) {

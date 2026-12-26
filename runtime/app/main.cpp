@@ -20,6 +20,7 @@
 
 #include "app/app.h"
 #include "app/message.h"
+#include "app/window_rect.h"
 #include "core/input.h"
 #include "core/log.h"
 #include "gpu/backend.h"
@@ -81,6 +82,7 @@ void DumpThreads() {
 // window thread only
 void ApplyNow() {
     const Settings& s = Get();
+    DisplayMode mode = EffectiveDisplayMode();
     HMONITOR mon = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFOEXW mi{};
     mi.cbSize = sizeof(mi);
@@ -95,7 +97,7 @@ void ApplyNow() {
     desktop.dmSize = sizeof(desktop);
     EnumDisplaySettingsW(mi.szDevice, ENUM_REGISTRY_SETTINGS, &desktop);
     // the desktop's own size is no mode change: switching to it anyway blanks the screen for nothing
-    if (s.display_mode == DisplayMode::Fullscreen && s.width && s.height &&
+    if (mode == DisplayMode::Fullscreen && s.width && s.height &&
         (s.width != desktop.dmPelsWidth || s.height != desktop.dmPelsHeight)) {
         DEVMODEW dm{};
         dm.dmSize = sizeof(dm);
@@ -105,14 +107,14 @@ void ApplyNow() {
         g_mode_changed = ChangeDisplaySettingsExW(mi.szDevice, &dm, nullptr, CDS_FULLSCREEN, nullptr) == DISP_CHANGE_SUCCESSFUL;
         GetMonitorInfoW(mon, &mi);
     }
-    if (s.display_mode == DisplayMode::Windowed) {
-        RECT r{0, 0, LONG(out.width), LONG(out.height)};
-        AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
-        int w = r.right - r.left, h = r.bottom - r.top;
+    if (mode == DisplayMode::Windowed) {
+        RECT frame{};
+        AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForWindow(g_hwnd));
+        int fw = frame.right - frame.left, fh = frame.bottom - frame.top;
         const RECT& a = mi.rcWork;
+        auto r = FitWindow({int(a.left), int(a.top), int(a.right - a.left), int(a.bottom - a.top)}, out, fw, fh);
         SetWindowLongPtrW(g_hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | visible);
-        SetWindowPos(g_hwnd, HWND_NOTOPMOST, a.left + (a.right - a.left - w) / 2, a.top + (a.bottom - a.top - h) / 2, w, h,
-                     SWP_FRAMECHANGED);
+        SetWindowPos(g_hwnd, HWND_NOTOPMOST, r.x, r.y, r.w + fw, r.h + fh, SWP_FRAMECHANGED);
     } else {
         const RECT& m = mi.rcMonitor;
         SetWindowLongPtrW(g_hwnd, GWL_STYLE, WS_POPUP | visible);
@@ -142,7 +144,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     g_mode_changed = false;
                     ShowWindow(hwnd, SW_MINIMIZE);
                 }
-            } else if (Get().display_mode == DisplayMode::Fullscreen && Get().width && Get().height && !g_mode_changed &&
+            } else if (EffectiveDisplayMode() == DisplayMode::Fullscreen && Get().width && Get().height && !g_mode_changed &&
                        IsWindowVisible(hwnd) && !g_apply_posted) {
                 // once: restoring the window activates it again from inside the apply, and a second apply switched
                 // the mode back and forth, after which presents were not taken for a while (the game stood still
@@ -279,8 +281,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     app::GameFiles game;
     app::LaunchResult launch = app::RunLauncher(game, relaunched);
     if (launch == app::LaunchResult::Quit) return 0;
-    if (launch == app::LaunchResult::Skipped && !app::FindGame(game)) return 1;
-    if (!app::PrepareGameCode(game)) return 1;
+    if (launch == app::LaunchResult::Skipped)
+        if (std::optional<app::StartFailure> failure = app::FindGame(game)) return int(*failure);
+    if (!app::PrepareGameCode(game)) return int(app::StartFailure::NoGameCode);
 
     bool splash = app::OpenSplash(), handover = app::StartHandover();
 
