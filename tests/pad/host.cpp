@@ -4,6 +4,7 @@
 #include <fstream>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <SDL3/SDL.h>
@@ -13,6 +14,9 @@
 #include "app/quit_prompt.h"
 #include "core/input.h"
 #include "core/log.h"
+#include "gpu/backend_common.h"
+
+static std::vector<std::string> speed_lines;
 
 const app::GameInfo app::kGame{};
 std::filesystem::path app::DataDir() { return std::filesystem::current_path(); }
@@ -21,9 +25,11 @@ bool app::platform::HasFocus() { return true; }
 void logx::Write(Level, const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
-    std::vprintf(fmt, args);
+    char line[512];
+    std::vsnprintf(line, sizeof(line), fmt, args);
     va_end(args);
-    std::puts("");
+    std::puts(line);
+    if (std::string_view(line).starts_with("speed:")) speed_lines.emplace_back(line);
 }
 
 namespace {
@@ -111,12 +117,28 @@ bool SeparatePads() {
            b[0].connected && b[1].connected && !b[0].analog[0] && !b[0].analog[1] && b[1].analog[1];
 }
 
+bool SpeedLines() {
+    gpu::GameSpeed speed;
+    gpu::PerfClock::time_point start{};
+    speed.Step(1.0 / 60, start);
+    for (int fps : {60, 144}) {
+        for (int frame = 1; frame <= 5 * fps; frame++) {
+            auto elapsed = std::chrono::seconds(1) * frame;
+            speed.Step(1.0 / 60, start + gpu::PerfClock::duration(elapsed) / fps);
+        }
+        start += std::chrono::seconds(5);
+    }
+    return speed_lines == std::vector<std::string>{"speed: 1.000 game seconds per second at 60.0 fps",
+                                                   "speed: 2.400 game seconds per second at 144.0 fps"};
+}
+
 struct Case {
     const char* name;
     std::function<bool(Game&)> passes;
 };
 
 const std::vector<Case> kCases = {
+    {"five seconds of 1/60 s steps at 60 and 144 fps give speeds of 1.000 and 2.400", [](Game&) { return SpeedLines(); }},
     {"each virtual controller reads only its own presses", [](Game&) { return SeparatePads(); }},
     {"one stick click alone opens nothing",
      [](Game& g) {
