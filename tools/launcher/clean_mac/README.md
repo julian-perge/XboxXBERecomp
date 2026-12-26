@@ -23,10 +23,20 @@ Stop it with `limactl stop macbase` before copying any tools or games.
 
 ## Start a fresh clone
 
+Never restart a clone. Make a new one instead. Use `./vm.sh assistant` only on the first boot.
+On later boots, ending Setup Assistant logged the guest out in two of three trials. The launcher then reported "the window never answered".
+
 ```sh
 export GUEST=launcher-test
 limactl clone macbase "$GUEST"
 limactl start "$GUEST"
+./vm.sh shot login.png
+```
+
+`limactl start` returns before automatic login finishes. Inspect `login.png` and repeat `./vm.sh shot login.png` until the desktop appears, possibly behind Setup Assistant.
+Only then run the following commands.
+
+```sh
 ./vm.sh assistant
 ./vm.sh shot desktop.png
 ./vm.sh sh 'sw_vers; xcode-select -p || echo "No developer directory"'
@@ -45,7 +55,7 @@ Include `macos` in `systems` and the matching zip pattern in `assets`. Keep disc
 ```sh
 stage=$(mktemp -d)
 mkdir -p "$stage/share/tools"
-uv python install 3.13
+uv python install --no-bin 3.13
 python=$(uv python find --managed-python 3.13)
 cp -R "$(cd "$(dirname "$python")/.." && pwd -P)" "$stage/share/python"
 cp ../rlctl.py ../standin_site.py lab.sh "$stage/share/tools/"
@@ -59,11 +69,13 @@ limactl copy -r "$stage/share" "$GUEST":/Users/Shared/
 Start once per clone. The guest runs a copy of the launcher from `~/lab` and serves the releases on loopback.
 Use trusted test files only. The script removes the quarantine mark from the launcher copy before it starts.
 Check `~/lab/site.log` and `~/lab/state/launcher-output.txt` in the guest if startup fails.
+If `./vm.sh start` fails, make a new clone before trying again.
 
 ## Check setup and an update
 
-Install the game from the local catalog. In the guest file picker, choose `/Users/Shared/share/game.iso` and run Easy Setup.
-Use `snap --text` to read the labels on each page. On the settings page, try two choices and check that they stick.
+In the local catalog, click Details, Add to Library, then Install.
+In the guest file picker, choose `/Users/Shared/share/game.iso` and run Easy Setup.
+Click Game Settings. Use `snap --text` to read the labels on each page. Try two choices and check that they stick.
 
 ```sh
 ./vm.sh rl pick "Frame rate limit" 60

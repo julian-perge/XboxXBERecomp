@@ -11,6 +11,10 @@ case ${1:-} in
     assistant)
         # Brackets keep the shell running this command out of the matches.
         exec limactl shell --workdir / "$GUEST" /bin/bash -c '
+            if [[ $(stat -f %Su /dev/console) == root ]]; then
+                echo "No user is logged in at the guest console yet. Wait for the desktop." >&2
+                exit 1
+            fi
             pattern="[M]acOS/Setup Assistant"
             if pgrep -f "$pattern" >/dev/null; then
                 pkill -f "$pattern" || exit 1

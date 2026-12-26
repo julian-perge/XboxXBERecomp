@@ -83,7 +83,8 @@ uv run tools/launcher/rlctl.py stop state
 `rlctl.py` drives the launcher through its test control. `snap` prints what is on the screen, `press` sends controller buttons, and `call` runs any other tool of the test control. A press always goes to the main window, so it cannot answer the quick menu that lies over a game. `--home` works on Linux and macOS only. Use Windows Sandbox for a clean start on Windows.
 
 `click state Downloads` clicks the first enabled control whose label starts with `Downloads`.
-`pick state "Frame rate limit" 60` picks the exact choice in that setting.
+Use `pick` for drop-down lists, for example `pick state "Frame rate limit" 60`.
+HUD, Preset, Screen shape, V-Sync and Speakers use buttons. Use `click` with the label of the choice.
 `wait state 90 "Ready to Play" "Try Again"` prints the first match on screen and fails if neither appears in 90 seconds.
 
 [Rehearse on a clean Mac](clean_mac/README.md) covers the guest, the local site and the save check across an update.
