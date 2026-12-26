@@ -19,6 +19,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ONLY_ON = {
     "mac_app": "darwin",
+    "mac_package": "darwin",
     "shader_oracle": "win32",
     "stand_in": "darwin",
     "windows_paths": "win32",
