@@ -1,12 +1,30 @@
-// What a controller does in a game that RecompLauncher started: the prompt to quit and the presses that the game gets.
+#include <array>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <string>
 #include <vector>
 
+#include <SDL3/SDL.h>
+
+#include "app/app.h"
+#include "app/platform.h"
 #include "app/quit_prompt.h"
 #include "core/input.h"
+#include "core/log.h"
+
+const app::GameInfo app::kGame{};
+std::filesystem::path app::DataDir() { return std::filesystem::current_path(); }
+void* app::Window() { return nullptr; }
+bool app::platform::HasFocus() { return true; }
+void logx::Write(Level, const char* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    std::vprintf(fmt, args);
+    va_end(args);
+    std::puts("");
+}
 
 namespace {
 
@@ -73,12 +91,33 @@ struct Game {
     }
 };
 
+std::array<input::Pad, 4> ReadPads(int seq, const char* first, const char* second) {
+    std::ofstream("first.txt") << "seq=" << seq << " buttons=" << first << '\n';
+    std::ofstream("second.txt") << "seq=" << seq << " buttons=" << second << '\n';
+    SDL_Delay(12);
+#ifndef _WIN32
+    input::Tick();
+    SDL_PumpEvents();
+#endif
+    return input::Controllers();
+}
+
+bool SeparatePads() {
+    SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "0x0000/0x0000");
+    input::Init();
+    const auto a = ReadPads(1, "a", "");
+    const auto b = ReadPads(2, "", "b");
+    return a[0].connected && a[1].connected && a[0].analog[0] && !a[1].analog[0] &&
+           b[0].connected && b[1].connected && !b[0].analog[0] && !b[0].analog[1] && b[1].analog[1];
+}
+
 struct Case {
     const char* name;
     std::function<bool(Game&)> passes;
 };
 
 const std::vector<Case> kCases = {
+    {"each virtual controller reads only its own presses", [](Game&) { return SeparatePads(); }},
     {"one stick click alone opens nothing",
      [](Game& g) {
          g.Hold(kNothing, 100);
