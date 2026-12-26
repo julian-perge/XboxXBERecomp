@@ -230,6 +230,15 @@ uv run tests/windows_round/run.py
 It checks that `tools/windows_round.py` stops before its first build when it calls a mode that `tools/check_windows.sh` of a game does not have, or when an `--only` matches no step.
 Run it before you merge a change in `tools/windows_round.py`. It needs `uv`, starts no game and takes less than a second.
 
+## VirusTotal
+
+```
+uv run tests/virustotal/run.py
+```
+
+It checks `tools/launcher/virustotal.py` against a stand-in for the site: a file that the site has is not sent again, a large file goes to its own upload address byte for byte, the key and the file go to no other host, a spent quota is waited out once, and a detection sets the exit code.
+Run it before you merge a change in that script. It needs `uv` and no network, and takes less than a second.
+
 ## Parts of the renderers
 
 ```

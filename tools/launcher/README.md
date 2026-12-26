@@ -64,3 +64,40 @@ uv run tools/launcher/rlctl.py stop state
 ```
 
 `rlctl.py` drives the launcher through its test control. `snap` prints what is on the screen, `press` sends controller buttons, and `call` runs any other tool of the test control. A press always goes to the main window, so it cannot answer the quick menu that lies over a game. `--home` works on Linux and macOS only. Use Windows Sandbox for a clean start on Windows.
+
+## Scan a release with VirusTotal
+
+The submit form of RecompLauncher takes a VirusTotal link for each package, and a release with links does not wait for the site's own scan. After you publish, give the files of the release to:
+
+```
+uv run tools/launcher/virustotal.py out/dist/v0.1.0-jp.3/SimsBustinOut-v0.1.0-jp.3-*.zip out/dist/v0.1.0-jp.3/*.tar.zst
+```
+
+It sends each file that VirusTotal does not have, waits for the scan, and prints one link for each file to paste into the form. The exit code is 1 when an engine flags a file. A flag on a clean file is a fault of that engine, so report it to its vendor. A file of 82 MB took 2.5 minutes.
+
+The key is `VIRUSTOTAL_API_KEY`, from the environment or from Bitwarden Secrets Manager through `bwsecret`. The free key allows 4 requests a minute and 500 a day, and the script keeps to that. VirusTotal shares every file with its users, so send only what is published.
+
+## Fill in the submit form
+
+The form is at https://recomplauncher.com/submit?platform=pc and has four steps. It reads the name, the version and the files from the latest release of the repository.
+
+| Step | What it needs from you |
+| --- | --- |
+| Your Project | The link of the repository, a file name with `*` for the version for each system, and the VirusTotal links |
+| Setup File | Nothing: it finds `recomplauncher.json` in each package. Check the game and the original console |
+| Details and Art | The feature boxes, a summary of one line, the description, the credits, what AI tools helped with, an icon and at least one screenshot |
+| Review and Send | The box about your rights |
+
+Pictures are PNG, JPEG or WebP of at most 8 MB:
+
+| Picture | Size | Needed |
+| --- | --- | --- |
+| Icon | 512x512, at least 128x128 | yes |
+| Screenshots | 1 to 4, of the game in play and not of a menu | yes |
+| Grid | 920x430, at least 460x215 | no |
+| Backdrop | 1920x620 or larger, at least 1280x400. 3840 across fits a 4K TV | no |
+| Logo | PNG with a transparent background, at least 200x60 | no |
+
+Tick a feature box only when a run of this version showed the feature. Each game keeps the list of its boxes, with the run behind each, in its `tools/release/README.md`.
+
+For a screenshot of an HDR display, capture the desktop as half floats and scale it by the game's HDR white. A normal capture clips it. FFmpeg does the capture with `ddagrab=output_fmt=rgbaf16`.
