@@ -96,7 +96,7 @@ uv run tools/launcher/virustotal.py out/dist/v0.1.0-jp.3/SimsBustinOut-v0.1.0-jp
 
 It sends each file that VirusTotal does not have, waits for the scan, and prints one link for each file to paste into the form. The exit code is 1 when an engine flags a file. A flag on a clean file is a fault of that engine, so report it to its vendor. A file of 82 MB took 2.5 minutes.
 
-The key is `VIRUSTOTAL_API_KEY`, from the environment or from Bitwarden Secrets Manager through `bwsecret`. The free key allows 4 requests a minute and 500 a day, and the script keeps to that. VirusTotal shares every file with its users, so send only what is published.
+The key is `VIRUSTOTAL_API_KEY`, from the environment or from Bitwarden Secrets Manager through `bwsecret`. The free key allows 4 requests a minute and 500 a day. The script sends one request every 16 seconds, and it does not count the requests of a day. VirusTotal shares every file with its users, so send only what is published.
 
 ## Fill in the submit form
 
