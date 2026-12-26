@@ -2,19 +2,27 @@
 #include "core/input.h"
 
 #include <algorithm>
-#include <iterator>
-#include <mutex>
-#include <utility>
-#ifndef _WIN32
-#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <mutex>
 #include <string>
+#include <utility>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #endif
 
 #include <SDL3/SDL.h>
 
 #include "app/app.h"
+#include "app/platform.h"
 #include "core/diag.h"
 #include "core/log.h"
 
@@ -27,6 +35,8 @@ std::mutex g_lock;
 bool g_sdl = false;
 SDL_Gamepad* g_pads[4] = {};
 Pad g_bridge;
+bool g_muted = false;
+QuietGate g_gates[4];
 
 void AddPad(SDL_JoystickID id) {
     for (SDL_Gamepad* pad : g_pads)
@@ -52,23 +62,6 @@ void RemovePad(SDL_JoystickID id) {
     }
 }
 
-// once a millisecond at most, however many ports and threads read
-void UpdatePads() {
-#ifdef _WIN32
-    static uint64_t last = 0;
-    uint64_t now = SDL_GetTicks();
-    if (!g_sdl || now == last) return;
-    last = now;
-    SDL_PumpEvents();
-    SDL_Event e;
-    while (SDL_PeepEvents(&e, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) == 1) {
-        if (e.type == SDL_EVENT_GAMEPAD_ADDED) AddPad(e.gdevice.which);
-        else if (e.type == SDL_EVENT_GAMEPAD_REMOVED) RemovePad(e.gdevice.which);
-    }
-#endif
-}
-
-#ifndef _WIN32
 // XBE_VIRTUAL_PAD=<file, relative to the executable's folder>: a test stand-in for a controller. SDL attaches a virtual
 // gamepad, which reaches Poll through the same SDL_Gamepad calls as a real one. Each new seq in the file sets its state:
 //   seq=<n> buttons=<SDL button names, comma separated> lx=<n> ly=<n> rx=<n> ry=<n> lt=<n> rt=<n>
@@ -131,7 +124,69 @@ void ApplyVirtualPad(const std::string& line) {
         SDL_SetJoystickVirtualAxis(g_virtual.joy, a, Sint16(std::clamp(raw, -32768, 32767)));
     }
 }
+
+void TickVirtualPad() {
+    if (!g_virtual.joy) return;
+    uint64_t now = SDL_GetTicks();
+    if (now - g_virtual.last_read < 10) return;
+    g_virtual.last_read = now;
+    std::ifstream file(g_virtual.file);
+    std::string line;
+    // A line without its line end is a file that the writer has not finished.
+    if (!std::getline(file, line) || file.eof()) return;
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+    if (line.rfind("seq=", 0) != 0) return;
+    long seq = std::atol(line.c_str() + 4);
+    if (seq == g_virtual.seq) return;
+    g_virtual.seq = seq;
+    ApplyVirtualPad(line);
+    LOGR("input: virtual pad %s", line.c_str());
+}
+
+// once a millisecond at most, however many ports and threads read
+void UpdatePads() {
+#ifdef _WIN32
+    static uint64_t last = 0;
+    uint64_t now = SDL_GetTicks();
+    if (!g_sdl || now == last) return;
+    last = now;
+    TickVirtualPad();
+    SDL_PumpEvents();
+    SDL_Event e;
+    while (SDL_PeepEvents(&e, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) == 1) {
+        if (e.type == SDL_EVENT_GAMEPAD_ADDED) AddPad(e.gdevice.which);
+        else if (e.type == SDL_EVENT_GAMEPAD_REMOVED) RemovePad(e.gdevice.which);
+    }
 #endif
+}
+
+Pad Read(int port) {
+    Pad p;
+    if (SDL_Gamepad* pad = port >= 0 && port < 4 ? g_pads[port] : nullptr) {
+        p.connected = true;
+        constexpr SDL_GamepadButton kButtons[] = {
+            SDL_GAMEPAD_BUTTON_DPAD_UP,   SDL_GAMEPAD_BUTTON_DPAD_DOWN,  SDL_GAMEPAD_BUTTON_DPAD_LEFT,
+            SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_START,     SDL_GAMEPAD_BUTTON_BACK,
+            SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK};
+        for (int i = 0; i < 8; i++) p.buttons |= uint16_t(SDL_GetGamepadButton(pad, kButtons[i]) << i);
+        // A B X Y black white
+        constexpr SDL_GamepadButton kAnalog[] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST,
+                                                 SDL_GAMEPAD_BUTTON_WEST,  SDL_GAMEPAD_BUTTON_NORTH,
+                                                 SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER};
+        for (int i = 0; i < 6; i++) p.analog[i] = SDL_GetGamepadButton(pad, kAnalog[i]) ? 0xFF : 0;
+        auto axis = [&](SDL_GamepadAxis a) { return int(SDL_GetGamepadAxis(pad, a)); };
+        // 0 to 32767 into 0 to 255
+        p.analog[6] = uint8_t(std::max(axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER), 0) >> 7);
+        p.analog[7] = uint8_t(std::max(axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), 0) >> 7);
+        // SDL's sticks have y down
+        // not plain negation: -32768 has no positive
+        p.lx = int16_t(axis(SDL_GAMEPAD_AXIS_LEFTX));
+        p.ly = int16_t(-1 - axis(SDL_GAMEPAD_AXIS_LEFTY));
+        p.rx = int16_t(axis(SDL_GAMEPAD_AXIS_RIGHTX));
+        p.ry = int16_t(-1 - axis(SDL_GAMEPAD_AXIS_RIGHTY));
+    }
+    return p;
+}
 
 }  // namespace
 
@@ -144,27 +199,7 @@ void OnEvent(const SDL_Event& e) {
 }
 
 #ifndef _WIN32
-void Tick() {
-    if (!g_virtual.joy) return;
-    uint64_t now = SDL_GetTicks();
-    if (now - g_virtual.last_read < 10) return;
-    g_virtual.last_read = now;
-    char buf[256] = {};
-    FILE* f = std::fopen(g_virtual.file.string().c_str(), "r");
-    if (!f) return;
-    bool got = std::fgets(buf, sizeof(buf), f) != nullptr;
-    std::fclose(f);
-    std::string line = got ? buf : "";
-    // A line without its line end is a file that the writer has not finished.
-    if (line.empty() || line.back() != '\n') return;
-    while (!line.empty() && (line.back() == '\n' || line.back() == '\r' || line.back() == ' ')) line.pop_back();
-    if (line.rfind("seq=", 0) != 0) return;
-    long seq = std::atol(line.c_str() + 4);
-    if (seq == g_virtual.seq) return;
-    g_virtual.seq = seq;
-    ApplyVirtualPad(line);
-    LOGR("input: virtual pad %s", line.c_str());
-}
+void Tick() { TickVirtualPad(); }
 #endif
 
 void Init() {
@@ -183,9 +218,7 @@ void Init() {
     }
     int v = SDL_GetVersion();
     LOGI("input: SDL %d.%d.%d", SDL_VERSIONNUM_MAJOR(v), SDL_VERSIONNUM_MINOR(v), SDL_VERSIONNUM_MICRO(v));
-#ifndef _WIN32
     AttachVirtualPad();
-#endif
     std::lock_guard lock(g_lock);
     g_sdl = true;
     int count = 0;
@@ -197,32 +230,12 @@ void Init() {
 
 Pad Poll(int port) {
     Pad p;
+    bool quiet = false;
     {
         std::lock_guard lock(g_lock);
         UpdatePads();
-        if (SDL_Gamepad* pad = port >= 0 && port < 4 ? g_pads[port] : nullptr) {
-            p.connected = true;
-            constexpr SDL_GamepadButton kButtons[] = {
-                SDL_GAMEPAD_BUTTON_DPAD_UP,   SDL_GAMEPAD_BUTTON_DPAD_DOWN,  SDL_GAMEPAD_BUTTON_DPAD_LEFT,
-                SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_START,     SDL_GAMEPAD_BUTTON_BACK,
-                SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK};
-            for (int i = 0; i < 8; i++) p.buttons |= uint16_t(SDL_GetGamepadButton(pad, kButtons[i]) << i);
-            // A B X Y black white
-            constexpr SDL_GamepadButton kAnalog[] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST,
-                                                     SDL_GAMEPAD_BUTTON_WEST,  SDL_GAMEPAD_BUTTON_NORTH,
-                                                     SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER};
-            for (int i = 0; i < 6; i++) p.analog[i] = SDL_GetGamepadButton(pad, kAnalog[i]) ? 0xFF : 0;
-            auto axis = [&](SDL_GamepadAxis a) { return int(SDL_GetGamepadAxis(pad, a)); };
-            // 0 to 32767 into 0 to 255
-            p.analog[6] = uint8_t(std::max(axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER), 0) >> 7);
-            p.analog[7] = uint8_t(std::max(axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), 0) >> 7);
-            // SDL's sticks have y down
-            // not plain negation: -32768 has no positive
-            p.lx = int16_t(axis(SDL_GAMEPAD_AXIS_LEFTX));
-            p.ly = int16_t(-1 - axis(SDL_GAMEPAD_AXIS_LEFTY));
-            p.rx = int16_t(axis(SDL_GAMEPAD_AXIS_RIGHTX));
-            p.ry = int16_t(-1 - axis(SDL_GAMEPAD_AXIS_RIGHTY));
-        }
+        p = Read(port);
+        quiet = StartedByLauncher() && (g_muted || !InFront());
     }
     if (app::kGame.pad) app::kGame.pad(port, p);
     if (port == 0 && diag::Bridge()) {
@@ -235,7 +248,41 @@ Pad Poll(int port) {
         if (g_bridge.rx) p.rx = g_bridge.rx;
         if (g_bridge.ry) p.ry = g_bridge.ry;
     }
-    return p;
+    if (!StartedByLauncher()) return p;
+    std::lock_guard lock(g_lock);
+    return g_gates[port].Pass(p, quiet);
+}
+
+bool StartedByLauncher() {
+    static const bool on = [] {
+        const char* v = std::getenv("RECOMPLAUNCHER");
+        return v && *v && *v != '0';
+    }();
+    return on;
+}
+
+bool InFront() {
+#ifdef _WIN32
+    DWORD process = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &process);
+    return process == GetCurrentProcessId();
+#else
+    return app::platform::HasFocus();
+#endif
+}
+
+std::array<Pad, 4> Controllers() {
+    std::lock_guard lock(g_lock);
+    UpdatePads();
+    return {Read(0), Read(1), Read(2), Read(3)};
+}
+
+void SetMuted(bool muted) {
+    std::lock_guard lock(g_lock);
+    g_muted = muted;
+    // also for a port that the game does not poll while it is muted
+    if (muted)
+        for (QuietGate& gate : g_gates) gate.Pass({}, true);
 }
 
 void SetBridgePad(const Pad& pad) {

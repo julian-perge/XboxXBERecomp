@@ -36,6 +36,7 @@
 #include <backends/imgui_impl_win32.h>
 
 #include "app/app.h"
+#include "app/quit_prompt.h"
 #include "bridge/bridge.h"
 #include "core/diag.h"
 #include "core/log.h"
@@ -2686,6 +2687,7 @@ void D3D12Backend::RenderUi() {
     ImGui_ImplWin32_NewFrame();
     ImGui::NewFrame();
     if (app::kGame.ui) app::kGame.ui(fps_);
+    app::DrawQuitPrompt();
     ImGui::Render();
     ID3D12DescriptorHeap* uh[] = {ui_heap_.Get()};
     cl_->SetDescriptorHeaps(1, uh);
