@@ -64,6 +64,11 @@ void RemovePad(SDL_JoystickID id) {
     }
 }
 
+// XBE_VIRTUAL_PAD and XBE_VIRTUAL_PAD2 each name a file relative to the data folder, by default the executable's folder.
+// SDL attaches a virtual gamepad for each file. It reaches Poll through the same SDL_Gamepad calls as a real one.
+// Each new seq in the file sets its state:
+//   seq=<n> buttons=<SDL button names, comma separated> lx=<n> ly=<n> rx=<n> ry=<n> lt=<n> rt=<n>
+// Sticks are -32768 to 32767 with y down and triggers are 0 to 32767, as SDL_GetGamepadAxis reports them.
 struct VirtualPad {
     std::filesystem::path file;
     SDL_Joystick* joy = nullptr;
