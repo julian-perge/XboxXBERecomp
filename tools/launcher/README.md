@@ -47,15 +47,15 @@ The run without `--data` uses `RECOMPLAUNCHER_DATA` so it leaves your own data a
 releases/
   julian-perge__urbz-recomp/
     entry.json
-    v0.6.0-jp.3/Urbz-v0.6.0-jp.3-windows-x64.zip
-    v0.6.0-jp.4/Urbz-v0.6.0-jp.4-windows-x64.zip
+    v0.6.0-jp.3/Urbz-v0.6.0-jp.3-macos-arm64.zip
+    v0.6.0-jp.4/Urbz-v0.6.0-jp.4-macos-arm64.zip
 ```
 
 Each tag folder is a release, and the one with the newest folder time is the latest. Add a folder while the launcher runs to offer an update. `entry.json` lists the game in the catalog, with the fields of the launcher's own `pc-catalog.json`:
 
 ```json
 {
-  "id": "local-urbz",
+  "id": "local-urbz-recomp",
   "name": "Urbz recomp",
   "game": "The Urbz: Sims in the City",
   "origin": "xbox",
@@ -85,6 +85,8 @@ uv run tools/launcher/rlctl.py stop state
 `click state Downloads` clicks the first enabled control whose label starts with `Downloads`.
 `pick state "Frame rate limit" 60` picks the exact choice in that setting.
 `wait state 90 "Ready to Play" "Try Again"` prints the first match on screen and fails if neither appears in 90 seconds.
+
+[Rehearse on a clean Mac](clean_mac/README.md) covers the guest, the local site and the save check across an update.
 
 ## Scan a release with VirusTotal
 
