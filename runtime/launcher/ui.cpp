@@ -538,8 +538,11 @@ void Ui::BuildDiscPage() {
                Escape(c.state == DiscState::Ready ? "Ready" : c.why) + "</div></div>";
     }
     if (found_.empty())
-        rml = "<div class=\"page-text\">No disc was found beside the game. Put the disc image or the game's files in "
-              "the assets folder, or browse for them.</div>";
+        rml = std::string("<div class=\"page-text\">") +
+              (AppContents().empty() ? "No disc was found beside the game. Put the disc image or the game's files in the "
+                                       "assets folder, or browse for them."
+                                     : "No disc was chosen. Browse for the disc image or the folder with the game's files.") +
+              "</div>";
     doc_->GetElementById("disc-list")->SetInnerRML(rml);
 }
 
@@ -944,7 +947,8 @@ void Ui::SystemBrowse(bool folder) {
         (*state)->path = PathFromUtf8(list[0]);
     };
     auto* data = new std::shared_ptr<PickState>(pick_);
-    std::string start = Utf8Path(BrowseStart());
+    // with a slash at the end, because SDL opens the parent folder of a path without one
+    std::string start = Utf8Path(BrowseStart() / "");
     if (folder) {
         SDL_ShowOpenFolderDialog(done, data, window_, start.c_str(), false);
     } else {
