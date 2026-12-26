@@ -3,7 +3,7 @@
 # requires-python = ">=3.15"
 # dependencies = []
 # ///
-"""Checks which folders a game uses in a macOS app and outside one, up to the load of Vulkan.
+"""Checks which folders a game uses in a macOS app and outside one, and how its window opens.
 
   uv run tests/mac_app/run.py
 
@@ -143,6 +143,10 @@ def starts(
     mac.check(status == 0, f"{name}: the start ended with {status}")
     mac.check(f"library {library}" in lines, f"{name}: no library {library} in {lines}")
     mac.check(f"vulkan {use.vulkan}" in lines, f"{name}: no Vulkan library {use.vulkan} in {lines}")
+    mac.check(
+        lines[-2:] == ["window shown", "window raised"],
+        f"{name}: the window was not raised: {lines}",
+    )
     mac.check("preset Recommended" in lines, f"{name}: no preset in {lines}")
     mac.check("preset Steam Deck" not in lines, f"{name}: a Mac gets the preset Steam Deck")
 
