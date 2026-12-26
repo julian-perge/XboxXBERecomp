@@ -226,6 +226,7 @@ private:
     void Resize();
     void Render();
     std::string Query(const std::string& what);
+    fs::path BrowseStart() const;
     void SystemBrowse(bool folder);
     std::string Glyph(Command command) const;
 
@@ -927,6 +928,14 @@ void Ui::CloseDialog() {
     SetFocus(dialog_return_, false);
 }
 
+// Where the player starts to look for a disc: beside the chosen one, else beside the game. The program of an app is in
+// a folder that Finder hides, so an app starts in the home folder.
+fs::path Ui::BrowseStart() const {
+    if (disc_) return disc_->path.parent_path();
+    const char* home = AppContents().empty() ? nullptr : std::getenv("HOME");
+    return home ? fs::path(home) : ExeDir();
+}
+
 void Ui::SystemBrowse(bool folder) {
     auto done = [](void* data, const char* const* list, int) {
         std::unique_ptr<std::shared_ptr<PickState>> state(static_cast<std::shared_ptr<PickState>*>(data));
@@ -935,7 +944,7 @@ void Ui::SystemBrowse(bool folder) {
         (*state)->path = PathFromUtf8(list[0]);
     };
     auto* data = new std::shared_ptr<PickState>(pick_);
-    std::string start = disc_ ? Utf8Path(disc_->path.parent_path()) : Utf8Path(ExeDir());
+    std::string start = Utf8Path(BrowseStart());
     if (folder) {
         SDL_ShowOpenFolderDialog(done, data, window_, start.c_str(), false);
     } else {
@@ -995,7 +1004,7 @@ void Ui::Activate(const std::string& action, int dir) {
         SystemBrowse(action == "browse-folder");
     } else if (action == "browse-here") {
         browse_roots_ = false;
-        browse_dir_ = disc_ ? disc_->path.parent_path() : ExeDir();
+        browse_dir_ = BrowseStart();
         BuildBrowse();
         ShowPage("browse");
         FocusPageStart();
