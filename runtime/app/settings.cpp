@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cstdlib>
 #include <fstream>
 #include <mutex>
 #include <sstream>
@@ -160,12 +161,21 @@ Mode Desktop() {
 #endif
 }
 
+DisplayMode EffectiveDisplayMode() {
+    static const bool big_picture = [] {
+        const char* mode = std::getenv("RECOMPLAUNCHER_MODE");
+        return mode && std::string_view(mode) == "bigpicture";
+    }();
+    return big_picture ? DisplayMode::Borderless : Get().display_mode;
+}
+
 Mode Output() {
     const Settings& s = Get();
-    if (s.display_mode != DisplayMode::Borderless && s.width && s.height) return {s.width, s.height};
+    DisplayMode mode = EffectiveDisplayMode();
+    if (mode != DisplayMode::Borderless && s.width && s.height) return {s.width, s.height};
 #ifndef _WIN32
     platform::Size client = platform::ClientSize();
-    if (s.display_mode == DisplayMode::Borderless && client.width && client.height) return {client.width, client.height};
+    if (mode == DisplayMode::Borderless && client.width && client.height) return {client.width, client.height};
 #endif
     return Desktop();
 }
@@ -190,11 +200,11 @@ Mode CachedOutput() {
     static Mode mode{};
     const Settings& s = Get();
 #ifdef _WIN32
-    Key now{s.width, s.height, s.display_mode, MonitorFromWindow(static_cast<HWND>(Window()), MONITOR_DEFAULTTOPRIMARY)};
+    Key now{s.width, s.height, EffectiveDisplayMode(), MonitorFromWindow(static_cast<HWND>(Window()), MONITOR_DEFAULTTOPRIMARY)};
 #else
     platform::Size desk = platform::DesktopSize();
     platform::Size client = platform::ClientSize();
-    Key now{s.width, s.height, s.display_mode, uint64_t(desk.width) << 32 | desk.height,
+    Key now{s.width, s.height, EffectiveDisplayMode(), uint64_t(desk.width) << 32 | desk.height,
             uint64_t(client.width) << 32 | client.height};
 #endif
     std::lock_guard<std::mutex> guard(lock);
