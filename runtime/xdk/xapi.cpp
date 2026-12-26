@@ -109,7 +109,7 @@ HLE_STDCALL(XInputGetState, 2) {
     if (!p.connected) return 1167;  // ERROR_DEVICE_NOT_CONNECTED
     std::lock_guard<std::mutex> lock(g_ports_lock);
     Handle& h = g_handles[a[0]];
-    const bool changed = std::memcmp(&p, &h.last, sizeof(p)) != 0;
+    const bool changed = p != h.last;
     if (changed) h.packet++;
     h.last = p;
     if (PadTrace() && (changed || !h.traced)) {

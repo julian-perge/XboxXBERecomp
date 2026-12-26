@@ -17,12 +17,13 @@ public:
     bool Step(uint64_t now_ms, bool in_front, const std::array<input::Pad, 4>& pads) {
         constexpr uint64_t kHoldMs = 1000;
         constexpr int kStickTilted = 16000;
-        enum : uint32_t { kClicks = 1, kLeft = 2, kRight = 4, kA = 8, kB = 16, kAll = 31 };
+        enum : uint32_t { kLeft = 1, kRight = 2, kA = 4, kB = 8, kClicks = 16, kAll = 255 };  // kClicks << controller
         bool connected = false;
         uint32_t held = 0;
-        for (const input::Pad& p : pads) {
+        for (int i = 0; i < 4; i++) {
+            const input::Pad& p = pads[i];
             connected |= p.connected;
-            if ((p.buttons & 0xC0) == 0xC0) held |= kClicks;
+            if ((p.buttons & 0xC0) == 0xC0) held |= kClicks << i;
             if (p.buttons & 0x04 || p.lx < -kStickTilted) held |= kLeft;
             if (p.buttons & 0x08 || p.lx > kStickTilted) held |= kRight;
             if (p.analog[0]) held |= kA;
@@ -32,12 +33,15 @@ public:
         held_ = in_front ? held : kAll;
 
         if (!open_) {
-            if (pressed & kClicks) clicks_since_ = now_ms;
-            if (!in_front || !(held & kClicks)) clicks_since_.reset();
-            if (clicks_since_ && now_ms - *clicks_since_ >= kHoldMs) {
-                open_ = true;
+            for (int i = 0; i < 4; i++) {
+                std::optional<uint64_t>& since = clicks_since_[i];
+                if (pressed & kClicks << i) since = now_ms;
+                if (!in_front || !(held & kClicks << i)) since.reset();
+                open_ |= since && now_ms - *since >= kHoldMs;
+            }
+            if (open_) {
                 choice_ = Choice::KeepPlaying;
-                clicks_since_.reset();
+                clicks_since_ = {};
             }
             return false;
         }
@@ -60,7 +64,7 @@ private:
     bool open_ = false;
     Choice choice_ = Choice::KeepPlaying;
     uint32_t held_ = ~0u;
-    std::optional<uint64_t> clicks_since_;
+    std::array<std::optional<uint64_t>, 4> clicks_since_;  // by controller
 };
 
 // each frame inside the ImGui frame, after GameInfo::ui; without RecompLauncher it does nothing

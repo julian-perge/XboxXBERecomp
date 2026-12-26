@@ -1,5 +1,6 @@
 // What a controller does in a game that RecompLauncher started: the prompt to quit and the presses that the game gets.
 #include <cstdio>
+#include <cstring>
 #include <functional>
 #include <string>
 #include <vector>
@@ -93,6 +94,15 @@ const std::vector<Case> kCases = {
          g.Hold(kNothing, 100);
          g.second = Pressed(kRightClick);
          g.Hold(Pressed(kLeftClick), 3000);
+         return !g.prompt.Open();
+     }},
+    {"two controllers that hold both clicks one after the other for 1 s open nothing",
+     [](Game& g) {
+         g.Hold(kNothing, 100);
+         g.Hold(kClicks, 500);
+         g.second = kClicks;
+         g.Hold(kClicks, 100);
+         g.Hold(kNothing, 700);
          return !g.prompt.Open();
      }},
     {"both stick clicks for 1 s open the prompt with Keep Playing selected",
@@ -246,6 +256,14 @@ const std::vector<Case> kCases = {
          g.Hold(kA, 100);
          const input::Pad read = g.gate.Pass(Pressed(kDpadLeft, true), false);
          return !g.leaked && read.buttons == kDpadLeft && !read.analog[0];
+     }},
+    {"two equal states with another padding byte are no change",
+     [](Game&) {
+         input::Pad a = kA, b = kA;
+         std::memset(reinterpret_cast<char*>(&a) + 1, 0x00, 1);
+         std::memset(reinterpret_cast<char*>(&b) + 1, 0xFF, 1);
+         const bool bytes_differ = std::memcmp(&a, &b, sizeof(a)) != 0;
+         return bytes_differ && a == b && a != kB;
      }},
     {"a stick that rests beside its middle plays again at once",
      [](Game& g) {

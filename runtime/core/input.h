@@ -13,6 +13,9 @@ struct Pad {
     uint16_t buttons = 0;  // dpad up/down/left/right, start, back, left thumb, right thumb
     uint8_t analog[8] = {};  // A B X Y black white left trigger right trigger
     int16_t lx = 0, ly = 0, rx = 0, ry = 0;
+
+    // not memcmp: the byte after connected is padding, which holds any value
+    bool operator==(const Pad&) const = default;
 };
 
 // What a controller held while the game read nothing counts again only after a release.
