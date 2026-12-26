@@ -4,7 +4,9 @@ src-tauri/src/assets.rs at 54c8697, for x64 on Windows and Linux and for Apple s
 tests/launcher_file/release-file-cases.json is the launcher's own list of cases for this rule.
 """
 
+import plistlib
 import re
+from xml.parsers.expat import ExpatError
 
 OS_WORDS = {
     "windows": {"windows", "win", "win64", "win32", "win10", "msvc", "pc"},
@@ -73,6 +75,18 @@ OTHER_PLATFORMS = set(
     """.split()
 )
 VERSION = re.compile(r"(?:^|[^a-z0-9])(?:v?[0-9]+(?:\.[0-9]+)+|v[0-9]+)")
+
+
+def app_executable(plist: bytes) -> str:
+    """The file name in Contents/MacOS, for both a zip and an unpacked app."""
+    try:
+        info = plistlib.loads(plist)
+    except (ValueError, ExpatError, TypeError, IndexError, OverflowError) as error:
+        raise ValueError("cannot read Info.plist") from error
+    name = info.get("CFBundleExecutable") if isinstance(info, dict) else None
+    if not isinstance(name, str) or name in ("", ".", "..") or any(c in name for c in "/\\\0"):
+        raise ValueError("Info.plist needs a file name in CFBundleExecutable")
+    return name
 
 
 def words(name: str) -> set[str]:
