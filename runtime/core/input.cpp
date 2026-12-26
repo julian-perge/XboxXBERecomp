@@ -47,11 +47,12 @@ void AddPad(SDL_JoystickID id) {
     *slot = SDL_OpenGamepad(id);
     const char* name = *slot ? SDL_GetGamepadName(*slot) : SDL_GetError();
 #ifdef _WIN32
-    LOGI("input: controller %d %s: %s", int(slot - g_pads) + 1, *slot ? "plugged in" : "failed to open", name ? name : "");
+    const auto level = SDL_IsJoystickVirtual(id) ? logx::Level::Report : logx::Level::Info;
 #else
-    // The unattended tests wait for this line, and a release log keeps Report lines only.
-    LOGR("input: controller %d %s: %s", int(slot - g_pads) + 1, *slot ? "plugged in" : "failed to open", name ? name : "");
+    const auto level = logx::Level::Report;
 #endif
+    logx::Write(level, "input: controller %d %s: %s", int(slot - g_pads) + 1, *slot ? "plugged in" : "failed to open",
+                name ? name : "");
 }
 
 void RemovePad(SDL_JoystickID id) {
@@ -63,8 +64,9 @@ void RemovePad(SDL_JoystickID id) {
     }
 }
 
-// XBE_VIRTUAL_PAD=<file, relative to the executable's folder>: a test stand-in for a controller. SDL attaches a virtual
-// gamepad, which reaches Poll through the same SDL_Gamepad calls as a real one. Each new seq in the file sets its state:
+// XBE_VIRTUAL_PAD and XBE_VIRTUAL_PAD2 each name a file relative to the data folder, by default the executable's folder.
+// SDL attaches a virtual gamepad for each file. It reaches Poll through the same SDL_Gamepad calls as a real one.
+// Each new seq in the file sets its state:
 //   seq=<n> buttons=<SDL button names, comma separated> lx=<n> ly=<n> rx=<n> ry=<n> lt=<n> rt=<n>
 // Sticks are -32768 to 32767 with y down and triggers are 0 to 32767, as SDL_GetGamepadAxis reports them.
 struct VirtualPad {
@@ -72,10 +74,10 @@ struct VirtualPad {
     SDL_Joystick* joy = nullptr;
     long seq = -1;
     uint64_t last_read = 0;
-} g_virtual;
+} g_virtual[2];
 
-void AttachVirtualPad() {
-    const char* v = std::getenv("XBE_VIRTUAL_PAD");
+void AttachVirtualPad(VirtualPad& pad, const char* variable) {
+    const char* v = std::getenv(variable);
     if (!v || !v[0]) return;
     SDL_VirtualJoystickDesc desc;
     SDL_INIT_INTERFACE(&desc);
@@ -84,16 +86,16 @@ void AttachVirtualPad() {
     desc.nbuttons = SDL_GAMEPAD_BUTTON_DPAD_RIGHT + 1;  // These are the standard buttons in SDL_GamepadButton order.
     desc.name = "XBE virtual pad";
     SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
-    g_virtual.joy = id ? SDL_OpenJoystick(id) : nullptr;
-    if (!g_virtual.joy) {
-        LOGE("input: XBE_VIRTUAL_PAD is set but SDL attached no virtual gamepad: %s", SDL_GetError());
+    pad.joy = id ? SDL_OpenJoystick(id) : nullptr;
+    if (!pad.joy) {
+        LOGE("input: %s is set but SDL attached no virtual gamepad: %s", variable, SDL_GetError());
         return;
     }
-    g_virtual.file = app::DataDir() / v;
-    LOGR("input: virtual pad attached, states come from %s", g_virtual.file.string().c_str());
+    pad.file = app::DataDir() / v;
+    LOGR("input: virtual pad attached, states come from %s", pad.file.string().c_str());
 }
 
-void ApplyVirtualPad(const std::string& line) {
+void ApplyVirtualPad(SDL_Joystick* joy, const std::string& line) {
     bool down[SDL_GAMEPAD_BUTTON_DPAD_RIGHT + 1] = {};
     int axes[SDL_GAMEPAD_AXIS_COUNT] = {};
     for (size_t at = 0; at < line.size();) {
@@ -118,29 +120,29 @@ void ApplyVirtualPad(const std::string& line) {
         for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; a++)
             if (key == kAxes[a]) axes[a] = std::clamp(std::atoi(value.c_str()), -32768, 32767);
     }
-    for (int b = 0; b <= SDL_GAMEPAD_BUTTON_DPAD_RIGHT; b++) SDL_SetJoystickVirtualButton(g_virtual.joy, b, down[b]);
+    for (int b = 0; b <= SDL_GAMEPAD_BUTTON_DPAD_RIGHT; b++) SDL_SetJoystickVirtualButton(joy, b, down[b]);
     for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; a++) {
         // SDL reads a virtual trigger axis over its whole range: -32768 is released and 32767 is fully pressed
         int raw = a >= SDL_GAMEPAD_AXIS_LEFT_TRIGGER ? axes[a] * 2 - 32768 : axes[a];
-        SDL_SetJoystickVirtualAxis(g_virtual.joy, a, Sint16(std::clamp(raw, -32768, 32767)));
+        SDL_SetJoystickVirtualAxis(joy, a, Sint16(std::clamp(raw, -32768, 32767)));
     }
 }
 
-void TickVirtualPad() {
-    if (!g_virtual.joy) return;
+void TickVirtualPad(VirtualPad& pad) {
+    if (!pad.joy) return;
     uint64_t now = SDL_GetTicks();
-    if (now - g_virtual.last_read < 10) return;
-    g_virtual.last_read = now;
-    std::ifstream file(g_virtual.file);
+    if (now - pad.last_read < 10) return;
+    pad.last_read = now;
+    std::ifstream file(pad.file);
     std::string line;
     // A line without its line end is a file that the writer has not finished.
     if (!std::getline(file, line) || file.eof()) return;
     while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
     if (line.rfind("seq=", 0) != 0) return;
     long seq = std::atol(line.c_str() + 4);
-    if (seq == g_virtual.seq) return;
-    g_virtual.seq = seq;
-    ApplyVirtualPad(line);
+    if (seq == pad.seq) return;
+    pad.seq = seq;
+    ApplyVirtualPad(pad.joy, line);
     LOGR("input: virtual pad %s", line.c_str());
 }
 
@@ -151,7 +153,7 @@ void UpdatePads() {
     uint64_t now = SDL_GetTicks();
     if (!g_sdl || now == last) return;
     last = now;
-    TickVirtualPad();
+    for (VirtualPad& pad : g_virtual) TickVirtualPad(pad);
     SDL_PumpEvents();
     SDL_Event e;
     while (SDL_PeepEvents(&e, 1, SDL_GETEVENT, SDL_EVENT_FIRST, SDL_EVENT_LAST) == 1) {
@@ -209,7 +211,9 @@ void OnEvent(const SDL_Event& e) {
 }
 
 #ifndef _WIN32
-void Tick() { TickVirtualPad(); }
+void Tick() {
+    for (VirtualPad& pad : g_virtual) TickVirtualPad(pad);
+}
 #endif
 
 void Init() {
@@ -228,7 +232,8 @@ void Init() {
     }
     int v = SDL_GetVersion();
     LOGI("input: SDL %d.%d.%d", SDL_VERSIONNUM_MAJOR(v), SDL_VERSIONNUM_MINOR(v), SDL_VERSIONNUM_MICRO(v));
-    AttachVirtualPad();
+    AttachVirtualPad(g_virtual[0], "XBE_VIRTUAL_PAD");
+    AttachVirtualPad(g_virtual[1], "XBE_VIRTUAL_PAD2");
     std::lock_guard lock(g_lock);
     g_sdl = true;
     int count = 0;

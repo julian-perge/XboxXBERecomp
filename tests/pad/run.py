@@ -16,9 +16,11 @@ OUT = REPO / "out" / "pad"
 def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     host = OUT / ("host.exe" if os.name == "nt" else "host")
-    flags = ["-std=c++20", "-O1", "-g", "-Wall", "-Wextra", "-I", REPO / "runtime"]
-    subprocess.run(["clang++", *flags, HERE / "host.cpp", "-o", host], check=True)
-    return subprocess.run([host], check=False).returncode
+    configure = ["cmake", "-S", HERE, "-B", OUT, "-G", "Ninja", "-DCMAKE_CXX_COMPILER=clang++"]
+    subprocess.run(configure, check=True)
+    subprocess.run(["cmake", "--build", OUT, "--target", "host"], check=True)
+    env = dict(os.environ, XBE_VIRTUAL_PAD="first.txt", XBE_VIRTUAL_PAD2="second.txt")
+    return subprocess.run([host], cwd=OUT, env=env, check=False).returncode
 
 
 if __name__ == "__main__":

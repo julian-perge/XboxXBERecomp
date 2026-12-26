@@ -19,11 +19,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
 
 #include "core/diag.h"
+#include "core/log.h"
 #include "gpu/backend.h"
 #include "gpu/pass_hlsl.h"
 #include "gpu/shaders.h"
@@ -38,6 +40,29 @@ constexpr DXGI_FORMAT kBgra = DXGI_FORMAT_B8G8R8A8_UNORM;
 // perf diagnostic: where a frame's time goes, logged once a second with diag::Perf, in a release build too
 using PerfClock = std::chrono::steady_clock;
 double PerfMs(PerfClock::time_point t);
+
+struct GameSpeed {
+    std::optional<PerfClock::time_point> start;
+    double seconds = 0;
+    int frames = 0;
+
+    void Step(double dt, PerfClock::time_point now) {
+        if (!start) {
+            start = now;
+            return;
+        }
+        seconds += dt;
+        frames++;
+        const double real = std::chrono::duration<double>(now - *start).count();
+        if (real < 5.0) return;
+        LOGR("speed: %.3f game seconds per second at %.1f fps", seconds / real, frames / real);
+        start = now;
+        seconds = 0;
+        frames = 0;
+    }
+};
+
+void LogGameSpeed(double dt);
 
 struct Perf {
     // milliseconds
