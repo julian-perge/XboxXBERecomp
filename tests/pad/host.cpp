@@ -41,15 +41,17 @@ bool Quiet(const input::Pad& p) {
 // one player at one game, joined as the runtime joins them: the prompt steps each frame, then the game polls
 struct Game {
     app::QuitPrompt prompt;
+    input::FrontState front;
     input::QuietGate gate;
     uint64_t now = 5000;
-    bool in_front = true;
+    bool focused = true;
     bool quit = false;
     bool leaked = false;  // the game read a press
     input::Pad second = {};
 
     void Hold(const input::Pad& pad, int ms) {
         for (const uint64_t end = now + uint64_t(ms); now < end; now += kFrameMs) {
+            const bool in_front = front.InFront(focused);
             quit |= prompt.Step(now, in_front, {pad, second, {}, {}});
             leaked |= !Quiet(gate.Pass(pad, prompt.Open() || !in_front));
         }
@@ -190,10 +192,10 @@ const std::vector<Case> kCases = {
      }},
     {"both stick clicks open nothing while the game is not in front",
      [](Game& g) {
-         g.in_front = false;
          g.Hold(kNothing, 100);
+         g.focused = false;
          g.Hold(kClicks, 3000);
-         g.in_front = true;
+         g.focused = true;
          g.Hold(kClicks, 3000);
          return !g.prompt.Open();
      }},
@@ -201,19 +203,19 @@ const std::vector<Case> kCases = {
      [](Game& g) {
          g.Open();
          g.Tap(Pressed(kDpadRight));
-         g.in_front = false;
+         g.focused = false;
          g.Tap(kA);
          g.Hold(kA, 100);
-         g.in_front = true;
+         g.focused = true;
          g.Hold(kA, 100);
          return g.prompt.Open() && !g.quit;
      }},
     {"what is held when a minimized game comes back answers no prompt",
      [](Game& g) {
          g.Open();
-         g.in_front = false;
+         g.focused = false;
          g.Hold(kNothing, kFrameMs);  // the last frame before the window draws no more
-         g.in_front = true;
+         g.focused = true;
          g.Hold(kB, 100);
          return g.prompt.Open();
      }},
@@ -223,6 +225,33 @@ const std::vector<Case> kCases = {
          if (g.leaked) return false;
          g.Hold(kA, 100);
          return g.leaked;
+     }},
+    {"a game that never had the focus reads every press",
+     [](Game& g) {
+         g.focused = false;
+         g.Hold(kNothing, 100);
+         if (g.leaked) return false;
+         g.Hold(kA, 100);
+         return g.leaked;
+     }},
+    {"in a game that never had the focus the prompt opens and quits",
+     [](Game& g) {
+         g.focused = false;
+         g.Open();
+         g.Tap(Pressed(kDpadRight));
+         g.Tap(kA);
+         return g.quit && !g.leaked;
+     }},
+    {"a game that got the focus late and lost it reads nothing",
+     [](Game& g) {
+         g.focused = false;
+         g.Tap(kA);
+         g.focused = true;
+         g.Hold(kNothing, 100);
+         g.leaked = false;
+         g.focused = false;
+         g.Tap(kA);
+         return !g.leaked;
      }},
     {"the game reads nothing while the prompt is open, nor the A that closed it",
      [](Game& g) {
@@ -237,22 +266,24 @@ const std::vector<Case> kCases = {
      }},
     {"the game reads nothing while it is not in front, nor what is held when it comes back",
      [](Game& g) {
-         g.in_front = false;
+         g.Hold(kNothing, 100);
+         g.focused = false;
          input::Pad all = Pressed(0xFF, true, true);
          for (uint8_t& v : all.analog) v = 0xFF;
          all.lx = all.ry = 32767;
          all.ly = all.rx = -32768;
          for (int i = 0; i < 5; i++) g.Tap(all);
          g.Hold(all, 100);
-         g.in_front = true;
+         g.focused = true;
          g.Hold(all, 2000);
          return !g.leaked;
      }},
     {"a control that is held when the game comes back does not hold back another one",
      [](Game& g) {
-         g.in_front = false;
+         g.Hold(kNothing, 100);
+         g.focused = false;
          g.Hold(kA, 100);
-         g.in_front = true;
+         g.focused = true;
          g.Hold(kA, 100);
          const input::Pad read = g.gate.Pass(Pressed(kDpadLeft, true), false);
          return !g.leaked && read.buttons == kDpadLeft && !read.analog[0];
@@ -267,7 +298,8 @@ const std::vector<Case> kCases = {
      }},
     {"a stick that rests beside its middle plays again at once",
      [](Game& g) {
-         g.in_front = false;
+         g.Hold(kNothing, 100);
+         g.focused = false;
          g.Hold(Tilted(3000), 100);
          return g.gate.Pass(Tilted(3000), false).lx == 3000 && g.gate.Pass(Tilted(30000), false).lx == 30000;
      }},

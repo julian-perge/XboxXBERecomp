@@ -262,12 +262,11 @@ bool StartedByLauncher() {
 }
 
 bool InFront() {
+    static FrontState state;
 #ifdef _WIN32
-    DWORD process = 0;
-    GetWindowThreadProcessId(GetForegroundWindow(), &process);
-    return process == GetCurrentProcessId();
+    return state.InFront(GetForegroundWindow() == app::Window());
 #else
-    return app::platform::HasFocus();
+    return state.InFront(app::platform::HasFocus());
 #endif
 }
 

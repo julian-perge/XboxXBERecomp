@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 
@@ -16,6 +17,19 @@ struct Pad {
 
     // not memcmp: the byte after connected is padding, which holds any value
     bool operator==(const Pad&) const = default;
+};
+
+// RecompLauncher can start a game behind another window, and a player with only a controller cannot bring it to the
+// front. So a game that never had the focus counts as in front.
+class FrontState {
+public:
+    bool InFront(bool focused) {
+        if (focused) had_focus_ = true;
+        return focused || !had_focus_;
+    }
+
+private:
+    std::atomic<bool> had_focus_{false};
 };
 
 // What a controller held while the game read nothing counts again only after a release.
@@ -49,10 +63,10 @@ void Tick();
 #endif
 uint16_t HeldOnAnyController();  // face buttons as XINPUT_GAMEPAD_A/B/X/Y masks, GameInfo::pad left out
 // the controller on that port, then GameInfo::pad; nothing pressed while a game that RecompLauncher started is muted or
-// not in front
+// not InFront
 Pad Poll(int port);
 bool StartedByLauncher();
-bool InFront();
+bool InFront();  // the game window has the focus, or never had it
 std::array<Pad, 4> Controllers();  // as they are, without GameInfo::pad
 void SetMuted(bool muted);
 void SetBridgePad(const Pad& pad);
