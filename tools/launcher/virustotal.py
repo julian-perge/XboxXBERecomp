@@ -11,6 +11,7 @@ A file that VirusTotal has already is not sent again. The links go to stdout, on
 package in the order given, and all else goes to stderr. --no-wait prints the links as soon as the
 files are there, before the scan is done. The exit code is 0 when each file has a finished report
 with no detection, 1 when an engine calls a file malicious or suspicious, and 2 when a step failed.
+With --no-wait it is 0 also for a file whose scan is not done.
 
 The key is VIRUSTOTAL_API_KEY, from the environment or from `bwsecret get`. VirusTotal shares each
 file with its users, so give it only files that everybody may have.
