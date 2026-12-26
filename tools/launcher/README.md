@@ -30,6 +30,17 @@ It must be an executable file in `Contents/MacOS`. Its name gives the setup stam
 
 ## Rehearse a release
 
+Run setup on an unpacked test copy. On macOS, give it the whole app. Use only a trusted copy because the script removes its quarantine mark before each start.
+
+```
+uv run tools/launcher/setup_cases.py Urbz.app --disc urbz.iso --other bustinout.iso \
+  first second kill-translate kill-compile kill-link two-at-once wrong-disc empty-file cut-image full-drive
+```
+
+Each case checks the exit code, output and processes left behind. Omit the case names to run all cases.
+For `kill-update` on an app, the script changes the compiler key in a copy of the setup stamp to force a relink.
+The run without `--data` uses `RECOMPLAUNCHER_DATA` so it leaves your own data alone.
+
 `standin_site.py` answers the launcher in place of its website, from a folder on your computer:
 
 ```
@@ -50,8 +61,12 @@ Each tag folder is a release, and the one with the newest folder time is the lat
   "origin": "xbox",
   "repo": "julian-perge/urbz-recomp",
   "author": "julian-perge",
-  "systems": ["windows", "linux"],
-  "assets": {"windows": "Urbz-*-windows-x64.zip", "linux": "Urbz-*-linux-x64.tar.zst"}
+  "systems": ["windows", "linux", "macos"],
+  "assets": {
+    "windows": "Urbz-*-windows-x64.zip",
+    "linux": "Urbz-*-linux-x64.tar.zst",
+    "macos": "Urbz-*-macos-arm64.zip"
+  }
 }
 ```
 
@@ -66,6 +81,10 @@ uv run tools/launcher/rlctl.py stop state
 ```
 
 `rlctl.py` drives the launcher through its test control. `snap` prints what is on the screen, `press` sends controller buttons, and `call` runs any other tool of the test control. A press always goes to the main window, so it cannot answer the quick menu that lies over a game. `--home` works on Linux and macOS only. Use Windows Sandbox for a clean start on Windows.
+
+`click state Downloads` clicks the first enabled control whose label starts with `Downloads`.
+`pick state "Frame rate limit" 60` picks the exact choice in that setting.
+`wait state 90 "Ready to Play" "Try Again"` prints the first match on screen and fails if neither appears in 90 seconds.
 
 ## Scan a release with VirusTotal
 

@@ -17,11 +17,14 @@ import urllib.request
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
+from unittest.mock import Mock, call, patch
 
 HERE = Path(__file__).resolve().parent
 TOOLS = HERE.parent.parent / "tools" / "launcher"
 sys.path.insert(0, str(TOOLS))
 
+import rlctl
+import setup_cases
 from check_file import problems
 from release_file import pick
 
@@ -280,6 +283,59 @@ class ReleaseFile(unittest.TestCase):
                 with self.subTest(game, system=system):
                     self.assertEqual(pick(files, system), expected)
             self.assertIsNone(pick([names["windows"], names["linux"]], "macos"))
+
+
+class Rehearsal(InAFolder):
+    def test_setup_runs_the_program_inside_the_app_with_separate_data(self) -> None:
+        folder = self.new_folder()
+        app = folder / "The Game.app"
+        contents = app / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        (contents / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "Urbz"}))
+        game = contents / "MacOS/Urbz"
+        game.touch()
+        disc, data = folder / "disc.iso", folder / "data"
+        with patch.object(subprocess, "Popen") as start, patch.object(subprocess, "run"):
+            start.return_value.stdout = io.BytesIO()
+            start.return_value.stderr = io.BytesIO()
+            setup = setup_cases.Setup(app, disc, data)
+            setup.wait()
+            command = [game, "--prepare", "--game", disc, "--data", data]
+            self.assertEqual(start.call_args.args[0], command)
+            self.assertEqual(start.call_args.kwargs["cwd"], game.parent)
+            self.assertEqual(setup.build, data / "build")
+            setup = setup_cases.Setup(app, disc, data, via_env=True)
+            setup.wait()
+            self.assertEqual(start.call_args.args[0], command[:-2])
+            self.assertEqual(start.call_args.kwargs["env"]["RECOMPLAUNCHER_DATA"], str(data))
+
+    def test_click_skips_disabled_buttons_and_pick_uses_the_option_after_scrolling(self) -> None:
+        control = Mock()
+        row = {"ref": "row", "label": "HUD: Modern"}
+        option = {"ref": "choice", "role": "option", "label": "Original"}
+        control.call.side_effect = [
+            {"elements": [dict(row, disabled=True), {"ref": "next", "label": "HUD settings"}]},
+            None,
+            {"items": [row]},
+            None,
+            {"items": [row]},
+            {"items": [row]},
+            None,
+            {"items": [row, option, {"ref": "other", "label": "Original"}]},
+            None,
+        ]
+        rlctl.click(control, "HUD")
+        rlctl.pick(control, "HUD", "Original")
+        clicks = [c for c in control.call.call_args_list if c.args[0] == "ui_click"]
+        refs = ("next", "row", "row", "choice")
+        self.assertEqual(clicks, [call("ui_click", {"ref": ref}) for ref in refs])
+
+    def test_wait_accepts_any_of_the_texts_and_fails_on_timeout(self) -> None:
+        control = Mock()
+        control.call.return_value = {"text": "Ready to play"}
+        self.assertEqual(rlctl.wait(control, 1, ["Failed", "Ready"]), "Ready")
+        with self.assertRaises(SystemExit):
+            rlctl.wait(control, 0, ["Missing"])
 
 
 class StandInSite(InAFolder):
