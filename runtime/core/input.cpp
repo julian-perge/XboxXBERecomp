@@ -37,6 +37,7 @@ SDL_Gamepad* g_pads[4] = {};
 Pad g_bridge;
 bool g_muted = false;
 QuietGate g_gates[4];
+FrontState g_front;
 
 void AddPad(SDL_JoystickID id) {
     for (SDL_Gamepad* pad : g_pads)
@@ -188,6 +189,15 @@ Pad Read(int port) {
     return p;
 }
 
+bool Front() {
+#ifdef _WIN32
+    const bool focused = GetForegroundWindow() == app::Window();
+#else
+    const bool focused = app::platform::HasFocus();
+#endif
+    return g_front.InFront(SDL_GetTicks(), focused);
+}
+
 }  // namespace
 
 void OnEvent(const SDL_Event& e) {
@@ -235,7 +245,7 @@ Pad Poll(int port) {
         std::lock_guard lock(g_lock);
         UpdatePads();
         p = Read(port);
-        quiet = StartedByLauncher() && (g_muted || !InFront());
+        quiet = StartedByLauncher() && (g_muted || !Front());
     }
     if (app::kGame.pad) app::kGame.pad(port, p);
     if (port == 0 && diag::Bridge()) {
@@ -262,13 +272,8 @@ bool StartedByLauncher() {
 }
 
 bool InFront() {
-#ifdef _WIN32
-    DWORD process = 0;
-    GetWindowThreadProcessId(GetForegroundWindow(), &process);
-    return process == GetCurrentProcessId();
-#else
-    return app::platform::HasFocus();
-#endif
+    std::lock_guard lock(g_lock);
+    return Front();
 }
 
 std::array<Pad, 4> Controllers() {
