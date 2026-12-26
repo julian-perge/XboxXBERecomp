@@ -1,0 +1,105 @@
+// The start of a game on a Mac up to the point where it loads Vulkan. It prints the presets that the launcher would
+// offer, the game code that it loads and the Vulkan library. Without --game a player at the progress window presses
+// Space, which ticks the delete box, and then Enter.
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+
+#include "app/app.h"
+#include "app/setting_list.h"
+#include "audio/audio.h"
+#include "bridge/bridge.h"
+#include "core/input.h"
+#include "kernel/kernel.h"
+
+extern const char kImageSha1[] = GAME_SHA1;
+
+bool SDL_Init(SDL_InitFlags) { return true; }
+const char* SDL_GetError() { return ""; }
+SDL_DisplayID SDL_GetPrimaryDisplay() { return 1; }
+const SDL_DisplayMode* SDL_GetCurrentDisplayMode(SDL_DisplayID) { return nullptr; }
+bool SDL_GetDisplayBounds(SDL_DisplayID, SDL_Rect*) { return false; }
+float SDL_GetDisplayContentScale(SDL_DisplayID) { return 1.0f; }
+SDL_Window* SDL_CreateWindow(const char*, int, int, SDL_WindowFlags) { return nullptr; }
+bool SDL_DisableScreenSaver() { return true; }
+bool SDL_EnableScreenSaver() { return true; }
+bool SDL_SetHint(const char*, const char*) { return true; }
+bool SDL_ResetHint(const char*) { return true; }
+bool SDL_RunOnMainThread(SDL_MainThreadCallback callback, void* data, bool) {
+    callback(data);
+    return true;
+}
+bool SDL_ShowSimpleMessageBox(SDL_MessageBoxFlags, const char*, const char* text, SDL_Window*) {
+    std::printf("box %s\n", text);
+    return true;
+}
+
+static bool Press(SDL_Event* e, SDL_Keycode key) {
+    *e = {};
+    e->type = SDL_EVENT_KEY_DOWN;
+    e->key.key = key;
+    return true;
+}
+bool SDL_WaitEventTimeout(SDL_Event* e, Sint32) {
+    do std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    while (!app::GivenDisc() && app::GameCodeProgress().stage != "Start the game now?");
+    return !app::GivenDisc() && Press(e, SDLK_SPACE);
+}
+bool SDL_PollEvent(SDL_Event* e) {
+    static int presses = 0;
+    return !presses++ && Press(e, SDLK_RETURN);
+}
+bool SDL_Vulkan_LoadLibrary(const char* path) {
+    std::printf("vulkan %s\n", path ? path : "of the system");
+    std::fflush(stdout);
+    std::_Exit(0);
+}
+
+void audio::SetOutputMode(uint32_t) {}
+void bridge::AddLogLine(const char*, size_t) {}
+void input::Init() {}
+void input::Tick() {}
+void input::OnEvent(const SDL_Event&) {}
+uint16_t input::HeldOnAnyController() { return 0; }
+
+namespace dispatch {
+bool Load(const std::filesystem::path& library) {
+    if (!std::filesystem::exists(library)) return false;
+    std::printf("library %s\n", library.c_str());
+    return true;
+}
+}  // namespace dispatch
+
+namespace app {
+
+// as both games do: their own setting goes into each preset of the SDK
+static bool g_keyboard = true;
+static void GameSettings(SettingList& list) {
+    list.Add(Toggle("keyboard_mouse", g_keyboard));
+    for (const char* preset : {"Recommended", "Original Xbox", "Steam Deck"})
+        list.AddPreset({preset, "", {{"keyboard_mouse", "true"}}});
+}
+static const Launcher kLauncher{.settings = GameSettings};
+
+const GameInfo kGame{.title = L"Test Game",
+                     .short_title = L"Test Game",
+                     .log = "test",
+                     .settings = "settings.toml",
+                     .missing = L"No game.",
+                     .images = {{"default.xbe", "Game"}},
+                     .launcher = &kLauncher};
+
+void StartBridge() {}
+void LogSystem() {}
+bool OpenSplash() { return false; }
+bool StartHandover() { return false; }
+LaunchResult RunLauncher(GameFiles&, bool) {
+    for (const Preset& preset : Registry().presets) std::printf("preset %s\n", preset.name.c_str());
+    return LaunchResult::Skipped;
+}
+
+}  // namespace app

@@ -289,12 +289,14 @@ int main(int argc, char** argv) {
     bool splash = app::OpenSplash(), handover = app::StartHandover();
 
     std::string title = host::Utf8(app::kGame.title);
-    const char* vulkan = nullptr;
+    std::string vulkan;
 #if defined(__APPLE__) && defined(XBE_VULKAN_LIBRARY)
-    // SDL looks for the Vulkan loader in the system's own folders, and Homebrew's is not in one.
-    if (std::filesystem::exists(XBE_VULKAN_LIBRARY)) vulkan = XBE_VULKAN_LIBRARY;
+    // SDL looks for the Vulkan loader in the system's own folders. Homebrew's is not in one, and an app brings MoltenVK.
+    if (std::filesystem::path contents = app::AppContents(); !contents.empty())
+        vulkan = (contents / "Frameworks" / "libMoltenVK.dylib").string();
+    else if (std::filesystem::exists(XBE_VULKAN_LIBRARY)) vulkan = XBE_VULKAN_LIBRARY;
 #endif
-    if (!SDL_Vulkan_LoadLibrary(vulkan)) {
+    if (!SDL_Vulkan_LoadLibrary(vulkan.empty() ? nullptr : vulkan.c_str())) {
         LOGE("sdl: no Vulkan loader: %s", SDL_GetError());
         app::ShowError("sdl", "Vulkan was not found on this system.");
         return int(app::StartFailure::NoGraphics);

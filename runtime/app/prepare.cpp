@@ -10,6 +10,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #else
+#include <pwd.h>
 #include <unistd.h>
 
 #include "core/host.h"
@@ -60,16 +61,28 @@ std::optional<std::string> ArgumentValue(const std::string& name) {
     return std::nullopt;
 }
 
+fs::path AppContents() {
+    fs::path contents = ExeDir().parent_path();
+    return ExeDir().filename() == "MacOS" && contents.filename() == "Contents" ? contents : fs::path();
+}
+
 namespace {
 
-// the folder that --data or the variable names, empty without one
-const fs::path& GivenDataDir() {
+// the data folder, empty when it is beside the executable
+const fs::path& OwnDataDir() {
     static const fs::path dir = [] {
         fs::path given = PathFromUtf8(ArgumentValue("--data").value_or(std::string()));
 #ifdef _WIN32
         if (const wchar_t* v = _wgetenv(L"RECOMPLAUNCHER_DATA"); given.empty() && v) given = v;
 #else
         if (const char* v = std::getenv("RECOMPLAUNCHER_DATA"); given.empty() && v) given = v;
+#endif
+#ifdef __APPLE__
+        if (given.empty() && !AppContents().empty()) {
+            const char* home = std::getenv("HOME");
+            given = home ? home : getpwuid(getuid())->pw_dir;
+            given /= fs::path("Library/Application Support") / fs::path(host::ExePath()).filename();
+        }
 #endif
         std::error_code ec;
         return given.empty() ? given : fs::absolute(given, ec).lexically_normal();
@@ -79,9 +92,9 @@ const fs::path& GivenDataDir() {
 
 }  // namespace
 
-bool HasDataDir() { return !GivenDataDir().empty(); }
-fs::path DataDir() { return HasDataDir() ? GivenDataDir() : ExeDir(); }
-fs::path CacheDir() { return HasDataDir() ? GivenDataDir() / "cache" : ExeDir(); }
+bool HasDataDir() { return !OwnDataDir().empty(); }
+fs::path DataDir() { return HasDataDir() ? OwnDataDir() : ExeDir(); }
+fs::path CacheDir() { return HasDataDir() ? OwnDataDir() / "cache" : ExeDir(); }
 
 const std::optional<fs::path>& GivenDisc() {
     static const std::optional<fs::path> disc = [] {
