@@ -23,13 +23,17 @@ const GameInfo kGame{.settings = "settings.toml"};
 std::filesystem::path DataDir() { return "."; }
 std::filesystem::path ExeDir() { return "."; }
 
-static_assert(UseFullscreen(DisplayMode::Borderless, "wayland"));
-static_assert(!UseFullscreen(DisplayMode::Windowed, "wayland"));
-static_assert(UseFullscreen(DisplayMode::Fullscreen, "wayland"));
-static_assert(!UseFullscreen(DisplayMode::Borderless, "x11"));
-static_assert(UseFullscreen(DisplayMode::Fullscreen, "x11"));
-static_assert(!UseFullscreen(DisplayMode::Borderless, "cocoa"));
-static_assert(!UseFullscreen(DisplayMode::Borderless, "offscreen"));
+constexpr bool CheckModes(std::string_view driver, bool borderless_uses_fullscreen) {
+    return !UseFullscreen(DisplayMode::Windowed, driver) &&
+           UseFullscreen(DisplayMode::Fullscreen, driver) &&
+           UseFullscreen(DisplayMode::Borderless, driver) == borderless_uses_fullscreen;
+}
+
+static_assert(CheckModes("wayland", true));
+static_assert(CheckModes("cocoa", true));
+static_assert(CheckModes("x11", false));
+static_assert(CheckModes("windows", false));
+static_assert(CheckModes("offscreen", false));
 
 }
 
