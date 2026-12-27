@@ -89,25 +89,13 @@ HUD, Preset, Screen shape, V-Sync and Speakers use buttons. Use `click` with the
 
 [Rehearse on a clean Mac](clean_mac/README.md) covers the guest, the local site and the save check across an update.
 
-## Scan a release with VirusTotal
-
-The submit form of RecompLauncher takes a VirusTotal link for each package, and a release with links does not wait for the site's own scan. After you publish, give the files of the release to:
-
-```
-uv run tools/launcher/virustotal.py out/dist/v0.1.0-jp.3/SimsBustinOut-v0.1.0-jp.3-*.zip out/dist/v0.1.0-jp.3/*.tar.zst
-```
-
-It sends each file that VirusTotal does not have, waits for the scan, and prints one link for each file to paste into the form. The exit code is 1 when an engine flags a file. A flag on a clean file is a fault of that engine, so report it to its vendor. A file of 82 MB took 2.5 minutes.
-
-The key is `VIRUSTOTAL_API_KEY`, from the environment or from Bitwarden Secrets Manager through `bwsecret`. The free key allows 4 requests a minute and 500 a day. The script sends one request every 16 seconds, and it does not count the requests of a day. VirusTotal shares every file with its users, so send only what is published.
-
 ## Fill in the submit form
 
 The form is at https://recomplauncher.com/submit?platform=pc and has four steps. It reads the name, the version and the files from the latest release of the repository.
 
 | Step | What it needs from you |
 | --- | --- |
-| Your Project | The link of the repository, a file name with `*` for the version for each system, and the VirusTotal links |
+| Your Project | The link of the repository, and a file name with `*` for the version for each system |
 | Setup File | Nothing: it finds `recomplauncher.json` in each package. Check the game and the original console |
 | Details and Art | The feature boxes, a summary of one line, the description, the credits, what AI tools helped with, an icon and at least one screenshot |
 | Review and Send | The box about your rights |
