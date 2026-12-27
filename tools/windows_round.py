@@ -107,10 +107,10 @@ def say(text: str) -> None:
 
 
 def bash() -> str:
-    for candidate in (os.environ.get("CLAUDE_CODE_GIT_BASH_PATH"), r"C:\msys64\usr\bin\bash.exe"):
-        if candidate and Path(candidate).exists():
-            return candidate
-    raise SystemExit("no MSYS2 bash: set CLAUDE_CODE_GIT_BASH_PATH to its bash.exe")
+    path = r"C:\msys64\usr\bin\bash.exe"
+    if not Path(path).exists():
+        raise SystemExit(f"no MSYS2 bash at {path}")
+    return path
 
 
 def last_line(text: str) -> str:
