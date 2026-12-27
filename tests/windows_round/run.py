@@ -4,9 +4,11 @@
 # dependencies = []
 # ///
 import argparse
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "tools"))
 
@@ -43,6 +45,15 @@ class Problems(unittest.TestCase):
         only = ["bustinout display"]
         found = wr.problems(plan(only), {"bustinout": BUSTINOUT, "urbz": URBZ}, only)
         self.assertEqual(found, ['--only "bustinout display" matches no step'])
+
+
+class Bash(unittest.TestCase):
+    def test_the_shell_setting_of_claude_code_does_not_change_it(self) -> None:
+        with (
+            mock.patch.dict(os.environ, {"CLAUDE_CODE_GIT_BASH_PATH": sys.executable}),
+            mock.patch.object(Path, "exists", return_value=True),
+        ):
+            self.assertEqual(wr.bash(), r"C:\msys64\usr\bin\bash.exe")
 
 
 if __name__ == "__main__":
