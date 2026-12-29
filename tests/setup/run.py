@@ -25,6 +25,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 OUT = REPO / "out" / "setup"
 HOST = OUT / ("host.exe" if os.name == "nt" else "host")
+STAND_IN_HOST = HOST.with_stem("stand_in_host")
 SECTOR = 2048
 PROGRESS = re.compile(r"progress [01]\.\d{3} \S.*")
 
@@ -62,6 +63,7 @@ def disc_image(files: dict[str, bytes]) -> bytes:
 
 
 GAME = xbe("Test Game")
+RELEASE = xbe("Test Game, another release")
 
 
 def build() -> None:
@@ -77,7 +79,9 @@ def build() -> None:
     sources += [runtime / "core" / "log.cpp", runtime / "core" / "host.cpp"]
     flags = ["-std=c++20", "-O1", "-g", "-DNDEBUG", "-Wall", "-Wextra", "-I", runtime, "-I", OUT]
     flags += [f'-DGAME_SHA1="{hashlib.sha1(GAME).hexdigest()}"']
+    flags += [f'-DRELEASE_SHA1="{hashlib.sha1(RELEASE).hexdigest()}"']
     subprocess.run(["clang++", *flags, *sources, "-o", HOST], check=True)
+    subprocess.run(["clang++", *flags, "-DXBE_STAND_IN", *sources, "-o", STAND_IN_HOST], check=True)
 
 
 class Setup:
@@ -86,6 +90,7 @@ class Setup:
     def __init__(self, root: Path) -> None:
         self.root = root
         self.data = root / "data"
+        self.host = HOST
         self.failed: list[str] = []
         self.checks = 0
         files = {"default.xbe": GAME, "sound.bin": b"s" * 5000}
@@ -93,6 +98,7 @@ class Setup:
         other = disc_image({"default.xbe": xbe("Another Game"), "sound.bin": b"s"})
         untitled = disc_image({"default.xbe": b"no title", "sound.bin": b"s"})
         discs = {"game.iso": whole, "cut.iso": whole[:-SECTOR], "empty.iso": b""}
+        discs |= {"release.iso": disc_image({"default.xbe": RELEASE, "sound.bin": b"s"})}
         discs |= {"other.iso": other, "untitled.iso": untitled}
         discs |= {"no_xbe.iso": disc_image({"sound.bin": b"s"})}
         for name, content in discs.items():
@@ -116,7 +122,7 @@ class Setup:
         """Runs the step and checks its exit code, its last line and what it wrote."""
         before = self.outside()
         done = subprocess.run(
-            [HOST, "--prepare", *args],
+            [self.host, "--prepare", *args],
             capture_output=True,
             check=False,
             cwd=self.root,
@@ -214,9 +220,30 @@ def arguments(s: Setup) -> None:
     )
 
 
+def releases(s: Setup) -> None:
+    release = ["--game", s.root / "release.iso", "--data", s.data]
+    s.run("another release", 0, "progress 1.000 Ready to play", *release)
+    s.data = s.root / "stand_in"
+    s.host = STAND_IN_HOST
+    s.run(
+        "its own XBE",
+        0,
+        "progress 1.000 Ready to play",
+        "--game",
+        s.root / "game.iso",
+        *release[2:3],
+        s.data,
+    )
+    why = (
+        "This build was made from a stand-in and plays no game. Choose the Xbox disc of Test Game."
+    )
+    s.data = s.root / "stand_in_release"
+    s.run("another release in a stand-in", 2, f"wrong-input game {why}", *release[:3], s.data)
+
+
 def main() -> int:
     build()
-    groups: list[Callable[[Setup], None]] = [ends, wrong_discs, arguments]
+    groups: list[Callable[[Setup], None]] = [ends, wrong_discs, arguments, releases]
     checks, failed = 0, []
     for group in groups:
         with tempfile.TemporaryDirectory(dir=OUT) as folder:

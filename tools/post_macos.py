@@ -1,0 +1,129 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.15"
+# dependencies = []
+# ///
+"""Builds both games with this commit on a Mac, runs the tests and posts recomp-build/macos.
+
+  uv run tools/post_macos.py [--games DIR] [--no-status]
+
+The games build from the real XBE, so this needs DIR/bustinout-recomp/assets and
+DIR/urbz-recomp/assets with the files of the games. DIR is by default the folder that holds the
+primary checkout of this repository. Each game is cloned at its default branch into out/games of
+this checkout, where a second run is incremental.
+
+The commit must be on GitHub and the checkout must have no changes. --no-status builds and tests
+without both rules and posts nothing.
+"""
+
+import argparse
+import hashlib
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+OWNER = "julian-perge"
+REPO_NAME = "XboxXBERecomp"
+GAMES = ("bustinout-recomp", "urbz-recomp")
+CONTEXT = "recomp-build/macos"
+
+
+def git(folder: Path, *args: str | Path) -> str:
+    done = subprocess.run(
+        ["git", "-C", folder, *args], stdout=subprocess.PIPE, text=True, check=False
+    )
+    if done.returncode:
+        sys.exit(f"git {' '.join(map(str, args))} failed in {folder}")
+    return done.stdout.strip()
+
+
+def is_clean() -> bool:
+    return not git(REPO, "status", "--porcelain")
+
+
+def link(path: Path, target: Path) -> None:
+    if path.is_symlink():
+        path.unlink()
+    elif path.exists():
+        shutil.rmtree(path)
+    path.symlink_to(target, target_is_directory=True)
+
+
+def prepare(game: str, assets: Path) -> Path:
+    folder = REPO / "out" / "games" / game
+    if folder.is_symlink():
+        sys.exit(f"{folder} is a link, and this script replaces folders in it. Remove the link.")
+    if not (folder / ".git").exists():
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        url = f"https://github.com/{OWNER}/{game}.git"
+        git(REPO, "clone", "--quiet", "--depth", "1", url, folder)
+    if (folder / "sdk").is_symlink():
+        (folder / "sdk").unlink()
+    git(folder, "fetch", "--quiet", "--no-recurse-submodules", "--depth", "1", "origin", "HEAD")
+    git(folder, "-c", "submodule.recurse=false", "checkout", "--quiet", "--force", "FETCH_HEAD")
+    link(folder / "sdk", REPO)
+    link(folder / "assets", assets)
+    expected = json.loads((folder / ".recomp.json").read_text(encoding="utf-8"))["original"]["sha1"]
+    if hashlib.sha1((assets / "default.xbe").read_bytes()).hexdigest() != expected:
+        sys.exit(f"{assets / 'default.xbe'} is not the XBE that .recomp.json of {game} names.")
+    return folder
+
+
+def passes(what: str, command: list[str], folder: Path) -> bool:
+    print(f"== {what}", flush=True)
+    log = REPO / "out" / f"{what}.log"
+    with log.open("w", encoding="utf-8") as out:
+        code = subprocess.run(
+            command, cwd=folder, stdout=out, stderr=subprocess.STDOUT, check=False
+        ).returncode
+    if code:
+        print("\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-30:]))
+    print(f"{'FAIL' if code else 'PASS'} {what}, the log is {log}", flush=True)
+    return code == 0
+
+
+def post(sha: str, failed: str | None) -> None:
+    description = f"FAIL in {failed}" if failed else "Both games from the real XBE, and the tests"
+    fields = {"state": "failure" if failed else "success", "context": CONTEXT}
+    fields["description"] = description
+    command = ["gh", "api", "--silent", f"repos/{OWNER}/{REPO_NAME}/statuses/{sha}"]
+    for name, value in fields.items():
+        command += ["-f", f"{name}={value}"]
+    if subprocess.run(command, check=False).returncode:
+        sys.exit(f"The status of {sha} was not posted. Is the commit on GitHub?")
+    print(f"Posted {CONTEXT}={fields['state']} on {sha}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    primary = Path(git(REPO, "rev-parse", "--path-format=absolute", "--git-common-dir")).parent
+    parser.add_argument("--games", type=Path, default=primary.parent, metavar="DIR")
+    parser.add_argument("--no-status", action="store_true")
+    args = parser.parse_args()
+    if sys.platform != "darwin":
+        sys.exit("This runs on a Mac only.")
+    if not args.no_status and not is_clean():
+        sys.exit("The checkout has changes. Commit and push them, or pass --no-status.")
+    sha = git(REPO, "rev-parse", "HEAD")
+    failed = None
+    for game in GAMES:
+        folder = prepare(game, (args.games / game / "assets").resolve(strict=True))
+        if not passes(game, ["./build.sh"], folder):
+            failed = game
+            break
+    if not failed and not passes("tests", ["uv", "run", "tests/run.py"], REPO):
+        failed = "the tests"
+    if git(REPO, "rev-parse", "HEAD") != sha or not (args.no_status or is_clean()):
+        sys.exit("The checkout changed during the run, so the result does not count.")
+    if not args.no_status:
+        post(sha, failed)
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -38,9 +38,16 @@ fs::path FindAssets() {
     return {};
 }
 
+#ifdef XBE_STAND_IN
+constexpr bool kStandIn = true;
+#else
+constexpr bool kStandIn = false;
+#endif
+
 // the xbe this executable was recompiled from, or another release of it with its own config
 bool Runs(const std::string& sha) {
     if (sha == kImageSha1) return true;
+    if (kStandIn) return false;
     for (auto& [xbe, release] : kGame.releases)
         if (std::string_view(xbe) == IMAGE_XBE && sha == release) return true;
     return false;
@@ -158,7 +165,7 @@ std::optional<StartFailure> FindGame(GameFiles& game) {
             kernel::MountDisc(std::move(disc));
             return true;
         }
-        if (other_name.empty()) {
+        if (other_name.empty() && !kStandIn) {
             other = {assets, std::move(xbe)};
             other_disc = std::move(disc);
             other_name = name;
@@ -243,6 +250,9 @@ DiscCheck CheckDisc(const fs::path& path) {
     if (Runs(check.sha1)) {
         check.state = DiscState::Ready;
         check.why = "Ready to play.";
+    } else if (kStandIn) {
+        check.state = DiscState::NoXbe;
+        check.why = "This build was made from a stand-in and plays no game.";
     } else {
         check.state = DiscState::OtherRelease;
         check.why = "Another release of the game than this build was made from. It will most likely crash.";

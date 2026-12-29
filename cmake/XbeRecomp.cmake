@@ -373,6 +373,16 @@ function(xbe_launcher_files target)
     set(${target}_LAUNCHER_FILES ${out} PARENT_SCOPE)
 endfunction()
 
+# tools/stand_in_xbe.py writes this mark into its file at 0xF00. An executable made from that file runs no other XBE,
+# also not the releases that the game lists.
+function(xbe_refuse_other_releases xbe_file)
+    file(READ ${xbe_file} mark OFFSET 3840 LIMIT 26 HEX)
+    string(HEX "STAND-IN XBE, NOT THE GAME" stand_in)
+    if(mark STREQUAL stand_in)
+        set_property(SOURCE ${XBE_SDK_DIR}/runtime/app/game_files.cpp APPEND PROPERTY COMPILE_DEFINITIONS XBE_STAND_IN)
+    endif()
+endfunction()
+
 # One executable per recompiled image: the SDK runtime, XBE_HOST_SOURCES shared by every image of the game, and
 # src/<game_dir> hooks only this image has. The image's code goes to <target>.dll beside it, which the executable delay
 # loads: built here from config/<config> (partitions as that config sets them, library = "<target>.dll"), while a
@@ -410,6 +420,7 @@ function(add_xbe_image target xbe config partitions game_dir)
     set(xbe_file ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe})
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${xbe_file})
     file(SHA1 ${xbe_file} xbe_sha1)
+    xbe_refuse_other_releases(${xbe_file})
     set(XBE_HASH ${CMAKE_CURRENT_BINARY_DIR}/${target}_xbe.cpp)
     file(CONFIGURE OUTPUT ${XBE_HASH} CONTENT "extern const char kImageSha1[] = \"${xbe_sha1}\";\n")
     xbe_launcher_files(${target})
@@ -505,6 +516,7 @@ function(add_xbe_image target xbe config partitions game_dir)
     set(xbe_file ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe})
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${xbe_file})
     file(SHA1 ${xbe_file} xbe_sha1)
+    xbe_refuse_other_releases(${xbe_file})
     set(XBE_HASH ${CMAKE_CURRENT_BINARY_DIR}/${target}_xbe.cpp)
     file(CONFIGURE OUTPUT ${XBE_HASH} CONTENT "extern const char kImageSha1[] = \"${xbe_sha1}\";\n")
 

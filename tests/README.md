@@ -4,12 +4,21 @@
 uv run tests/run.py
 ```
 
-This runs every `tests/*/run.py` that this computer can run. A merge into `main` needs it to pass on Windows and on macOS, because the commit statuses `recomp-build/windows` and `recomp-build/macos` cover it.
+This runs every `tests/*/run.py` that this computer can run. A merge into `main` needs it to pass on Windows, Linux and macOS, because `recomp-build/windows`, `recomp-build/linux` and `recomp-build/macos` cover it ([AGENTS.md](../AGENTS.md)).
 A new folder with a `run.py` needs no entry anywhere, unless it runs on one system only (`ONLY_ON` in `tests/run.py`).
 Name folders to run only those, such as `uv run tests/run.py memory files`.
 
 The two shader tests and the x86 oracle compare a part of the SDK with an independent implementation. The others check what a part does.
 The shader oracle runs on Windows only and the stand-in test on macOS only, so a run on one computer alone does not check a shader change.
+
+## Stand-in XBE
+
+```
+uv run tests/stand_in_xbe/run.py
+```
+
+It checks that `xbe_recomp` translates the file that `tools/stand_in_xbe.py` writes for a made-up game, with a function at each address that a config or a source file names.
+Run it before you merge a change in `tools/stand_in_xbe.py` or in the config that `xbe_recomp` reads. It needs `uv`, `clang`, `cmake` and `ninja` on PATH.
 
 ## Rules
 
