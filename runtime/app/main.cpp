@@ -12,14 +12,17 @@
 #include <algorithm>
 #include <chrono>
 #include <csignal>
+#include <cstring>
 #include <cwchar>
 #include <thread>
+#include <vector>
 
 #include <imgui.h>
 #include <backends/imgui_impl_win32.h>
 
 #include "app/app.h"
 #include "app/message.h"
+#include "app/title_image.h"
 #include "app/window_rect.h"
 #include "core/input.h"
 #include "core/log.h"
@@ -192,6 +195,44 @@ int Instance() {
 
 void* Window() { return g_hwnd; }
 
+void SetWindowIcon(void* window, const std::vector<uint8_t>& xbe) {
+    Picture picture;
+    if (!DecodeTitleImage(xbe, picture)) {
+        LOGR("icon: none, the xbe has no title image that can be read");
+        return;
+    }
+    const size_t width = picture.width, height = picture.height, mask_stride = (width + 31) / 32 * 4;
+    BITMAPINFOHEADER header{sizeof(header)};
+    header.biWidth = LONG(width);
+    // The height of an icon's bitmap counts the colours and the mask, see
+    // https://learn.microsoft.com/en-us/windows/win32/menurc/iconimage.
+    header.biHeight = LONG(height * 2);
+    header.biPlanes = 1;
+    header.biBitCount = 32;
+    std::vector<uint8_t> bits(sizeof(header) + width * height * 4 + mask_stride * height);
+    std::memcpy(bits.data(), &header, sizeof(header));
+    uint8_t* out = bits.data() + sizeof(header);
+    uint8_t* mask = out + width * height * 4;
+    for (size_t y = height; y-- > 0; mask += mask_stride)
+        for (size_t x = 0; x < width; x++, out += 4) {
+            const uint8_t* rgba = picture.rgba.data() + (y * width + x) * 4;
+            out[0] = rgba[2];
+            out[1] = rgba[1];
+            out[2] = rgba[0];
+            out[3] = rgba[3];
+            if (rgba[3] == 0) mask[x / 8] |= uint8_t(0x80 >> (x % 8));
+        }
+    HICON icon = CreateIconFromResourceEx(bits.data(), DWORD(bits.size()), TRUE, 0x00030000, 0, 0, LR_DEFAULTCOLOR);
+    if (!icon) {
+        LOGR("icon: none, error %lu", GetLastError());
+        return;
+    }
+    HWND hwnd = static_cast<HWND>(window);
+    SendMessageW(hwnd, WM_SETICON, ICON_SMALL, LPARAM(icon));
+    if (LRESULT old = SendMessageW(hwnd, WM_SETICON, ICON_BIG, LPARAM(icon))) DestroyIcon(reinterpret_cast<HICON>(old));
+    LOGR("icon: title image %ux%u", picture.width, picture.height);
+}
+
 std::recursive_mutex& UiLock() {
     static std::recursive_mutex m;
     return m;
@@ -298,6 +339,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     RECT start = StartRect();
     app::g_hwnd = CreateWindowExW(0, wc.lpszClassName, app::kGame.title, WS_POPUP, start.left, start.top,
                                   start.right - start.left, start.bottom - start.top, nullptr, nullptr, inst, nullptr);
+    app::SetWindowIcon(app::g_hwnd, game.xbe);
     // behind a splash the window stays hidden until the game's first frame; handed over, it is set up hidden
     if (handover) {
         app::ApplyNow();

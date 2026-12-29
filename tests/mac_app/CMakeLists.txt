@@ -16,6 +16,7 @@ file(TOUCH ${LOADER})
 
 add_executable(Game host.cpp ${RUNTIME}/app/main_sdl.cpp ${RUNTIME}/app/prepare.cpp ${RUNTIME}/app/game_code_sdl.cpp
     ${RUNTIME}/app/game_files.cpp ${RUNTIME}/app/message.cpp ${RUNTIME}/app/settings.cpp ${RUNTIME}/app/setting_list.cpp
+    ${RUNTIME}/app/title_image.cpp
     ${RUNTIME}/core/host.cpp ${RUNTIME}/core/log.cpp ${RUNTIME}/kernel/crypto.cpp ${RUNTIME}/kernel/disc.cpp)
 target_compile_features(Game PRIVATE cxx_std_20)
 target_compile_definitions(Game PRIVATE XBE_VULKAN_LIBRARY="${LOADER}" GAME_SHA1="${GAME_SHA1}")

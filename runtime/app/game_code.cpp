@@ -831,7 +831,7 @@ void ShowFailure() {
 }
 
 // the build on its own thread, the window on this one; false when it failed, the player stopped it, or chose Exit
-bool BuildWithWindow(std::vector<Target>& targets) {
+bool BuildWithWindow(std::vector<Target>& targets, const std::vector<uint8_t>& xbe) {
     if (std::optional<Failure> blocker = Blocker(targets)) {
         ShowError("Game code", Utf8FromWide(blocker->text));
         return false;
@@ -839,6 +839,7 @@ bool BuildWithWindow(std::vector<Target>& targets) {
     SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);  // no sleep while it works
     input::Init();
     g_window = OpenWindow();
+    SetWindowIcon(g_window, xbe);
     bool ok = false;
     std::thread worker([&] {
         ok = Build(targets);
@@ -886,7 +887,7 @@ bool PrepareGameCode(const GameFiles& game) {
     std::vector<Image> images = Images();
     std::vector<Target> stale = StaleTargets(game, images);
     for (const Target& target : stale) LOGR("Game code: building %ls.dll", target.image->exe.c_str());
-    bool built = stale.empty() || BuildWithWindow(stale);
+    bool built = stale.empty() || BuildWithWindow(stale, game.xbe);
     ReleaseMutex(lock);
     CloseHandle(lock);
     if (!built) return false;
