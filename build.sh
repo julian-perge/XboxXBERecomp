@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-GAME_TITLE="Game Title"
+GAME_TITLE="Another Title"
 GAME_XBE="default.xbe"
 GAME_EXE="Game"
 case "$(uname -s)" in
