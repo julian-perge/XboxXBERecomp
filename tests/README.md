@@ -1,0 +1,342 @@
+# Tests
+
+```
+uv run tests/run.py
+```
+
+This runs every `tests/*/run.py` that this computer can run. A merge into `main` needs it to pass on Windows and on macOS, because the commit statuses `recomp-build/windows` and `recomp-build/macos` cover it.
+A new folder with a `run.py` needs no entry anywhere, unless it runs on one system only (`ONLY_ON` in `tests/run.py`).
+Name folders to run only those, such as `uv run tests/run.py memory files`.
+
+The two shader tests and the x86 oracle compare a part of the SDK with an independent implementation. The others check what a part does.
+The shader oracle runs on Windows only and the stand-in test on macOS only, so a run on one computer alone does not check a shader change.
+
+## Rules
+
+```
+uv run tests/rules/run.py
+```
+
+It searches the source and the commits of the branch for what `AGENTS.md` forbids, and each finding names what to use instead.
+`--root <checkout>` checks another checkout, and `--base <commit>` names the commit that the branch started from (default: the merge base with `origin/main`).
+
+## x86 oracle
+
+```
+uv run tests/x86_oracle/run.py
+```
+
+It checks the x86 translation of `xbe_recomp` against [Unicorn](https://www.unicorn-engine.org), a second x86 implementation.
+Run it before you merge a change in `tools/recomp` or `runtime/cpu`.
+It needs `uv`, `clang`, `cmake` and `ninja` on PATH.
+The first run builds `xbe_recomp` from this checkout into `out/x86_oracle`, which takes about 1 minute. A later run takes about 40 seconds on a 16-core PC and about 50 seconds on an M2 Pro.
+
+The result depends on the host CPU, because the translated code runs on it. Run the oracle on an x86-64 host and on an arm64 host before you merge.
+
+What it runs:
+
+- The conformance cases of sp00nznet/xboxrecomp (`x86_oracle/third_party/xboxrecomp/tools/conformance/cases.py`), each with its boundary inputs.
+- 200 cases of their fuzz generator (`x86_oracle/third_party/xboxrecomp/tools/diff/fuzz.py`) with seed 1.
+- The cases of this folder (`local_cases` in `run.py`): x87 cases, `shld` and `shrd` with 16-bit operands, atomic instructions on an operand that crosses a 16-byte boundary, and SSE and x87 operations that are invalid and make the default NaN.
+- 3000 cases of `fuzz_wide.py` with seed 1, each with three machine states. This generator covers what theirs does not: every operand width, memory operands, `bt` and its family, narrow `div` and `idiv`, `shld` and `shrd`, string instructions, the `lock` prefix, flag consumers after each flag producer, x87 with `fxch`, SSE and MMX.
+
+How it works: all snippets go into one XBE. `xbe_recomp` translates it, and the output is compiled with `host.cpp` against `runtime/cpu/x86_ops.h`, with the compiler flags of a game build. Unicorn runs the same bytes from the same machine state. The script then compares the eight registers, CF, PF, ZF, SF, OF and DF, the x87 stack top, the x87 registers and the condition bits C3, C2 and C0, the MMX registers, the XMM registers, and each memory byte that changed.
+
+It does not compare: AF, a flag that the instruction leaves undefined, the x87 exception flags, the x87 tags, C1, and the status bits of MXCSR. A fuzz snippet stops before an instruction that reads an undefined flag.
+
+The output gives the count of instruction forms that ran (939 with the defaults). A form is a mnemonic with its operand kinds, such as `rcl r32,imm`. Look at this number when you change a generator: a green run proves only the forms it ran.
+
+### Result
+
+`PASS` and exit code 0 mean that every mismatch is in `known_mismatches.toml`. `FAIL` and exit code 1 mean that a mismatch is new. For a new mismatch the script prints the snippet, the first instruction after which the states differ (`>>`), and the values. It writes each case to `out/x86_oracle/failures` in the case format of sp00nznet/xboxrecomp, and `--case <file>` runs such a file again.
+
+| Option | Use |
+| --- | --- |
+| `--only <text>` | Run only the snippets whose name holds the text, and print the known mismatches in full |
+| `--case <file>` | Run only this case file |
+| `--seed N`, `--wide-cases N`, `--reference-cases N` | Change the fuzz run |
+| `--recomp <path>` | Test an `xbe_recomp` that is already built |
+| `--show N` | Examples to print for each mismatch (default 2) |
+
+### When a mismatch is new
+
+1. Find which side is wrong. The Intel manual or a native run on an x86 PC decides. Unicorn is wrong in some cases.
+2. `xbe_recomp` is wrong: fix it, or open an issue and add a `[[known]]` entry with the issue number. `keys` are patterns for `<instruction form>:<field>`. `snippets` limits the entry to snippets with those names. `platform` (`arm64` or `x86-64`) limits the entry to hosts with that CPU: on another host the entry is not read, so it hides nothing there and prints no note. `sign_bits_only = true` limits the entry to a mismatch in the XMM registers or in memory where the two sides differ in nothing but sign bits (bit 31 of an XMM lane, bit 7 of a memory byte).
+3. Unicorn is wrong: add an `[[oracle_defect]]` entry with the reason. `runs` names runs to skip. `instructions` with `flags` names flags that are not compared after those instructions.
+
+When you fix a known issue, remove its `[[known]]` entry in the same change. A default run prints a note for each known entry that did not occur.
+
+### Vendored files
+
+`x86_oracle/third_party/xboxrecomp` holds unchanged files of sp00nznet/xboxrecomp at commit 37b61d5 with their licence: the conformance case list (`x86_oracle/third_party/xboxrecomp/tools/conformance/cases.py`) and the package of the fuzz generator (`x86_oracle/third_party/xboxrecomp/tools/diff`).
+
+## Shader oracle
+
+```
+uv run tests/shader_oracle/run.py
+```
+
+It checks the HLSL that `runtime/gpu/shaders.cpp` generates for NV2A vertex programs and register combiners against the CPU evaluators of sp00nznet/xboxrecomp (`nv2a_vsh_interp.c` and `nv2a_combiner.c`).
+Run it before you merge a change in `runtime/gpu/shaders.cpp`.
+It runs on Windows only, because it runs the HLSL on WARP, the software driver of Direct3D 11. It needs `uv`, `clang` and `clang++` on PATH (MSYS2 UCRT64).
+The first run builds the host into `out/shader_oracle`. A run takes about 40 seconds without dumped states and about 2.5 minutes with the 2450 dumped states of the two games.
+
+What it runs:
+
+- The states in `shader_oracle/cases`. Each is a hand-written state that shows one edge.
+- The dumped states of the games, when the dumps folder has them (see "Dumped states").
+- 400 pixel states and 200 vertex states of the fuzz generators in `run.py` with seed 1.
+
+A state is a text file. A vertex state holds the program words, the 192 constants, the input registers with their formats and the raw bytes of up to 8 vertices. A pixel state holds the fields of `PixelKey` (the combiner registers, the texture modes, the fixed-function words) and the combiner factors.
+
+How it works: `host.cpp` is compiled against `runtime/gpu/shaders.cpp` of this checkout and the two evaluators. For a vertex state it compiles `VertexProgramHlsl`, draws the vertices through the input layout of the dumped formats and reads the outputs back with stream output. For a pixel state it compiles `PixelHlsl`, draws 48 samples (all inputs 0, all 1, all 128/255, then random 8-bit values from the seed) into a float target with 1x1 textures and reads the colours back. The evaluators get the same inputs. `run.py` compares the two results.
+
+It compares, with an absolute and relative tolerance of 1e-4: `oPos` (ours taken back from clip space to screen space), `oD0`, `oD1`, the fog value and `oT0` to `oT3` of each vertex, and the colour of each pixel with ours clamped to 0..1.
+
+It does not compare:
+
+- A vertex or pixel for which the reference gives infinity or NaN.
+- `oB0`, `oB1` and `oPts`. The reference has them, the host does not read them back.
+- The fixed-function vertex pipeline. Only vertex programs are dumped.
+- Texture sampling. The test gives each stage one texel and gives the reference the result of each stage: (0,0,0,1) for no texture, the coordinates for pass-through, the texel for a sampling mode. The dot-product and bump modes are not checked.
+- Alpha kill, the alpha test, shadow compare, fog blending without a final combiner and the wide and render-target texture flags. The host turns them off.
+- A pixel state that is not programmable. It is skipped, and the output says how many.
+
+The output gives the count of vertex instruction forms that ran (102 with the dumps of 2026-12-05, 37 of them in the dumps). A form is the MAC and ILU operation of one instruction, such as `mac mad + ilu rcp`. A green run proves only the forms it ran.
+
+### Dumped states
+
+The dumps are game data. They are not in the repo. The default folder is `~/.local/share/xbe-shader-oracle/dumps` (`--dumps` or `XBE_SHADER_DUMPS` change it). Without dumps the run says `dumped 0 NONE` and checks only the cases and the fuzz states.
+
+To make them:
+
+1. In a worktree of the game repo, apply the capture patch to the SDK and build: `git -C sdk apply <this checkout>/tests/shader_oracle/capture_state.patch`, then `build.bat`. Do not commit the patch there. It makes `CaptureShaders` write a `.state` file beside each shader of a captured frame.
+2. Run the walk of the game with frame captures, with the sound off: `tools/check_windows.sh household vulkan` in bustinout-recomp, `tools/check_windows.sh city vulkan` in urbz-recomp.
+3. Collect: `uv run tests/shader_oracle/run.py --collect <game worktree>/out/check --game bustinout` (or `--game urbz`). The walk of The Urbz keeps only the newest 12 captured frames, so run this command each few seconds while that walk runs. The walk of Bustin' Out keeps all its frames, so run the command once after it. The command copies each new state once, named by its hash.
+
+On 2026-12-05 the two walks gave 609 states of Bustin' Out and 1841 of The Urbz: 2361 vertex programs and 89 pixel states, all 89 programmable.
+
+### Where the reference is not the NV2A
+
+xemu (commit 04ff7fb, `hw/xbox/nv2a/pgraph/glsl/vsh-prog.c`) and the NV_vertex_program1_1 specification decide these. Ours follows them.
+
+- RCC clamps to 2^64. The reference has 1.884467e19, a typing error. `REFERENCE_CORRECTIONS` in `run.py` corrects the copy that the host is built from. The vendored file stays unchanged.
+- A product with a zero is +0 in MUL, MAD, DP3, DPH, DP4 and DST, also for a negative factor or an infinity ("Vertex Program Floating Point Requirements" in the [NV_vertex_program specification](https://registry.khronos.org/OpenGL/extensions/NV/NV_vertex_program.txt)). The reference multiplies with IEEE rules. `REFERENCE_CORRECTIONS` corrects this in the same copy.
+- A write to `oFog` puts the first lanes of the result into the lanes of the mask. The reference writes lane by lane. The fuzz writes `oFog` only with the mask x, where both agree.
+- In an instruction with a MAC and an ILU operation, the MAC cannot write R1. The reference lets it. The fuzz does not make such a write.
+- MUX on the low bit of `r0.a` is defined only for an 8-bit `r0.a`. The fuzz uses it only in stage 0.
+
+The fuzz gives a scalar ILU operation a constant operand that is not zero. The edges at zero are in `shader_oracle/cases`.
+
+### Result
+
+`PASS` and exit code 0 mean that every mismatch is in `shader_oracle/known_mismatches.toml`. `FAIL` and exit code 1 mean that a mismatch is new or that a state did not run. For a new mismatch the script prints the state file, the inputs and both results. It also finds the place: for a vertex the first instruction after which a register or an output differs, for a pixel the first combiner stage, or the final combiner, or the texture stages.
+
+| Option | Use |
+| --- | --- |
+| `--only <pattern>` | Run only the states whose name matches the pattern (`case/*`, `dump/urbz/*`, `fuzz/vertex_0039`), and print the known mismatches in full |
+| `--seed N`, `--fuzz-pixel N`, `--fuzz-vertex N` | Change the fuzz run |
+| `--dumps <folder>` | Read the dumped states from this folder |
+| `--collect <folder> --game <name>` | Copy the states of a capture folder into the dumps folder |
+| `--show N` | Examples to print for each mismatch (default 2) |
+| `--localize N` | States for which the script finds the place (default 60). A state past this limit gets the key `not localized` and counts as new |
+| `--tolerance X` | Absolute and relative tolerance (default 1e-4) |
+
+### When a mismatch is new
+
+1. Find which side is wrong. xemu and the NV_vertex_program and NV_register_combiners specifications decide. The reference is wrong in some cases.
+2. Ours is wrong: fix it, or open an issue and add a `[[known]]` entry with the issue number. `keys` are patterns for the keys that the output prints (`vertex:mac add + ilu rcp to oT0`, `vertex:unwritten oD1.a`, `pixel:stage.rgb.sum`). `states` limits the entry to states with those names. Add a state to `shader_oracle/cases` that shows it without the dumps.
+3. The reference is wrong: add a correction to `REFERENCE_CORRECTIONS` with the source, or keep the fuzz away from the case and write it down above.
+
+When you fix a known issue, remove its `[[known]]` entry in the same change. A default run prints a note for each known entry that did not occur.
+
+### Vendored files
+
+`shader_oracle/third_party/xboxrecomp` holds unchanged files of sp00nznet/xboxrecomp at commit 37b61d5 with their licence: the register combiner evaluator and the vertex program interpreter (`src/kernel`).
+
+## Stand-in shaders
+
+```
+uv run tests/stand_in/run.py
+```
+
+It checks that the stand-in shaders of `runtime/gpu/stand_in.cpp` draw the same as the shaders that `runtime/gpu/shaders.cpp` generates for one state.
+The Vulkan renderer draws with a stand-in until the pipeline of a draw is built, so a difference is a draw that changes its look once.
+Run it before you merge a change in `runtime/gpu/shaders.cpp` or `runtime/gpu/stand_in.cpp`: some drawing rules are written in both files, and this test fails when only one of them changes.
+It runs on macOS only, on the GPU of the computer. It needs `uv`, `clang++` (Command Line Tools) and Homebrew with `brew install glslang molten-vk vulkan-loader`.
+The first run downloads the Vulkan headers that `cmake/XbeRecomp.cmake` pins, so it needs `git` and a network connection.
+Each run builds the test into `out/stand_in`.
+
+What it runs, each group with seed 1:
+
+- `vs oracle cases`: the vertex states in `shader_oracle/cases`.
+- `vs formats`, `vs one lane`, `vs transform programs`: each vertex format, `add` and `mad` with one lane read, and programs as the XDK writes them.
+- `vs rcc`: `rcc` of zeros, infinities and other numbers of both signs. It compares both shaders with the values of the NV_vertex_program1_1 specification, not only with each other.
+- `vs zero products`: `dp3`, `dph`, `dp4` and `dst` with zeros times infinities and negative factors, compared with the values of the NV_vertex_program specification in the same way.
+- `vs program fuzz`: three groups of 200 random vertex programs. `wild` adds each vertex format, `a0`, the back colours and missing inputs. `written` writes each temporary register first.
+- `vs fixed transform`, `vs fixed quads`, `vs pretransformed`: the fixed-function vertex pipeline with lights and texture coordinate generation.
+- `equal`: one shader draws the depth, then the other draws with the depth test EQUAL, in both orders.
+- `clamped stages`: which texture stages `ClampedStages` of `runtime/gpu/backend_common.cpp` clamps, for 11 small draws. One has the two layers of the limousine's tub in The Sims: Bustin' Out. It compares with the expected stages, not with the other shader.
+- `ps`: random register combiners, texture modes and fixed-function stages, with the alpha test, alpha kill, two sided lighting and screen quads.
+- `vs dumped` and `ps dumped`: the dumped states of the games, when the dumps folder has them. It is the folder of the shader oracle (see "Dumped states" there), and `--dumps` or `XBE_SHADER_DUMPS` change it. The dumps are game data and are not in the repo. Without dumps the run says `dumped states 0 NONE`.
+
+How it works: `test.cpp` is compiled with the two files under test and draws each state twice on a Vulkan device. For a vertex state it reads back all outputs of both vertex shaders. For a pixel state both pixel shaders draw 16x16 pixels into a float target. Positions must be equal in each bit. The other outputs may differ by 1e-4, and pixels by 2e-3 in at most 12 channel values of a group, because a filter weight can round the other way.
+
+In the three program fuzz groups the generated shader gives a wrong value in a few states, such as 2 for a `mad` or `add` with a lane that is a constant 0. One state was traced on 2026-12-24: seed 1, `vs program fuzz`, state 93, at the commit "Give a product with a zero +0 in dp3, dph, dp4 and dst". There the Metal source of MoltenVK is right and the compiled shader is wrong: it drops `v10.x` from a `precise` `v10.x + 0`. The fault stays without fast math and without the optimizer of SPIRV-Tools, so it is in the Metal compiler of Apple. The other states were not traced. No program of the two games showed it. So in these groups the vertex program interpreter of sp00nznet/xboxrecomp judges each difference. The fog and the back colours come from the program that `FillStandIn` decoded, run on the CPU in `test.cpp`, so a wrong decode of these outputs is not found here. A state where the stand-in is wrong fails the group, and so does a position that differs by 1e-5 or less, whatever the interpreter says. Up to 4 percent of the states may have a wrong generated shader. The output gives the counts.
+
+With another seed a fuzz group can fail although both files are right, because the shader compiler treats the generated shader in another way than the loop of the stand-in. Of the seeds 1 to 12, two fail on an M2 Pro with MoltenVK 1.4.2, both in `vs program fuzz written`:
+
+- Seed 3, state 148: `rcp` of a result of `exp`. The fast math of Metal computes `1 / exp2(x)` as `exp2(-x)` in the generated shader, also for a `precise` value, and the last bits of the position change. `rcp` and `rcc` of a result of `rcp`, `exp` or `lit`, and `log` of a result of `exp`, can do the same. `MVK_CONFIG_FAST_MATH_ENABLED=0 uv run tests/stand_in/run.py --only "vs program fuzz" --seed 3` passes.
+- Seed 12, state 141: `exp` of a number that is known when the shader is compiled. The compiler gives 0.5 for `exp2(-1)`, and the GPU gives 0.49999994. This seed fails without fast math too.
+
+In the 175 captured vertex programs of the two games no position comes from `exp`, `log` or `lit`, and `vs dumped` has no difference. Set `MVK_CONFIG_FAST_MATH_ENABLED=0` only to find the cause of a failure in these three groups: without fast math `vs one lane` and `vs dumped` fail, because the generated shader then gives wrong texture coordinates and colours.
+
+It does not compare:
+
+- Either shader with the NV2A, except in `vs rcc` and `vs zero products`. A rule that is wrong in both files passes. The shader oracle checks that.
+- Draws of points, and states for which `FillStandIn` gives no stand-in.
+- A fuzz program that computes an infinity or a value past 1e15.
+- A pixel state that muxes on the low bit of `r0.a`, where a difference in the last bit picks the other input. The output says how many channel values that were.
+- The HLSL that DXC compiles on Windows. The test compiles with glslang, and it changes the generated vertex shaders so that glslang does not fold a comparison of two constant vectors wrongly.
+- Blending, and the choice of the stand-in pipeline in `vulkan.cpp`.
+
+### Known differences
+
+Two groups make states where the stand-in is known to give another colour (issue #92). The known difference does not fail the run, and the output says `KNOWN`. Any other difference in these groups is `WRONG`:
+
+- `ps alpha at limit`: the alpha is at the limit of the alpha test. The stand-in adds the bias before the second product, so the alpha can round to the other side. Only a pixel that one shader alone discards is excused.
+- `ps fogged coordinates`: the final combiner fades a pass-through texture coordinate into the fog. The stand-in clamps a coordinate over 1 before the fog, the generated shader after it. So only a red, green or blue value that is lower in the stand-in is excused, of any cause.
+
+When you fix one, remove the `KnownDifference` of its group in `main` of `test.cpp` in the same change, so that the group can fail. The output prints a note when a known difference did not occur.
+
+### Result
+
+`PASS` and exit code 0 mean that no group is `WRONG`. `FAIL` and exit code 1 mean that a group is, that a state did not run, that the shader never ran for a vertex, that a group drew nothing, or that the test crashed or ran into the time limit. The script prints the first differences of each group with both values, and writes the generated shader of those states to `out/stand_in/failures`.
+
+| Option | Use |
+| --- | --- |
+| `--only <text>` | Run only the groups whose name holds the text |
+| `--seed N` | Change the random states |
+| `--dumps <folder>` | Read the dumped states from this folder |
+| `--show N` | Differences to print for each group (default 3) |
+| `--timeout SECONDS` | Stop the test and report `FAIL` after this time, without the build (default 600) |
+
+## Windows round
+
+```
+uv run tests/windows_round/run.py
+```
+
+It checks that `tools/windows_round.py` stops before its first build when it calls a mode that `tools/check_windows.sh` of a game does not have, or when an `--only` matches no step.
+Run it before you merge a change in `tools/windows_round.py`. It needs `uv`, starts no game and takes less than a second.
+
+## Parts of the renderers
+
+```
+uv run tests/gpu/run.py
+```
+
+It checks the parts of `runtime/gpu` that work without a GPU: the ranges of a memory block that textures share (`free_ranges.h`), and the list of pipelines that the Direct3D 12 renderer keeps between runs (`pipeline_list.cpp`).
+Run it before you merge a change in one of them. It needs `uv` and `clang++` on PATH, and takes about 10 seconds with the build.
+
+What it checks:
+
+- 20000 random takes and returns of ranges give the same places as a map of the block does, and the block is whole again at the end.
+- The list comes back from its file in the same order. A file with one changed byte, a shorter file and no file give an empty list.
+- The pipelines of the last run come first, and a full list drops the ones that were not needed for the longest time.
+
+It does not make a pipeline or a texture. How long a frame takes with them shows only in a game: `tools/check_windows.sh household` of bustinout-recomp counts the late frames in Direct3D 12.
+
+## Guest memory
+
+```
+uv run tests/memory/run.py
+```
+
+It checks how `AllocateVirtual`, `FreeVirtual` and `QueryVirtual` of `runtime/kernel/memory.cpp` free a part of a block, the functions behind `NtAllocateVirtualMemory`, `NtFreeVirtualMemory` and `NtQueryVirtualMemory`.
+Run it before you merge a change in `runtime/kernel/memory.cpp`, on macOS and on Windows: each has its own code to give pages back.
+It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows).
+A run builds `tests/memory/host.cpp` with `runtime/kernel/memory.cpp` into `out/memory` and takes a few seconds. Off Windows the build has AddressSanitizer, so a write past the page list of a block ends the run.
+
+What it checks:
+
+- A release of the tail, the head or one page in the middle of a block frees only that range. The rest keeps its data and its uncommitted pages, as blocks with their own base and size, and the free range can be allocated again.
+- A release or a decommit that ends past the block gets 0xC000001A, also when the end is past 4 GB. The block and the block after it keep their data.
+- A release with size 0 frees the whole block. It gets 0xC000009F when the address is not in the first page of the block, and 0xC00000A0 when the memory is free.
+- A decommit of a part of a block keeps the range reserved, and the pages are zero after a new commit.
+- `mem::Read` copies a block for one second while another thread frees and commits it. Without the memory lock the copy reads a page with no access, which ends the run.
+
+### Result
+
+`PASS` and exit code 0 mean that every check passed. `FAIL` and exit code 1 mean that a check failed, and the test prints each one.
+
+## Texture coordinates
+
+```
+uv run tests/texcoords/run.py
+```
+
+It checks `CopiedTexcoords` of `runtime/gpu/vertex_program.h`, which says which texture coordinates a vertex program passes on unchanged.
+The renderers read wrap as clamp only for those (`ClampedStages` in `runtime/gpu/backend_common.cpp`): a program that scrolls a texture needs the wrap that the title set.
+Each case is a small program in microcode with the register that each stage must report. One of them has the two layers of the limousine's tub in The Sims: Bustin' Out, where the clamp removed the ripples (julian-perge/bustinout-recomp#104).
+It does not draw, so it does not check the samplers of a renderer. The group `clamped stages` of the stand-in test checks `ClampedStages`.
+It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows), and takes a few seconds.
+
+## Files
+
+```
+uv run tests/files/run.py
+```
+
+It checks what `NtWriteFile` of `runtime/kernel/files.cpp` leaves on the disk while the file is still open: another handle sees every byte of a finished write.
+On Linux it also writes to `/dev/full`, where the write itself has to fail with 0xC000007F (disk full). Neither Windows nor macOS has that file, so run the test on Linux too when you change `Transfer`.
+Run it before you merge a change in `runtime/kernel/files.cpp`.
+It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows), and takes a few seconds.
+
+## Bridge
+
+```
+uv run tests/bridge/run.py
+```
+
+It checks the listener that `XBE_BRIDGE=1` starts in a game (`runtime/bridge`) and its client `tools/xbe-drive.py`.
+Run it before you merge a change to either, on macOS and on Windows: the sockets and the session folder differ between them.
+It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows).
+A run builds `tests/bridge/host.cpp` with `runtime/bridge/bridge.cpp` into `out/bridge`, both as C++11, and takes about 15 seconds: the checks of the no-frames caps wait 12 and 10 seconds beside the other checks.
+
+What it checks:
+
+- The session file: one for each host, named `<game>-<pid>.json`, with the fields `game`, `pid`, `port`, `token` (32 hex digits) and `started`, mode 0600 off Windows, and no other file beside it.
+- `status` gives the status object of the host.
+- `log` gives the lines after `--since`, at most 1000 in a reply, with `next` and `dropped`: on an empty ring, on 5 lines, and on 6101 lines, more than the 4096 that the ring keeps. It gives back lines with quotes, backslashes, control characters and UTF-8 as they were, and each byte that is not part of valid UTF-8 as U+FFFD.
+- A wrong token, an unknown command, a sequence that is not a number and a request longer than 4 KiB get an error, and the listener answers after them.
+- A client that sends one byte every 0.2 seconds, before the end of its request or after the reply, holds the listener and `bridge::Stop` for less than 3 seconds.
+- Two hosts at once get two files and two ports. Without `--pid` the client does not choose between them, and with it the client picks each.
+- `bridge::Stop` and a normal exit remove the file and close the port. A killed host leaves its file: the client lists it under `stale` and leaves it in place.
+- A host that does not start the bridge writes no file. A host whose session folder cannot be made fails to start and writes no file.
+- `read` gives up to 4096 bytes of guest memory in hex. A range outside the guest memory gets `unreadable`, and a size of 0 or over 4096 or an address that is not hex gets the usage.
+- `press` without `until` holds the buttons for exactly N frames: the fake game sees them on N frames and released after.
+- `press ... until` stops on the first frame the condition holds, and the reply gives that frame count. A condition that is true before the first frame still holds the buttons for one frame and reports `frames` 1. A condition that never holds ends after N frames with `matched` false.
+- Each condition type (`u8`, `u16`, `u32`, `i32`, `f32`) and operator, a named value, an unknown named value and an unreadable address give the expected `matched` and `value`. An `f32` condition compares as a float, so `==0.1` matches the float 0.1, and a number outside the range of a float gets an error. Bad buttons, frame counts, conditions and word counts get an error, and the client gives it as JSON for a `--frames` far out of range too.
+- A condition address can be a pointer chain. A chain of two reads and one of 8 reads give the expected `value`. A hop that reads 0, an address outside the guest memory or an offset past 0xFFFFFFFF gives `matched` false and `value` null with no error, and a wait goes on until the pointer is set and then matches. A chain of 9 reads and malformed brackets get an error.
+- During a press, a second press or wait gets `busy`, and `status`, `read` and `log` answer. All 16 button names reach the pad.
+- A client killed during a press releases the pad, and the next press runs.
+- A state name resolves through `tools/states.toml`, from `--states` or from a folder below the one that holds `tools`. An unknown name gets an error that lists the known names. A state with `offsets` reads through the chain that they make. A state with a bad type, a state whose `offsets` is not a list and a name with no `tools/states.toml` above the current folder get an error.
+- A host with no guest memory (argument `native`) takes named values, and `read` and a condition on an address get the error `no guest memory`.
+- A press whose frames stop (the host stops calling `bridge::OnFrame`) ends at its cap of frames / 30 + 10 seconds with the error `no frames` and the frames it held, and the pad is released.
+- `frame OUT` writes the next frame of the fake game as a PNG to a path with spaces and non-ASCII characters, and prints the path, the width and the height. The PNG holds the 3 x 2 picture of the fake game, with red, green and blue in their places. A folder that does not exist gets `cannot write`, a missing OUT gets the usage of the client, and a word after `frame` gets `usage: frame`.
+- During a frame wait, `status`, `read` and `log` answer within 2 seconds, and a second `frame`, a `press` and a `wait` get `busy`. A `frame` during a press gets `busy`.
+- A frame wait whose frames stop ends at its cap of 10 seconds with the error `no frames`, and no file is written. When the frames come back, the next `frame` runs.
+- A game that quits or is killed during a frame wait makes the client fail within 5 seconds, and no file is written. A client killed during a frame wait frees the listener: the next `frame` runs.
+
+How it works: `host.cpp` starts the bridge with a fixed status (argument `on`, `native` for no guest memory, or `off` to leave it off) and reads commands on its standard input: `add N` adds N log lines, `text HEX` adds one line of these bytes, `stop` calls `bridge::Stop`, and the end of the input ends the host.
+It also runs a fake guest: 64 KiB of guest memory at 0x10000 (byte i holds i & 0xFF), a thread that calls `bridge::OnFrame` 60 times a second, a pad that the bridge sets, and the named value `a_frames`.
+When `bridge::FrameWanted` is true, the same thread gives the bridge a 3 x 2 BGRA picture through `bridge::DeliverFrame`, as the renderers do with the guest's front buffer: pixel i has blue i * 40 + 1, green i * 40 + 2 and red i * 40 + 3.
+The memory holds a pointer chain: the u32 at 0x14000 is 0x14100, the u32 at 0x14104 is 0x14200 and the u32 at 0x14208 is 42. The u32 at 0x14010 is 0, the u32 at 0x14020 points outside the memory and the u32 at 0x14030 points to itself.
+On each frame that A is held, `a_frames` counts up, and at 7 the fake game sets the byte at 0x12000 to 1.
+The commands for the fake guest are `frames on` and `frames off`, `reset` (memory, pointer chain, counts and the byte at 0x12000), `poke ADDRESS HEX`, and `seen`, which prints the pad and the number of frames it was held.
+`run.py` sets `HOME` (`LOCALAPPDATA` on Windows) to a new temporary folder, so the hosts and the client see no session file of a game that runs on this computer.
+
+### Result
+
+`PASS` and exit code 0 mean that every check passed. `FAIL` and exit code 1 mean that a check failed: the script prints each one with what it got.
