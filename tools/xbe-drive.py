@@ -12,8 +12,9 @@ r"""Asks a running recomp game (started with XBE_BRIDGE=1) for its state and hol
   uv run tools/xbe-drive.py wait --until COND [--frames N] [--states PATH]
   uv run tools/xbe-drive.py frame OUT
 
-status gives cursor as true while SDL shows the mouse cursor and as false while SDL hides it. On
-Windows it is null, because the game's window is not SDL's there: GetCursorInfo gives that state.
+status gives cursor as true while SDL shows the mouse cursor and as false while SDL hides it. It is
+null before SDL's video starts. On Windows it is always null, because the game's window is not SDL's
+there: GetCursorInfo gives that state.
 
 BUTTONS is none or a comma list of a, b, x, y, black, white, lt, rt, up, down, left, right, start,
 back, ls and rs. press holds them for N guest frames (default 1), or until COND holds at the end of

@@ -35,7 +35,7 @@ std::string Status() {
     int pid = getpid();
     // SDL documents this call for the main thread only, but it only reads one flag, see
     // https://github.com/libsdl-org/SDL/blob/release-3.4.16/src/events/SDL_mouse.c#L1951.
-    const char* cursor = SDL_CursorVisible() ? "true" : "false";
+    const char* cursor = !SDL_WasInit(SDL_INIT_VIDEO) ? "null" : SDL_CursorVisible() ? "true" : "false";
 #endif
     double uptime = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_start).count();
     char numbers[96];
