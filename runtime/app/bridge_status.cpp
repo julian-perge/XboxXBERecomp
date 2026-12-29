@@ -7,6 +7,8 @@
 #include <process.h>
 #else
 #include <unistd.h>
+
+#include <SDL3/SDL.h>
 #endif
 
 #include "app/app.h"
@@ -28,8 +30,12 @@ const auto g_start = std::chrono::steady_clock::now();
 std::string Status() {
 #ifdef _WIN32
     int pid = _getpid();
+    const char* cursor = "null";
 #else
     int pid = getpid();
+    // SDL documents this call for the main thread only, but it only reads one flag, see
+    // https://github.com/libsdl-org/SDL/blob/release-3.4.16/src/events/SDL_mouse.c#L1951.
+    const char* cursor = !SDL_WasInit(SDL_INIT_VIDEO) ? "null" : SDL_CursorVisible() ? "true" : "false";
 #endif
     double uptime = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_start).count();
     char numbers[96];
@@ -37,6 +43,7 @@ std::string Status() {
                   d3d::Presents());
     return "{\"game\":" + bridge::JsonString(kGame.log) + numbers +
            ",\"renderer\":" + bridge::JsonString(RendererName(gpu::Renderer(Get().renderer))) +
+           ",\"cursor\":" + cursor +
            ",\"log\":" + bridge::JsonString(logx::Path()) + "}";
 }
 

@@ -20,11 +20,7 @@
 
 namespace app {
 
-namespace {
-
-// what the window's close button does
 void CloseGame() {
-    LOGR("quit prompt: Quit chosen");
 #ifdef _WIN32
     PostMessageW(static_cast<HWND>(Window()), WM_CLOSE, 0, 0);
 #else
@@ -33,6 +29,8 @@ void CloseGame() {
     SDL_PushEvent(&e);
 #endif
 }
+
+namespace {
 
 void DrawCentered(ImDrawList& list, float size, ImVec2 middle, ImU32 color, const char* text) {
     ImFont* font = ImGui::GetFont();
@@ -69,7 +67,10 @@ void DrawQuitPrompt() {
     using namespace std::chrono;
     const uint64_t now = uint64_t(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
     const bool was_open = prompt.Open();
-    if (prompt.Step(now, input::InFront(), input::Controllers())) CloseGame();
+    if (prompt.Step(now, input::InFront(), input::Controllers())) {
+        LOGR("quit prompt: Quit chosen");
+        CloseGame();
+    }
     if (prompt.Open() != was_open) {
         input::SetMuted(prompt.Open());
         LOGR("quit prompt: %s", prompt.Open() ? "open" : "closed");
