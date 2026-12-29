@@ -66,7 +66,6 @@ public:
 };
 
 bool DecodeImage(const std::vector<uint8_t>& file, app::Picture& out);
-bool DecodeTitleImage(const std::vector<uint8_t>& xbe, app::Picture& out);
 bool SavePng(const std::filesystem::path& path, const app::Picture& picture);
 
 }  // namespace launcher
