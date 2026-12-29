@@ -205,7 +205,7 @@ void SetWindowIcon(void* window, const std::vector<uint8_t>& xbe) {
     BITMAPINFOHEADER header{sizeof(header)};
     header.biWidth = LONG(width);
     // The height of an icon's bitmap counts the colours and the mask, see
-    // https://learn.microsoft.com/en-us/windows/win32/menurc/iconimage.
+    // https://learn.microsoft.com/en-us/previous-versions/ms997538(v=msdn.10).
     header.biHeight = LONG(height * 2);
     header.biPlanes = 1;
     header.biBitCount = 32;
