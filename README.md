@@ -27,7 +27,7 @@ This tool was originally created for porting [Tom Clancy's Splinter Cell: Double
 
 ## Game Setup
 
-1. Copy `templates/game` to a new repository and put this SDK in it as `sdk/`. Set `GAME_TITLE`, `GAME_XBE` and `GAME_EXE` at the top of `build.bat` (`GAME_EXE` in `release.bat` too), and the target and xbe in `add_xbe_image` in `CMakeLists.txt`.
+1. Copy `templates/game` to a new repository and add this SDK as the submodule `sdk`: `git submodule add https://github.com/julian-perge/XboxXBERecomp.git sdk`. Its workflow then builds each pull request on Windows and Linux with a stand-in for the XBE, so GitHub needs no file of the game. Set `GAME_TITLE`, `GAME_XBE` and `GAME_EXE` at the top of `build.bat` and `build.sh` (`GAME_EXE` in `release.bat` too), and the target and xbe in `add_xbe_image` in `CMakeLists.txt`.
 2. Put the game's XBE and its data folders in the `assets` folder. No game files, keys or generated code belong in any repository.
 3. Run `xbe_symbols`, which `build.bat` does on the first build:
    ```

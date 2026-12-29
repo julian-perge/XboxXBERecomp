@@ -1,0 +1,55 @@
+name: system
+on:
+  workflow_call:
+    inputs:
+      runner:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  game:
+    name: ${{ matrix.game }}
+    strategy:
+      fail-fast: false
+      matrix:
+        game: [bustinout-recomp, urbz-recomp, templates/game]
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - if: matrix.game != 'templates/game'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: julian-perge/${{ matrix.game }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: sdk
+          fetch-depth: 2
+      - if: matrix.game == 'templates/game'
+        shell: bash
+        run: cp -R sdk/templates/game/. .
+      - uses: ./sdk/.github/actions/build-game
+        with:
+          changes-in: sdk
+  tests:
+    name: tests
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-{clang,lld,cmake,ninja}"
+          "C:\msys64\ucrt64\bin", "C:\msys64\usr\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+      - if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang lld ninja-build
+          libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev
+          libxkbcommon-dev libwayland-dev libudev-dev libdbus-1-dev
+      - run: uv run tests/run.py
