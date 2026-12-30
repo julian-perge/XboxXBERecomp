@@ -23,7 +23,7 @@ namespace app {
 
 namespace fs = std::filesystem;
 
-const GameInfo kGame{.title = L"Test Game", .log = "test"};
+const GameInfo kGame{.title = L"Test Game", .log = "test", .releases = {{"default.xbe", RELEASE_SHA1}}};
 
 Renderer DefaultRenderer() { return Renderer::Vulkan; }
 fs::path ExeDir() { return fs::absolute(PathFromUtf8(Arguments()[0])).parent_path(); }
