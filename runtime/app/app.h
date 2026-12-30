@@ -64,6 +64,9 @@ void LogSettings();  // every setting, as the settings file has them
 void LogSystem();    // the machine and the settings, at a run's start
 void StartBridge();
 void ApplyDisplay();  // any thread
+// Ends the game as the close button of its window does, without a question. What the player did not save is lost. Any
+// thread can call it once the window is open, and it returns before the game ends.
+void CloseGame();
 struct Mode {
     uint32_t width, height;
 };
@@ -187,6 +190,7 @@ enum class LaunchResult { Play, Skipped, Quit };
 LaunchResult RunLauncher(GameFiles& game, bool relaunched);
 int Instance();  // --instance N on the command line, 0 without: a second copy on this PC for system link tests
 void* Window();  // HWND
+void SetWindowIcon(void* window, const std::vector<uint8_t>& xbe);
 // boot splash: GameInfo::splash .bmp or .png beside the exe, up before the game window
 bool OpenSplash();        // window thread, at launch; false without one, and the game window opens at once
 void SplashFirstFrame();  // the game's first Swap: waits out the splash's minimum, then opens the game window

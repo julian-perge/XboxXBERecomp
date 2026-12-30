@@ -24,6 +24,7 @@
 #include "app/app.h"
 #include "app/message.h"
 #include "app/platform.h"
+#include "app/title_image.h"
 #include "app/window_rect.h"
 #include "core/host.h"
 #include "core/input.h"
@@ -206,6 +207,20 @@ int Instance() {
 
 void* Window() { return g_window; }
 
+void SetWindowIcon(void* window, const std::vector<uint8_t>& xbe) {
+    Picture picture;
+    if (!DecodeTitleImage(xbe, picture)) {
+        LOGR("icon: none, the xbe has no title image that can be read");
+        return;
+    }
+    SDL_Surface* surface = SDL_CreateSurfaceFrom(int(picture.width), int(picture.height), SDL_PIXELFORMAT_RGBA32,
+                                                 picture.rgba.data(), int(picture.width) * 4);
+    if (surface && SDL_SetWindowIcon(static_cast<SDL_Window*>(window), surface))
+        LOGR("icon: title image %ux%u", picture.width, picture.height);
+    else LOGR("icon: none, %s", SDL_GetError());
+    SDL_DestroySurface(surface);
+}
+
 std::recursive_mutex& UiLock() {
     static std::recursive_mutex m;
     return m;
@@ -314,6 +329,7 @@ int main(int argc, char** argv) {
         return int(app::StartFailure::NoGraphics);
     }
     SDL_SetWindowPosition(app::g_window, start.x, start.y);
+    app::SetWindowIcon(app::g_window, game.xbe);
     // The renderer reads the cached size at its start, which can come before the window is shown.
     app::CacheWindow();
     // behind a splash the window stays hidden until the game's first frame; handed over, it is set up hidden

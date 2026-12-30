@@ -1103,7 +1103,7 @@ void ShowFailure() {
 }
 
 // the build on its own thread, the window on this one; false when it failed, the player stopped it, or chose Exit
-bool BuildWithWindow(std::vector<Target>& targets) {
+bool BuildWithWindow(std::vector<Target>& targets, const std::vector<uint8_t>& xbe) {
     if (std::optional<Failure> blocker = Blocker(targets)) {
         ShowError("Game code", blocker->text);
         return false;
@@ -1112,6 +1112,7 @@ bool BuildWithWindow(std::vector<Target>& targets) {
     input::Init();
     Window w;
     bool window = OpenWindow(w);
+    if (window) SetWindowIcon(w.window, xbe);
     bool unattended = diag::UnattendedStart() || GivenDisc();
     std::atomic<int> done{0};  // 1 built, 2 failed or stopped
     std::thread worker([&] {
@@ -1190,7 +1191,7 @@ bool PrepareGameCode(const GameFiles& game) {
     std::vector<Image> images = Images();
     std::vector<Target> stale = StaleTargets(game, images);
     for (const Target& target : stale) LOGR("Game code: building %s%s", target.image->exe.c_str(), kLibrarySuffix);
-    bool built = stale.empty() || BuildWithWindow(stale);
+    bool built = stale.empty() || BuildWithWindow(stale, game.xbe);
     if (lock >= 0) close(lock);
     if (!built) return false;
     if (LoadGameCode()) return true;

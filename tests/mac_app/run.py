@@ -15,17 +15,23 @@ of a release. The app, the discs and the home folder are made here.
 import hashlib
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 from typing import NamedTuple
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "title_image"))
+
+from make_xbe import A8R8G8B8, title_image, xbe
+
 HERE = Path(__file__).resolve().parent
 OUT = HERE.parent.parent / "out" / "mac_app"
 HOST = OUT / "Game"
 LOADER = OUT / "libvulkan.dylib"
-GAME = b"the game"
+GAME = xbe(title_image(A8R8G8B8, 2, 2, struct.pack("<4I", 0x80102030, 0, 0, 0xFF405060)))
+ICON = "icon 2x2 10203080 00000000 00000000 405060ff"
 READY = "progress 1.000 Ready to play"
 MISSING = "The compiler folder is missing files."
 MISSING += " Extract the whole release again, then set the game up again."
@@ -69,8 +75,8 @@ class Mac:
         self.lookalike = root / "Games" / "Contents" / "MacOS"
         self.checks = 0
         self.failed: list[str] = []
-        put(root / "assets" / "default.xbe", GAME.decode())
         put(root / "assets" / "sound.bin", "sound")
+        (root / "assets" / "default.xbe").write_bytes(GAME)
         self.home.mkdir()
         contents = self.app / "Contents"
         for program, compiler in (
@@ -147,6 +153,7 @@ def starts(
         lines[-2:] == ["window shown", "window raised"],
         f"{name}: the window was not raised: {lines}",
     )
+    mac.check(ICON in lines, f"{name}: no {ICON} in {lines}")
     mac.check("preset Recommended" in lines, f"{name}: no preset in {lines}")
     mac.check("preset Steam Deck" not in lines, f"{name}: a Mac gets the preset Steam Deck")
 

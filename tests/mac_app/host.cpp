@@ -1,6 +1,6 @@
 // The start of a game on a Mac up to the point where its window is open. It prints the presets that the launcher would
-// offer, the game code that it loads, the Vulkan library and what happens to the window. Without --game a player at the
-// progress window presses Space, which ticks the delete box, and then Enter.
+// offer, the game code that it loads, the Vulkan library, the icon and what happens to the window. Without --game a
+// player at the progress window presses Space, which ticks the delete box, and then Enter.
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 
@@ -31,6 +31,19 @@ SDL_Window* SDL_CreateWindow(const char*, int, int, SDL_WindowFlags flags) {
 SDL_WindowFlags SDL_GetWindowFlags(SDL_Window*) { return SDL_WINDOW_VULKAN | SDL_WINDOW_HIDDEN; }
 bool SDL_GetWindowSizeInPixels(SDL_Window*, int*, int*) { return false; }
 bool SDL_SetWindowPosition(SDL_Window*, int, int) { return true; }
+SDL_Surface* SDL_CreateSurfaceFrom(int width, int height, SDL_PixelFormat format, void* pixels, int pitch) {
+    static SDL_Surface surface;
+    surface = {.format = format, .w = width, .h = height, .pitch = pitch, .pixels = pixels};
+    return &surface;
+}
+void SDL_DestroySurface(SDL_Surface*) {}
+bool SDL_SetWindowIcon(SDL_Window*, SDL_Surface* icon) {
+    if (icon->format != SDL_PIXELFORMAT_RGBA32) return false;
+    std::printf("icon %dx%d", icon->w, icon->h);
+    for (int i = 0; i < icon->h * icon->pitch; i++)
+        std::printf("%s%02x", i % 4 ? "" : " ", static_cast<const Uint8*>(icon->pixels)[i]);
+    return std::puts("") >= 0;
+}
 bool SDL_SetWindowFullscreenMode(SDL_Window*, const SDL_DisplayMode*) { return true; }
 bool SDL_SetWindowFullscreen(SDL_Window*, bool) { return true; }
 bool SDL_SetWindowBordered(SDL_Window*, bool) { return true; }

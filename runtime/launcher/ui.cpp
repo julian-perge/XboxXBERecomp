@@ -22,6 +22,7 @@
 
 #include "app/app.h"
 #include "app/setting_list.h"
+#include "app/title_image.h"
 #include "audio/audio.h"
 #include "core/diag.h"
 #include "core/input.h"
@@ -766,6 +767,12 @@ void Ui::LoadDiscArt() {
     if (disc_ && (disc_->state == DiscState::Ready || disc_->state == DiscState::OtherRelease)) {
         disc_files_ = std::make_unique<DiscFiles>(disc_->path);
         if (!disc_files_->Read(IMAGE_XBE, disc_xbe_)) disc_xbe_.clear();
+#ifdef _WIN32
+        void* window = SDL_GetPointerProperty(SDL_GetWindowProperties(window_), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+#else
+        void* window = window_;
+#endif
+        SetWindowIcon(window, disc_xbe_);
     }
     disc_art_ = disc_files_ != nullptr;
     Rml::ReleaseTextures();
@@ -795,7 +802,7 @@ void Ui::LoadDiscArt() {
 }
 
 bool Ui::DiscPicture(const std::string& name, Picture& out) const {
-    if (name == "title_image") return launcher::DecodeTitleImage(disc_xbe_, out);
+    if (name == "title_image") return DecodeTitleImage(disc_xbe_, out);
     if (kGame.launcher && kGame.launcher->picture && disc_files_)
         return kGame.launcher->picture(name.c_str(), *disc_files_, out) && out.width && out.height;
     return false;
