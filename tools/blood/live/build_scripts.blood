@@ -21,6 +21,7 @@ pub struct Case {
     pub from_elsewhere: bool = false
     pub args: Vec<str> = []
     pub env: Vec<(str, str)> = []
+    pub files: Vec<(str, str)> = []
     pub without: Vec<str> = []
     pub failing_call: str = ""
     pub for_every_game: bool = false
@@ -59,10 +60,46 @@ pub fn Run.of(place: live.place.Place) -> Run needs { std.sys.Fs } fails { core.
     Run { folder: place.new_folder(FOLDER_WITH_A_SPACE)?, stand_in: live.cxx.program(place, "stand_in"), sdk: place.sdk.clone() }
 }
 
-pub fn build(mut place: live.place.Place, script: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let without_dlls_of_the_compiler: Vec<str> = if std.os.target() is .Windows { ["-static"] } else { [] }
     live.cxx.compile(mut place, "stand_in", without_dlls_of_the_compiler, ["tests/build_sh/stand_in.cpp"])?
-    for game in games() { let _ = old_script(place, game, script)? }
+}
+
+pub struct OldRun { pub name: str, pub case: Case, pub script: str }
+
+@derive(std.Json)
+pub struct OldResults { runs: Vec<OldResult> }
+
+@derive(std.Json)
+priv struct OldResult { name: str, did: Did }
+
+const OLD_RESULTS: str = "old.json"
+
+priv fn old_results(place: live.place.Place, own_test: str) -> live.built.Product needs { std.sys.Fs } fails { core.Problem } {
+    let sources = [ text_of(std.path.join(place.sdk, "tools/blood/live/$name.blood"))? for name in ["build_scripts", "own/$own_test"] ]
+    live.built.Product { command: sources, folder: place.out.clone(), names: [OLD_RESULTS] }
+}
+
+pub fn has_old_results(place: live.place.Place, own_test: str) -> bool needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    live.built.take(place, live.built.Tree.of(place)?, old_results(place, own_test)?)?
+}
+
+pub fn keep_old_results(place: live.place.Place, own_test: str, all: Vec<(str, Did)>) needs { std.sys.Fs } fails { core.Problem } {
+    let runs = [ OldResult { name: name.clone(), did: did.clone() } for (name, did) in all ]
+    host.files.write(std.path.join(place.out, OLD_RESULTS), std.json.encode(OldResults { runs }))?
+    live.built.keep(place, live.built.Tree.of(place)?, old_results(place, own_test)?)?
+}
+
+pub fn OldResults.read(place: live.place.Place) -> OldResults needs { std.sys.Fs } fails { core.Problem } {
+    std.json.decode<OldResults>(host.files.read_text(std.path.join(place.out, OLD_RESULTS))?) catch {
+        std.json.Bad { .. } => fail core.Problem { why: "$OLD_RESULTS holds no results of the old scripts" },
+        core.Problem { why } => fail core.Problem { why: why.clone() },
+    }
+}
+
+pub fn OldResults.of(all: OldResults, name: str) -> Did fails { core.Problem } {
+    for one in all.runs { if one.name == name { return one.did.clone() } }
+    fail core.Problem { why: "the old scripts did not run for `$name`" }
 }
 
 pub fn old_script(place: live.place.Place, game: Game, name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -88,7 +125,7 @@ pub fn caller(place: live.place.Place, game: Game, name: str) -> str needs { std
         ("CONFIG_RULE", TEMPLATE.config_rule.clone(), game.config_rule.clone()),
     ]
     for (key, old, new) in values {
-        out =out.replace("$key=\"$old\"", "$key=\"$new\"").replace("\"$key=$old\"", "\"$key=$new\"")
+        out = out.replace("$key=\"$old\"", "$key=\"$new\"").replace("\"$key=$old\"", "\"$key=$new\"")
     }
     out
 }
@@ -115,9 +152,11 @@ pub fn lay_out(run: Run, case: Case, name: str, script: str) needs { std.sys.Fs 
     write_with_line_ends_of_its_shell("$game/$name", script)?
     if case.config is .Some(text) { host.files.write("$game/config/game.toml", text)? }
     host.files.make_folder("${run.folder}/elsewhere")?
+    for (path, text) in case.files { host.files.write("${run.folder}/$path", text)? }
     for path in case.without { host.files.remove("${run.folder}/$path")? }
 }
 
+@derive(std.Json)
 pub struct Did { pub exit: u64, pub stdout: str, pub stderr: str, pub calls: str, pub config: str }
 
 pub fn start(run: Run, case: Case, words: Vec<str>, env: Vec<(str, str)>) -> Did needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -139,7 +178,15 @@ pub fn start(run: Run, case: Case, words: Vec<str>, env: Vec<(str, str)>) -> Did
     }
 }
 
-priv fn without_folder(run: Run, text: str) -> str { text.replace(live.place.native(run.folder), "{run}").replace(run.folder, "{run}") }
+priv fn as_msys2_writes(path: str) -> str {
+    let drive = path[..1].clone()
+    "/${std.text.ascii_lower_str(drive)}${path[2..]}"
+}
+
+priv fn without_folder(run: Run, text: str) -> str {
+    let out = text.replace(live.place.native(run.folder), "{run}").replace(run.folder, "{run}")
+    if std.os.target() is .Windows { out.replace(as_msys2_writes(run.folder), "{run}") } else { out }
+}
 
 pub fn compare(mut c: live.checks.Checks, name: str, got: Did, want: Did) {
     c.that(got.exit == want.exit, "$name: exit code ${got.exit}, not ${want.exit}: ${got.stderr.trim()}")
