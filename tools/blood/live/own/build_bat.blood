@@ -115,8 +115,14 @@ pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.s
     for (answer, starts_the_game) in [("Y", true), ("N", false), ("1", false), ("-1", false)] {
         answers(mut c, place, run, new, "build.bat: a question that ${if ["Y", "N"].to_vec().contains(answer) { "gets the answer" } else { "is ended with" }} $answer", answer, [], starts_the_game)?
     }
-    answers(mut c, place, run, new, "build.bat: a variable ERRORLEVEL with 2, and a question that gets the answer N", "N", [("ERRORLEVEL", "2")], false)?
+    let clears_it_late = new.clone()
+    for change in [CLEARS_NO_VARIABLE, CLEARS_IT_AFTER_THE_BUILD] { clears_it_late = live.build_scripts.changed(clears_it_late, change)? }
+    answers(mut c, place, run, clears_it_late, "build.bat: a variable ERRORLEVEL with 2, and a question that gets the answer N", "N", [("ERRORLEVEL", "2")], false)?
 }
+
+/// With these two the build.bat of the SDK still finds the variable.
+const CLEARS_NO_VARIABLE: live.build_scripts.WantedChange = live.build_scripts.WantedChange { old: "set \"ERRORLEVEL=\"\n", new: "" }
+const CLEARS_IT_AFTER_THE_BUILD: live.build_scripts.WantedChange = live.build_scripts.WantedChange { old: "\n:done\n", new: "\n:done\nset \"ERRORLEVEL=\"\n" }
 
 const HAS_SOMEBODY: live.build_scripts.WantedChange = live.build_scripts.WantedChange { old: "\"%SystemRoot%\\System32\\timeout.exe\" /t 0 >nul 2>nul && set", new: "set" }
 /// Without `/wait` the job object of the test ends the game with the script: https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects

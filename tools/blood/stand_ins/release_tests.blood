@@ -1,0 +1,103 @@
+namespace stand_ins.release
+
+priv fn dll(imports: Vec<str>) -> Vec<u8> { stand_ins.program_file.pe(stand_ins.program_file.Made { libraries: imports.clone() }) }
+
+priv fn folder(files: Vec<(str, Vec<str>)>) -> Map<str, Vec<u8>> {
+    let out: Map<str, Vec<u8>> = Map.new()
+    for (name, imports) in files { out.insert(name.clone(), dll(imports)) }
+    out
+}
+
+test "the DLLs of a compiler are the ones that its programs load, also through another DLL" {
+    let dlls = core.release.Dlls.of(folder([
+        ("clang.exe", ["LIBCLANG-CPP.dll", "KERNEL32.dll"]), ("lld-link.exe", ["libLLVM.dll", "api-ms-win-crt-heap-l1-1-0.dll"]), ("libclang-cpp.dll", ["libLLVM.dll", "msvcp140.dll"]), ("libLLVM.dll", []),
+        ("msvcp140.dll", ["ntdll.dll"]), ("LTO.dll", ["more.dll"]),
+    ]))
+    assert dlls.programs == 2 && dlls.refusals.is_empty()
+    assert dlls.found == ["libLLVM.dll", "libclang-cpp.dll", "msvcp140.dll"].to_vec()
+}
+
+test "a DLL that is neither beside its program nor a part of Windows is named" {
+    let dlls = core.release.Dlls.of(folder([("clang.exe", ["libclang-cpp.dll"]), ("libclang-cpp.dll", ["libLLVM.dll"])]))
+    assert dlls.refusals == ["libclang-cpp.dll loads libLLVM.dll, which is not beside it and not a part of Windows"].to_vec()
+}
+
+const VISUAL_CPP: [str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"]
+
+priv fn a_windows_build(root: str, clang_loads: Vec<str>) -> host.release_pack.Place needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let build = "$root/out/build/release"
+    let files: Vec<(str, Vec<str>)> = [
+        ("SimsBustinOut.exe", []), ("dxcompiler.dll", []), ("dxil.dll", []), ("compiler/clang.exe", clang_loads.clone()), ("compiler/lld-link.exe", ["KERNEL32.dll"]),
+        ("compiler/libclang-cpp.dll", ["libLLVM.dll", "MSVCP140.dll"]), ("compiler/libLLVM.dll", []), ("compiler/LTO.dll", []), ("compiler/msvcp140.dll", ["old.dll"]),
+    ]
+    for (name, imports) in files { host.files.write("$build/$name", dll(imports))? }
+    for name in VISUAL_CPP { host.files.write("$root/runtime/$name", dll([]))? }
+    host.files.write("$build/compiler/include/a.dll", "no library")?
+    host.files.write("$build/compiler/work/game.cpp", "game code")?
+    host.files.write("$build/sdk_dir.txt", "$root/sdk\n")?
+    host.files.write("$root/sdk/THIRD_PARTY.txt", "licenses")?
+    host.files.write("$root/README.md", "a game")?
+    let commands: Vec<Vec<str>> = [["init", "--quiet"], ["add", "README.md"], ["-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "a commit"]]
+    for words in commands {
+        let git: Vec<str> = ["git"]
+        git.append_cloned(words)
+        let _ = host.program.must(git, root, [])?
+    }
+    host.release_pack.Place { root: root.clone(), game: game_of("bustinout")? }
+}
+
+test "the package of a Windows build keeps the DLLs that clang loads, and leaves out the others" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let place = a_windows_build(root, ["libclang-cpp.dll", "KERNEL32.dll"])?
+        provide { std.sys.Stdio.Capture } { place.windows_from("$root/runtime")? }
+        let first = host.files.read("$root/SimsBustinOut.zip")?
+        let names = [item.path.clone() for item in host.archive.from_zip(first)?]
+        assert [name.clone() for name in names if name.starts_with("compiler/") && name.ends_with(".dll")] == [
+            "compiler/include/a.dll", "compiler/libLLVM.dll", "compiler/libclang-cpp.dll", "compiler/msvcp140.dll", "compiler/vcruntime140.dll", "compiler/vcruntime140_1.dll",
+        ].to_vec()
+        assert !names.contains("compiler/work/game.cpp")
+        provide { std.sys.Stdio.Capture } { place.windows_from("$root/runtime")? }
+        assert host.files.read("$root/SimsBustinOut.zip")? == first
+    }
+}
+
+test "a compiler that would not start is not packed" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let place = a_windows_build(root, ["gone.dll"])?
+        assert (try place.windows_from("$root/runtime")) is .Err(problem) && problem.why == "the compiler would not start: clang.exe loads gone.dll, which is not beside it and not a part of Windows"
+        assert !host.files.is_file("$root/SimsBustinOut.zip")?
+    }
+}
+
+test "the newest runtime of Visual C++ is the one of the package" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        assert (try host.release_pack.redistributable(root)).is_err()
+        for version in ["14.29.30133", "14.44.35112"] { for name in ["CRT", "OpenMP"] { host.files.write("$root/VC/Redist/MSVC/$version/x64/Microsoft.VC143.$name/vcruntime140.dll", "a library")? } }
+        assert host.release_pack.redistributable(root)? == "$root/VC/Redist/MSVC/14.44.35112/x64/Microsoft.VC143.CRT"
+    }
+}
+
+test "a release refuses with the count of the criteria that Blood does not judge yet" {
+    provide { std.sys.Host } {
+        let ported = game_of("bustinout")?
+        for system in [values.System.Linux, .Windows, .Macos] { assert [mode.name() for mode in host.release_build.modes_of(ported, system)?] == MODES }
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set(NOT_PORTED, "1")?) } {
+            let refused = try host.release_build.modes_of(game_of("bustinout")?, .Linux)
+            assert refused is .Err(problem) && problem.why == "the modes of Linux are not in Blood yet: 1 of their criteria have no judge (speed 1)"
+        }
+        let none = values.Game { modes: values.PerSystem { macos: [], windows: [], linux: [] }, ..ported }
+        assert (try host.release_build.modes_of(none, .Linux)) is .Err(problem) && problem.why.contains("no check would stand behind the release")
+    }
+}

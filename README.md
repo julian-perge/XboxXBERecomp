@@ -27,7 +27,7 @@ This tool was originally created for porting [Tom Clancy's Splinter Cell: Double
 
 ## Game Setup
 
-1. Copy `templates/game` to a new repository and add this SDK as the submodule `sdk`: `git submodule add https://github.com/julian-perge/XboxXBERecomp.git sdk`. Its workflow then builds each pull request on Windows and Linux with a stand-in for the XBE, so GitHub needs no file of the game. Set `GAME_TITLE` and `GAME_EXE` at the top of `build.bat` and `build.sh` (`GAME_EXE` in `release.bat` too), and the target in `add_xbe_image` in `CMakeLists.txt`. The two build scripts only call `build.bat` and `build.sh` of the SDK, which expect the XBE as `assets/default.xbe`. A game that commits its `config/game.toml` sets `CONFIG_RULE` in `build.sh` to `keep`, so that a build never writes that file again.
+1. Copy `templates/game` to a new repository and add this SDK as the submodule `sdk`: `git submodule add https://github.com/julian-perge/XboxXBERecomp.git sdk`. Its workflow then builds each pull request on Windows and Linux with a stand-in for the XBE, so GitHub needs no file of the game. Set `GAME_TITLE` and `GAME_EXE` at the top of `build.bat` and `build.sh`, the same two in `tools/game/values.blood`, and the target in `add_xbe_image` in `CMakeLists.txt`. `blood run recomp.main -- release pack` packs a build. The two build scripts only call `build.bat` and `build.sh` of the SDK, which expect the XBE as `assets/default.xbe`. A game that commits its `config/game.toml` sets `CONFIG_RULE` in `build.sh` to `keep`, so that a build never writes that file again.
 2. Put the game's XBE and its data folders in the `assets` folder. No game files, keys or generated code belong in any repository.
 3. Run `xbe_symbols`, which `build.bat` does on the first build:
    ```

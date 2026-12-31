@@ -1,0 +1,237 @@
+namespace host.release_check
+
+const SCHEMA: str = "tools/launcher/recomplauncher.schema.json"
+const LLVM: str = "/usr/lib"
+const GAME_FILE: str = ".recomp.json"
+
+pub struct Place { pub root: str, pub exe: str, pub release: Option<values.Release>, pub record: bool = false }
+
+pub fn Place.of(root: str, game: values.Game, record: bool) -> Place { Place { root: root.clone(), exe: game.program.clone(), release: game.release.clone(), record } }
+
+pub fn release_of(program: str, release: Option<values.Release>) -> values.Release fails { core.Problem } {
+    let .Some(own) = release else { fail core.Problem { why: "the values of $program have no `release`, which holds the text of the Linux package and the limits of its programs" } }
+    own.clone()
+}
+
+priv struct Check { place: Place, release: values.Release, objdump: str, xbe_sha1: str, schema: std.json.Value, failed: u64 = 0 }
+
+pub fn say(line: str) needs { std.sys.Stdio } fails { core.Problem } {
+    std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { .. } => fail core.Problem { why: "stdout cannot be written" } }
+}
+
+priv fn Check.judge(mut c: Check, passed: str, refusals: Vec<str>) needs { std.sys.Stdio } fails { core.Problem } {
+    for refusal in refusals { say("FAIL: $refusal")? }
+    if refusals.is_empty() { say("PASS: $passed")? }
+    c.failed += refusals.len()
+}
+
+priv fn Check.compare(mut c: Check, names: Vec<str>, list: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let file = std.path.join(c.place.root, "${core.release.LISTS}/$list")
+    if c.place.record {
+        let sorted = names.clone()
+        sorted.sort()
+        host.files.write(file, std.text.join(["$name\n" for name in sorted], ""))?
+        return say("recorded ${core.release.LISTS}/$list")?
+    }
+    let committed: Option<str> = if host.files.is_file(file)? { .Some(host.files.read_text(file)?) } else { .None }
+    c.judge("the ${names.len()} names match $list", core.release.differences(names, list, committed))?
+}
+
+priv fn objdump() -> str needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    if std.sys.which("llvm-objdump", .BinaryOnly) is .Some(program) { return program.clone() }
+    let (newest, version): (Option<str>, u64) = (.None, 0)
+    for name in host.files.names(LLVM)? {
+        let number = std.num.parse_u64(std.text.strip_prefix(name, "llvm-") ?? "") ?? 0
+        let program = "$LLVM/$name/bin/llvm-objdump"
+        if number > version && host.files.is_file(program)? { newest = .Some(program); version = number }
+    }
+    if newest is .Some(program) { return program.clone() }
+    std.sys.which("objdump", .BinaryOnly) ?? fail core.Problem { why: "no llvm-objdump and no objdump to read the executables" }
+}
+
+priv fn Check.dump(c: Check, bytes: Vec<u8>, flags: [str]) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let file = std.path.join(c.place.root, "out/release-check-${std.sys.Process.pid()}.tmp")
+    host.files.write(file, bytes)?
+    let words: Vec<str> = [c.objdump.clone()]
+    words.append_cloned(flags.to_vec())
+    words.push(file.clone())
+    let started = try host.program.run(words, c.place.root, [])
+    host.files.remove_file(file)?
+    match started? {
+        .NoExitCode(why) => fail core.Problem { why: "$why" },
+        .Ended(ended) if ended.exit != 0 => fail core.Problem { why: "${c.objdump} cannot read an executable, install llvm-objdump: ${ended.stderr.trim()}" },
+        .Ended(ended) => ended.stdout.clone(),
+    }
+}
+
+priv fn as_the_launcher_sees(items: Vec<host.archive.Item>, package: str) -> core.launcher_file.Package needs { std.sys.Fs } fails { core.Problem } {
+    let entries: Map<str, core.launcher_file.Entry> = Map.new()
+    for item in items {
+        let is_read = item.path.ends_with(core.launcher_file.MANIFEST) || item.path.ends_with("Info.plist")
+        entries.insert(core.launcher_file.plain_path(item.path), match item.content {
+            .Folder => .Folder,
+            .File(bytes) => .File { bytes: if is_read { bytes.clone() } else { [] }, mode: item.mode },
+            .Link(_) => .File { bytes: [], mode: item.mode },
+        })
+    }
+    let folder = host.files.parent(host.files.absolute(package)?)
+    let release: Vec<str> = []
+    for name in host.files.names(folder)? { if !(host.files.stat(std.path.join(folder, name))?.kind is .Dir) { release.push(name.clone()) } }
+    core.launcher_file.Package { entries, name: host.files.name(package), release }
+}
+
+priv fn Check.launcher_file(c: Check, items: Vec<host.archive.Item>, package: str) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
+    let seen = as_the_launcher_sees(items, package)?
+    let report = core.Report.of(seen.name, core.launcher_file.criteria(), core.launcher_file.judge(seen, c.schema, .None)?)
+    let failures = ["${seen.name} ${line.criterion}: ${line.text}" for line in report.record().outcomes if line.word == "FAIL"]
+    if failures.is_empty() && report.exit_code() != 0 { fail core.Problem { why: "the check of recomplauncher.json ended with ${report.verdict_line()}" } }
+    failures
+}
+
+priv fn content(items: Vec<host.archive.Item>, path: Option<str>) -> Option<Vec<u8>> {
+    let wanted = path?
+    for item in items { if item.path == wanted &&!(item.content is .Folder) { return item.bytes() } }
+    .None
+}
+
+priv struct Program { name: str, bytes: Vec<u8> }
+
+priv fn programs(items: Vec<host.archive.Item>, is_one: ([u8]) -> bool) -> Vec<Program> {
+    let out: Vec<Program> = []
+    for item in items { if item.content is .File(bytes) && is_one(bytes) { out.push(Program { name: item.path.clone(), bytes: bytes.clone() }) } }
+    out
+}
+
+priv fn Check.package(mut c: Check, package: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let system = core.release.System.of(package) catch { core.Problem { why } => fail core.Problem { why: "$why" } }
+    let items = host.archive.read(package) catch { core.Problem { why } => fail core.Problem { why: "$why" } }
+    let names = host.archive.names(items)
+    let exe = content(items, system.executable(c.place.exe, names))
+    let launcher = content(items, core.release.first_named(names, core.launcher_file.MANIFEST))
+    say("== ${host.files.name(package)} (${system.name()})")?
+    c.judge("the name is the one of a package", core.release.wrong_name(package, c.place.exe, system))?
+    c.judge("no game files and no game code", core.release.game_files(names, c.place.exe))?
+    c.compare(names, "${system.name()}-files.txt")?
+    c.entries(items, system)?
+    if !(system is .Mingw) { c.launcher(items, package, system, exe, launcher)? }
+    if system is .Linux { c.floors(items)? }
+    let kind = system.kind()
+    let found = if exe is .Some(bytes) { core.release.kind_of(bytes) } else { "missing" }
+    c.judge("the executable is $kind", if found == kind { [] } else { ["the executable is $found, expected $kind"] })?
+    if exe is .Some(bytes) && found == kind { c.executable(items, package, system, bytes)? }
+}
+
+priv fn Check.entries(mut c: Check, items: Vec<host.archive.Item>, system: core.release.System) needs { std.sys.Stdio } fails { core.Problem } {
+    let entries = [core.release.Entry {
+        path: item.path.clone(), mode: item.mode, links_to: if item.content is .Link(to) { .Some(to.clone()) } else { .None }, is_folder: item.content is .Folder,
+    } for item in items]
+    if system is .Macos | .Linux {
+        let (programs, refusals) = core.release.wrong_modes(entries, c.place.exe)
+        c.judge("$programs programs have the mode 755, and each other file 644 or 755", refusals)?
+    }
+    let (links, refusals) = core.release.wrong_links(entries)
+    c.judge("the links among the ${entries.len()} names lead to files of the package: $links compared", refusals)?
+}
+
+priv fn Check.launcher(mut c: Check, items: Vec<host.archive.Item>, package: str, system: core.release.System, exe: Option<Vec<u8>>, launcher: Option<Vec<u8>>) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let refusals = c.launcher_file(items, package)?
+    c.judge("recomplauncher.json passes launcher check-file", refusals)?
+    if !refusals.is_empty() { return }
+    let .Some(program) = exe else { return }
+    let .Some(text) = launcher else { return }
+    let start: u64 = if text.len() >= 3 && text[0..3].eq(b"\xEF\xBB\xBF") { 3 } else { 0 }
+    let manifest = core.json.parse_bytes(text[start..]) catch { std.json.Bad { .. } => fail core.Problem { why: "recomplauncher.json is no JSON" } }
+    c.judge("the executable holds the options of recomplauncher.json", core.release.missing_options(program, manifest))?
+    if system is .Macos {
+        let list = content(items, .Some("${c.place.exe}.app/Contents/Info.plist")) ?? []
+        let refusals: Vec<str> = core.release.app_version(c.place.exe, host.files.name(package), list) catch { core.Problem { why } => [why.clone()].to_vec() }
+        c.judge("the app has the version of the zip", refusals)?
+    }
+}
+
+priv fn Check.floors(mut c: Check, items: Vec<host.archive.Item>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let refusals: Vec<str> = []
+    let files = programs(items, core.release.is_elf)
+    for file in files { refusals.append_move(core.release.above_floor(file.name, file.bytes, c.dump(file.bytes, core.release.PRIVATE_HEADERS)?)) }
+    if files.is_empty() { refusals.push("the package holds no ELF file, so no library version was compared") }
+    c.judge("the ${files.len()} ELF files ask for nothing newer than ${core.release.floors()}", refusals)?
+}
+
+priv fn Check.executable(mut c: Check, items: Vec<host.archive.Item>, package: str, system: core.release.System, exe: Vec<u8>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let (passed, refusals) = core.release.made_for(exe, c.xbe_sha1)
+    c.judge(passed, refusals)?
+    if system is .Macos | .Linux {
+        let refusals = core.release.game_functions(c.dump(exe, core.release.SYMBOLS)?)
+        refusals.append_move(core.release_limits.too_large(exe.len(), c.release.executable_bytes))
+        c.judge("the executable holds no sub_ symbols and is ${exe.len()} bytes", refusals)?
+    }
+    match system {
+        .Macos => {
+            let files = [(file.name.clone(), core.release.Loads.of(file.bytes)) for file in programs(items, core.release.is_mach_o)]
+            let floor = core.release_limits.macos_version(c.release.oldest_macos)
+            let (homebrew, newer): (Vec<str>, Vec<str>) = ([], [])
+            for (name, loads) in files {
+                homebrew.append_move(core.release.homebrew_libraries(name, loads))
+                newer.append_move(core.release.newer_macos(name, loads, floor))
+            }
+            c.judge("the ${files.len()} programs and libraries load nothing from Homebrew", homebrew)?
+            c.judge("the ${files.len()} programs and libraries run on macOS $floor", newer)?
+            if std.os.target() is .MacOs { c.judge("the signature of the app is valid", c.broken_signature(package)?)? } else { say("NOT CHECKED: the signature of the app, which only a Mac can check")? }
+        }
+        .Linux => c.libraries(core.release.libraries_of_elf(exe), "linux-needed.txt")?,
+        .Windows | .Mingw => c.libraries(core.release.libraries_of_pe(exe), "${system.name()}-imports.txt")?,
+    }
+    if system is .Windows {
+        let dlls = core.release.Dlls.of(host.archive.compiler_of(items, "compiler/"))
+        c.judge("the ${dlls.programs} programs of the compiler find their DLLs", dlls.refusals)?
+    }
+}
+
+priv fn Check.libraries(mut c: Check, libraries: Option<Vec<str>>, list: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let .Some(names) = libraries else { return c.judge("", ["the executable has a list of libraries that cannot be read"])? }
+    c.compare(names, list)?
+}
+
+priv fn Check.broken_signature(c: Check, package: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = std.path.join(c.place.root, "out/release-check-${std.sys.Process.pid()}")
+    host.files.remove(folder)?
+    host.files.make_folder(folder)?
+    let refusal: Result<Option<str>, core.Problem> = try { signature_of(host.files.absolute(package)?, folder, "${c.place.exe}.app")? }
+    host.files.remove(folder)?
+    if refusal? is .Some(why) { [why.clone()] } else { [] }
+}
+
+priv fn signature_of(package: str, folder: str, app: str) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    for words in [["ditto", "-x", "-k", package.clone(), folder.clone()].to_vec(), ["codesign", "--verify", "--verbose", "--deep", "--strict", "$folder/$app"].to_vec()] {
+        match host.program.run(words, ".", [])? {
+            .NoExitCode(why) => fail core.Problem { why: "$why" },
+            .Ended(ended) => if ended.exit != 0 { return .Some("${words[0]} refuses the app: ${ended.stderr.trim().replace("$folder/", "").replace("\n", ", ")}") },
+        }
+    }
+    .None
+}
+
+priv fn json(file: str) -> std.json.Value needs { std.sys.Fs } fails { core.Problem } {
+    let text = host.files.read_text(file)?
+    core.json.parse(text) catch { std.json.Bad { .. } => fail core.Problem { why: "$file is no JSON" } }
+}
+
+priv fn sha1_of_the_game(root: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let xbe = std.path.join(root, "assets/default.xbe")
+    if !host.files.is_file(xbe)? { fail core.Problem { why: "assets/default.xbe is missing" } }
+    let note = std.path.join(root, GAME_FILE)
+    let json = json(note)?
+    let sha1 = core.json.field(core.json.field(json, "original"), "sha1").as_str() ?? ""
+    if sha1.is_empty() { fail core.Problem { why: "$GAME_FILE has no sha1 in `original`" } }
+    if std.enc.hex_str(std.crypto.sha1(host.files.read(xbe)?)) != sha1 { fail core.Problem { why: "assets/default.xbe is not the game: $GAME_FILE names the SHA-1 $sha1" } }
+    sha1
+}
+
+pub fn check(place: Place, packages: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let xbe_sha1 = sha1_of_the_game(place.root)?
+    let check = Check { place: place.clone(), release: release_of(place.exe, place.release)?, objdump: objdump()?, xbe_sha1, schema: json(std.path.join(host.sdk.folder()?, SCHEMA))? }
+    for package in packages { check.package(package)? }
+    if check.failed > 0 { fail core.Problem { why: "see the FAIL lines above" } }
+    if packages.is_empty() { fail core.Problem { why: "no package was given" } }
+    say("all checks passed")?
+}

@@ -1,0 +1,206 @@
+namespace host.release_pack
+
+pub const LINUX_BUILD: str = "out/build/linux-release"
+const LINUX_STAGE: str = "out/package/linux"
+const WINDOWS_CROSS_BUILD: str = "out/build/windows-cross"
+const WINDOWS_BUILD: str = "out/build/release"
+const MINGW_BUILD: str = "out/build/mingw-release"
+const MACOS_BUILD: str = "out/build/macos-release"
+const MACOS_STAGE: str = "out/package/macos"
+pub const CROSS_COMMAND: str = "cmake --preset windows-cross && cmake --build --preset windows-cross"
+pub const TAG_OF_A_TEST: str = "v0.0.0-jp.0"
+const NEVER_PACKED: str = "work"
+const DXC: [str; 2] = ["dxcompiler.dll", "dxil.dll"]
+const VISUAL_CPP: [str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"]
+const VSWHERE: str = "Microsoft Visual Studio/Installer/vswhere.exe"
+
+pub struct Place { pub root: str, pub game: values.Game }
+
+priv fn Place.at(p: Place, path: str) -> str { std.path.join(p.root, path) }
+
+priv fn Place.time(p: Place) -> std.time.Timestamp needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let seconds = host.program.must(["git", "log", "-1", "--format=%ct", "HEAD"], p.root, [])?.trim()
+    std.time.Timestamp { ns: (std.num.parse_i64(seconds) catch { _ => fail core.Problem { why: "git gives the commit the time $seconds" } }) * 1000000000 }
+}
+
+priv fn Place.write(p: Place, name: str, items: Vec<host.archive.Item>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let time = p.time()?
+    let bytes = if name.ends_with(".zip") { host.archive.to_zip(items, time)? } else { host.archive.to_tar(items, time)? }
+    host.files.write(p.at(name), bytes)?
+    host.release_check.say("wrote $name (${core.release.disk_size(bytes.len())})")?
+}
+
+priv fn Place.manifest(p: Place, system: str, path: str) -> Vec<host.archive.Item> needs { std.sys.Fs } fails { core.Problem } {
+    if !host.files.is_there(p.at(core.release.LISTS))? { return [] }
+    [host.archive.file(p.at("${core.release.LISTS}/recomplauncher-$system.json"), path)?]
+}
+
+priv fn Place.compiler(p: Place, build: str, path: str) -> Vec<host.archive.Item> needs { std.sys.Fs } fails { core.Problem } {
+    let folder = p.at("$build/compiler")
+    if !host.files.is_there(folder)? { fail core.Problem { why: "no $build/compiler, so the package could not build the game code: build again" } }
+    let out = [host.archive.Item.folder(path)]
+    out.append_move(host.archive.below(folder, path, [NEVER_PACKED.clone()])?)
+    out
+}
+
+priv fn Place.sdk_of(p: Place, build: str) -> str needs { std.sys.Fs } fails { core.Problem } { host.files.read_text(p.at("$build/sdk_dir.txt"))?.trim() }
+
+pub fn linux_script(exe: str, build: str) -> str {
+    std.text.join([
+        "set -euo pipefail",
+        "cmake --preset linux-release -DCMAKE_BUILD_RPATH='$$ORIGIN/lib' -DCMAKE_EXE_LINKER_FLAGS=-Wl,--disable-new-dtags >/dev/null",
+        "cmake --build --preset linux-release >/dev/null",
+        "rm -rf $LINUX_STAGE",
+        "mkdir -p $LINUX_STAGE/lib",
+        "ldd ${core.release.quoted("$build/$exe")} | awk '/=> \\// && $$3 ~ /glslang|SPIRV/ {print $$3}' | while read -r so; do cp -L \"$$so\" $LINUX_STAGE/lib/; done",
+    ], "\n")
+}
+
+pub fn Place.linux(p: Place, build: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let exe = p.game.program.clone()
+    let program = p.at("$build/$exe")
+    if !host.files.is_file(program)? || host.files.stat(host.files.absolute(program)?)?.mode.to_u32() & 0o111 == 0 {
+        fail core.Problem { why: "no $build/$exe - build first: cmake --build --preset linux-release" }
+    }
+    let _ = host.program.must(["bash", "-c", linux_script(exe, build)], p.root, [])?
+    p.linux_from_stage(build)?
+}
+
+pub fn Place.linux_from_stage(p: Place, build: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let exe = p.game.program.clone()
+    let release = host.release_check.release_of(exe, p.game.release)?
+    let top = "$exe-linux-x64"
+    let items: Vec<host.archive.Item> = [
+        host.archive.Item.folder(top),
+        host.archive.file(p.at("$build/$exe"), "$top/$exe")?,
+        host.archive.Item.folder("$top/lib"),
+        host.archive.Item.folder("$top/assets"),
+        host.archive.Item.file("$top/assets/PUT_YOUR_GAME_HERE.txt", std.bytes.of_str(release.assets_note)),
+        host.archive.file(p.at("README.md"), "$top/README.md")?,
+        host.archive.file(p.at("sdk/THIRD_PARTY.txt"), "$top/THIRD_PARTY.txt")?,
+    ]
+    items.append_move(p.compiler(build, "$top/compiler")?)
+    items.append_move(host.archive.below(p.at("$LINUX_STAGE/lib"), "$top/lib", [])?)
+    items.append_move(p.manifest("linux", "$top/${core.launcher_file.MANIFEST}")?)
+    let name = "$top.tar.zst"
+    p.write(name, items)?
+    let names = host.archive.names(items)
+    names.sort()
+    host.release_check.say("contents:")?
+    for path in names { host.release_check.say("  $path")? }
+}
+
+priv fn Place.windows_items(p: Place, build: str, runtime: str) -> Vec<host.archive.Item> needs { std.sys.Fs } fails { core.Problem } {
+    let exe = "${p.game.program}.exe"
+    let items = [
+        host.archive.file(p.at("$build/$exe"), exe)?,
+        host.archive.Item.folder("assets"),
+        host.archive.file(p.at("README.md"), "README.md")?,
+        host.archive.file(std.path.join(p.sdk_of(build)?, "THIRD_PARTY.txt"), "THIRD_PARTY.txt")?,
+    ]
+    for name in DXC { items.push(host.archive.file(p.at("$build/$name"), name)?) }
+    if !runtime.is_empty() { for name in VISUAL_CPP { items.push(host.archive.file(std.path.join(runtime, name), name)?) } }
+    items
+}
+
+pub fn Place.has_cross_build(p: Place) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    host.files.is_file(p.at("$WINDOWS_CROSS_BUILD/${p.game.program}.exe"))? && host.files.is_file(p.at("$WINDOWS_CROSS_BUILD/compiler/xbe_recomp.exe"))?
+}
+
+pub fn Place.windows_cross(p: Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let (exe, build) = (p.game.program.clone(), WINDOWS_CROSS_BUILD.clone())
+    if !host.files.is_file(p.at("$build/$exe.exe"))? { fail core.Problem { why: "no $build/$exe.exe - build first: $CROSS_COMMAND" } }
+    let items = p.windows_items(build, p.at(build))?
+    items.append_move(p.compiler(build, "compiler")?)
+    let _ = complete(items)?
+    items.append_move(p.manifest("windows", core.launcher_file.MANIFEST)?)
+    p.write("$exe.zip", items)?
+}
+
+pub fn redistributable(visual_studio: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let versions = std.path.join(visual_studio, "VC/Redist/MSVC")
+    let out = ""
+    for version in sorted_names(versions, "1")? {
+        let x64 = "$versions/$version/x64"
+        for name in sorted_names(x64, "Microsoft.VC")? { if name.ends_with(".CRT") { out = "$x64/$name" } }
+    }
+    if out.is_empty() || !host.files.is_file("$out/${VISUAL_CPP[1]}")? { fail core.Problem { why: "Visual C++ runtime not found: install Visual Studio with the C++ workload" } }
+    out
+}
+
+priv fn sorted_names(folder: str, start: str) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
+    let out = [name.clone() for name in host.files.names(folder)? if name.starts_with(start)]
+    out.sort()
+    out
+}
+
+priv fn visual_studio() -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let program = std.path.join(std.sys.Env.var_non_empty("ProgramFiles(x86)") ?? "C:/Program Files (x86)", VSWHERE)
+    let told = host.program.must([program, "-latest", "-products", "*", "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "installationPath"], ".", [])?
+    told.trim().replace("\\", "/")
+}
+
+priv fn Place.compiler_with(p: Place, build: str, runtime: str) -> Vec<host.archive.Item> needs { std.sys.Fs } fails { core.Problem } {
+    let whole = [item.clone() for item in p.compiler(build, "compiler")? if !VISUAL_CPP.to_vec().contains(std.text.lower(host.files.name(item.path)))]
+    for name in VISUAL_CPP { whole.push(host.archive.file(std.path.join(runtime, name), "compiler/$name")?) }
+    let dlls = complete(whole)?
+    dlls.append_cloned(VISUAL_CPP.to_vec())
+    [item.clone() for item in whole if item.path.split("/").len() != 2 || !std.text.lower(item.path).ends_with(".dll") || dlls.contains(host.files.name(item.path))]
+}
+
+priv fn complete(items: Vec<host.archive.Item>) -> Vec<str> fails { core.Problem } {
+    let dlls = core.release.Dlls.of(host.archive.compiler_of(items, "compiler/"))
+    if !dlls.refusals.is_empty() { fail core.Problem { why: "the compiler would not start: ${std.text.join(dlls.refusals, "; ")}" } }
+    dlls.found
+}
+
+pub fn Place.windows_from(p: Place, runtime: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let items = p.windows_items(WINDOWS_BUILD, runtime)?
+    items.append_move(p.compiler_with(WINDOWS_BUILD, runtime)?)
+    items.append_move(p.manifest("windows", core.launcher_file.MANIFEST)?)
+    p.write("${p.game.program}.zip", items)?
+}
+
+pub fn Place.windows(p: Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let runtime = redistributable(visual_studio()?)?
+    if !host.files.is_file(p.at("$WINDOWS_BUILD/${p.game.program}.exe"))? { must_end_well(["cmd", "/c", ".\\build.bat"], p.root)? }
+    if !host.files.is_file(p.at("$WINDOWS_BUILD/sdk_dir.txt"))? { must_end_well(["cmake", "--preset", "release"], p.root)? }
+    p.windows_from(runtime)?
+}
+
+pub fn Place.mingw(p: Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let (exe, build) = (p.game.program.clone(), MINGW_BUILD.clone())
+    if !host.files.is_file(p.at("$build/$exe.exe"))? || !host.files.is_file(p.at("$build/compiler/ld.lld.exe"))? { fail core.Problem { why: "no MinGW build in $build - build first: ./build.sh" } }
+    let items = p.windows_items(build, "")?
+    items.append_move(p.compiler(build, "compiler")?)
+    p.write(core.release.System.Mingw.package(exe, ""), items)?
+}
+
+pub fn must_end_well(words: Vec<str>, folder: str) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    if host.program.instead_in(words, folder)? != 0 { fail core.Problem { why: "${core.release.command_line(words)} failed" } }
+}
+
+priv fn answer(words: Vec<str>, folder: str) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let line = core.release.command_line(words)
+    let command = host.program.command(host.program.Call { words: words.clone(), folder: folder.clone() })?
+    command.stderr = .Inherit
+    let out = std.sys.Process.run_status(command) catch { std.sys.IoError { .. } => fail core.Problem { why: "$line does not start" } }
+    if !(out.status is .Code(0)) { fail core.Problem { why: "$line failed" } }
+    out.stdout.trim()
+}
+
+pub fn Place.macos(p: Place, tag: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let (exe, build) = (p.game.program.clone(), MACOS_BUILD.clone())
+    if !host.files.is_file(p.at("$build/$exe"))? { fail core.Problem { why: "no $build/$exe - build first: ./build.sh" } }
+    let tools = "${p.sdk_of(build)?}/tools/macos"
+    let compiler = answer(["uv", "run", "$tools/build_compiler.py"], p.root)?
+    host.files.remove(p.at(MACOS_STAGE))?
+    must_end_well([
+        "uv", "run", "$tools/package_app.py", build.clone(), "--program", exe.clone(), "--name", p.game.app.name.clone(), "--identifier", p.game.app.identifier.clone(),
+        "--version", std.text.strip_prefix(tag, "v") ?? tag.clone(), "--configs", "config", "--compiler", compiler, "--out", MACOS_STAGE.clone(),
+    ], p.root)?
+    let items = host.archive.below(p.at(MACOS_STAGE), "", [])?
+    items.push(host.archive.file(p.at("README.md"), "README.md")?)
+    items.append_move(p.manifest("macos", core.launcher_file.MANIFEST)?)
+    p.write(core.release.System.Macos.package(exe, tag), items)?
+}

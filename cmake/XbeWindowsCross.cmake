@@ -1,7 +1,7 @@
 # The Windows target built on a Linux host. XbeRecomp.cmake takes four things from the Windows toolchain of a
 # Windows host that this host does not have: an xbe_recomp it can run, lld-link.exe to make code.lib, clang.exe and
-# lld-link.exe for the compiler folder, and the Visual C++ runtime DLLs that release.bat copies out of Visual Studio.
-# This file gets each one another way. The game repository's toolchain file sets the compiler and the Windows sysroot.
+# lld-link.exe for the compiler folder, and the Visual C++ runtime DLLs that `recomp release pack windows` takes from
+# Visual Studio. This file gets each one another way. The game repository's toolchain file sets the compiler and the Windows sysroot.
 include_guard(GLOBAL)
 
 # clang.exe and lld-link.exe of the compiler folder come from LLVM's Windows release. Both are whole programs that
@@ -38,8 +38,8 @@ elseif(NOT EXISTS ${XBE_LLVM_WINDOWS_DIR}/clang.exe OR NOT EXISTS ${XBE_LLVM_WIN
 endif()
 
 # msvcp140.dll, vcruntime140.dll and vcruntime140_1.dll come from the package of the Visual Studio installer that holds
-# VC\Redist\MSVC\<version>\x64\Microsoft.VC143.CRT, the folder release.bat copies them from on a Windows PC. The
-# package is a zip file. Its address and hash are those of Microsoft.VC.14.44.17.14.CRT.Redist.X64.base in the Visual
+# VC\Redist\MSVC\<version>\x64\Microsoft.VC143.CRT, the folder that `recomp release pack windows` takes them from on a
+# Windows PC. The package is a zip file. Its address and hash are those of Microsoft.VC.14.44.17.14.CRT.Redist.X64.base in the Visual
 # Studio 2022 17.14 manifest (https://aka.ms/vs/17/release/channel), which is also where xwin gets the CRT libraries of
 # the sysroot. XBE_VCRUNTIME_DIR names a folder that already holds the three DLLs, and then nothing is downloaded and
 # the sysroot is not checked.
