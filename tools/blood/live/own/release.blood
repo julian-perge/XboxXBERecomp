@@ -73,6 +73,31 @@ priv fn packages_of_an_older_commit(mut place: live.place.Place, mut c: live.che
     c.that(all.contains("$DIST/commit.txt:\nbuilt here  (the SHA-256 of SimsBustinOut-linux-x64.tar.zst)  $TAR\nfrom commit  "), "commit.txt does not say that the package was built here: ${std.text.fmt_quoted(all)}")
 }
 
+priv fn a_finished_folder_that_was_changed(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let publish = "release publish $TAG --only linux --dry-run"
+    let (exit, all) = said(mut place, "changed", ["--given", "linux"], [
+        "sums() { { sha256sum \"$$1\" || shasum -a 256 \"$$1\"; } 2> /dev/null | sed 's# .*/#  #' > $DIST/SHA256SUMS.txt; }", "release build $TAG --only linux > /dev/null; cp $DIST/$TAR kept; $publish > /dev/null; echo whole $$?",
+        "echo '0  $TAR' > $DIST/SHA256SUMS.txt; $publish; echo sums $$?", "zstd --quiet -d -c given/$TAR | zstd --quiet -19 -f -o $DIST/$TAR; sums $DIST/$TAR; $publish; echo swapped $$?",
+        "cp kept $DIST/$TAR; sums $DIST/$TAR; $publish > /dev/null; echo put back $$?; rm kept",
+    ])?
+    c.that(exit == 0 && all.contains("whole 0\n") && all.contains("put back 0\n"), "a publish refuses the folder as the build left it: ${std.text.fmt_quoted(all)}")
+    c.that(all.contains("refused: SHA256SUMS.txt does not match the packages: run build $TAG again\nsums 1\n"), "a publish takes a SHA256SUMS.txt of other packages: ${std.text.fmt_quoted(all)}")
+    c.that(all.contains("refused: $TAR in $DIST/ is not the file that commit.txt names: run build again\nswapped 1\n"), "a publish takes another package with a new SHA256SUMS.txt: ${std.text.fmt_quoted(all)}")
+}
+
+priv fn a_program_that_ignores_the_stop(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene: Vec<str> = ["--fault", "ignores-the-stop"]
+    if std.os.target() is .Linux { scene.push("--emulated") }
+    let (exit, all) = said(mut place, "ignores", scene, ["exec \"$$STAND_INS\" release bustinout build $TAG --only linux"])?
+    c.that(exit == 143 && all.contains("a program ignored SIGTERM for 10 s, so its group got SIGKILL\n"), "a build with a program that ignores SIGTERM: exit $exit, ${std.text.fmt_quoted(all)}")
+    c.that(!all.contains("the build went on after the stop"), "a program that ignores SIGTERM goes on after the build: ${std.text.fmt_quoted(all)}")
+}
+
+priv fn a_pid_of_another_program(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let (exit, all) = said(mut place, "another-pid", [], ["sleep 2 & echo $$! > other.pid; \"$$STAND_INS\" stop-release other.pid; echo told $$?; wait $$!; echo ended $$?; rm other.pid"])?
+    c.that(exit == 0 && all.contains("is `sleep 2` and not the release tool, so it gets no signal\ntold 99\nended 0\n"), "a stop of a program that is not the release tool: ${std.text.fmt_quoted(all)}")
+}
+
 priv fn a_head_that_moves(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let (exit, all) = said(mut place, "moves", ["--fault", "head-moves"], ["release build $TAG --only linux > /dev/null; release publish $TAG --only linux"])?
     c.that(exit == 1 && all.contains("refused: the checkout went from ") && all.contains(" while the packages were checked, so nothing is uploaded\n"), "a commit during the publish: exit $exit, ${std.text.fmt_quoted(all)}")
@@ -111,6 +136,9 @@ pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.s
     if c.starts("a package that was given") { a_package_that_was_given(mut place, mut c)? }
     if c.starts("a package for another system") { a_package_for_another_system(mut place, mut c)? }
     if c.starts("packages of an older commit") { packages_of_an_older_commit(mut place, mut c)? }
+    if c.starts("a finished folder that was changed") { a_finished_folder_that_was_changed(mut place, mut c)? }
+    if c.starts("a pid of another program") { a_pid_of_another_program(mut place, mut c)? }
+    if c.starts("a program that ignores the stop") { a_program_that_ignores_the_stop(mut place, mut c)? }
     if c.starts("a head that moves") { a_head_that_moves(mut place, mut c)? }
     if c.starts("a stop in the middle") { a_stop_in_the_middle(mut place, mut c)? }
     if c.starts("a half-finished folder") { a_half_finished_folder(mut place, mut c)? }

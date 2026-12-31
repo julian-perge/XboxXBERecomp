@@ -1,0 +1,44 @@
+namespace host.signal
+
+pub const TERM: i32 = 15
+pub const KILL: i32 = 9
+const ONLY_ASK: i32 = 0
+const FIRST_PID_OF_A_PROGRAM: u64 = 2
+const LARGEST_PID: u64 = 2147483647
+
+priv fn must_name_one_program(pid: u64) fails { core.Problem } {
+    if pid < FIRST_PID_OF_A_PROGRAM || pid > LARGEST_PID { fail core.Problem { why: "$pid is not the pid of one program, so nothing gets a signal" } }
+}
+
+pub fn send(pid: u64, number: i32) needs { std.sys.Process } fails { core.Problem } {
+    must_name_one_program(pid)?
+    std.sys.Process.kill(pid, number) catch { std.os.Errno { code } => fail core.Problem { why: "the process $pid gets no signal $number: error $code of the system" } }
+}
+
+pub fn lives(pid: u64) -> bool needs { std.sys.Process } { (try send(pid, ONLY_ASK)).is_ok() }
+
+pub fn is_gone(pid: u64) -> bool needs { std.sys.Process } {
+    if (try must_name_one_program(pid)).is_err() { return true }
+    (try std.sys.Process.kill(pid, ONLY_ASK)) is .Err(e) && e.code == std.os.ESRCH
+}
+
+priv fn words_for_a_group(leader: u64, name: str, system: std.os.Os) -> Vec<str> fails { core.Problem } {
+    must_name_one_program(leader)?
+    if system is .Windows { ["taskkill", "/PID", "$leader", "/T", "/F"] } else { ["kill", "-$name", "--", "-$leader"] }
+}
+
+priv fn send_to_a_group(leader: u64, name: str) -> bool needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    match host.program.start(host.program.Call { words: words_for_a_group(leader, name, std.os.target())? })? {
+        .NoExitCode(why) => fail core.Problem { why: why.clone() },
+        .Ended(ended) => ended.exit == 0,
+    }
+}
+
+pub fn ask_a_group_to_end(leader: u64) needs { std.sys.Env, std.sys.Process } fails { core.Problem } { let _ = send_to_a_group(leader, "TERM")? }
+
+pub fn kill_a_group(leader: u64) needs { std.sys.Env, std.sys.Process } fails { core.Problem } { let _ = send_to_a_group(leader, "KILL")? }
+
+pub fn a_group_lives(leader: u64) -> bool needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    if std.os.target() is .Windows { return lives(leader) }
+    send_to_a_group(leader, "0")?
+}

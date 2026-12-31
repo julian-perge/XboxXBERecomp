@@ -1,0 +1,70 @@
+namespace host.signal
+
+const NO_PROGRAM: Vec<u64> = [0, 1, 2147483648, 4294967295, 4294967296, 18446744073709551615]
+
+test "a pid that names no single program is refused before a signal is sent" {
+    provide { std.sys.Env.Test, std.sys.Process.Test } {
+        for pid in NO_PROGRAM {
+            let refused = core.Problem { why: "$pid is not the pid of one program, so nothing gets a signal" }
+            assert (try send(pid, KILL)) == .Err(refused.clone())
+            assert (try ask_a_group_to_end(pid)) == .Err(refused.clone()) && (try kill_a_group(pid)) == .Err(refused)
+            assert !lives(pid) && is_gone(pid)
+        }
+        assert (try send(2, KILL)) == .Err(core.Problem { why: "the process 2 gets no signal 9: error ${std.os.ESRCH} of the system" })
+        assert (try kill_a_group(2)).is_ok()
+    }
+}
+
+test "the words for a group name its leader, and a leader that is no program has none" {
+    for system in [std.os.Os.Linux, .MacOs, .Windows] {
+        for leader in NO_PROGRAM { assert (try words_for_a_group(leader, "KILL", system)).is_err() }
+    }
+    assert words_for_a_group(77, "TERM", .Linux)? == ["kill", "-TERM", "--", "-77"] && words_for_a_group(77, "KILL", .MacOs)? == ["kill", "-KILL", "--", "-77"]
+    assert words_for_a_group(77, "TERM", .Windows)? == ["taskkill", "/PID", "77", "/T", "/F"]
+}
+
+priv fn a_child(own_group: bool) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command("sleep")
+    std.sys.arg(mut command, "20")
+    std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group, reset_sigpipe: true })?
+}
+
+priv fn how_it_ended(own_group: bool) -> Option<std.sys.Exit> needs { std.sys.Env, std.sys.Process } fails { core.Problem, std.sys.IoError } {
+    let child = a_child(own_group)?
+    let sent = try kill_a_group(child.pid().to_u64())
+    let exit = child.wait_within(300000000) ?? .None
+    child.abort()
+    sent?
+    exit
+}
+
+@target(os: "linux")
+test "on Linux, a program that leads no group gets no signal of a group" { provide { std.sys.Host } { assert how_it_ended(false)? is .None && how_it_ended(true)? == .Some(.Signal(9)) } }
+
+@target(os: "macos")
+test "on macOS, a program that leads no group gets no signal of a group" { provide { std.sys.Host } { assert how_it_ended(false)? is .None && how_it_ended(true)? == .Some(.Signal(9)) } }
+
+const OTHER_SENDERS:[(str, str); 4] = [
+    ("live/config_chain_tests.blood", "kill -KILL $$$$"),
+    ("recomp/cases/status.blood", "kill -9 $$$$"),
+    ("recomp/launcher_setup.blood", "read line; kill -KILL 0"),
+    ("recomp/launcher_vm.blood", "pkill -f \"$$$$pattern\""),
+]
+const WAYS_TO_SEND: Vec<str> = ["Process.kill(", "[\"kill\"", "\"taskkill\"", "kill -", "pkill", "killall", "TerminateProcess"]
+
+test "each signal of the tools goes through this file" {
+    provide { std.sys.Host } {
+        let folder = std.path.join(host.sdk.folder()?, "tools/blood")
+        let (files, senders): (u64, Vec<str>) = (0, [])
+        for file in host.files.below(folder)? {
+            if !file.ends_with(".blood") || file.starts_with("host/signal") { continue }
+            files += 1
+            for line in host.files.read_text(std.path.join(folder, file))?.lines() {
+                if ![line.contains(way) for way in WAYS_TO_SEND].contains(true) { continue }
+                if ![file == known && line.contains(text) for (known, text) in OTHER_SENDERS].contains(true) { senders.push("$file: ${line.trim()}") }
+            }
+        }
+        assert files > 100
+        assert std.text.join(senders, "\n") == ""
+    }
+}

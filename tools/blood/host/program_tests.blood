@@ -85,6 +85,33 @@ test "a program that runs past its limit has no exit code" {
     }
 }
 
+priv fn end_of_a_shell(script: str) -> (Option<str>, bool) needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { core.Problem, std.sys.IoError } {
+    let command = std.sys.command("sh")
+    for word in ["-c", script.clone()] { std.sys.arg(mut command, word) }
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+    let group = child.pid().to_u64()
+    let said = std.bytes.Bytes.new()
+    let _ = child.read_stdout_within(mut said, 5000000000) ?? 0
+    let killed = try end_a_group(mut child, values.Seconds { count: 0.3 })
+    let is_left = try host.signal.a_group_lives(group)
+    child.abort()
+    (killed?, is_left?)
+}
+
+priv fn a_group_ends_also_when_it_ignores_the_question() needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { core.Problem, std.sys.IoError } {
+    let goes_on = "while :; do sleep 0.05; done"
+    let killed: Option<str> = .Some("a program ignored SIGTERM for 0.3 s, so its group got SIGKILL")
+    assert end_of_a_shell("echo ready; $goes_on")? == (.None, false)
+    assert end_of_a_shell("trap '' TERM; echo ready; $goes_on")? == (killed.clone(), false)
+    assert end_of_a_shell("(trap '' TERM; echo ready; $goes_on) & wait")? == (killed, false)
+}
+
+@target(os: "linux")
+test "on Linux, a group that ignores SIGTERM gets SIGKILL, and the text says so" { provide { std.sys.Host } { a_group_ends_also_when_it_ignores_the_question()? } }
+
+@target(os: "macos")
+test "on macOS, a group that ignores SIGTERM gets SIGKILL, and the text says so" { provide { std.sys.Host } { a_group_ends_also_when_it_ignores_the_question()? } }
+
 test "a program reads its standard input to the end" {
     provide { std.sys.Host } {
         let words: Vec<str> = ["git", "stripspace"]

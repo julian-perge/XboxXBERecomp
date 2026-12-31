@@ -128,7 +128,7 @@ priv fn Release.modes_to_run(r: Release) -> Vec<values.Mode> needs { std.sys.Clo
 
 const LOGGED: str = "set -o pipefail; \"$$@\" 2>&1 | tee \"$$0\""
 
-priv fn Release.run_logged(r: Release, words: Vec<str>, log: str, what: str, on_a_stop: Vec<str> = []) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+priv fn Release.run_logged(r: Release, words: Vec<str>, log: str, what: str, on_a_stop: Vec<str> = []) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
     host.files.make_folder(r.at("out"))?
     let line: Vec<str> = ["bash", "-c", LOGGED.clone(), "out/$log"]
     line.append_cloned(words)
@@ -269,9 +269,13 @@ priv fn Release.commit(r: Release) -> str needs { std.sys.Env, std.sys.Fs, std.s
     head
 }
 
-priv fn Release.is_the_release_of(r: Release, head: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+priv fn Release.note(r: Release) -> Option<core.release_origin.Note> needs { std.sys.Fs } fails { core.Problem } {
     let made_from = r.at("${r.folder()}/$MADE_FROM")
-    let note: Option<core.release_origin.Note> = if host.files.is_file(made_from)? { core.release_origin.read(host.files.read_text(made_from)?) } else { .None }
+    if host.files.is_file(made_from)? { core.release_origin.read(host.files.read_text(made_from)?) } else { .None }
+}
+
+priv fn Release.is_the_release_of(r: Release, head: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    let note = r.note()?
     let wanted: Vec<core.release_origin.Wanted> = []
     for one in r.wanted() {
         let given_sha256: Option<str> = if one.given is .Some(file) { if !host.files.is_file(file)? { fail refusal("$file is not a file") }; .Some(host.files.sha256(file)?) } else { .None }
@@ -300,6 +304,7 @@ pub fn Release.publish<E>(r: Release, ending: Ending, check_modes: |Vec<values.M
     files.push(r.at("${r.folder()}/${core.release.SUMS}"))
     for file in files { if !host.files.is_file(file)? { fail refusal("no ${file.replace("${r.root}/", "")}: run build ${r.tag} again") } }
     if host.files.read_text(files[files.len() - 1])? != r.sums()? { fail refusal("${core.release.SUMS} does not match the packages: run build ${r.tag} again") }
+    if core.release_origin.not_as_noted(r.note()?, r.packed()?, r.folder()) is .Some(why) { fail refusal(why) }
     r.check(false)?
 
     let create: Vec<str> = ["gh", "release", "create", r.tag.clone(), "--repo", repo.clone(), "--draft", "--target", head.clone(), "--notes-file", notes, "--title", r.tag.clone()]
