@@ -37,6 +37,15 @@ pub enum Command {
         @cli.Command(value_name: "FILE", last_wins: true)
         markdown: Option<str>
     }
+    /// Write a flat PE of an XBE for Ghidra, with the names of its functions as exports
+    ToPe {
+        /// The config of the image, such as config/game.toml
+        @cli.Command(positional: true, value_name: "CONFIG")
+        config: str
+        /// The PE to write
+        @cli.Command(positional: true, value_name: "PE")
+        pe: str
+    }
     /// Check the digest of each section of an XBE and the signature of its header by Microsoft
     Verify {
         /// The XBE
@@ -55,6 +64,7 @@ pub fn run(command: Command) -> recomp.Done needs { std.sys.Fs, std.sys.Stdio } 
 priv fn read_only(command: Command) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
     match command {
         .StandIn { .. } => true,
+        .ToPe { config, pe } => { to_pe(config, pe)?; true }
         .Info { xbe, sdk, json, markdown, quiet } => {
             let report = core.xbe_info.Report.of(read(xbe)?, host.files.full(xbe)?, known(sdk_of(sdk))?)?
             if !quiet { recomp.print(report.text())? }
@@ -114,15 +124,11 @@ priv fn known(sdk: str) -> core.xbe_info.Sdk needs { std.sys.Fs } fails { core.P
     core.xbe_info.Sdk { names: names(sdk)?, builds }
 }
 
-/// Puts a config file on top of the layout of its XDK and of the files that it includes.
-priv fn add_config(mut config: core.xbe_config.Config, path: str, xdk: str) needs { std.sys.Fs } fails { core.Problem } {
-    let text = host.files.read_text(path)?
-    let own = toml.parse(text) catch {
-        toml.Error { line, msg, .. } => fail core.Problem { why: "$path:$line: $msg" },
-    }
-    if (own.get_table("xbe") ?? .Table([])).get("xdk") is .Some(build) {
+priv fn add_config(mut config: core.xbe_config.Config, path: str, xdk: Option<str>) needs { std.sys.Fs } fails { core.Problem } {
+    let own = core.xbe_config.parse(path, host.files.read_text(path)?)?
+    if xdk is .Some(builds) && (own.get_table("xbe") ?? .Table([])).get("xdk") is .Some(build) {
         let build = core.xbe_config.number(build, "$path: xdk in [xbe]")?
-        if build != 0 { add_config(mut config, "$xdk/$build/layout.toml", xdk)? }
+        if build != 0 { add_config(mut config, "$builds/$build/layout.toml", xdk)? }
     }
     for name in own.get_array("includes") ?? [] {
         let .Str(name) = name else { fail core.Problem { why: "$path: an entry of includes is not a text" } }
@@ -130,6 +136,25 @@ priv fn add_config(mut config: core.xbe_config.Config, path: str, xdk: str) need
     }
     config.add(own)
 }
+
+priv fn to_pe(path: str, pe: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let config = core.xbe_config.Config.new()
+    add_config(mut config, path, .None)?
+    let xbe = read_named_by(config, path)?
+    let .Some(.Str(out)) = config.xbe("out") else { fail core.Problem { why: "$path: [xbe] has no out, the folder of the recompiled code" } }
+    let mapping = std.path.join(std.path.join(game_folder_of(path)?, out), "x86_func_mapping.cpp")
+    let recompiled = if host.files.is_there(mapping)? { host.files.read_text(mapping)? } else { "" }
+    let names = core.pe_write.names_with_symbols_over_functions_over_recompiled(config, recompiled)?
+    host.files.write(pe, core.pe_write.flat_pe(xbe, names)?)?
+    recomp.say("$pe ${names.len()} exports")?
+}
+
+pub fn read_named_by(config: core.xbe_config.Config, path: str) -> core.xbe.Xbe needs { std.sys.Fs } fails { core.Problem } {
+    let .Some(xbe) = config.path() else { fail core.Problem { why: "$path: [xbe] has no path" } }
+    read(std.path.join(game_folder_of(path)?, xbe))?
+}
+
+priv fn game_folder_of(config: str) -> str needs { std.sys.Fs } fails { core.Problem } { host.files.parent(host.files.parent(host.files.full(config)?)) }
 
 /// The newest XDK build with signatures.
 priv fn newest(xdk: str) -> u64 needs { std.sys.Fs } fails { core.Problem } {
@@ -155,7 +180,7 @@ priv fn stand_in(game: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Pro
     for name in host.files.names(folder)? {
         if !name.ends_with(".toml") { continue }
         let config = core.xbe_config.Config.new()
-        add_config(mut config, std.path.join(folder, name), xdk)?
+        add_config(mut config, std.path.join(folder, name), .Some(xdk.clone()))?
         if config.path() is .Some(xbe) { xbes.push((std.path.normalize(std.path.join(game, xbe)), config)) }
     }
     if xbes.is_empty() { fail core.Problem { why: "No file in $folder has [xbe] path." } }

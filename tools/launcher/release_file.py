@@ -1,7 +1,7 @@
 """Which file of a release RecompLauncher takes for a system: a port of `pick` in its
 src-tauri/src/assets.rs at 54c8697, for x64 on Windows and Linux and for Apple silicon.
 
-tests/launcher_file/release-file-cases.json is the launcher's own list of cases for this rule.
+tests/launcher/release-file-cases.json is the launcher's own list of cases for this rule.
 """
 
 import plistlib

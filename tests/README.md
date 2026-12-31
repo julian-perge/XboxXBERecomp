@@ -23,6 +23,16 @@ blood run recomp.main -- test stand_in_xbe
 It checks that `xbe_recomp` translates the file that `recomp xbe stand-in` writes for a made-up game, with a function at each address that a config or a source file names.
 Run it before you merge a change in `tools/blood/core/stand_in.blood` or in the config that `xbe_recomp` reads. It needs `blood`, `clang`, `cmake` and `ninja` on PATH.
 
+## XDK signatures
+
+```
+blood run recomp.main -- test xbe_symbols
+```
+
+It checks which signature folder `xbe_symbols` takes for an XBE: the one of its build, else the one of the nearest build, and an error when there is none. The XBE is a stand-in, and `xbe_symbols --sign` makes its signatures.
+Run it before you merge a change in `tools/symbols/main.cpp`. It needs `blood`, `clang`, `cmake` and `ninja` on PATH, and the network for its first build.
+With `RECOMP_RECORDS`, it also scans the XBE of The Sims: Bustin' Out (build 5558) with the signatures of the builds 4831 and 5849 alone, which must find 187 functions and 12 data addresses. Without the variable, the output says that this part did not run.
+
 ## Exit codes of a built game
 
 ```
@@ -57,13 +67,15 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - `--time` runs each side of the cases with `timed: true` 5 times in turn. It fails when the median of the new tool is above the one of the old tool, or when the two did not both run.
 - A tool of a game names it in `game`. Its checkout is that game with the SDK that the commit pins in `sdk`.
 - `prepare` is a command of `recomp` that both sides run first in their folder, such as `xbe stand-in {game}`.
-- `texts` lists the written files that are compared as text, because they name the game folder. Its folder becomes `{game}` in them.
+- `texts` lists the written files that are compared as text, because they name the game folder. Its folder becomes `{game}` in them. On Windows, the line ends that Python puts into the text of the old tool do not count. The ones of the new tool count on every system.
 - A wanted difference with `one_line` names one line of the output, which must stand there exactly once. The rest must be equal.
 - `history` makes the game folder a Git repository, from commits that the case lists.
 - `site` lists the pages of a made-up site. Both sides reach it through the variable `http_proxy`, so a case with an `http` link needs no network.
 - `bridge` starts hosts of `tests/bridge` beside each side, for a client that needs a game that runs. The process of the host NAME is `{pid.NAME}` in the words and in the record.
-- The cases of a tool run beside each other, each in a folder of its own. `--time` runs them one after the other.
+- The cases of a tool run beside each other, each in a folder of its own, so a case must not need a fixed port or folder that another one uses. `--time` runs them one after the other.
 - A PNG in the written files has the size and the hash of its pixels.
+- `through` puts a program before both commands, which sets the scene and then runs them. `{stand_ins}` in it is the program of `tools/blood/stand_ins`: it makes release packages, and it stands in for RecompLauncher, a game with only its setup step, `limactl`, `hdiutil` and `pgrep`.
+- `systems` names the systems that can run the case. On another one it is `not run`.
 - A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
 
 ## The macOS status
@@ -137,7 +149,7 @@ The action `build-game` runs it in the Linux job of each pull request of a game,
 ## Planted faults
 
 ```
-blood run recomp.main -- mutations [NAME...]
+blood run recomp.main -- mutations [NAME...] [--part K/N]
 ```
 
 Each file `tests/mutations/<name>.toml` plants one fault that its check must catch:

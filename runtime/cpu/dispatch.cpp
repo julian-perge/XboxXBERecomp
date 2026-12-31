@@ -95,8 +95,6 @@ struct Export {
 };
 Export g_exports[400];
 
-// tools/recomp/icall_misses.py reads icall-misses.txt beside the log and adds each target to [functions] of the image's
-// config, so the next build has a function there.
 void RecordMiss(uint32_t target, uint32_t ret) {
     const std::string& log = logx::Path();
     if (log.empty()) return;
@@ -307,7 +305,8 @@ void x86_icall(X86Context& ctx, uint8_t* base, uint32_t target) {
     uint32_t ret = kernel::R32(ctx.esp);
     LOGE("indirect call to %08X has no recompiled function (return address %08X, esp %08X)", target, ret, ctx.esp);
     RecordMiss(target, ret);
-    LOGE("run sdk/tools/recomp/icall_misses.py, or add 0x%X to [functions] in the image's config/*.toml, and rebuild",
+    LOGE("run `blood run recomp.main -- config add-misses`, or add 0x%X to [functions] in the image's config/*.toml, "
+         "and rebuild",
          target);
     x86_trap(ctx, ret, "indirect call to unknown code");
 }

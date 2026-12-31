@@ -1,0 +1,78 @@
+namespace live.own.xbe_symbols
+
+const CONFIG_OF_BUILD_5558: str = """
+    [xbe]
+    path = "assets/default.xbe"
+    title = 0x12345678
+    entry = 0x20000
+    xdk = 5558
+    code_sections = [".text"]
+    [functions]
+    "0x21000" = ""
+    [symbols]
+    FromSet = 0x21000
+    """
+const FALLBACK: str = "no signatures for build 5558, using the nearest ones"
+const NOTHING_TO_USE: str = "no signatures to use"
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    live.cxx.host_tool(mut place, "xbe_symbols", place.out.clone())?
+}
+
+priv fn symbols(place: live.place.Place, words: Vec<str>) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let line: Vec<str> = [live.cxx.program(place, "xbe_symbols")]
+    line.append_cloned(words)
+    place.ended(host.program.Call { words: line, folder: place.sdk.clone(), limit_s: 60 })?
+}
+
+priv fn scan(place: live.place.Place, xbe: str, xdk: str) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    symbols(place, [xbe.clone(), xdk.clone(), "--library", "Game.dll"])?
+}
+
+priv fn takes_set(mut c: live.checks.Checks, name: str, done: host.program.Ended, set: str, says_fallback: bool) {
+    c.that(done.exit == 0, "$name: exit code ${done.exit}: ${done.stderr}")
+    c.that(done.stdout.contains("\nFrom$set = 0x021000\n"), "$name: the config has no name of the set $set: ${done.stdout}")
+    c.that(done.stdout.contains("\nxdk = 5558\n"), "$name: the config names another build than the one of the XBE")
+    c.that(done.stderr.contains(FALLBACK) == says_fallback, "$name: the fallback is said when it is not used, or the reverse: ${done.stderr}")
+}
+
+priv fn stops(mut c: live.checks.Checks, name: str, done: host.program.Ended) {
+    c.that(done.exit == 1 && done.stdout.is_empty() && done.stderr.contains(NOTHING_TO_USE), "$name: exit code ${done.exit}: ${done.stderr}")
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let game = place.new_folder("game")?
+    let (config, xbe, set) = ("$game/config/game.toml", "$game/assets/default.xbe", "$game/set.toml")
+    host.files.write(config, CONFIG_OF_BUILD_5558)?
+    place.must(host.program.Call { words: [live.place.recomp()?, "xbe", "stand-in", game.clone()], folder: place.sdk.clone() })?
+    let signed = symbols(place, ["--sign", config, "--out", set.clone()])?
+    c.that(signed.exit == 0, "--sign: exit code ${signed.exit}: ${signed.stderr}")
+    let signatures = host.files.read_text(set)?
+
+    let xdk = place.new_folder("xdk")?
+    stops(mut c, "an empty folder", scan(place, xbe, xdk)?)
+    for build in ["4831", "5300", "5659", "5849"] { host.files.write("$xdk/$build/signatures.toml", signatures.replace("FromSet", "From$build"))? }
+    for build in ["5557", "5558"] { host.files.write("$xdk/$build/layout.toml", "")? }
+    takes_set(mut c, "the nearest is newer", scan(place, xbe, xdk)?, "5659", true)
+    host.files.remove("$xdk/5659")?
+    takes_set(mut c, "the nearest is older", scan(place, xbe, xdk)?, "5300", true)
+    host.files.write("$xdk/5558/signatures.toml", signatures.replace("FromSet", "From5558"))?
+    takes_set(mut c, "the build has its own", scan(place, xbe, xdk)?, "5558", false)
+
+    let without_libraries = "$game/assets/without_libraries.xbe"
+    host.files.write(without_libraries, core.xbe_write.build(core.xbe_write.Image { section: .None }, []))?
+    stops(mut c, "an XBE without libraries", scan(place, without_libraries, xdk)?)
+    real_game_of_build_5558(mut place, mut c)?
+}
+
+priv fn real_game_of_build_5558(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let .Some(kept) = std.sys.Env.var_non_empty("RECOMP_RECORDS") else {
+        place.log.push("the real XBE of build 5558 is not scanned, because RECOMP_RECORDS is not set\n")
+        return
+    }
+    let xdk = place.new_folder("xdk-without-5558")?
+    for build in ["4831", "5849"] { host.files.copy("${place.sdk}/xdk/$build/signatures.toml", "$xdk/$build/signatures.toml")? }
+    let done = scan(place, std.path.join(kept, "bustinout-recomp/default.xbe"), xdk)?
+    c.that(done.exit == 0 && done.stderr.contains(FALLBACK), "the real XBE: exit code ${done.exit}: ${done.stderr}")
+    c.that(done.stderr.contains("found 187 of 244 functions, 12 of 12 data"), "the real XBE: another count of names: ${done.stderr}")
+}

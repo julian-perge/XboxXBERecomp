@@ -12,8 +12,9 @@ pub struct Tool {
 }
 
 /// One call of the old tool with the call of the new one that must do the same. In each word, `{game}` is the folder with
-/// the input, `{sdk}` is the SDK beside the old tool, `{repo}` is the root of the game at `Tool.commit`, and `{records}` is
-/// the folder that RECOMP_RECORDS names, for a file that is too large to copy.
+/// the input, `{sdk}` is the SDK beside the old tool, `{repo}` is the root of the game at `Tool.commit`, `{records}` is the
+/// folder that RECOMP_RECORDS names, for a file that is too large to copy, and `{stand_ins}` is the program of
+/// tools/blood/stand_ins.
 pub struct Case {
     pub name: str
     /// What the game folder holds before the first run. Each side has a copy.
@@ -26,7 +27,9 @@ pub struct Case {
     /// A made-up site that both sides ask through `http`, in place of the network.
     pub site: Vec<Page> = []
     pub start_in: Folder = .Sdk
+    /// The words before both commands: a program that sets the scene and then runs the rest of its words.
     pub through: Vec<str> = []
+    /// The systems that can run it. Without one, all can.
     pub systems: Vec<std.os.Os> = []
     pub old: Vec<str>
     /// The words after `recomp`.
@@ -151,6 +154,11 @@ pub fn Record.of(tool: Tool, case: Case, input_sha256: str, ran: Ran) -> Record 
     Record { commit: tool.commit.clone(), command, input_sha256: input_sha256.clone(), system, ran: ran.clone() }
 }
 
+pub fn Tool.needs_stand_ins(t: Tool) -> bool {
+    for case in t.cases { if case.needs_stand_ins() { return true } }
+    false
+}
+
 /// Whether the case has a file that comes from a game.
 pub fn Case.needs_game(c: Case) -> bool {
     for file in c.files { if file.content is .Kept(_) { return true } }
@@ -162,9 +170,14 @@ const KEPT: str = "{records}/"
 /// The files that the case uses where they are, as paths below RECOMP_RECORDS.
 pub fn Case.kept_in_place(c: Case) -> Vec<str> { [word[KEPT.len()..].clone() for word in c.old if word.starts_with(KEPT)] }
 
+/// Why this system cannot run the case.
 pub fn Case.other_system(c: Case, system: std.os.Os) -> Option<str> {
     if c.systems.is_empty() || c.systems.contains(system) { .None } else { .Some("it does not run on this system") }
 }
+
+pub fn Case.needs_stand_ins(c: Case) -> bool { c.through.contains(STAND_INS) }
+
+pub const STAND_INS: str = "{stand_ins}"
 
 /// A case with a file from a game does not run where RECOMP_RECORDS is not set.
 pub const NO_GAME: str = "needs the game, and RECOMP_RECORDS is not set"

@@ -1,0 +1,262 @@
+/// A RecompLauncher with a test control and no window. It gives the answers of a list and writes down each request.
+namespace stand_ins.launcher
+
+pub const NAME: str = "recomplauncher"
+const TOKEN_VARIABLE: str = "RECOMPLAUNCHER_TEST_CONTROL"
+const PORT_VARIABLE: str = "RECOMPLAUNCHER_TEST_CONTROL_PORT"
+/// Where a stand-in finds its answers and writes the requests.
+const FOLDER_VARIABLE: str = "STAND_IN_FOLDER"
+const ANSWERS: str = "answers.json"
+const REQUESTS: str = "requests.txt"
+const SESSION: str = "stand-in-session"
+const LIFE_S: u64 = 120
+
+@derive(cli.Command)
+pub struct Options {
+    /// The start folder of the command. Its folder `state` belongs to the launcher
+    @cli.Command(positional: true)
+    folder: str
+    /// The answers: `{"<tool>": [answer, ...]}`. The last answer of a tool repeats. An answer is `{"json": ...}`, `{"text": "..."}`, `{"image": "<base64>"}`, `{"fails": "..."}`, `{"error": "..."}` or `{"status": 500}`
+    @cli.Command(default: "{}")
+    answers: str
+    /// Let the command start the launcher, as `scene/launcher/recomplauncher.exe`
+    not_running: bool
+    /// Stop the launcher before the command
+    gone: bool
+    /// Run the command once before, without its output
+    twice: bool
+    @cli.Command(positional: true, trailing_var_arg: true)
+    command: Vec<str>
+}
+
+priv fn variable(name: str) -> str needs { std.sys.Env } { std.sys.Env.var_non_empty(name) ?? "" }
+
+/// The answer of a tool for its call number `count`.
+priv fn answer(all: std.json.Value, tool: str, count: u64) -> std.json.Value {
+    let list = core.json.items(core.json.field(all, tool))
+    if list.is_empty() { return core.json.object([("text", .Str(""))]) }
+    list[std.num.min(count, list.len() - 1)].clone()
+}
+
+priv fn result(text: std.json.Value, is_error: bool) -> str { "{\"jsonrpc\": \"2.0\", \"id\": 2, \"result\": {\"content\": [${text.encode()}], \"isError\": $is_error}}" }
+
+priv fn text_part(text: str) -> std.json.Value { core.json.object([("type", .Str("text")), ("text", .Str(text.clone()))]) }
+
+priv fn json(status: u16, text: str) -> http.Response { http.Response.text(status, text.clone()).with_content_type("application/json") }
+
+priv fn responded(given: std.json.Value) -> http.Response {
+    let picture = core.json.field(given, "image").as_str()
+    if core.json.field(given, "status").as_u64() is .Some(status) { return json(status.to_u16(), "{\"error\": \"as told\"}") }
+    if core.json.field(given, "error").as_str() is .Some(text) { return json(200, "{\"jsonrpc\": \"2.0\", \"id\": 2, \"error\": {\"code\": -32602, \"message\": ${std.json.encode(text)}}}") }
+    if core.json.field(given, "fails").as_str() is .Some(text) { return json(200, result(text_part(text), true)) }
+    if picture is .Some(data) { return json(200, result(core.json.object([("type", .Str("image")), ("data", .Str(data)), ("mimeType", .Str("image/png"))]), false)) }
+    if core.json.field(given, "events").as_str() is .Some(text) { return http.Response.text(200, "event: message\ndata: ${result(text_part(text), false)}\n\n").with_content_type("text/event-stream") }
+    let value = core.json.field(given, "json")
+    json(200, result(text_part(if value.is_null() { core.json.field(given, "text").as_str() ?? "" } else { value.encode() }), false))
+}
+
+layer Server(folder: str, token: str): http.App needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {}
+
+    fn handle(mut req: http.Request) -> http.Response {
+        try {
+            let requests = std.path.join(folder, REQUESTS)
+            let body = std.json.Value.parse_bytes(req.body_bytes())?
+            let method = core.json.field(body, "method").as_str() ?? ""
+            let wrong: Vec<str> = []
+            if std.text.from_utf8_lossy(req.path()) != "/mcp" || req.method() != .Post { wrong.push("not a POST to /mcp") }
+            if req.header("authorization") != .Some("Bearer $token") { wrong.push("no token") }
+            if req.header("content-type") != .Some("application/json") { wrong.push("no JSON") }
+            if req.header("accept") != .Some("application/json, text/event-stream") { wrong.push("it does not accept events") }
+            if method != "initialize" && req.header("mcp-session-id") != .Some(SESSION) { wrong.push("no session") }
+            if !wrong.is_empty() {
+                host.files.append(requests, "refused $method: ${std.text.join(wrong, ", ")}\n")?
+                return json(401, "{\"error\": \"refused\"}")
+            }
+            if method == "initialize" {
+                host.files.append(requests, "$method ${core.json.field(core.json.field(body, "params"), "protocolVersion").as_str() ?? ""}\n")?
+                return json(200, "{\"jsonrpc\": \"2.0\", \"id\": 1, \"result\": {}}").with_header("Mcp-Session-Id", SESSION)
+            }
+            if method != "tools/call" { host.files.append(requests, "$method\n")?; return http.Response.empty(202) }
+            let params = core.json.field(body, "params")
+            let tool = core.json.field(params, "name").as_str() ?? ""
+            let before = [line.clone() for line in host.files.read_text(requests)?.lines() if line.starts_with("$tool ")]
+            host.files.append(requests, "$tool ${core.json.spaced(core.json.field(params, "arguments"))}\n")?
+            let answers = std.json.Value.parse(host.files.read_text(std.path.join(folder, ANSWERS))?)?
+            responded(answer(answers, tool, before.len()))
+        } catch {
+            core.Problem { why } => json(500, why),
+            std.json.Bad { at, .. } => json(500, "no JSON at byte $at"),
+        }
+    }
+}
+
+/// The variables that a launcher gets from `start`, without the ones of the computer.
+priv fn own_variables() -> str needs { std.sys.Env } {
+    let shown: Vec<str> = []
+    for name in VARIABLES { if variable(name) != variable("STAND_IN_$name") { shown.push("$name=${variable(name)}\n") } }
+    std.text.join(shown, "")
+}
+
+/// The launcher itself. It ends by itself after two minutes, so that a broken test leaves nothing.
+pub fn serve() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio } fails { core.Problem } {
+    let folder = variable(FOLDER_VARIABLE)
+    let answers = std.json.Value.parse(host.files.read_text(std.path.join(folder, ANSWERS))?) catch { _ => fail core.Problem { why: "the answers are no JSON" } }
+    host.files.write(std.path.join(folder, "variables.txt"), own_variables())?
+    stand_ins.say("the stand-in started\n")?
+    if core.json.field(answers, "exit").as_u64() is .Some(code) { return code.to_u8() }
+    let port = std.num.parse_u64(variable(PORT_VARIABLE)) catch { _ => fail core.Problem { why: "$PORT_VARIABLE is no port" } }
+    let end = std.sys.Clock.now() + LIFE_S * 1000000000
+    try {
+        let listener = http.listen_on(http.LOOPBACK, port.to_u16())?
+        defer std.sys.Net.close_quiet(move listener)
+        provide { Server(folder, variable(TOKEN_VARIABLE)), std.sys.Poll.Live } {
+            http.serve_on(listener, http.ServeOptions { tick_ms: .Some(1000) }) { _ => if std.sys.Clock.now() > end { http.TickAction.Stop } else { http.TickAction.Continue } }?
+        }
+    } catch { _ => fail core.Problem { why: "the stand-in cannot serve on port $port" } }
+    0
+}
+
+priv fn free_port() -> u64 needs { std.sys.Net } fails { core.Problem } {
+    try {
+        let listener = http.listen_on(http.LOOPBACK, 0)?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.local_port(listener)?.to_u64()
+    } catch { std.sys.IoError { .. } => fail core.Problem { why: "no free port" } }
+}
+
+/// Runs the stand-in as `start` of the tool does, and waits until it serves.
+priv fn started(folder: str, scene: str, env: Vec<(str, str)>) -> std.sys.IoChild needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { core.Problem } {
+    let port = free_port()?
+    let all = env.clone()
+    all.append_cloned([(TOKEN_VARIABLE.clone(), "stand-in-token"), (PORT_VARIABLE.clone(), "$port")].to_vec())
+    let child = host.program.in_background(host.program.Call { words: [std.path.join(scene, "launcher/$NAME.exe")], env: all }, std.path.join(scene, "output.txt"))?
+    let pid = child.pid()
+    let ready = try {
+        host.files.write(std.path.join(folder, "state/rlctl.json"), "{\"port\": $port, \"token\": \"stand-in-token\", \"pid\": $pid}")?
+        until_it_serves(port)?
+    }
+    if ready is .Err(problem) { std.sys.IoChild.abort(move child); fail core.Problem { why: problem.why.clone() } }
+    child
+}
+
+priv fn until_it_serves(port: u64) needs { std.sys.Clock, std.sys.Net } fails { core.Problem } {
+    for _ in 0..500 {
+        if serves(port) { return }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    fail core.Problem { why: "the stand-in does not serve" }
+}
+
+/// The time and the screen of each line in the log, which differ between two runs or say nothing to a reader.
+priv fn plain_log(text: str) -> str fails { core.Problem } {
+    let out = ""
+    for line in text.lines() {
+        let event = std.json.Value.parse(line) catch { _ => fail core.Problem { why: "the log has a line that is no JSON: $line" } }
+        let result = core.json.field(event, "result").as_str() ?? ""
+        out.push("${core.json.field(event, "did").as_str() ?? ""} ${core.json.field(event, "what").as_str() ?? ""}: ${without_numbers(without_times(result))}\n")
+    }
+    out
+}
+
+priv fn with_slashes(text: str) -> str { if std.os.target() is .Windows { text.replace("\\", "/") } else { text.clone() } }
+
+priv fn is_time(word: str) -> bool { word.len() >= 20 && word.byte(4) == '-' && word.byte(10) == 'T' }
+
+priv fn without_times(text: str) -> str { std.text.join([ if is_time(word) { "T" } else { word.clone() } for word in text.split(" ") ], " ") }
+
+/// Each number of seconds, such as 0.3, as N.
+priv fn without_numbers(text: str) -> str {
+    std.text.join([ if word.contains(".") && !word.ends_with(".") && (std.num.parse_f64(word) ?? -1.0) >= 0.0 { "N" } else { word.clone() } for word in text.split(" ") ], " ")
+}
+
+/// Prints a file of the folder and removes it, so that the comparison shows its text and not its hash.
+priv fn shown(path: str, title: str, folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    if !host.files.is_there(path)? { return }
+    let text = with_slashes(host.files.read_text(path)?).replace(folder, "{folder}")
+    if !text.is_empty() { stand_ins.say("--- $title\n$text${if text.ends_with("\n") { "" } else { "\n" }}")? }
+    host.files.remove_file(path)?
+}
+
+pub fn run(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let folder = host.files.absolute(options.folder)?
+    let scene = "$folder/scene"
+    let env = environment(scene, options.answers)?
+    let own: Option<(u64, u64)> = .None
+    if !options.not_running {
+        let child = started(folder, scene, env)?
+        if options.gone { std.sys.IoChild.abort(move child) } else { host.program.leave(move child) }
+        own = session(folder)?
+    }
+    let call = host.program.Call { words: options.command.clone(), folder: folder.clone(), env }
+    let port = "${(own ?? (0, 0)).0}"
+    if options.twice { let _ = host.program.start(call)? }
+    let exit = stand_ins.passed_on(call, { text => plain(text, folder, port) })?
+    if options.not_running { own = session(folder)? }
+    if options.command.contains("stop") { until_it_is_gone(own)? }
+    show(folder, scene, folder)?
+    host.files.remove(scene)?
+    exit
+}
+
+const VARIABLES: [str; 8] = ["HOME", "RL_API", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XBE_MUTE", "XBE_VIRTUAL_PAD"]
+
+/// Makes the stand-in ready, and gives the variables that it needs beside the ones of `start`.
+pub fn environment(scene: str, answers: str) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.write("$scene/$ANSWERS", answers)?
+    host.files.write("$scene/$REQUESTS", "")?
+    stand_ins.copy_as("$scene/launcher/$NAME.exe")?
+    let env: Vec<(str, str)> = [(FOLDER_VARIABLE.clone(), scene.clone())]
+    for name in VARIABLES { env.push(("STAND_IN_$name", variable(name))) }
+    env
+}
+
+/// Starts the stand-in for a command that needs one, with its state in `<folder>/state`.
+pub fn run_beside(folder: str, scene: str, env: Vec<(str, str)>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { core.Problem } { host.program.leave(started(folder, scene, env)?) }
+
+/// Prints what the launcher got, stops it, and removes the files with its state. `root` stands as {folder} in the texts,
+/// and has the folder `home`.
+pub fn show(folder: str, scene: str, root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    if session(folder)? is .Some((port, pid)) {
+        stand_ins.say("--- the launcher ${if serves(port) { "runs" } else { "has ended" }}\n")?
+        if serves(port) { host.program.stop_group(pid)? }
+    }
+    shown("$scene/$REQUESTS", "requests", root)?
+    shown("$scene/variables.txt", "variables", root)?
+    shown("$folder/state/launcher-output.txt", "output of the launcher", root)?
+    for data in ["Library/Application Support", ".local/share"] { shown("$root/home/$data/$LIBRARY", "home/{data}/$LIBRARY", root)? }
+    let log = "$folder/state/log.jsonl"
+    if host.files.is_there(log)? { host.files.write(log, plain_log(host.files.read_text(log)?)?)? }
+    shown(log, "log", root)?
+    host.files.remove_file("$folder/state/rlctl.json")?
+}
+
+const LIBRARY: str = "com.recomplauncher.app/library.json"
+
+/// The text without the folder, the port and the number that this system has for a refused connection.
+priv fn plain(text: str, folder: str, port: str) -> str {
+    let out = without_times(with_slashes(text)).replace(folder, "{folder}").replace("[Errno 61]", "[Errno {refused}]").replace("[Errno 111]", "[Errno {refused}]")
+    if port == "0" { out } else { out.replace(port, "{port}") }
+}
+
+/// `stop` of the tool only asks the launcher to end.
+priv fn until_it_is_gone(own: Option<(u64, u64)>) needs { std.sys.Clock, std.sys.Net } fails { core.Problem } {
+    for _ in 0..250 {
+        if !serves((own ?? (0, 0)).0) { return }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    fail core.Problem { why: "the stand-in does not end" }
+}
+
+/// The port and the process that the command wrote down.
+priv fn session(folder: str) -> Option<(u64, u64)> needs { std.sys.Fs } fails { core.Problem } {
+    let path = "$folder/state/rlctl.json"
+    if !host.files.is_there(path)? { return .None }
+    let there = std.json.Value.parse(host.files.read_text(path)?) catch { _ => fail core.Problem { why: "$path is no JSON" } }
+    .Some((core.json.field(there, "port").as_u64() ?? 0, core.json.field(there, "pid").as_u64() ?? 0))
+}
+
+priv fn serves(port: u64) -> bool needs { std.sys.Net } {
+    let there = try std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), port.to_u16()), .None)
+    match move there { .Ok { value } => { std.sys.Net.close_quiet(move value); true }, .Err { .. } => false }
+}

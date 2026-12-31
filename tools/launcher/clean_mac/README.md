@@ -1,9 +1,13 @@
 # Rehearse an update on a clean Mac
 
-Use an Apple silicon Mac with [Lima](https://lima-vm.io/docs/usage/guests/macos/) and `uv` on the host.
+Use an Apple silicon Mac with [Lima](https://lima-vm.io/docs/usage/guests/macos/) and [Blood](https://github.com/anomalyco/blood) on the host.
 Check that `limactl screenshot --help` works for [guest pictures](https://lima-vm.io/docs/reference/limactl_screenshot/).
 The guest has no Homebrew, Xcode or Command Line Tools. The launcher and game run in a disposable clone.
-Run the commands here from `tools/launcher/clean_mac` on the host.
+Run the commands here in the SDK on the host. Build the tools once, because the guest gets the same program:
+
+```sh
+blood build recomp.main -o out/recomp
+```
 
 ## Make macbase once
 
@@ -17,29 +21,29 @@ limactl start macbase
 Log in to the guest with the local user Lima made. Lima keeps the initial password in the guest's `~/password`. Keep it out of logs.
 Read each setup page before choosing an option. Skip Apple Account sign-in, leave FileVault off and choose a local password.
 In System Settings, Users & Groups, turn on automatic login for the guest user.
-The scripts use Lima's shell and display. They need no Remote Management access.
+The commands use Lima's shell and display. They need no Remote Management access.
 Restart the guest once and check that it reaches the desktop or Setup Assistant on its own.
 Stop it with `limactl stop macbase` before copying any tools or games.
 
 ## Start a fresh clone
 
-Never restart a clone. Make a new one instead. Use `./vm.sh assistant` only on the first boot.
+Never restart a clone. Make a new one instead. Use `launcher vm assistant` only on the first boot.
 On later boots, ending Setup Assistant logged the guest out in two of three trials. The launcher then reported "the window never answered".
 
 ```sh
 export GUEST=launcher-test
 limactl clone macbase "$GUEST"
 limactl start "$GUEST"
-./vm.sh shot login.png
+out/recomp launcher vm shot login.png
 ```
 
-`limactl start` returns before automatic login finishes. Inspect `login.png` and repeat `./vm.sh shot login.png` until the desktop appears, possibly behind Setup Assistant.
+`limactl start` returns before automatic login finishes. Inspect `login.png` and repeat `out/recomp launcher vm shot login.png` until the desktop appears, possibly behind Setup Assistant.
 Only then run the following commands.
 
 ```sh
-./vm.sh assistant
-./vm.sh shot desktop.png
-./vm.sh sh 'sw_vers; xcode-select -p || echo "No developer directory"'
+out/recomp launcher vm assistant
+out/recomp launcher vm shot desktop.png
+out/recomp launcher vm sh 'sw_vers; xcode-select -p || echo "No developer directory"'
 ```
 
 The assistant can return at login. The command ends its process inside the clone without clicking any page.
@@ -54,22 +58,18 @@ Include `macos` in `systems` and the matching zip pattern in `assets`. Keep disc
 
 ```sh
 stage=$(mktemp -d)
-mkdir -p "$stage/share/tools"
-uv python install --no-bin 3.13
-python=$(uv python find --managed-python 3.13)
-cp -R "$(cd "$(dirname "$python")/.." && pwd -P)" "$stage/share/python"
-cp ../rlctl.py ../standin_site.py lab.sh "$stage/share/tools/"
-cp RecompLauncher*.dmg game.iso "$stage/share/"
+mkdir "$stage/share"
+cp out/recomp RecompLauncher*.dmg game.iso "$stage/share/"
 cp -R releases "$stage/share/"
 limactl copy -r "$stage/share" "$GUEST":/Users/Shared/
-./vm.sh start
-./vm.sh rl snap --text
+out/recomp launcher vm start
+out/recomp launcher vm rl snap --text
 ```
 
 Start once per clone. The guest runs a copy of the launcher from `~/lab` and serves the releases on loopback.
-Use trusted test files only. The script removes the quarantine mark from the launcher copy before it starts.
+Use trusted test files only. The command removes the quarantine mark from the launcher copy before it starts.
 Check `~/lab/site.log` and `~/lab/state/launcher-output.txt` in the guest if startup fails.
-If `./vm.sh start` fails, make a new clone before trying again.
+If `launcher vm start` fails, make a new clone before trying again.
 
 ## Check setup and an update
 
@@ -78,11 +78,11 @@ In the guest file picker, choose `/Users/Shared/share/game.iso` and run Easy Set
 Click Game Settings. Use `snap --text` to read the labels on each page. Try two choices and check that they stick.
 
 ```sh
-./vm.sh rl pick "Frame rate limit" 60
-./vm.sh rl pick Window Borderless
-./vm.sh rl snap --text
-./vm.sh rl click Play
-./vm.sh shot game.png
+out/recomp launcher vm rl pick "Frame rate limit" 60
+out/recomp launcher vm rl pick Window Borderless
+out/recomp launcher vm rl snap --text
+out/recomp launcher vm rl click Play
+out/recomp launcher vm shot game.png
 ```
 
 Play to a save. Take a picture of the guest display to include menus and the HUD.
@@ -90,29 +90,29 @@ For builds with the virtual controller, `quit` presses both sticks and confirms 
 Use `bustinout` in place of `urbz` for the other game.
 
 ```sh
-./vm.sh quit urbz
-./vm.sh hashes urbz >before.txt
+out/recomp launcher vm quit urbz
+out/recomp launcher vm hashes urbz >before.txt
 limactl copy -r v0.6.0-jp.4 "$GUEST":/Users/Shared/share/releases/julian-perge__urbz-recomp/
-./vm.sh sh 'touch /Users/Shared/share/releases/julian-perge__urbz-recomp/v0.6.0-jp.4'
-./vm.sh rl click Downloads
-./vm.sh rl click "Check for Updates"
+out/recomp launcher vm sh 'touch /Users/Shared/share/releases/julian-perge__urbz-recomp/v0.6.0-jp.4'
+out/recomp launcher vm rl click Downloads
+out/recomp launcher vm rl click "Check for Updates"
 ```
 
 The new tag folder needs a later modification time. Use the game page to install the update.
 Choose Finish the Update if offered. Check the hashes before playing again, then load the same save.
 
 ```sh
-./vm.sh rl wait 90 "Ready to Play"
-./vm.sh hashes urbz >after.txt
+out/recomp launcher vm rl wait 90 "Ready to Play"
+out/recomp launcher vm hashes urbz >after.txt
 diff -u before.txt after.txt
-./vm.sh rl click Play
+out/recomp launcher vm rl click Play
 ```
 
 Check the installed app with `codesign --verify --strict` after each install and setup.
-Quit the game, save your evidence outside the guest and end the rehearsal.
+The log of the clicks and waits is `~/lab/state/log.jsonl` in the guest. Save it with your evidence outside the guest, quit the game and end the rehearsal.
 
 ```sh
-./vm.sh rl stop
+out/recomp launcher vm rl stop
 limactl stop "$GUEST"
 limactl delete "$GUEST"
 ```

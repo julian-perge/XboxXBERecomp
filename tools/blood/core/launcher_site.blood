@@ -1,0 +1,101 @@
+/// What recomplauncher.com answers the launcher, made from folders with releases.
+namespace core.launcher_site
+
+pub struct File { pub name: str, pub size: u64, pub sha256: str }
+
+/// A tag folder of a project. `details` is its release.json, or an empty object.
+pub struct Release { pub tag: str, pub modified: std.time.Timestamp, pub files: Vec<File>, pub details: std.json.Value }
+
+const SECOND: i64 = 1000000000
+
+/// The time in whole seconds, as GitHub writes it.
+priv fn seconds(time: std.time.Timestamp) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: time.ns / SECOND * SECOND }) }
+
+/// The time as the old site wrote it, always with six digits after the second.
+priv fn to_the_microsecond(time: std.time.Timestamp) -> str {
+    let digits = ""
+    std.text.push_u64_pad_start(mut digits, (time.ns % SECOND / 1000).to_u64(), 6, std.text.Char('0'))
+    "${seconds(time).replace("Z", "")}.$digits+00:00"
+}
+
+priv fn text(value: str) -> std.json.Value { .Str(value.clone()) }
+
+priv fn list(items: Vec<std.json.Value>) -> std.json.Value fails { core.Problem } {
+    std.json.Value.parse("[${std.text.join([item.encode() for item in items], ",")}]") catch { std.json.Bad { at, .. } => fail core.Problem { why: "a list is no JSON at byte $at" } }
+}
+
+/// The members of the first object with the ones of the second in their place, and the new ones at the end.
+priv fn merged(first: std.json.Value, second: std.json.Value) -> std.json.Value {
+    let all: Map<str, std.json.Value> = Map.new()
+    for (name, value) in core.json.members(first) { all.insert(name.clone(), value.clone()) }
+    for (name, value) in core.json.members(second) { all.insert(name.clone(), value.clone()) }
+    core.json.object([(name.clone(), all.lookup(name) ?? .Null) for name in all.keys()])
+}
+
+/// A text for an address, with each `/` as it is.
+priv fn quoted(path: str) -> str {
+    let parts: Vec<str> = []
+    for part in path.split("/") { let out = ""; std.url.encode_component(mut out, part); parts.push(out) }
+    std.text.join(parts, "/")
+}
+
+priv fn described(release: Release, address: str, project: str) -> std.json.Value fails { core.Problem } {
+    let when = seconds(release.modified)
+    let assets: Vec<std.json.Value> = []
+    for file in release.files {
+        assets.push(core.json.object([
+            ("name", text(file.name)), ("size", std.json.Value.from_u64(file.size)), ("digest", text("sha256:${file.sha256}")), ("download_count", std.json.Value.from_u64(0)),
+            ("updated_at", text(when)), ("browser_download_url", text("$address/files/${quoted("$project/${release.tag}/${file.name}")}")),
+        ]))
+    }
+    let given = core.json.object([
+        ("tag_name", text(release.tag)), ("name", text(release.tag)), ("draft", .Bool(false)), ("prerelease", .Bool(false)), ("published_at", text(when)), ("body", text("")),
+    ])
+    merged(merged(given, release.details), core.json.object([("assets", list(assets)?)]))
+}
+
+/// The releases of a project as api/gh.php lists them, the latest first. `published_at` has whole seconds, so the time
+/// of the folder decides within one.
+pub fn releases(all: Vec<Release>, address: str, project: str) -> Vec<std.json.Value> fails { core.Problem } {
+    let out: Vec<(str, i64, std.json.Value)> = []
+    for release in all {
+        let value = described(release, address, project)?
+        out.push((core.json.field(value, "published_at").as_str() ?? "", release.modified.ns, value))
+    }
+    out.sort_by({ (a: (str, i64, std.json.Value), b: (str, i64, std.json.Value)) -> std.Ordering => if a.0 == b.0 { b.1.cmp(a.1) } else { b.0.cmp(a.0) } })
+    [release.2.clone() for release in out]
+}
+
+/// The answer for a project.
+pub fn listing(releases: Vec<std.json.Value>) -> std.json.Value fails { core.Problem } { list(releases)? }
+
+/// The catalog with the entry of each project in place of the one with its id. An entry names its latest release.
+pub fn catalog(base: std.json.Value, entries: Vec<(std.json.Value, Vec<std.json.Value>)>, now: std.time.Timestamp) -> std.json.Value fails { core.Problem } {
+    let apps = core.json.items(core.json.field(base, "apps"))
+    for (entry, releases) in entries {
+        let full = entry.clone()
+        if !releases.is_empty() {
+            let tag = core.json.field(releases[0], "tag_name").as_str() ?? ""
+            let when = core.json.field(releases[0], "published_at").as_str() ?? ""
+            let version = tag.clone()
+            while version.starts_with("v") { version = version[1..].clone() }
+            full = merged(core.json.object([("tag", text(tag)), ("version", text(version)), ("released", text(if when.len() > 10 { when[..10].clone() } else { when }))]), entry)
+        }
+        let id = core.json.field(entry, "id")
+        apps = [app.clone() for app in apps if core.json.field(app, "id") != id]
+        apps.push(full)
+    }
+    merged(base, core.json.object([("apps", list(apps)?), ("updated", text(to_the_microsecond(now)))]))
+}
+
+pub fn content_type(name: str) -> str {
+    if name.ends_with(".zip") { "application/zip" } else if name.ends_with(".json") { "application/json" } else if name.ends_with(".txt") { "text/plain" } else { "application/octet-stream" }
+}
+
+/// The byte at which a download goes on. The end of a range does not count, because the launcher asks for none.
+pub fn first_byte(range: Option<str>) -> u64 {
+    let .Some(given) = range else { return 0 }
+    if !given.starts_with("bytes=") { return 0 }
+    let from_to = given.replace("bytes=", "").split("-")
+    std.num.parse_u64(from_to[0]) ?? 0
+}

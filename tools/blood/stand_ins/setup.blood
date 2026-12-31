@@ -1,0 +1,87 @@
+/// Lays out a game that is only a setup step, runs a command, and shows what it printed.
+namespace stand_ins.setup
+
+@derive(cli.Command)
+pub struct Options {
+    /// The folder for `Urbz.app` or `game/Urbz.exe`, `disc.iso` and `other.iso`
+    @cli.Command(positional: true)
+    folder: str
+    /// Make an app, not a program with its compiler folder
+    app: bool
+    /// A fault of the game: wrong-code, noisy, stderr, leaves-a-process, no-stamp, to-the-player or unfinished
+    fault: Option<str>
+    /// Make an empty drive of 20 MB in `drive`, on macOS
+    drive: bool
+    @cli.Command(positional: true, trailing_var_arg: true)
+    /// The command. `{folder}` is the folder as an absolute path
+    command: Vec<str>
+}
+
+/// Each run of digits, which is the number of a process, as {pid}.
+priv fn without_numbers(line: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let in_number = false
+    for i in 0..line.len() {
+        let digit = line.byte(i) >= '0' && line.byte(i) <= '9'
+        if digit && !in_number { out.push_str("{pid}") }
+        if !digit { out.push_byte(line.byte(i)) }
+        in_number = digit
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The text without the times, the name of the temporary folder, the processes and the exit code of a kill.
+priv fn plain(text: str, folder: str) -> str {
+    let lines: Vec<str> = []
+    for line in (if std.os.target() is .Windows { text.replace("\\\\", "/").replace("\\", "/") } else { text.clone() }).replace(folder, "{folder}").split("\n") {
+        let words: Vec<str> = []
+        let given = line.split(" ")
+        for i in 0..given.len() {
+            let word = given[i].clone()
+            let is_kill = line.starts_with("     killed: exit") || line.starts_with("     with --data: exit") || line.starts_with("     without --data: exit")
+            if is_kill && i > 0 && given[i - 1] == "exit" { word = "{killed}," }
+            if i + 1 < given.len() && given[i + 1].starts_with("s,") && word.contains(".") { word = "{time}" }
+            words.push(word)
+        }
+        let known = without_folder(std.text.join(words, " "))
+        lines.push(if known.contains("still running: ") { without_numbers(known) } else { known })
+    }
+    std.text.join(lines, "\n")
+}
+
+const FOLDER: str = "setup-cases-"
+
+/// `<path>/setup-cases-1a2b3c4d` as {work}.
+priv fn without_folder(line: str) -> str {
+    let at = line.find(FOLDER) catch { NotFound { .. } => return line.clone() }
+    let (start, end) = (at, at + FOLDER.len())
+    while start > 0 && line.byte(start - 1) != ' ' && line.byte(start - 1) != '\'' && line.byte(start - 1) != '"' { start -= 1 }
+    while end < line.len() && line.byte(end) != '/' && line.byte(end) != ' ' && line.byte(end) != ',' && line.byte(end) != '\'' && line.byte(end) != '"' { end += 1 }
+    "${line[..start]}{work}${without_folder(line[end..].clone())}"
+}
+
+pub fn run(options: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let folder = host.files.absolute(options.folder)?
+    let game = if options.app { "$folder/Urbz.app" } else { "$folder/game" }
+    if options.app {
+        host.files.write("$game/Contents/Info.plist", stand_ins.pack.info_plist(stand_ins.game.NAME))?
+        stand_ins.copy_as("$game/Contents/MacOS/${stand_ins.game.NAME}")?
+    } else {
+        stand_ins.copy_as("$game/${stand_ins.game.NAME}.exe")?
+        host.files.write("$game/libfirst.dylib", "a library beside the game")?
+        host.files.write("$game/compiler/config/game.toml", "key = 1\n")?
+        host.files.write("$game/compiler/work/old", "it stays out of a copy")?
+    }
+    host.files.write("$folder/disc.iso", "a disc")?
+    host.files.write("$folder/other.iso", "another disc")?
+    if options.drive { let _ = host.program.must(["hdiutil", "create", "-size", "20m", "-fs", "HFS+", "-type", "SPARSE", "-volname", "stand-in", "-quiet", "$folder/drive.sparseimage"], ".", [])?; let _ = host.program.must(["hdiutil", "attach", "$folder/drive.sparseimage", "-nobrowse", "-quiet", "-mountpoint", "$folder/drive"], ".", [])? }
+    let fault = match options.fault { .Some(name) => name.clone(), .None => "" }
+    let env: Vec<(str, str)> = [("STAND_IN_FAULT", fault)]
+    let words = [word.replace("{folder}", folder) for word in options.command]
+    let ran = try stand_ins.passed_on(host.program.Call { words, folder: folder.clone(), env }, { text => plain(text, folder) })
+    if options.drive { let _ = host.program.must(["hdiutil", "detach", "$folder/drive", "-force", "-quiet"], ".", [])? }
+    let left = [name.clone() for name in host.files.names(folder)? if name.starts_with(FOLDER)]
+    if !left.is_empty() { stand_ins.say("--- left in the work folder: ${std.text.join(left, ", ")}\n")? }
+    for name in host.files.names(folder)? { if host.files.stat("$folder/$name")?.kind is .Dir { host.files.remove("$folder/$name")? } else { host.files.remove_file("$folder/$name")? } }
+    ran?
+}
