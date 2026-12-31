@@ -23,21 +23,27 @@ priv fn why_no_disc(disc: str) -> Option<str> needs { std.sys.Fs } fails { core.
 }
 
 /// The first folder that cannot be written.
-priv fn blocked(folders: Vec<str>) -> Option<str> needs { std.sys.Fs } fails { core.Problem } {
+priv fn blocked(folders: Vec<str>) -> Option<str> needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
     for folder in folders {
-        let probe = std.path.join(folder, ".probe")
+        // Two setups at once must not remove the probe of each other.
+        let probe = std.path.join(folder, ".probe-${std.sys.Clock.now()}")
         if (try host.files.write(probe, "a")) is .Err(_) { return .Some(folder.clone()) }
         host.files.remove_file(probe)?
     }
     .None
 }
 
-/// Stays in a step when the test kills the game there.
-priv fn stay(data: str, step: str) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+/// `killed_in` is the case that kills the game in this step. The data folder has its name.
+priv struct Step { done: str, what: str, killed_in: str = "no case" }
+
+/// Prints a step, and stays in it when the test kills the game there. The mark for the next run is written before the line,
+/// because the kill can follow the line at once.
+priv fn step(s: Step, data: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
     let mark = std.path.join(data, KILLED)
-    if !data.contains(step) || host.files.is_there(mark)? { return }
-    host.files.write(mark, "")?
-    std.sys.Clock.sleep(std.time.seconds(LONG_S))
+    let stays = data.contains(s.killed_in) && !host.files.is_there(mark)?
+    if stays { host.files.write(mark, "")? }
+    progress(s.done, s.what)?
+    if stays { std.sys.Clock.sleep(std.time.seconds(LONG_S)) }
 }
 
 /// Writes until the drive is full, when the test fills it: then the data folder is `data`, with the file of the test
@@ -94,16 +100,14 @@ priv fn built(fault: str, program: str, at: Place) -> u8 needs { std.sys.Clock, 
     host.files.remove_file(library)?
     if fault == "noisy" { stand_ins.say("a line of the log\n")? }
     if fault == "stderr" { std.sys.Stdio.eprintln("a warning") }
-    progress("0.000", "Translating the game")?
-    stay(data, "kill-translate")?
+    step(Step { done: "0.000", what: "Translating the game", killed_in: "kill-translate" }, data)?
     host.files.write("$work/abc/default.xbe", "the XBE")?
     for i in 1..=5 {
-        progress("0.${i}00", "Compiling, file ${i * 10 - 5} of 45")?
-        if i == 3 { stay(data, "kill-compile")? }
+        let compiling = Step { done: "0.${i}00", what: "Compiling, file ${i * 10 - 5} of 45" }
+        step(if i == 3 { Step { killed_in: "kill-compile", ..compiling } } else { compiling }, data)?
     }
     if is_full(data)? { stand_ins.say("The drive of the game is full. Free 1 GB, then set the game up again.\n")?; return 5 }
-    progress("0.900", "Linking")?
-    stay(data, "kill-link")?
+    step(Step { done: "0.900", what: "Linking", killed_in: "kill-link" }, data)?
     if again { std.sys.Clock.sleep(std.time.seconds(LONG_S)) }
     if fault == "leaves-a-process" { stand_ins.start_again(["stay-behind", data.clone()])? }
     host.files.write(library, "the game")?

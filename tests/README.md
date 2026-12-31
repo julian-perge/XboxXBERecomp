@@ -46,6 +46,9 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - `--time` runs each side of the cases with `timed: true` 5 times in turn. It fails when the median of the new tool is above the one of the old tool, or when the two did not both run.
 - A tool of a game names it in `game`. Its checkout is that game with the SDK that the commit pins in `sdk`.
 - `history` makes the game folder a Git repository, from commits that the case lists.
+- `through` puts a program before both commands, which sets the scene and then runs them. `{stand_ins}` in it is the program of `tools/blood/stand_ins`: it makes release packages, and it stands in for RecompLauncher, a game with only its setup step, `limactl`, `hdiutil` and `pgrep`.
+- `systems` names the systems that can run the case. On another one it is `not run`.
+- The cases of one tool run side by side, so a case must not need a fixed port or folder that another one uses.
 - A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
 
 ## Rules
