@@ -6,12 +6,13 @@ pub struct Setting { pub game: values.Game, pub check: values.Check, pub run: va
 const BETWEEN_TWO_LOOKS: values.Seconds = values.Seconds { count: 0.2 }
 const BETWEEN_TWO_LOOKS_AT_THE_COMPILERS: values.Seconds = values.Seconds { count: 0.5 }
 const HALF_WRITTEN: str = ".tmp"
+const BUILD_FAILED: str = "^error: Game code: "
 const FINISHED: str = "final.bmp"
 const DRAW_LIST: str = "frame.txt"
 
 pub fn needs_the_bridge(act: values.Act) -> bool {
     match act {
-        .WaitForLine(_) | .KeepPicture { .. } | .Stay(_) | .NewestCapture(_) | .Build(_) | .Turns(_) | .OpenPauseMenu { .. } => false,
+        .WaitForLine(_) | .KeepPicture { .. } | .Stay(_) | .MustHold(_) | .NewestCapture(_) | .Build(_) | .Turns(_) | .OpenPauseMenu { .. } => false,
         .Pad(pad) => pad is .PressUntil { .. },
         _ => true,
     }
@@ -22,7 +23,8 @@ pub fn act(act: values.Act, setting: Setting, mut running: host.run.Running, mut
         .WaitForLine(line) => wait_for_line(line, mut running)?,
         .KeepPicture { picture, file } => keep_picture(picture, file, running.stage(), setting.folder, mut start)?,
         .Stay(time) => stay(time, mut running, mut start)?,
-        .NewestCapture(picture) => if newest_capture(setting, running)? is .Some(newest) { keep(newest, picture, .None, setting.folder, mut start)? },
+        .MustHold(rows) => must_hold(rows, setting, running, mut start)?,
+        .NewestCapture(picture) => if newest_capture(setting, running)? is .Some(newest) { keep(newest, picture, .None, setting.folder, running, mut start)? },
         .Build(one) => build(one, setting, mut running, mut start)?,
         .Pad(one) => host.pad.act(one, setting, mut running, mut start)?,
         .Turns(turns) => host.ab.turns(turns, setting, mut running, mut start)?,
@@ -40,6 +42,20 @@ priv fn build(act: values.BuildAct, setting: Setting, mut running: host.run.Runn
         .LookAtLibraries(when) => look_at_libraries(when, mut running, mut start)?,
         .AskToEnd => start.signalled = .Some(running.ask_to_end(values.Seconds { count: core.criteria.deadline(setting.check, .Signal)?.value })?),
         .Kill => running.kill()?,
+    }
+}
+
+priv fn must_hold(rows: Vec<str>, setting: Setting, running: host.run.Running, mut start: core.record.Start) needs { std.sys.Fs } fails { core.Problem } {
+    let record = core.record.Record {
+        version: core.record.VERSION, writer: .Driver, mode: setting.check.mode, system: .here(), game: setting.game.program.clone(), options: setting.options.clone(), made: .None, build: .None, starts: [start.clone()],
+    }
+    let input = core.judge.Input { game: setting.game.clone(), check: setting.check.clone(), run: setting.run.clone(), record, start: start.clone(), log: .Some(running.log()?) }
+    for id in rows {
+        let root = setting.folder.clone()
+        let verdict = provide { host.evidence.Folder(move root) } { core.judge.so_far(id, input) }
+        if verdict is .Pass(_) { continue }
+        start.ended_at = .Some(id.clone())
+        fail core.Problem { why: "$id does not hold: ${verdict.text()}" }
     }
 }
 
@@ -123,14 +139,15 @@ pub fn newest_capture(setting: Setting, running: host.run.Running) -> Option<hos
     if all.is_empty() { .None } else { .Some(all[all.len() - 1].clone()) }
 }
 
-pub fn keep(capture: host.captures.Capture, name: str, seen_after: Option<f64>, folder: str, mut start: core.record.Start) needs { std.sys.Fs } fails { core.Problem } {
+pub fn keep(capture: host.captures.Capture, name: str, seen_after: Option<f64>, folder: str, running: host.run.Running, mut start: core.record.Start) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    let looked: Option<core.record.Look> = .Some(running.moment()?)
     let (file, list) = ("$name.png", "$name.txt")
     host.visit.save_as_png(std.path.join(capture.folder, FINISHED), std.path.join(folder, file))?
     let source = std.path.join(capture.folder, DRAW_LIST)
     let has_list = host.files.is_file(source)?
     if has_list { host.files.copy(source, std.path.join(folder, list))? }
     let draws: Option<u64> = if has_list { .Some(host.captures.draws(capture)?) } else { .None }
-    start.pictures.push(core.record.Picture { name: name.clone(), file, taken_as: .Capture, draws: if has_list { .Some(list) } else { .None }, draw_count: draws, shown: .None, seen_after })
+    start.pictures.push(core.record.Picture { name: name.clone(), file, taken_as: .Capture, draws: if has_list { .Some(list) } else { .None }, draw_count: draws, shown: .None, seen_after, looked })
 }
 
 priv fn stands_there(wanted: values.LogLine, log: [core.log.Line]) -> bool fails { core.Problem } {
@@ -159,8 +176,11 @@ priv fn Wait.of(wanted: values.LogLine) -> Wait needs { std.sys.Clock } {
 priv fn Wait.is_over(w: Wait, mut running: host.run.Running) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let is_late = std.sys.Clock.now() >= w.until
     let stopped = running.why_it_stopped()?
-    if stands_there(w.wanted, running.log()?)? { return true }
-    if stopped is .Some(why) { fail core.Problem { why: "${text(w.wanted)}: $why" } }
+    let log = running.log()?
+    let is_there = stands_there(w.wanted, log)?
+    if stopped is .Some(why) { fail core.Problem { why: if is_there { "the log has the line `${w.wanted.pattern}`, and then $why" } else { "${text(w.wanted)}: $why" } } }
+    if is_there { return true }
+    if core.run.line_with(log, 0, BUILD_FAILED)? is .Some(at) { fail core.Problem { why: "the build of the game code failed: ${log[at].text.trim()}" } }
     if is_late { fail core.Problem { why: "${text(w.wanted)} after a wait of ${values.number_text(w.within)} s" } }
     let _ = running.wait_for_end(BETWEEN_TWO_LOOKS)?
     false

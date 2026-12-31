@@ -31,6 +31,7 @@ pub struct Left { pub pid: u64, pub program: str }
 
 pub const PID_FILE: str = "game.pid"
 pub const ALLOWED: str = "out/check"
+const UNFINISHED: str = "unfinished.txt"
 const ASSETS: str = "assets"
 const SHADER_CACHE: str = "shadercache"
 const COMPILER: str = "compiler"
@@ -171,16 +172,16 @@ priv fn Stage.fill_with_app(mut s: Stage, app: str, contents: Contents) needs { 
     s.library = library_beside("${s.data}/build/${host.files.name(contents.program)}")
     s.builds_code_first = !(contents.code is .Compiler)
     host.files.make_folder(s.data)?
-    host.system.System.clone(app, std.path.join(s.folder, host.files.name(app)))?
+    host.whole.copy(app, std.path.join(s.folder, host.files.name(app)))?
 }
 
 priv fn Stage.add_library_that_is_newer_than_the_program(s: Stage, program: str) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
     let built = library_beside(program)
     if !host.files.is_file(built)? { fail core.Problem { why: "no game code library at $built: build the game first" } }
-    if !(std.os.target() is .Windows) { host.system.System.clone(built, s.library)?; return }
+    if !(std.os.target() is .Windows) { host.whole.copy(built, s.library)?; return }
     let beside = host.files.parent(program)
     for name in host.files.names(beside)? {
-        if name.ends_with(".dll") && name != host.files.name(built) { host.system.System.clone(std.path.join(beside, name), std.path.join(s.folder, name))? }
+        if name.ends_with(".dll") && name != host.files.name(built) { host.whole.copy(std.path.join(beside, name), std.path.join(s.folder, name))? }
     }
     host.files.copy(built, s.library)?
     std.sys.Fs.set_times(s.library, .Now, .Now) catch { e => fail host.files.problem(e) }
@@ -191,14 +192,14 @@ priv fn Stage.add_compiler(s: Stage, program: str) needs { host.system.System, s
     let translator = if std.os.target() is .Windows { "xbe_recomp.exe" } else { "xbe_recomp" }
     if !host.files.is_file(std.path.join(compiler, translator))? { fail core.Problem { why: "no compiler folder at $compiler: build the game first" } }
     for name in host.files.names(compiler)? {
-        if name != WORK_OF_AN_EARLIER_START { host.system.System.clone(std.path.join(compiler, name), "${s.folder}/$COMPILER/$name")? }
+        if name != WORK_OF_AN_EARLIER_START { host.whole.copy(std.path.join(compiler, name), "${s.folder}/$COMPILER/$name")? }
     }
 }
 
 priv fn Stage.add_code_of_the_package(mut s: Stage, program: str) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
     if !(std.os.target() is .Linux) { s.add_library_that_is_newer_than_the_program(program)?; return }
     let libraries = std.path.join(host.files.parent(program), LIBRARIES_OF_A_PACKAGE)
-    if host.files.is_there(libraries)? { host.system.System.clone(libraries, std.path.join(s.folder, LIBRARIES_OF_A_PACKAGE))? }
+    if host.files.is_there(libraries)? { host.whole.copy(libraries, std.path.join(s.folder, LIBRARIES_OF_A_PACKAGE))? }
     s.builds_code_first = !host.files.is_file(library_beside(program))?
     if s.builds_code_first { s.add_compiler(program)? } else { s.add_library_that_is_newer_than_the_program(program)? }
 }
@@ -209,14 +210,14 @@ pub fn Stage.fill(mut s: Stage, given: Contents, cache: values.ShaderCache) need
     let old = host.files.names(s.folder)?
     if !old.is_empty() { fail core.Problem { why: "${s.folder} still holds ${std.text.join(old, ", ")}: a stage is wiped before it is filled" } }
     if !host.files.is_file(contents.program)? { fail core.Problem { why: "no built program at ${contents.program}: build the game first" } }
-    host.files.make_folder(s.folder)?
+    host.files.write(std.path.join(s.folder, UNFINISHED), "The check that uses this folder has not ended. The next one deletes the folder.\n")?
     if app_of(contents.program) is .Some(app) {
         s.fill_with_app(app, contents)?
     } else {
         s.data = s.folder.clone()
         s.program = std.path.join(s.folder, host.files.name(contents.program))
         s.library = library_beside(s.program)
-        host.system.System.clone(contents.program, s.program)?
+        host.whole.copy(contents.program, s.program)?
         match contents.code {
             .Library => s.add_library_that_is_newer_than_the_program(contents.program)?,
             .Compiler => s.add_compiler(contents.program)?,
@@ -233,10 +234,15 @@ pub fn Stage.fill(mut s: Stage, given: Contents, cache: values.ShaderCache) need
         .Bytes(bytes) => host.files.write(std.path.join(s.game_files(), "default.xbe"), bytes)?,
     }
     if contents.settings is .Some(text) { host.files.write(std.path.join(s.data, "settings.toml"), text)? }
-    if contents.hard_disk is .Some(folder) { host.system.System.clone(folder, s.hard_disk())? }
+    if contents.hard_disk is .Some(folder) { host.whole.copy(folder, s.hard_disk())? }
     s.give_launcher_script(contents.launcher_script)?
     host.files.make_folder(s.captures())?
 }
+
+/// The check has ended by itself, so another mode may take from the stage. A check that was killed never comes here.
+pub fn Stage.finish(s: Stage) needs { std.sys.Fs } fails { core.Problem } { host.files.remove_file(std.path.join(s.folder, UNFINISHED))? }
+
+pub fn Stage.is_unfinished(s: Stage) -> bool needs { std.sys.Fs } fails { core.Problem } { host.files.is_file(std.path.join(s.folder, UNFINISHED))? }
 
 priv fn Stage.give_launcher_script(mut s: Stage, script: Option<str>) needs { std.sys.Fs } fails { core.Problem } {
     s.launcher_script = .None

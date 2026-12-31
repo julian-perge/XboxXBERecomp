@@ -2,6 +2,14 @@ namespace host.visit
 
 const GAME_THAT_BUILDS_ONCE: str = """
     #!/bin/sh
+    if [ "$$HOW" = "ends-in-its-build" ]; then
+      echo "Game code: compiling 2 files"
+      exit 7
+    fi
+    if [ "$$HOW" = "says-that-its-build-failed" ]; then
+      echo "error: Game code: Translating default.xbe failed."
+      exec sleep 20
+    fi
     if [ -f Game_built.txt ]; then
       echo "Vulkan device: made-up"
     else
@@ -68,6 +76,19 @@ priv fn two_starts_and_a_line_that_does_not_come() needs { host.system.System, s
         let cut = seen(root, [visit("first", [.WaitForLine(COMPILING), .WaitForLine(late), .Build(.LookAtFiles("after the build"))])])?
         assert !cut[0].did_all_acts && cut[0].start.files.is_none()
         assert cut[0].ended_early == .Some("the log has no line `^Vulkan device: ` after a wait of 0.5 s")
+        let failing: fn(str) -> values.Visit = { how => values.Visit { switches: [("HOW", how.clone())], ..visit("first", [.WaitForLine(COMPILING)]) } }
+        let ended = seen(root, [failing("ends-in-its-build")])?
+        assert !ended[0].did_all_acts && (ended[0].ended_early ?? "").starts_with("the log has the line `^Game code: compiling `, and then the game exited with code 7")
+        assert seen(root, [failing("says-that-its-build-failed")])?[0].ended_early == .Some("the build of the game code failed: error: Game code: Translating default.xbe failed.")
+    }
+}
+
+test "a file in the place of the saved games is no save" {
+    provide { std.sys.MemFs } {
+        host.files.write("/a file/E/UDATA", "no folder")?
+        host.files.write("/a folder/E/UDATA/family", "a save")?
+        host.files.make_folder("/nothing/E")?
+        assert !has_a_save("/a file")? && has_a_save("/a folder")? && !has_a_save("/nothing")?
     }
 }
 
