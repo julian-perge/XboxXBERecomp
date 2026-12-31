@@ -208,7 +208,7 @@ pub fn Running.sleep(mut r: Running, time: values.Seconds) needs { std.sys.Clock
 }
 
 priv fn close(move signals: std.sys.SignalWatcher) needs { std.sys.Signals } {
-    std.sys.Signals.close(move signals) catch { std.sys.IoError { .. } => {} }
+    std.sys.Signals.close(move signals) ?? ()
 }
 
 priv fn time_to_end(stop: values.Stop) -> values.Seconds { match stop { .Terminate(wait) => wait, .Interrupt(wait) => wait, .CloseWindow(wait) => wait } }
@@ -218,7 +218,7 @@ priv fn Running.end(mut r: Running) -> core.run.Stopped needs { host.system.Syst
     let gone = r.look() ?? .None
     let crash = try { core.run.crash(r.log()?, r.run.crash_words.on(.here()))? } catch { core.Problem { .. } => .None }
     if gone.is_none() {
-        host.system.System.ask_to_end(r.pid(), stop) catch { core.Problem { .. } => {} }
+        host.system.System.ask_to_end(r.pid(), stop) ?? ()
         let until = std.sys.Clock.now() + ns(time_to_end(stop))
         while (r.look() ?? .None).is_none() && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(20)) }
     }
@@ -231,7 +231,7 @@ pub fn Running.stop(move r: Running) -> core.run.Stopped needs { host.system.Sys
     let stopped = r.end()
     let Running { child, signals, stage, run: _, ended: _, signal: _ } = move r
     child.abort()
-    stage.forget_pid() catch { core.Problem { .. } => {} }
+    stage.forget_pid() ?? ()
     close(move signals)
     stopped
 }

@@ -8,20 +8,20 @@ pub fn exit_code(mut child: std.sys.IoChild) -> Option<u64> fails { core.Problem
 
 priv fn program_of(folder: str) -> str needs { std.sys.Fs } {
     if host.files.link_target("$folder/exe") is .Some(path) { return std.text.strip_suffix(path, REMOVED) ?? path }
-    (std.sys.Fs.read_text("$folder/comm") catch { _ => "" }).trim()
+    (std.sys.Fs.read_text("$folder/comm") ?? "").trim()
 }
 
 pub fn processes() -> Vec<host.system.Process> needs { std.sys.Fs } fails { core.Problem } {
     let out: Vec<host.system.Process> = []
     for name in host.files.names("/proc")? {
-        let pid = std.num.parse_u64(name) catch { _ => continue }
+        let pid = std.num.parse_u64(name) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
         out.push(host.system.Process { pid, program: program_of("/proc/$name") })
     }
     out
 }
 
 pub fn load() -> Option<f64> needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text("/proc/loadavg") catch { _ => return .None }
+    let text = std.sys.Fs.read_text("/proc/loadavg") catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
     (try std.num.parse_f64(text.split(" ")[0])).ok()
 }
 
