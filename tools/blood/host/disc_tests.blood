@@ -47,13 +47,13 @@ test "a folder with a table of several sectors gives every file, sorted without 
 test "a folder that is inside itself is refused" {
     provide { std.sys.MemFs } {
         let image = std.bytes.Bytes.from_vec(core.disc_write.build(small(), 0))
-        // The root is in sector 33, and the folder b in the next one. Its file c.txt becomes a folder with the table of b.
-        let entry: u64 = 34 * core.disc.SECTOR
-        image.put_u32_le(entry + 4, 34)
+        // The root is in sector 33, a.txt in 34 and the folder b in 35. Its file c.txt becomes a folder with the table of b.
+        let entry: u64 = 35 * core.disc.SECTOR
+        image.put_u32_le(entry + 4, 35)
         image.put_u32_le(entry + 8, 2048)
         image.put_u16_le(entry + 12, 0x510)
         std.sys.Fs.write("game.iso", image.into_vec())?
-        assert (try read_all()) is .Err(core.Problem { why }) && why == "directory at sector 34 is inside itself"
+        assert (try read_all()) is .Err(core.Problem { why }) && why == "directory at sector 35 is inside itself"
     }
 }
 
@@ -62,8 +62,8 @@ test "a damaged image gives files or a sentence" (seed: u64, mut t: std.Tape) {
         let image = std.bytes.Bytes.from_vec(core.disc_write.build(small(), 0))
         for _ in 0..1 + t.pick(4) {
             // The root in the descriptor, and both tables.
-            let sector = t.pick(3)
-            let at = (32 + sector) * core.disc.SECTOR + if sector == 0 { 20 + t.pick(8) } else { t.pick(40) }
+            let sector = [32u64, 33, 35][t.pick(3)]
+            let at = sector * core.disc.SECTOR + if sector == 32 { 20 + t.pick(8) } else { t.pick(40) }
             image.copy_from_slice(at, [t.pick(256).to_u8()], 0, 1)
         }
         std.sys.Fs.write("game.iso", image.into_vec())?
