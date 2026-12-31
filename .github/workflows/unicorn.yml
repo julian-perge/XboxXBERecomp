@@ -92,21 +92,23 @@ jobs:
       - uses: ./.github/actions/blood
       - name: Link a Blood program with the archive and run inc eax
         run: |
-          cp -R tools/blood/unicorn "$RUNNER_TEMP/unicorn"
-          cd "$RUNNER_TEMP/unicorn"
+          mkdir "$RUNNER_TEMP/linked"
+          cp -R tools/blood/unicorn tools/blood/inc_eax "$RUNNER_TEMP/linked"
+          cd "$RUNNER_TEMP/linked"
+          echo 'Workspace { members: ["*"] }' > workspace.blood
           entry="        archives: [Archive { target: \"${{ matrix.target }}\", url: \"https://github.com/$GITHUB_REPOSITORY/releases/download/unicorn-2.1.4/$NAME.tar.gz\", sha256: \"$SHA\" }]"
-          awk -v entry="$entry" '/archives:/ { next } { print } /symbols:/ { print entry }' package.blood > with-archive
-          mv with-archive package.blood
+          awk -v entry="$entry" '/archives:/ { next } { print } /symbols:/ { print entry }' unicorn/package.blood > with-archive
+          mv with-archive unicorn/package.blood
           export BLOOD_PKG_CACHE="$RUNNER_TEMP/packages"
           mkdir -p "$BLOOD_PKG_CACHE/native/$SHA"
           (cd "$BLOOD_PKG_CACHE/native/$SHA" && tar -xzf - < "$GITHUB_WORKSPACE/out/$NAME.tar.gz")
           printf %s "$SHA" > "$BLOOD_PKG_CACHE/native/$SHA/.archive-sha256"
           blood pkg lock
-          blood --frozen build unicorn.main -o inc.exe
+          blood --frozen build inc_eax.main -o inc.exe
           ./inc.exe
           test "$(./inc.exe | tr -d '\r')" = "inc eax: 41 becomes 42"
       - if: runner.os == 'Windows'
         name: Show the C runtime of the library and of the program
         run: |
           MSYS_NO_PATHCONV=1 dumpbin /directives out/first/lib/unicorn.lib | grep -i defaultlib | sort | uniq -c
-          MSYS_NO_PATHCONV=1 dumpbin /dependents "$RUNNER_TEMP/unicorn/inc.exe" | grep -i '\.dll'
+          MSYS_NO_PATHCONV=1 dumpbin /dependents "$RUNNER_TEMP/linked/inc.exe" | grep -i '\.dll'
