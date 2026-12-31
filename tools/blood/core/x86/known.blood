@@ -1,0 +1,127 @@
+namespace core.x86
+
+pub const PLATFORMS: Vec<str> = ["arm64", "x86-64"]
+
+pub struct Known { pub issue: i64, pub summary: str, pub keys: Vec<str>, pub snippets: Vec<str>, pub sign_bits_only: bool }
+
+pub struct Ledger {
+    pub known: Vec<Known>
+    pub wrong_runs: Set<str>
+    pub wrong_flags: Map<str, u32>
+}
+
+priv fn texts(table: toml.Value, key: str) -> Vec<str> fails { core.Problem } {
+    let .Some(values) = table.get_array(key) else { return [] }
+    let out: Vec<str> = []
+    for value in values {
+        let .Str(text) = value else { fail core.Problem { why: "known_mismatches.toml: `$key` holds something that is no text" } }
+        out.push(text.clone())
+    }
+    out
+}
+
+priv fn flag_named(name: str) -> u32 fails { core.Problem } {
+    for (known, bit) in FLAG_NAMES { if known == name { return bit } }
+    fail core.Problem { why: "known_mismatches.toml: no flag `$name`" }
+}
+
+pub fn Ledger.parse(text: str, platform: str) -> Ledger fails { core.Problem } {
+    let table = toml.parse(text) catch { toml.Error { line, msg, .. } => fail core.Problem { why: "known_mismatches.toml:$line: $msg" } }
+    let out = Ledger { known: [], wrong_runs: Set.new(), wrong_flags: Map.new() }
+    for entry in table.get_array("oracle_defect") ?? [] {
+        for run in texts(entry, "runs")? { let _ = out.wrong_runs.insert(run.clone()) }
+        for mnemonic in texts(entry, "instructions")? {
+            let flags = out.wrong_flags.lookup_str(mnemonic) ?? 0
+            for name in texts(entry, "flags")? { flags |= flag_named(name)? }
+            out.wrong_flags.insert(mnemonic.clone(), flags)
+        }
+    }
+    for entry in table.get_array("known") ?? [] {
+        let (.Some(issue), .Some(summary)) = (entry.get_int("issue"), entry.get_str("summary")) else { fail core.Problem { why: "known_mismatches.toml: an entry has no issue or no summary" } }
+        let only_on = entry.get_str("platform")
+        if only_on is .Some(name) {
+            if !PLATFORMS.contains(name) { fail core.Problem { why: "known #$issue names the platform '$name': the platforms are ${std.text.join(PLATFORMS, " and ")}" } }
+            if name != platform { continue }
+        }
+        let keys = texts(entry, "keys")?
+        if keys.is_empty() { fail core.Problem { why: "known #$issue has no keys" } }
+        let snippets = texts(entry, "snippets")?
+        for pattern in [std.text.join(keys, " "), std.text.join(snippets, " ")] {
+            if pattern.contains("[") { fail core.Problem { why: "known #$issue: a pattern knows only * and ?, not `$pattern`" } }
+        }
+        out.known.push(Known { issue, summary, keys, snippets, sign_bits_only: entry.get_bool("sign_bits_only") ?? false })
+    }
+    out
+}
+
+/// Whether the text fits a pattern with `*` for any text and `?` for one character, as https://docs.python.org/3/library/fnmatch.html#fnmatch.fnmatchcase
+pub fn fits(text: str, pattern: str) -> bool {
+    let (at, from) = (0u64, 0u64)
+    let star: Option<(u64, u64)> = .None
+    while at < text.len() {
+        if from < pattern.len() && pattern.byte(from) == 0x2A {
+            star = .Some((from, at))
+            from += 1
+        } else if from < pattern.len() && (pattern.byte(from) == 0x3F || pattern.byte(from) == text.byte(at)) {
+            at += 1
+            from += 1
+        } else {
+            let .Some((back, taken)) = star else { return false }
+            star = .Some((back, taken + 1))
+            from = back + 1
+            at = taken + 1
+        }
+    }
+    while from < pattern.len() && pattern.byte(from) == 0x2A { from += 1 }
+    from == pattern.len()
+}
+
+priv fn fits_one(text: str, patterns: [str]) -> bool {
+    for pattern in patterns { if fits(text, pattern) { return true } }
+    false
+}
+
+pub struct Mismatch {
+    pub snippet: u64
+    pub run: u64
+    pub fields: Vec<str>
+    pub insn: u64
+    pub in_sequence: bool = false
+    pub evidence: Option<Run> = .None
+}
+
+pub fn Mismatch.shown(m: Mismatch, snippets: [Snippet]) -> Run {
+    match m.evidence { .Some(run) => run.clone(), .None => snippets[m.snippet].runs[m.run].clone() }
+}
+
+pub fn Mismatch.key(m: Mismatch, snippets: [Snippet], field: str) -> str { "${snippets[m.snippet].insns[m.insn].form()}:$field" }
+
+priv fn differs_in_sign_bits_only(run: Run, field: str) -> bool {
+    let .Ended { state: expect, .. } = run.expect else { return false }
+    let .Ended(got) = run.got else { return false }
+    match field {
+        "xmm" => {
+            for i in 0..expect.xmm.len() { for lane in 0..4 { if (expect.xmm[i].lanes[lane] ^ got.xmm[i].lanes[lane]) & 0x7FFFFFFF != 0 { return false } } }
+            true
+        }
+        "mem" => {
+            if expect.dirty.len() != got.dirty.len() { return false }
+            for i in 0..expect.dirty.len() {
+                let ((a, x), (b, y)) = (expect.dirty[i], got.dirty[i])
+                if a != b || (x ^ y) & 0x7F != 0 { return false }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+pub fn Ledger.entry(l: Ledger, snippet: str, key: str, field: str, shown: Run) -> Option<u64> {
+    for i in 0..l.known.len() {
+        let entry = l.known[i].clone()
+        if !entry.snippets.is_empty() && !fits_one(snippet, entry.snippets) { continue }
+        if entry.sign_bits_only && !differs_in_sign_bits_only(shown, field) { continue }
+        if fits_one(key, entry.keys) { return .Some(i) }
+    }
+    .None
+}

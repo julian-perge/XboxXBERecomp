@@ -1,0 +1,120 @@
+namespace core.x86
+
+pub fn count_runs(snippets: [Snippet]) -> u64 fails { core.Problem } {
+    let runs = 0u64
+    for s in snippets { runs += s.runs.len() }
+    if runs == 0 { fail core.Problem { why: "no snippet is left to run" } }
+    runs
+}
+
+pub fn mismatches_of(snippets: [Snippet]) -> Vec<Mismatch> {
+    let out: Vec<Mismatch> = []
+    for s in 0..snippets.len() {
+        for r in 0..snippets[s].runs.len() {
+            let fields = differences(snippets[s], snippets[s].runs[r])
+            if !fields.is_empty() { out.push(Mismatch { snippet: s, run: r, fields, insn: 0 }) }
+        }
+    }
+    out
+}
+
+priv fn add(mut groups: Map<str, Vec<u64>>, key: str, m: u64) {
+    let group = groups.lookup_str(key) ?? []
+    group.push(m)
+    groups.insert(key.clone(), group)
+}
+
+priv fn sorted_keys(groups: Map<str, Vec<u64>>) -> Vec<str> {
+    let keys = groups.keys()
+    keys.sort()
+    keys
+}
+
+pub struct Findings {
+    pub ledger: Ledger
+    pub snippets: Vec<Snippet>
+    pub mismatches: Vec<Mismatch>
+    pub forms: Vec<str>
+    pub recompiler: str = ""
+    pub skipped: Vec<str> = []
+    pub narrowed: bool = false
+    pub show: u64 = 2
+}
+
+pub struct Verdict {
+    pub lines: Vec<str>
+    pub report: str
+    pub by_key: Map<str, Vec<u64>>
+    pub new_keys: u64
+}
+
+priv fn examples(f: Findings, groups: Map<str, Vec<u64>>, title: str, mut lines: Vec<str>) {
+    for key in sorted_keys(groups) {
+        let group = groups.lookup_str(key) ?? []
+        lines.push("$title $key: ${group.len()} runs")
+        let seen: Vec<u64> = []
+        for m in group {
+            if seen.contains(f.mismatches[m].snippet) || seen.len() >= f.show { continue }
+            seen.push(f.mismatches[m].snippet)
+            lines.push(describe(f.mismatches[m], f.snippets))
+        }
+    }
+}
+
+priv fn sources_line(snippets: [Snippet]) -> str {
+    let by_source: Map<str, u64> = Map.new()
+    for s in snippets { by_source.insert(s.source.name(), (by_source.lookup_str(s.source.name()) ?? 0) + s.runs.len()) }
+    let names = by_source.keys()
+    names.sort()
+    std.text.join(["$name ${by_source.lookup_str(name) ?? 0}" for name in names], ", ")
+}
+
+pub fn Findings.judged(f: Findings) -> Verdict fails { core.Problem } {
+    let runs = count_runs(f.snippets)?
+    let by_key: Map<str, Vec<u64>> = Map.new()
+    let new: Map<str, Vec<u64>> = Map.new()
+    let known: Vec<Map<str, Vec<u64>>> =[Map.new<str, Vec<u64>>() for _ in f.ledger.known]
+    for m in 0..f.mismatches.len() {
+        let shown = f.mismatches[m].shown(f.snippets)
+        for field in f.mismatches[m].fields {
+            let key = f.mismatches[m].key(f.snippets, field)
+            add(mut by_key, key, m)
+            match f.ledger.entry(f.snippets[f.mismatches[m].snippet].name, key, field, shown) {
+                .Some(entry) => add(mut known[entry], key, m),
+                .None => add(mut new, key, m),
+            }
+        }
+    }
+    let count = FormCount.of(f.forms)
+    let lines: Vec<str> = [
+        "x86 oracle: ${f.snippets.len()} snippets, $runs runs (${sources_line(f.snippets)})",
+        "instruction forms exercised: ${f.forms.len()} (x87 ${count.x87}, mmx ${count.mmx}, sse ${count.sse}, integer ${count.integer})",
+        "recompiler: ${f.recompiler}",
+    ]
+    for line in f.skipped { lines.push("skipped: $line") }
+    for e in 0..known.len() {
+        let entry = f.ledger.known[e].clone()
+        if known[e].is_empty() {
+            if !f.narrowed { lines.push("note: known #${entry.issue} did not occur. If it is fixed, remove it from known_mismatches.toml") }
+            continue
+        }
+        let its_runs: Set<u64> = Set.new()
+        for group in known[e].values() { for m in group { let _ = its_runs.insert(m) } }
+        lines.push("known #${entry.issue} (${entry.summary}): ${its_runs.len()} runs, ${known[e].len()} keys")
+        if f.narrowed { examples(f, known[e], "known #${entry.issue}", mut lines) }
+    }
+    examples(f, new, "NEW MISMATCH", mut lines)
+    if new.is_empty() { lines.push("PASS: $runs runs, ${f.mismatches.len()} of them mismatch and all are known") } else { lines.push("FAIL: ${new.len()} mismatch keys are not in known_mismatches.toml.") }
+    let counts = [(key.clone(), (by_key.lookup_str(key) ?? []).len()) for key in sorted_keys(by_key)]
+    Verdict { lines, report: report_json(runs, f.forms, counts), by_key, new_keys: new.len() }
+}
+
+pub fn Mismatch.guess_instruction_and_tell_if_prefixes_can_find_a_better_one(mut m: Mismatch, s: Snippet) -> bool {
+    let real = [i for i in 0..s.insns.len() if s.insns[i].mnemonic != "nop"]
+    if real.is_empty() { return false }
+    m.insn = real[real.len() - 1]
+    if s.runs[m.run].got.at() is .Some(at) {
+        for i in 0..s.insns.len() { if s.insns[i].address == at { m.insn = i; return false } }
+    }
+    real.len() >= 2
+}
