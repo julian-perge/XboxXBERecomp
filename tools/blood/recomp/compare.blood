@@ -178,8 +178,11 @@ priv fn slashes_on(system: std.os.Os, text: str) -> str {
     if system is .Windows { text.replace("\\\\", "\\").replace("\\", "/") } else { text.clone() }
 }
 
-priv fn without_line_ends_of_python_on(system: std.os.Os, text: str) -> str {
-    if system is .Windows { text.replace("\r\n", "\n") } else { text.clone() }
+@derive(Copy)
+priv enum Writer { OldPython, NewBlood }
+
+priv fn as_written_elsewhere(writer: Writer, system: std.os.Os, text: str) -> str {
+    match (writer, system) { (.OldPython, .Windows) => text.replace("\r\n", "\n"), _ => text.clone() }
 }
 
 priv fn ran_on(system: std.os.Os, ran: core.compare.Ran) -> core.compare.Ran {
@@ -281,15 +284,16 @@ priv fn side(case: core.compare.Case, places: Places, files: Vec<Input>, name: s
         .NotStarted(why) => return .NotStarted(why.clone()),
         .Ended(ended) => ended.clone(),
     }
-    let written = [as_text(file, case, places, below, s.game)? for file in changes(before, states(s.game)?)]
+    let writer: Writer = if name == "old" { .OldPython } else { .NewBlood }
+    let written = [as_text(file, case, places, below, s.game, writer)? for file in changes(before, states(s.game)?)]
     .Ran(ran(ended, places, below, written))
 }
 
 /// A file of `Case.texts` with its text in place of its size and hash.
-priv fn as_text(file: core.compare.Written, case: core.compare.Case, places: Places, below: str, folder: str) -> core.compare.Written needs { std.sys.Fs } fails { core.Problem } {
+priv fn as_text(file: core.compare.Written, case: core.compare.Case, places: Places, below: str, folder: str, writer: Writer) -> core.compare.Written needs { std.sys.Fs } fails { core.Problem } {
     if !case.texts.contains(file.path) || file.sha256 == "removed" { return file.clone() }
     let own = host.files.read_text(std.path.join(folder, file.path))?
-    let text = plain_text(without_line_ends_of_python_on(std.os.target(), own), places, below)
+    let text = plain_text(as_written_elsewhere(writer, std.os.target(), own), places, below)
     if text.is_empty() { fail core.Problem { why: "${file.path} is empty" } }
     core.compare.Written { path: file.path.clone(), size: 0, sha256: "", text }
 }

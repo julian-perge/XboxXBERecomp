@@ -57,7 +57,7 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - `--time` runs each side of the cases with `timed: true` 5 times in turn. It fails when the median of the new tool is above the one of the old tool, or when the two did not both run.
 - A tool of a game names it in `game`. Its checkout is that game with the SDK that the commit pins in `sdk`.
 - `prepare` is a command of `recomp` that both sides run first in their folder, such as `xbe stand-in {game}`.
-- `texts` lists the written files that are compared as text, because they name the game folder. Its folder becomes `{game}` in them.
+- `texts` lists the written files that are compared as text, because they name the game folder. Its folder becomes `{game}` in them. On Windows, the line ends that Python puts into the text of the old tool do not count. The ones of the new tool count on every system.
 - A wanted difference with `one_line` names one line of the output, which must stand there exactly once. The rest must be equal.
 - `history` makes the game folder a Git repository, from commits that the case lists.
 - A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
