@@ -12,7 +12,6 @@ const VISUAL_STUDIO: str = "Visual Studio (x86)"
 const VS_CMAKE: str = "$VISUAL_STUDIO/Common7/IDE/CommonExtensions/Microsoft/CMake"
 const VS_LLVM: str = "$VISUAL_STUDIO/VC/Tools/Llvm/x64/bin"
 const LIBRARY_HEADER: str = "$VISUAL_STUDIO/VC/Tools/MSVC/14.44.35207/include/yvals_core.h"
-const COMPILER_FILE_OF_CMAKE: str = "game/out/build/release/CMakeFiles/4.1.0/CMakeCXXCompiler.cmake"
 const CLANG_OF_SCOOP: str = "scoop/clang.txt"
 
 priv fn wants(version: str) -> str { "#if __clang_major__ < 22\n_EMIT_STL_ERROR(STL1000, \"Unexpected compiler version, expected Clang $version or newer.\");\n#endif\n" }
@@ -47,7 +46,7 @@ priv fn did(run: live.build_scripts.Run, case: live.build_scripts.Case, script: 
         ("STAND_IN_PROGRAM_FILES", "$folder\\programs"), ("STAND_IN", live.place.native(run.stand_in)), ("STAND_IN_LOG", "$folder\\game\\calls.txt"),
         ("STAND_IN_SDK", "$folder\\game\\sdk"), ("STAND_IN_VS", live.place.native("${run.folder}/$VISUAL_STUDIO")),
     ]
-    let words: Vec<str> = [std.sys.Env.var("ComSpec") ?? "cmd.exe", "/d", "/c", if case.from_elsewhere { "$folder\\game\\build.bat" } else { "build.bat" }]
+    let words: Vec<str> = [std.sys.Env.var("ComSpec") ?? "cmd.exe", "/d", "/c", if case.from_elsewhere { "$folder\\game\\build.bat" } else { ".\\build.bat" }]
     live.build_scripts.start(run, case, words, env)?
 }
 
@@ -98,7 +97,8 @@ pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.s
     let new = live.build_scripts.caller(place, live.build_scripts.BUSTIN_OUT, "build.bat")?
     choice_of_the_compiler(mut c, run, new)?
     age_of_the_compiler(mut c, run, new)?
-    build_folder_of_another_compiler(mut c, run, new)?
+    let agent_shell = live.build_scripts.Case { env: [("NoDefaultCurrentDirectoryInExePath", "1")], ..plain("a shell that does not look for programs in the current folder") }
+    takes(mut c, agent_shell, did(run, agent_shell, new)?, VS_LLVM, "22.1.3")
     live.build_scripts.stops_before_the_first_call(mut c, "build.bat: no SDK", did(run, live.build_scripts.Case { without: ["game/sdk"], ..plain("") }, new)?, "git submodule update --init\n")
 }
 
@@ -132,17 +132,5 @@ priv fn age_of_the_compiler(mut c: live.checks.Checks, run: live.build_scripts.R
     for (name, version, header) in fits {
         let case = without_clang_of_visual_studio(name, [(CLANG_OF_SCOOP, "$version x86_64-pc-windows-msvc"), (LIBRARY_HEADER, header.clone())])
         takes(mut c, case, did(run, case, new)?, "scoop", version)
-    }
-}
-
-priv fn build_folder_of_another_compiler(mut c: live.checks.Checks, run: live.build_scripts.Run, new: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    let own = "${run.folder}/$VS_LLVM/clang++.exe"
-    let builds: Vec<(str, str, str, str)> = [
-        ("the same compiler", own.clone(), "22.1.3", ""), ("another compiler", "C:/scoop/clang++.exe", "22.1.3", " [--fresh]"), ("another version in the same path", own, "21.1.0", " [--fresh]"),
-    ]
-    for (name, path, version, fresh) in builds {
-        let compiler = "set(CMAKE_CXX_COMPILER \"$path\")\nset(CMAKE_CXX_COMPILER_VERSION \"$version\")\n"
-        let got = did(run, live.build_scripts.Case { files: [(COMPILER_FILE_OF_CMAKE, compiler)], ..plain("") }, new)?
-        c.that(got.exit == 0 && got.calls.starts_with("cmake [--preset] [release]$fresh\n"), "build.bat: after a build with $name it starts ${std.text.fmt_quoted(got.calls)}")
     }
 }

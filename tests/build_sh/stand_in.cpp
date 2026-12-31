@@ -6,6 +6,12 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace {
@@ -80,6 +86,26 @@ int PrintClangVersion(const fs::path& program) {
                  "\nThread model: posix\nInstalledDir: " + folder.string());
 }
 
+bool Compiles(const std::vector<std::string>& args, const std::string& source) {
+    return !source.empty() && std::any_of(args.begin(), args.end(), [&](const std::string& arg) { return fs::path(arg).filename() == source; });
+}
+
+int StartRealCompiler(const std::string& name, char** argv) {
+    const std::string program = (fs::path(Var("STAND_IN_REAL_CLANG")) / (name + kProgramSuffix)).string();
+#ifdef _WIN32
+    std::vector<std::string> quoted;
+    for (char** arg = argv; *arg; ++arg) quoted.push_back(std::string(*arg).find(' ') == std::string::npos ? *arg : '"' + std::string(*arg) + '"');
+    std::vector<const char*> words;
+    for (const std::string& word : quoted) words.push_back(word.c_str());
+    words.push_back(nullptr);
+    return static_cast<int>(_spawnv(_P_WAIT, program.c_str(), words.data()));
+#else
+    execv(program.c_str(), argv);
+    std::perror(program.c_str());
+    return kNoStandInForThis;
+#endif
+}
+
 void LogCall(const std::string& name, const std::string& line) {
     std::ofstream log(Var("STAND_IN_LOG"), std::ios::app);
     log << line << "\n  in " << fs::current_path().string() << "\n";
@@ -96,7 +122,11 @@ int main(int argc, char** argv) {
     if (name == "uname") return Print(Var("STAND_IN_UNAME"));
     if (name == "brew") return Print(Var("STAND_IN_BREW"));
     if (name == "vswhere") return Var("STAND_IN_VS").empty() ? 0 : Print(Var("STAND_IN_VS"));
-    if (name == "clang++") return PrintClangVersion(argv[0]);
+    if (name == "clang" || name == "clang++") {
+        if (args == std::vector<std::string>{"--version"}) return PrintClangVersion(argv[0]);
+        if (Compiles(args, Var("STAND_IN_CUT_AT"))) return kFailsAsAsked;
+        return StartRealCompiler(name, argv);
+    }
     if (name != "cmake" && name != "xbe_symbols") {
         std::fprintf(stderr, "no build script starts %s\n", name.c_str());
         return kNoStandInForThis;
