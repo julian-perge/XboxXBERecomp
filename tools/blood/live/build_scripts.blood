@@ -52,7 +52,8 @@ pub fn Run.of(place: live.place.Place) -> Run needs { std.sys.Fs } fails { core.
 }
 
 pub fn build(mut place: live.place.Place, script: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    live.cxx.compile(mut place, "stand_in", [], ["tests/build_sh/stand_in.cpp"])?
+    let without_dlls_of_the_compiler: Vec<str> = if std.os.target() is .Windows { ["-static"] } else { [] }
+    live.cxx.compile(mut place, "stand_in", without_dlls_of_the_compiler, ["tests/build_sh/stand_in.cpp"])?
     for game in games() { let _ = old_script(place, game, script)? }
 }
 
@@ -138,6 +139,11 @@ pub fn compare(mut c: live.checks.Checks, name: str, got: Did, want: Did) {
     c.equal("$name: config", got.config, want.config)
     c.equal("$name: stdout", got.stdout, want.stdout)
     c.equal("$name: stderr", got.stderr, want.stderr)
+}
+
+pub fn builds_without_a_config(mut c: live.checks.Checks, name: str, got: Did) {
+    let calls = [line.clone() for line in got.calls.lines() if line.starts_with("cmake ") || line.starts_with("xbe_symbols ")]
+    c.that(got.exit == 0 && calls.len() == 4 && got.config.contains("[symbols]"), "$name: a build without a config ends with ${got.exit}, makes ${calls.len()} calls and writes ${std.text.fmt_quoted(got.config)}: ${std.text.fmt_quoted("${got.stdout}${got.stderr}")}")
 }
 
 pub fn stops_before_the_first_call(mut c: live.checks.Checks, name: str, got: Did, said: str) {
