@@ -4,6 +4,8 @@ namespace live.own.log
 const WAIT_S: u64 = 5
 const REPEATS: u64 = 10
 const LINES: u64 = 4000
+const WIDTH_OF_BLOCKED_LINES: u64 = 180
+const WIDTH_OF_LAST_LINE: u64 = 181
 const SECOND: u64 = 1000000000
 const BRIDGE: (str, str) = ("XBE_BRIDGE", "1")
 
@@ -107,7 +109,7 @@ priv fn blocked(place: live.place.Place, id: str, end: str, width: u64, file: bo
     let command = host.program.command(host.program.Call { words, env: [BRIDGE] })?
     let said = "$folder/said.txt"
     host.files.write(said, "")?
-    let stderr: std.sys.Stream = if file { .Null } else { .Capture }
+    let stderr: std.sys.Stream = if file { .File { path: "$folder/stderr.txt" } } else { .Capture }
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: said.clone() }, stderr, own_group: false, reset_sigpipe: true }
     let pipe: Option<live.pipe.Pipe> = if file { .Some(live.pipe.Pipe.make(logs, "test.log")?) } else { .None }
     let child = std.sys.spawn_io(command, options) catch {
@@ -145,7 +147,7 @@ priv fn last_line(place: live.place.Place, end: str) -> str needs { std.sys.Env,
     let crashes = end == "segv" || end == "abort"
     for _ in 0..REPEATS {
         let folder = place.new_folder("last-line-$end")?
-        let words: Vec<str> = [live.cxx.program(place, "host"), folder.clone(), end.clone(), "200", "180"]
+        let words: Vec<str> = [live.cxx.program(place, "host"), folder.clone(), end.clone(), "200", "$WIDTH_OF_LAST_LINE"]
         let command = host.program.command(host.program.Call { words, env: [BRIDGE], limit_s: WAIT_S })?
         let done = std.sys.Process.run_status(command) catch {
             std.sys.IoError { kind: .TimedOut, .. } => fail core.Problem { why: "the program still ran after $WAIT_S s" },
@@ -155,7 +157,7 @@ priv fn last_line(place: live.place.Place, end: str) -> str needs { std.sys.Env,
         for (log, is_file) in [(host.files.read_text("$folder/test.log")?, true), (done.stderr.clone(), false)] {
             let lines = log.lines()
             let handled = !crashes || !lines.is_empty() && lines[lines.len() - 1].contains("error: signal")
-            if handled && all_to(line_numbers(log, 180), 200) { if is_file { in_file += 1 } else { in_stderr += 1 } }
+            if handled && all_to(line_numbers(log, WIDTH_OF_LAST_LINE), 200) { if is_file { in_file += 1 } else { in_stderr += 1 } }
         }
     }
     if in_file != REPEATS || in_stderr != REPEATS { fail core.Problem { why: "only $in_file files and $in_stderr stderr of $REPEATS runs kept every line" } }
@@ -164,9 +166,9 @@ priv fn last_line(place: live.place.Place, end: str) -> str needs { std.sys.Env,
 
 /// One output blocked: the thread goes on, and all lines arrive in order.
 priv fn nothing_lost(place: live.place.Place, id: str, end: str, file: bool) -> str needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    let seen = blocked(place, id, end, 180, file)?
+    let seen = blocked(place, id, end, WIDTH_OF_BLOCKED_LINES, file)?
     if !seen.went_on { fail core.Problem { why: "the logging thread still waited after $WAIT_S s" } }
-    let kept = line_numbers(seen.log, 180)
+    let kept = line_numbers(seen.log, WIDTH_OF_BLOCKED_LINES)
     if !all_to(kept, LINES) { fail core.Problem { why: "the $LINES lines did not arrive complete and in order (${kept.len()} did)" } }
     "the thread went on and $LINES of $LINES lines arrived"
 }
