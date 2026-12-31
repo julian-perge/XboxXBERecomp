@@ -1,0 +1,99 @@
+namespace core.workflow
+
+@derive(Eq, Show)
+pub struct Step { pub condition: str = "", pub folder: str = "", pub inputs: Vec<str> = [], pub does: str }
+
+@derive(Eq, Show)
+pub struct Job {
+    pub id: str
+    pub title: str = ""
+    pub condition: str = ""
+    pub needs: str = ""
+    pub matrix: Vec<str> = []
+    pub uses: str = ""
+    pub inputs: Vec<str> = []
+    pub steps: Vec<Step> = []
+}
+
+pub struct Workflow { pub jobs: Vec<Job>, pub unknown: Vec<str> }
+
+const KEYS: Vec<str> = [
+    "name", "description", "on", "pull_request", "workflow_call", "inputs", "required", "type", "default", "permissions", "contents",
+    "concurrency", "group", "cancel-in-progress", "jobs", "uses", "with", "needs", "if", "runs-on", "timeout-minutes",
+    "strategy", "fail-fast", "matrix", "game", "part", "steps", "id", "shell", "run", "working-directory", "runs", "using",
+    "runner", "repository", "path", "fetch-depth", "enable-cache", "sdk", "changes-in", "may-lack-values",
+]
+const SHELLS_THAT_STOP_AT_A_FAILURE: Vec<str> = ["bash", "pwsh", "cmd"]
+
+priv fn nodes(doc: yaml.Doc, parent: Option<yaml.NodeId>) -> Vec<yaml.NodeId> {
+    let out: Vec<yaml.NodeId> = []
+    let .Some(id) = parent else { return out }
+    let next = doc.first_child(id)
+    while next is .Some(child) {
+        out.push(child)
+        next = doc.next_child(id, child)
+    }
+    out
+}
+
+priv fn pairs(doc: yaml.Doc, map: Option<yaml.NodeId>) -> Vec<(str, yaml.NodeId)> {
+    let parts = nodes(doc, map)
+    [(text(doc, .Some(parts[2 * i])), parts[2 * i + 1]) for i in 0..parts.len() / 2]
+}
+
+priv fn text(doc: yaml.Doc, id: Option<yaml.NodeId>) -> str {
+    let .Some(node) = id else { return "" }
+    if doc.kind(node) is .Scalar { return doc.as_str(node) ?? "" }
+    std.text.join([text(doc, .Some(child)) for child in nodes(doc, .Some(node))], " ")
+}
+
+priv fn field(doc: yaml.Doc, map: yaml.NodeId, key: str) -> str { text(doc, doc.get(map, key)) }
+
+priv fn entries(doc: yaml.Doc, map: Option<yaml.NodeId>) -> Vec<str> { ["$key: ${text(doc, .Some(value))}" for (key, value) in pairs(doc, map)] }
+
+priv fn unknown(doc: yaml.Doc, node: yaml.NodeId, names_are_free: bool, mut out: Vec<str>) {
+    if doc.kind(node) is .Seq { for child in nodes(doc, .Some(node)) { unknown(doc, child, false, mut out) } }
+    if !(doc.kind(node) is .Map) { return }
+    for (key, value) in pairs(doc, .Some(node)) {
+        if !names_are_free && !KEYS.contains(key) { out.push(key.clone()) }
+        if key == "shell" && !SHELLS_THAT_STOP_AT_A_FAILURE.contains(text(doc, .Some(value))) { out.push("shell: ${text(doc, .Some(value))}") }
+        unknown(doc, value, key == "jobs", mut out)
+    }
+}
+
+priv fn steps(doc: yaml.Doc, job: yaml.NodeId) -> Vec<Step> {
+    [
+        Step {
+            condition: field(doc, step, "if"), folder: field(doc, step, "working-directory"), inputs: entries(doc, doc.get(step, "with")),
+            does: "${field(doc, step, "uses")}${field(doc, step, "run")}".trim(),
+        }
+        for step in nodes(doc, doc.get(job, "steps"))
+    ]
+}
+
+pub fn Workflow.parse(name: str, content: str) -> Workflow fails { core.Problem } {
+    let doc = yaml.parse(content.replace("\r\n", "\n")) catch { yaml.Error { line, msg, .. } => fail core.Problem { why: "$name:$line: $msg" } }
+    let .Some(root) = doc.root_id() else { fail core.Problem { why: "$name is empty" } }
+    let out: Vec<str> = []
+    unknown(doc, root, false, mut out)
+    let jobs = [
+        Job {
+            id: id.clone(), title: field(doc, job, "name"), condition: field(doc, job, "if"), needs: field(doc, job, "needs"),
+            matrix: if doc.get(job, "strategy") is .Some(strategy) { entries(doc, doc.get(strategy, "matrix")) } else { [] },
+            uses: field(doc, job, "uses"), inputs: entries(doc, doc.get(job, "with")), steps: steps(doc, job),
+        }
+        for (id, job) in pairs(doc, doc.get(root, "jobs"))
+    ]
+    if doc.get(root, "runs") is .Some(action) { jobs.push(Job { id: "runs", steps: steps(doc, action) }) }
+    Workflow { jobs, unknown: out }
+}
+
+pub fn Step.checks(s: Step) -> bool {
+    s.does.contains("blood --frozen") || s.does.contains("bash build.sh") || s.does.contains("call build.bat") || s.does.starts_with("./")
+}
+
+pub fn Job.only_checks(j: Job) -> Job { Job { title: "", steps: [step.clone() for step in j.steps if step.checks()], ..j.clone() } }
+
+pub fn status_job(id: str, title: str, of_job: str) -> Job {
+    Job { id: id.clone(), title: title.clone(), condition: "always()", needs: of_job.clone(), steps: [Step { does: "test '$${{ needs.$of_job.result }}' = success" }] }
+}

@@ -5,7 +5,7 @@ blood run recomp.main -- test
 ```
 
 This runs every test of the table `tools/blood/live/table.blood` that this computer can run, and ends with one line for each. `blood test` in the root runs the tests of the tools in `tools/blood`. A merge into `main` needs both to pass on Windows, Linux and macOS, because `recomp-build/windows`, `recomp-build/linux` and `recomp-build/macos` cover them ([AGENTS.md](../AGENTS.md)).
-Name tests to run only those, such as `blood run recomp.main -- test memory files`.
+Name tests to run only those, such as `blood run recomp.main -- test memory files`. A test that is named twice runs twice.
 
 A row of the table is a C++ program with its sources, a Blood test in `tools/blood/live/own`, or a `run.py` that has no Blood port yet. A folder here without a row fails the run, and so does a row without its files. A test that needs another system is `not run`, and nothing else is: a missing program is a failure.
 The tests run side by side. One with time limits that a busy computer breaks has `turn: .Alone` in its row, and runs after the others.
@@ -84,13 +84,13 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 blood run recomp.main -- status macos [--games DIR] [--no-status]
 ```
 
-It builds both games at their default branch with this commit, runs the tools in each game and in the template, runs the steps of the jobs `tests` and `mutations` of `system.yml`, and posts `recomp-build/macos` for the commit. The report has a line for each step, and a step that did not run fails it.
+It builds both games at their default branch with this commit, runs the tools in each game and in the template, runs the steps of the jobs `tests` and `mutations` of `system.yml`, and posts `recomp-build/macos` for the commit. The report has a line for each step, and a step that did not run fails it. Only a game without `tools/game/values.blood` may skip its tools.
 
 - It needs the files of the games in `DIR/bustinout-recomp/assets` and `DIR/urbz-recomp/assets`. `DIR` is by default the folder that holds the primary checkout of this repository.
 - The commit must be on GitHub, the checkout must have no changes, and `gh` must be logged in. With `--no-status` it needs none of the three and posts nothing.
 - It clones the games into `out/games`, where a second run is incremental. The log of a step is `out/<step>.log`.
 - It posts nothing when the checkout changed during the run, and when a game folder cannot be prepared.
-- The steps are in `tools/blood/core/status.blood`. A step that only the workflow or only that file has fails `blood test`.
+- The steps are in `tools/blood/core/status.blood`. A step that only the workflow or only that file has fails `blood test`, and so does a condition, a key or a shell that lets a workflow of GitHub pass over a check.
 
 ## Rules
 
@@ -127,7 +127,7 @@ blood run recomp.main -- facts --check
 blood run recomp.main -- pins
 ```
 
-- `facts --check` fails when a place says something else, when a place is gone, and when the game lists no place. `--write` puts the values into the places first. With the real XBE in `assets`, it also takes the hashes from the file.
+- `facts --check` fails when a place says something else, when a place is gone, and when the game lists no place. A text in a comment is no place. One that stands more than once needs its number in `times`. `--write` puts the values into the places first. With the real XBE in `assets`, it also takes the hashes from the file.
 - `pins` fails when `workspace.blood` or `package.lock` of the game is not the one of its SDK. A game that moves its `sdk` pin copies `sdk/templates/game/workspace.blood` and `sdk/package.lock`. In this repository it compares the workspace of the template with the one in the root, so a new grant goes into both.
 - `pins --copy <game folder>` gives a game the two files of this SDK. The action `build-game` and `recomp status macos` do that with the default branch of each game, because its files can be older than the SDK of the pull request.
 
