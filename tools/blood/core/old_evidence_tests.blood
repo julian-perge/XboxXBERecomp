@@ -164,6 +164,38 @@ test "a picture of a second start belongs to it" {
     }
 }
 
+priv fn two_starts(second_log: str) -> Vec<(str, str)> {
+    [("a/household-cap144.log", OS), (second_log.clone(), OS), ("a/household-cap144.png", ""), ("a/display/02-panel-cap144.png", ""), ("a/display/01-start.png", "")]
+}
+
+test "a picture that names no start belongs only to a start without a name" {
+    provide { Folder(two_starts("a/household.log")) } {
+        let got = record(game_of([]), .Household)?
+        assert [one.name.clone() for one in got.start("first")?.pictures] == ["a/display/01-start"]
+        assert [one.name.clone() for one in got.start("cap144")?.pictures] == ["a/household", "a/display/02-panel"]
+    }
+    provide { Folder(two_starts("a/household-vulkan.log")) } {
+        let got = record(game_of([]), .Household)?
+        assert [one.name.clone() for one in got.start("cap144")?.pictures] == ["a/household", "a/display/02-panel"] && got.start("vulkan")?.pictures.is_empty()
+    }
+}
+
+test "a second walk in the same log, whose clock starts again, stands behind the first one" {
+    let again = "[   0.00 s] xbe-drive status  (0.16 s, exit 0)\n  {\"game\": \"a\", \"uptime_s\": 41.160}\n"
+    let second = [entry("0.16", "press a --frames 8", YES), entry("0.68", "press none --frames 1200", YES)]
+    let log = "${std.text.join(walked(), "")}$again${std.text.join(second.to_vec(), "")}"
+    let files: Vec<(str, str)> = [("scene.log", OS), ("scene-walk.log", log.clone())]
+    let close = values.Walk { name: "close", steps: [.Mark { name: "asked" }, .Tap { button: .A, times: 1 }, .HoldNoButton { time: values.Frames { count: 1200 } }, .Mark { name: "over" }] }
+    provide { Folder(files) } {
+        let first = record(game_of([.Walk(walk()), .Walk(close.clone())]), .Scene)?.start("first")?
+        assert ["${mark.name} ${std.text.fmt_f64_fixed(mark.at, 2)}" for mark in first.marks ?? []] == ["load 2.95", "closed 6.95", "end 41.16", "asked 41.16", "over 41.98"]
+        assert [end.missed.is_none() for end in first.walks ?? []] == [true, true]
+    }
+    provide { Folder([("scene.log", OS), ("scene-walk.log", log.replace("\"uptime_s\": 41.160", "\"frames\": 1"))]) } {
+        assert (try record(game_of([.Walk(walk())]), .Scene)) is .Err(problem) && problem.why == "scene-walk.log: its clock starts again at `status`, and no reply there says how long the game ran"
+    }
+}
+
 test "a folder without the log of its mode, or a log without its system, is refused" {
     provide { Folder([("evidence/household.log", OS)]) } {
         assert (try record(game_of([]), .Scene)) is .Err(problem) && problem.why == "the folder has no log of the mode scene: no scene*.log and no run.log"
