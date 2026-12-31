@@ -1,0 +1,65 @@
+namespace host.identity
+
+@derive(Eq, Show)
+pub struct Identity { pub pid: u64, pub program: str, pub started: str }
+
+@derive(Eq, Show)
+pub enum Now { Same, Gone, Another { identity: Identity } }
+
+const LOCALE_THAT_KEEPS_EVERY_LETTER: str = "en_US.UTF-8"
+const WORDS_BEFORE_THE_PROGRAM: u64 = 6
+const START_BEHIND_THE_NAME: u64 = 19
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000
+const NO_NAME: str = "a program that the system does not name"
+
+priv fn on_macos(pid: u64, line: str) -> Option<Identity> {
+    let rest = line.trim()
+    let words: Vec<str> = []
+    for _ in 0..WORDS_BEFORE_THE_PROGRAM {
+        let two = std.text.split_once(rest, " ") catch { NotFound { .. } => return .None }
+        words.push(two.before.clone())
+        rest = two.after.trim()
+    }
+    if words[0].starts_with("Z") { return .None }
+    .Some(Identity { pid, program: rest, started: std.text.join(words.slice(1, WORDS_BEFORE_THE_PROGRAM), " ") })
+}
+
+priv fn ticks_in(stat: str) -> Option<str> {
+    let end_of_the_name = std.text.rfind(stat, ") ") catch { NotFound { .. } => return .None }
+    stat[end_of_the_name + 2..].clone().split(" ").get_cloned(START_BEHIND_THE_NAME)
+}
+
+priv fn listed(pid: u64, all: Vec<host.system.Process>, started: str) -> Option<Identity> {
+    for process in all { if process.pid == pid { return .Some(Identity { pid, program: if process.program.is_empty() { NO_NAME } else { process.program.clone() }, started: started.clone() }) } }
+    .None
+}
+
+priv fn started_on_windows(pid: u64) -> str needs { host.windows.Api } {
+    let process = host.windows.Api.open_process(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid.to_u32())
+    if process == 0 { return "" }
+    let (created, ended, in_system, in_program): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let is_known = host.windows.Api.times_of(process, mut created, mut ended, mut in_system, mut in_program) != 0
+    let _ = host.windows.Api.close_handle(process)
+    if is_known { "$created" } else { "" }
+}
+
+pub fn of(pid: u64) -> Option<Identity> needs { host.windows.Api, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    match std.os.target() {
+        .MacOs => match host.program.run(["ps", "-o", "stat=,lstart=,comm=", "-p", "$pid"], ".", [("LC_ALL", LOCALE_THAT_KEEPS_EVERY_LETTER), ("TZ", "UTC")])? {
+            .Ended(ended) => on_macos(pid, ended.stdout),
+            .NoExitCode(why) => fail core.Problem { why: why.clone() },
+        },
+        .Linux => {
+            let .Some(ticks) = ticks_in(std.sys.Fs.read_text("/proc/$pid/stat") ?? "") else { return .None }
+            let boot = (std.sys.Fs.read_text("/proc/sys/kernel/random/boot_id") ?? "").trim()
+            listed(pid, host.linux.processes()?, "$ticks ticks after the start $boot of the computer")
+        }
+        .Windows | .Wasm => listed(pid, host.windows.processes()?, started_on_windows(pid)),
+    }
+}
+
+/// The system gives the pid of a program that ended to another one, so the pid alone does not name a program.
+pub fn Identity.now(noted: Identity) -> Now needs { host.windows.Api, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let .Some(there) = of(noted.pid)? else { return .Gone }
+    if there == noted && !noted.started.is_empty() { .Same } else { .Another(there) }
+}

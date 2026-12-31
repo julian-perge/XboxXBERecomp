@@ -1,0 +1,31 @@
+namespace host.identity
+
+const NOBODY: u64 = 2147483646
+
+test "ps of macOS gives the program with its blanks and the start of a process, and a program that has ended is none" {
+    assert on_macos(77, "Ss   Thu Dec 31 20:29:09 2026     /Games/My Game/recomplauncher\n") == .Some(Identity { pid: 77, program: "/Games/My Game/recomplauncher", started: "Thu Dec 31 20:29:09 2026" })
+    assert on_macos(77, "Z+   Fri Jan  1 02:09:09 2027     (recomplauncher)\n") == .None && on_macos(77, "") == .None
+}
+
+test "the start of a process of Linux stands behind its name, which may hold brackets" {
+    let behind = "S 1 7 7 0 -1 4194304 100 0 0 0 1 2 0 0 20 0 1 0 123456 9000 10"
+    assert ticks_in("7 (ninja) $behind") == .Some("123456") && ticks_in("7 (a S 9) R) $behind") == .Some("123456")
+    assert ticks_in("7 (ninja) S 1") == .None && ticks_in("") == .None
+}
+
+test "a process that the system does not name is another program, and one that is not listed is none" {
+    let all: Vec<host.system.Process> = [host.system.Process { pid: 7, program: "" }]
+    assert listed(7, all, "") == .Some(Identity { pid: 7, program: NO_NAME, started: "" }) && listed(8, all, "") == .None
+}
+
+test "a program is the same only with the program and the start that somebody wrote down" {
+    provide { std.sys.Host, host.windows.Api } {
+        let .Some(own) = of(std.sys.Process.pid().to_u64())? else { fail core.Problem { why: "this program does not find itself" } }
+        assert !own.started.is_empty() && host.files.absolute(own.program)? == host.files.absolute(std.sys.Process.self_path()?)?
+        assert own.now()? == .Same
+        assert Identity { program: "/a/launcher", ..own.clone() }.now()? == .Another(own.clone())
+        assert Identity { started: "yesterday", ..own.clone() }.now()? == .Another(own.clone())
+        assert Identity { started: "", ..own.clone() }.now()? == .Another(own.clone())
+        assert Identity { pid: NOBODY, ..own }.now()? == .Gone
+    }
+}
