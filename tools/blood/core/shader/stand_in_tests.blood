@@ -1,0 +1,42 @@
+namespace core.shader
+
+const GOOD: str = """
+
+    group                     states     off   samples   not bit eq   values off   largest diff  where
+    vs rcc                         1       0        24            0            0              0
+    ps alpha at limit            100       2      9000            0            3          0.004  5 r KNOWN
+    pixel states that mux by the low bit of r0.a: 3, channel values that picked the other input: 0 (not in the table)
+    known: the stand-in rounds an alpha: 3 pixels discarded by one shader alone (not in the table)
+    PASS
+    """
+
+priv fn after(change: (str, str), end: End) -> core.Verdict { stand_in_verdict(GOOD.replace(change.0, change.1), end) }
+
+test "the test passes with the count of the samples of its groups" {
+    assert stand_in_verdict(GOOD, .Exit(0)) == core.Verdict.passed(9024)
+    assert stand_in_verdict(GOOD.replace("\n", "\r\n"), .Exit(0)) == core.Verdict.passed(9024)
+}
+
+test "a group in which no shader ran fails and is named, also with exit code 0" {
+    for told in ["vs rcc: the shader never ran for 24 vertices", "vs rcc: nothing was drawn, so nothing was compared"] {
+        assert after(("PASS", "$told\nPASS"), .Exit(0)) == .Fail(told.clone())
+        assert after(("PASS", "$told\nFAIL"), .Exit(1)) == .Fail(told.clone())
+    }
+}
+
+test "a group without a sample and a wrong group fail and are named" {
+    assert after(("       24 ", "        0 "), .Exit(0)) == .Fail("vs rcc: it compared no sample")
+    assert after(("5 r KNOWN", "5 r WRONG"), .Exit(0)) == .Fail("ps alpha at limit: WRONG in the table of the groups")
+}
+
+test "a test without a group compared nothing" {
+    assert stand_in_verdict("PASS\n", .Exit(0)) == .Fail("it compared nothing")
+}
+
+test "a test that says FAIL, ends with another code, is killed or goes on fails" {
+    assert after(("PASS", "FAIL"), .Exit(0)) == .Fail("its last line is `FAIL`")
+    assert stand_in_verdict(GOOD, .Exit(1)) == .Fail("its last line is `PASS`")
+    assert stand_in_verdict(GOOD, .Exit(2)) == .Fail("the test stopped with exit code 2")
+    assert stand_in_verdict(GOOD, .Signal(11)) == .Fail("the test stopped with exit code -11")
+    assert stand_in_verdict(GOOD, .StillRunning(600)) == .Fail("the test did not end in 600 seconds")
+}

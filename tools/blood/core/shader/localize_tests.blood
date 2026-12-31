@@ -1,0 +1,95 @@
+namespace core.shader
+
+priv fn fuzz_state(name: str) -> State fails { core.Problem } {
+    for state in fuzz_states(1, 5, 2) { if state.name == name { return State.parse(state.text) } }
+    fail core.Problem { why: "no fuzz state $name" }
+}
+
+priv fn mismatch(kind: Kind) -> Mismatch {
+    let zeros = [0.0f64 for _ in kind.fields()]
+    Mismatch { case: 0, kind, sample: 0, fields: [kind.fields()[0].clone()], inputs: [], ours: zeros.clone(), reference: zeros }
+}
+
+/// Every variant agrees but for the named ones, which differ in the named fields or do not run.
+priv fn answers_with(m: Mismatch, variants: [Variant], wrong: Vec<(str, Vec<str>)>) -> Vec<Answer> {
+    let names = m.kind.fields()
+    let out: Vec<Answer> = []
+    for variant in variants {
+        let reference = [1.0f64 for _ in names]
+        let ours = reference.clone()
+        let has_run = true
+        for (name, fields) in wrong {
+            if name != variant.name { continue }
+            if fields.contains("error") { has_run = false }
+            for lane in 0..names.len() { if fields.contains(names[lane]) { ours[lane] = 0.0 } }
+        }
+        let sample = Sample { inputs: [], ours, reference }
+        out.push(if has_run { .Compared { kind: m.kind, seed: "", samples: [sample] } } else { .Failed("made up") })
+    }
+    out
+}
+
+priv fn place(state: State, kind: Kind, wrong: Vec<(str, Vec<str>)>) -> Place fails { core.Problem } {
+    let m = mismatch(kind)
+    m.place(state, answers_with(m, m.variants(state, "AB CD")?, wrong), 1e-4)?
+}
+
+priv fn sha256_of_variants(state: State, kind: Kind) -> str fails { core.Problem } {
+    let texts = ["${variant.name}.state\n${variant.text}" for variant in mismatch(kind).variants(state, "AB CD")?]
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.text.join(texts, ""))))
+}
+
+test "the variants of a pixel state and of a vertex state are those of tests/shader_oracle/run.py" {
+    assert sha256_of_variants(fuzz_state("pixel_0001")?, .Pixel)? == "6f9da4fd6d11d98e1dc56b56585ae5bb4c19897138447104b4f47564a9869341"
+    assert sha256_of_variants(fuzz_state("vertex_0001")?, .Vertex)? == "e018dee9c03381abbc5229b8679ec5cc109762dc5f40ee8e9d405e9cbd400160"
+}
+
+test "a pixel mismatch begins at the first combiner stage after which a register differs" {
+    let state = fuzz_state("pixel_0001")?
+    assert place(state, .Pixel, [])? == Place { keys: ["pixel:final combiner"], found_at: "the registers agree after every stage: final A1B2F13 13291440" }
+    assert place(state, .Pixel, [("0_t1_7", ["b", "a"]), ("0_t1_6", ["a"]), ("0_r0_6", ["r"])])? == Place {
+        keys: ["pixel:texture stages"], found_at: "the registers differ before the first combiner stage: r0.r, t1.ab",
+    }
+    assert place(state, .Pixel, [("1_t1_7", ["b", "a"]), ("1_r0_6", ["r"]), ("2_r0_6", ["r"])])? == Place {
+        keys: ["pixel:stage.rgb.sum", "pixel:stage.alpha.sum"],
+        found_at: "first difference after combiner stage 0 in r0.r, t1.ab (rgb_in F400A1BD rgb_out 849D a_in 755093A9 a_out 18098, count 11003)",
+    }
+    assert place(state, .Pixel, [("2_r1_7", ["a"])])? == Place {
+        keys: ["pixel:stage.alpha.sum"],
+        found_at: "first difference after combiner stage 1 in r1.a (rgb_in E43BA1D8 rgb_out 8DA0 a_in 24330325 a_out CDB, count 11003)",
+    }
+}
+
+test "a stage writes by its dot product or its mux when its output says so" {
+    let state = fuzz_state("pixel_0004")?
+    assert place(state, .Pixel, [("1_r0_6", ["r", "a"])])?.keys == ["pixel:stage.rgb.dot", "pixel:stage.alpha.sum"]
+    let mux = state.with("rgb_out", ["4000"]).with("a_out", ["4000"])
+    assert place(mux, .Pixel, [("1_r0_6", ["g", "a"])])?.keys == ["pixel:stage.rgb.mux_msb", "pixel:stage.alpha.mux_msb"]
+    assert place(mux.with("count", ["1004"]), .Pixel, [("1_r0_6", ["g", "a"])])?.keys == ["pixel:stage.rgb.mux_lsb", "pixel:stage.alpha.mux_lsb"]
+}
+
+test "a pixel variant that does not run gives a place without a lane" {
+    assert place(fuzz_state("pixel_0001")?, .Pixel, [("1_r0_6", ["error"])])?.keys == ["pixel:not localized"]
+}
+
+test "a vertex mismatch begins at the first instruction after which a register or an output differs" {
+    let state = fuzz_state("vertex_0001")?
+    assert place(state, .Vertex, [])? == Place { keys: ["vertex:not localized"], found_at: "every prefix of the program agrees" }
+    assert place(state, .Vertex, [("2_2", ["oT1.y", "oD0.r"]), ("3_0", ["oPos.x"])])? == Place {
+        keys: ["vertex:mac mad + ilu rsq to temp"],
+        found_at: "first difference after instruction 1 (mac mad + ilu rsq, words 00000000 0887C91B 08B81AD8 303D8820) in R5.y",
+    }
+    assert place(state, .Vertex, [("1_0", ["oT3.x", "oT3.y", "oT3.z", "oT3.w"]), ("1_3", ["oT3.z"])])? == Place {
+        keys: ["vertex:mac sge to oT3"],
+        found_at: "first difference after instruction 0 (mac sge, words 00000000 0186B61B 0B74186C 2070A860) in oT3.x, oT3.z, R11.z",
+    }
+}
+
+test "an instruction that writes the fog is named with the lanes of its mask" {
+    let state = State.parse("kind vertex\nprogram 0 105C01B C370D50 20A08828 0 20001B 3436086C 1000E800\n")
+    assert place(state, .Vertex, [("1_0", ["oFog.x"])])?.keys == ["vertex:mac dst to oFog.x"]
+}
+
+test "a vertex variant that does not run ends the search at its instruction" {
+    assert place(fuzz_state("vertex_0001")?, .Vertex, [("3_0", ["error"])])?.keys == ["vertex:ilu rsq to oD0"]
+}
