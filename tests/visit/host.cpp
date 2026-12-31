@@ -185,9 +185,23 @@ int RunUntilTheLogSays(const char* log, const std::string& text) {
 
 }  // namespace
 
+int BuildTheCode(const std::string& program, const std::string& game) {
+    if (!fs::exists(game + "/default.xbe") || !fs::exists("compiler/xbe_recomp")) return 3;
+    std::puts("progress 0.500 Compiling the game's code, file 1 of 2");
+    if (g_fault == "a-full-drive") {
+        std::puts("The drive of the game is full. Free 1 GB, then set the game up again.");
+        return 5;
+    }
+    if (g_fault != "builds-nothing") std::ofstream(program + ".so") << "a library";
+    std::puts("progress 1.000 Ready to play");
+    return 0;
+}
+
 int main(int count, char** words) {
     if (count == 4 && std::string(words[1]) == "until") return RunUntilTheLogSays(words[2], words[3]);
     if (const char* fault = std::getenv("STAND_IN_FAULT")) g_fault = fault;
+    const std::string kGame = "--game=";
+    if (count == 3 && std::string(words[1]) == "--prepare" && std::string(words[2]).rfind(kGame, 0) == 0) return BuildTheCode(words[0], words[2] + kGame.size());
     for (int number : {SIGTERM, SIGINT}) std::signal(number, [](int) { Leave(0); });
     std::fprintf(stderr, "%s\n", g_made_from);
     Log("Path: " + fs::current_path().string());

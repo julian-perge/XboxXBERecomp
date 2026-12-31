@@ -21,6 +21,7 @@ pub linear struct Running {
     priv signal: Option<u8>
 }
 
+pub const PREPARED: str = "prepare.log"
 const SECOND: f64 = 1000000000.0
 const LOOK: values.Seconds = values.Seconds { count: 0.1 }
 const LONGEST_NAP_NS: u64 = 5000000
@@ -89,9 +90,10 @@ priv fn end_of(mut child: std.sys.IoChild, signals: std.sys.SignalWatcher) -> st
     }
 }
 
-priv fn build_code_of_app(stage: host.stage.Stage, start: Start, environment: Vec<(str, str)>, signals: std.sys.SignalWatcher) needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+priv fn build_code_of_app(stage: host.stage.Stage, start: Start, environment: Vec<(str, str)>, signals: std.sys.SignalWatcher) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let command = command_of(stage, start, ["--prepare", "--game=${stage.game_files()}"], environment)
-    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+    let output = std.sys.Stream.File { path: std.path.join(stage.data(), PREPARED), append: true }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: output.clone(), stderr: output, own_group: true, reset_sigpipe: true }
     let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail core.Problem { why: "${stage.program()} does not start" } }
     let ended: Result<std.sys.Exit, core.run.Broken> = try { .Ok(end_of(mut child, signals)?) } catch {
         core.Problem { why } => .Err(.Problem(why)),
@@ -99,7 +101,13 @@ priv fn build_code_of_app(stage: host.stage.Stage, start: Start, environment: Ve
     }
     child.abort()
     let exit: std.sys.Exit = match ended { .Ok(exit) => exit, .Err(broken) => broken.raise()? }
-    if exit != .Code(0) { fail core.Problem { why: "the app did not build its code: ${std.path.join(stage.data(), "logs")}" } }
+    if exit != .Code(0) { fail core.Problem { why: "the app did not build its code: ${std.path.join(stage.data(), "logs")}${last_words(stage)?}" } }
+    if !host.files.is_file(stage.library())? { fail core.Problem { why: "the setup step of ${stage.program()} ended well, and there is no ${stage.library()}" } }
+}
+
+priv fn last_words(stage: host.stage.Stage) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let said = std.text.from_utf8_lossy(host.files.read(std.path.join(stage.data(), PREPARED))?).trim()
+    if said.is_empty() { "" } else { let lines = said.lines(); " (${lines[lines.len() - 1]})" }
 }
 
 priv fn output(stage: host.stage.Stage, run: values.Run) -> std.sys.Stream {

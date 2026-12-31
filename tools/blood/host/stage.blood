@@ -1,7 +1,7 @@
 namespace host.stage
 
 @derive(Copy, Eq, Show)
-pub enum Code { Library, Compiler }
+pub enum Code { Library, Compiler, OfThePackage }
 
 pub enum Xbe { OfTheOwner, Bytes { bytes: Vec<u8> } }
 
@@ -32,6 +32,7 @@ pub const ALLOWED: str = "out/check"
 const ASSETS: str = "assets"
 const SHADER_CACHE: str = "shadercache"
 const COMPILER: str = "compiler"
+pub const LIBRARIES_OF_A_PACKAGE: str = "lib"
 const WORK_OF_AN_EARLIER_START: str = "work"
 const LONGEST_NAME: u64 = 2
 
@@ -148,7 +149,7 @@ priv fn Stage.fill_with_app(mut s: Stage, app: str, contents: Contents) needs { 
     s.data = std.path.join(s.folder, "data")
     s.program = "${s.folder}/${host.files.name(app)}${contents.program[app.len()..]}"
     s.library = library_beside("${s.data}/build/${host.files.name(contents.program)}")
-    s.builds_code_first = contents.code is .Library
+    s.builds_code_first = !(contents.code is .Compiler)
     host.files.make_folder(s.data)?
     host.system.System.clone(app, std.path.join(s.folder, host.files.name(app)))?
 }
@@ -174,6 +175,14 @@ priv fn Stage.add_compiler(s: Stage, program: str) needs { host.system.System, s
     }
 }
 
+priv fn Stage.add_code_of_the_package(mut s: Stage, program: str) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    if !(std.os.target() is .Linux) { s.add_library_that_is_newer_than_the_program(program)?; return }
+    let libraries = std.path.join(host.files.parent(program), LIBRARIES_OF_A_PACKAGE)
+    if host.files.is_there(libraries)? { host.system.System.clone(libraries, std.path.join(s.folder, LIBRARIES_OF_A_PACKAGE))? }
+    s.builds_code_first = !host.files.is_file(library_beside(program))?
+    if s.builds_code_first { s.add_compiler(program)? } else { s.add_library_that_is_newer_than_the_program(program)? }
+}
+
 pub fn Stage.fill(mut s: Stage, given: Contents, cache: values.ShaderCache) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
     let contents = Contents { program: host.files.absolute(given.program)?, ..given.clone() }
     s.refuse_a_link_that_came_later()?
@@ -188,7 +197,11 @@ pub fn Stage.fill(mut s: Stage, given: Contents, cache: values.ShaderCache) need
         s.program = std.path.join(s.folder, host.files.name(contents.program))
         s.library = library_beside(s.program)
         host.system.System.clone(contents.program, s.program)?
-        match contents.code { .Library => s.add_library_that_is_newer_than_the_program(contents.program)?, .Compiler => s.add_compiler(contents.program)? }
+        match contents.code {
+            .Library => s.add_library_that_is_newer_than_the_program(contents.program)?,
+            .Compiler => s.add_compiler(contents.program)?,
+            .OfThePackage => s.add_code_of_the_package(contents.program)?,
+        }
         if cache is .OfTheBuild {
             let shared = std.path.join(host.files.parent(contents.program), SHADER_CACHE)
             host.files.make_folder(shared)?
