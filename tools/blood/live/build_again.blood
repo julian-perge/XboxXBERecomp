@@ -1,0 +1,94 @@
+namespace live.build_again
+
+const PROJECT: str = "tests/build_again"
+const OBJECTS: u64 = 6
+const OBJECTS_BELOW_DEPS: u64 = 1
+const FIRST_FOLDER: str = "compiler"
+const OTHER_FOLDER: str = "other compiler"
+
+pub struct Script { pub name: str, pub preset: str, pub words: Vec<str>, pub env: Vec<(str, str)> }
+
+priv struct Step {
+    name: str
+    compiler: str = FIRST_FOLDER
+    version: str
+    env: Vec<(str, str)> = []
+    without_its_note: bool = false
+    is_cut_off: bool = false
+    objects: u64 = OBJECTS
+    older_objects: u64
+    goes_on_from_the_step_before: bool = false
+}
+
+priv fn steps() -> Vec<Step> {
+    [
+        Step { name: "a first build", version: "1.0.0", older_objects: 0 },
+        Step { name: "the same compiler", version: "1.0.0", older_objects: OBJECTS },
+        Step { name: "another version in the same path", version: "1.0.1", older_objects: 0 },
+        Step { name: "another path", compiler: OTHER_FOLDER, version: "1.0.1", older_objects: 0 },
+        Step { name: "a build folder that does not name its compiler", compiler: OTHER_FOLDER, version: "1.0.1", without_its_note: true, older_objects: 0 },
+        Step { name: "another version, cut off in the build step", version: "1.0.2", env: [("STAND_IN_CUT_AT", "last.cpp")], is_cut_off: true, objects: OBJECTS - 1, older_objects: 0 },
+        Step { name: "the rest of that build", version: "1.0.2", older_objects: OBJECTS - 1, goes_on_from_the_step_before: true },
+        Step { name: "another version, cut off in the configure step", version: "1.0.3", env: [("CUT_OFF_THE_CONFIGURE_STEP", "1")], is_cut_off: true, objects: OBJECTS_BELOW_DEPS, older_objects: OBJECTS_BELOW_DEPS },
+        Step { name: "that build once more", version: "1.0.3", older_objects: 0 },
+    ]
+}
+
+priv fn put_compiler(run: live.build_scripts.Run, folder: str, version: str) needs { std.sys.Fs } fails { core.Problem } {
+    live.build_scripts.put_missing_stand_ins(run, folder, ["clang", "clang++"])?
+    host.files.write("${run.folder}/$folder/clang.txt", "$version x86_64-pc-windows-msvc")?
+}
+
+priv fn note_the_time(file: str) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    std.sys.Clock.sleep(std.time.millis(30))
+    host.files.write(file, "a build starts")?
+    std.sys.Clock.sleep(std.time.millis(30))
+}
+
+priv fn ages(build: str, start: str) -> (u64, u64) needs { std.sys.Fs } fails { core.Problem } {
+    let started = host.files.stat(start)?.modified
+    let (all, older): (u64, u64) = (0, 0)
+    for path in host.files.below(build)? {
+        if !path.contains(".dir/") || !path.ends_with(".o") && !path.ends_with(".obj") { continue }
+        all += 1
+        if host.files.stat(std.path.join(build, path))?.modified <= started { older += 1 }
+    }
+    (all, older)
+}
+
+const FILES_OF_THE_PLAYER: Vec<str> = ["settings.toml", "hdd/save.bin", "_deps/library-src/kept.txt"]
+
+pub fn real_clang() -> str needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let .Some(program) = std.sys.which("clang++", .BinaryOnly) else { fail core.Problem { why: "clang++ is not on PATH" } }
+    host.files.parent(program)
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks, run: live.build_scripts.Run, script: Script) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    live.build_scripts.lay_out(run, live.build_scripts.Case { name: "" }, script.name, live.build_scripts.caller(place, live.build_scripts.TEMPLATE, script.name)?)?
+    let project = std.path.join(place.sdk, PROJECT)
+    for path in host.files.below(project)? { host.files.copy(std.path.join(project, path), "${run.folder}/game/$path")? }
+    let build = "${run.folder}/game/out/build/${script.preset}"
+    let start_before = ""
+    let steps = steps()
+    for i in 0..steps.len() {
+        let step = steps[i].clone()
+        put_compiler(run, step.compiler, step.version)?
+        if step.without_its_note { host.files.remove_file("$build/built_with.txt")? }
+        let start = "${run.folder}/start-$i.txt"
+        note_the_time(start)?
+        let env = script.env.clone()
+        env.push(("PATH", live.build_scripts.path_with("${run.folder}/${step.compiler}")))
+        let got = live.build_scripts.start(run, live.build_scripts.Case { name: "", env: step.env.clone() }, script.words, env)?
+        let name = "${script.name}: ${step.name}"
+        c.that((got.exit != 0) == step.is_cut_off, "$name: it ends with ${got.exit}: ${std.text.fmt_quoted("${got.stdout}${got.stderr}")}")
+        let (all, older) = ages(build, start)?
+        c.that(all == step.objects && older == step.older_objects, "$name: $older of $all objects are older than its start, not ${step.older_objects} of ${step.objects}")
+        if step.goes_on_from_the_step_before {
+            let (_, older_than_both) = ages(build, start_before)?
+            c.that(older_than_both == 0, "$name: $older_than_both of $all objects are older than the start of the cut build")
+        }
+        if i == 0 { for path in FILES_OF_THE_PLAYER { host.files.write("$build/$path", "kept")? } }
+        start_before = start
+    }
+    for path in FILES_OF_THE_PLAYER { c.that(host.files.is_file("$build/$path")?, "${script.name}: a build with another compiler removes $path") }
+}
