@@ -3,16 +3,165 @@ namespace core.frames
 @derive(Copy, Eq, Show)
 pub struct Late { pub frame: u64, pub ms: f64, pub part: values.FramePart }
 
-pub fn play_begins(calls: Vec<core.record.Call>, play_from: str) -> f64 fails { core.evidence.Absent } { core.unwritten("P14") }
+const FRAMES_PER_S: f64 = 60.0
+const LISTED: u64 = 10
+const JUDGED_PARTS: Vec<values.FramePart> = [.Menus, .Loading, .Play]
 
-pub fn late(start: core.record.Start, log: [core.log.Line], borders: values.FrameBorders) -> Vec<Late> fails { core.evidence.Absent } { core.unwritten("P14") }
+@derive(std.Json)
+priv struct Answer { uptime_s: Option<f64>, frames: Option<u64>, matched: Option<bool> }
 
-pub fn judge(late: Vec<Late>, part: values.FramePart, limits: values.FrameLimits, span: values.Limit) -> core.Verdict { core.unwritten("P14") }
+priv fn answer(call: core.record.Call) -> Option<Answer> {
+    if !call.is_answer { return .None }
+    (try std.json.decode<Answer>(call.reply)).ok()
+}
 
-pub fn judge_logged(late: Vec<Late>) -> core.Verdict { core.unwritten("P14") }
+pub fn waits_for(call: core.record.Call, state: str) -> bool {
+    for i in 1..call.words.len() { if call.words[i - 1] == "--until" && call.words[i] == state { return true } }
+    false
+}
 
-pub fn judge_waits(start: core.record.Start, log: [core.log.Line], limit: values.Limit, borders: values.FrameBorders) -> core.Verdict fails { core.evidence.Absent } { core.unwritten("P14") }
+pub fn uptime_before(calls: Vec<core.record.Call>) -> Option<f64> {
+    for call in calls {
+        if call.words == ["status"] && answer(call) is .Some(a) && a.uptime_s is .Some(uptime) { return .Some(uptime - (call.at + call.took)) }
+    }
+    .None
+}
 
-pub fn judge_state_marks(log: [core.log.Line]) -> core.Verdict { core.unwritten("P14") }
+// A wait returns late beside a build, but its reply counts the frames until the state held:
+// https://github.com/julian-perge/bustinout-recomp/issues/129. After a late frame the game catches up by one frame.
+pub fn play_begins(calls: Vec<core.record.Call>, play_from: str) -> f64 fails { core.evidence.Absent } {
+    let ahead: Option<f64> = .None
+    let held: Option<f64> = .None
+    for call in calls {
+        let .Some(a) = answer(call) else { continue }
+        let .Some(before) = ahead else {
+            ahead = uptime_before([call.clone()])
+            continue
+        }
+        let (.Some(matched), .Some(frames)) = (a.matched, a.frames) else { continue }
+        if frames > 1 { held = .Some(call.at + before + (frames - 2).to_f64() / FRAMES_PER_S) }
+        if matched && waits_for(call, play_from) && held is .Some(at) { return at }
+    }
+    fail core.evidence.Absent { field: "time at which play began: it needs a status reply with uptime_s and after it a wait for $play_from that matched" }
+}
 
-pub fn told(late: Vec<Late>) -> Vec<str> { core.unwritten("P14") }
+pub fn late(start: core.record.Start, log: [core.log.Line], borders: values.FrameBorders) -> Vec<Late> fails { core.evidence.Absent } {
+    let edges = Edges {
+        play_from: play_begins(core.record.needed(start.calls, "calls of the bridge")?, borders.play_from)?
+        load: start.mark(borders.loading_from)?.log_line
+        rows: if borders.rows_from is .Some(name) { .Some(start.mark(name)?.log_line) } else { .None }
+        closed: start.mark(borders.closed_at)?.log_line
+        end: start.mark(borders.end_at)?.log_line
+    }
+    [
+        Late { frame: one.number, ms: one.ms, part: if borders.not_judged.allows(one.number.to_f64()) { .First } else { edges.part_of(one) } }
+        for one in core.log.late_frames(log)
+    ]
+}
+
+priv struct Edges { play_from: f64, load: u64, rows: Option<u64>, closed: u64, end: u64 }
+
+priv fn Edges.part_of(e: Edges, one: core.log.LateFrame) -> values.FramePart {
+    if one.line >= e.end { return if e.rows.is_none() { .Rows } else { .End } }
+    if e.rows is .Some(rows) && one.line >= rows && one.line < e.closed { return .Rows }
+    if one.line < e.load { .Menus } else if one.at < e.play_from { .Loading } else { .Play }
+}
+
+priv fn name(part: values.FramePart) -> str {
+    match part { .First => "first frames", .Menus => "menus", .Loading => "loading screen", .Play => "play", .Rows => "display rows", .End => "end of the run" }
+}
+
+priv fn text(one: Late) -> str { "frame ${one.frame} ${std.text.fmt_f64_fixed(one.ms, 1)} ms" }
+
+priv fn listed(late: Vec<Late>) -> str {
+    let more = if late.len() > LISTED { " and ${late.len() - LISTED} more" } else { "" }
+    let first = [text(late[i]) for i in 0..std.num.min(late.len(), LISTED)]
+    "${std.text.join(first, ", ")}$more"
+}
+
+priv fn inside(late: Vec<Late>, part: values.FramePart) -> Vec<Late> { [one for one in late if one.part == part] }
+
+priv fn densest(late: Vec<Late>, span: values.Limit) -> Vec<Late> {
+    let out: Vec<Late> = []
+    for first in late {
+        let near = [one for one in late if one.frame >= first.frame && !span.allows((one.frame - first.frame).to_f64())]
+        if near.len() > out.len() { out = near }
+    }
+    out
+}
+
+priv struct Broken { rule: str, frames: Vec<Late> }
+
+priv fn broken(late: Vec<Late>, limits: values.FrameLimits, span: values.Limit) -> Vec<Broken> {
+    let out: Vec<Broken> = []
+    let dense = densest(late, span)
+    if limits.late_in_span is .Some(limit) && !limit.allows(dense.len().to_f64()) {
+        out.push(Broken { rule: "${dense.len()} late frames in ${span.text()} frames, ${limit.text()} fail", frames: dense })
+    }
+    if limits.late is .Some(limit) && !limit.allows(late.len().to_f64()) { out.push(Broken { rule: "${late.len()} late frames, ${limit.text()} fail", frames: late.clone() }) }
+    if limits.longest_ms is .Some(limit) {
+        let long = [one for one in late if !limit.allows(one.ms)]
+        if !long.is_empty() { out.push(Broken { rule: "a frame of ${limit.text()} ms or more", frames: long }) }
+    }
+    out
+}
+
+pub fn judge(late: Vec<Late>, part: values.FramePart, limits: values.FrameLimits, span: values.Limit) -> core.Verdict {
+    if limits.late_in_span.is_none() && limits.late.is_none() && limits.longest_ms.is_none() { return .passed(0) }
+    let why = ["frames on time: ${name(part)}: ${one.rule}: ${listed(one.frames)}" for one in broken(inside(late, part), limits, span)]
+    if why.is_empty() { .passed(late.len()) } else { .Fail(std.text.join(why, "; ")) }
+}
+
+pub fn warnings(late: Vec<Late>, part: values.FramePart, limits: values.FrameLimits, span: values.Limit) -> Vec<str> {
+    let mine = inside(late, part)
+    let failed: Vec<Late> = []
+    for one in broken(mine, limits, span) { failed.append_cloned(one.frames) }
+    let warned = [one for one in mine if one.ms >= limits.warn_from_ms && !failed.contains(one)]
+    if warned.is_empty() { [] } else { ["WARN: frames on time: ${name(part)}: ${listed(warned)}"] }
+}
+
+pub fn judge_logged(late: Vec<Late>) -> core.Verdict {
+    if late.is_empty() { .Fail("frames on time: the log has no 'perf: late frame' line, though frame 3 of every start is late: the game logs them with XBE_PERF=1") } else { .passed(late.len()) }
+}
+
+pub fn judge_waits(start: core.record.Start, log: [core.log.Line], limit: values.Limit, borders: values.FrameBorders) -> core.Verdict fails { core.evidence.Absent } {
+    let (load, end) = (start.mark(borders.loading_from)?.log_line, start.mark(borders.end_at)?.log_line)
+    let (seconds, waits): (u64, u64) = (0, 0)
+    for second in core.log.seconds(log) {
+        if second.line < load || second.line >= end { continue }
+        if second.stand_ins is .Some(counted) { seconds += 1; waits += counted.waits }
+    }
+    if seconds == 0 { return .Fail("frames on time: the log has no 'stand-in draws ... waits' count from the mark `${borders.loading_from}` to the mark `${borders.end_at}`: the game counts them with XBE_PERF=1") }
+    if limit.allows(waits.to_f64()) { .passed(seconds) } else { .Fail("frames on time: $waits waits, ${limit.text()} allowed: the render thread built or waited for the pipeline of a draw") }
+}
+
+const VERIFY_IS_ON: str = "render thread: XBE_STATE_VERIFY"
+const UNMARKED: str = "changed with no mark"
+
+pub fn judge_state_marks(log: [core.log.Line]) -> core.Verdict {
+    if ![line.text.contains(VERIFY_IS_ON) for line in log].contains(true) { return .Fail("the log does not show that the game read XBE_STATE_VERIFY") }
+    let unmarked = [line.text.clone() for line in log if line.text.contains(UNMARKED)]
+    if unmarked.is_empty() { .passed(log.len()) } else { .Fail("${unmarked.len()} log lines name a change of draw state with no mark: ${unmarked[0]}") }
+}
+
+pub fn told(late: Vec<Late>) -> Vec<str> { [count_of(inside(late, part), part) for part in JUDGED_PARTS] }
+
+pub fn shaders_told(log: [core.log.Line]) -> str {
+    let made = [second.made for second in core.log.seconds(log) if second.made.is_some()]
+    let compiled: u64 = 0
+    for one in made { if one is .Some(counted) { compiled += counted.shaders } }
+    "shader cache (0 compiled is a warm one): ${if made.is_empty() { "the log has no line about it" } else { "$compiled shaders compiled" }}"
+}
+
+priv fn count_of(late: Vec<Late>, part: values.FramePart) -> str {
+    "late frames, ${name(part)}: ${late.len()}${if longest(late) is .Some(one) { ", the longest ${text(one)}" } else { "" }}"
+}
+
+priv fn longest(late: Vec<Late>) -> Option<Late> {
+    let out: Option<Late> = .None
+    for one in late {
+        let is_shorter = out is .Some(most) && one.ms <= most.ms
+        if !is_shorter { out = .Some(one) }
+    }
+    out
+}

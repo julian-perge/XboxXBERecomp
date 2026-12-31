@@ -13,6 +13,181 @@ pub fn not_ported(check: values.Check) -> Vec<str> {
     [row.id.clone() for row in check.rows if row.judge is .Later { .. }]
 }
 
-pub fn faults(game: values.Game) -> Vec<str> { core.unwritten("P14") }
+const SYSTEMS: Vec<values.System> = [.Macos, .Windows, .Linux]
 
-pub fn limits(check: values.Check) -> Vec<values.Limit> { core.unwritten("P14") }
+pub fn faults(game: values.Game) -> Vec<str> {
+    let out: Vec<str> = []
+    for system in SYSTEMS {
+        let seen: Set<str> = Set.new()
+        for check in game.checks.on(system) {
+            let mode = "${system.name()} ${check.mode.name()}"
+            if !seen.insert(check.mode.name()) { out.push("$mode: the mode stands twice") }
+            if check.rows.is_empty() { out.push("$mode: the mode has no criterion") }
+            for row in check.rows {
+                if !seen.insert(row.id.clone()) { out.push("$mode: ${row.id} stands twice") }
+                if !row.id.starts_with("${check.mode.name()}.") { out.push("$mode: ${row.id} does not start with the name of its mode") }
+                if row.starts.is_empty() { out.push("$mode: ${row.id} names no start of the game") }
+                if row.judge is .LateFramesToldOnly(_) && row.may_skip != .Some(.NoLimitForLateFrames) { out.push("$mode: ${row.id} is always `not run`, and its row does not allow that") }
+            }
+            for limit in limits(check) { if !holds(game.limits, limit) { out.push("$mode: the limit of ${limit.text()} ${limit.limits} is not in the list of limits of the game") } }
+            for want in wants(check) { if !given(check).contains(want.what) { out.push("$mode: ${want.id} needs ${want.what}, and nothing in the visit gives it") } }
+        }
+    }
+    out
+}
+
+priv fn holds(known: Vec<values.Limit>, limit: values.Limit) -> bool {
+    for one in known { if one.value == limit.value && one.direction == limit.direction && one.limits == limit.limits { return true } }
+    false
+}
+
+priv struct Want { id: str, what: str }
+
+priv fn wants(check: values.Check) -> Vec<Want> {
+    let out: Vec<Want> = []
+    for row in check.rows { for what in needs_of(row.judge) { out.push(Want { id: row.id.clone(), what: what.clone() }) } }
+    out
+}
+
+priv fn walk_named(name: str) -> str { "the walk `$name`" }
+
+priv fn picture_named(name: str) -> str { "the picture `$name`" }
+
+priv fn mark_named(name: str) -> str { "the mark `$name`" }
+
+priv fn state_named(name: str) -> str { "the wait for `$name`" }
+
+const A_CLOSED_PANEL: str = "the look at the cursor"
+const THE_QUIT: str = "the quit"
+const A_MEASUREMENT: str = "a measurement of the speed"
+
+priv fn needs_of(judge: values.Judge) -> Vec<str> {
+    match judge {
+        .Walk(walk) => [walk_named(walk)],
+        .RanWithoutButton { walk, .. } => [walk_named(walk)],
+        .StateAt { name, .. } => ["the answer `$name`"],
+        .Picture { picture, .. } => [picture_named(picture)],
+        .PictureExists(picture) => [picture_named(picture)],
+        .Draws { picture, .. } => [picture_named(picture)],
+        .LateFrames { borders, .. } => borders_of(borders),
+        .LateFramesLogged(borders) => borders_of(borders),
+        .LateFramesToldOnly(borders) => borders_of(borders),
+        .Waits { borders, .. } => borders_of(borders),
+        .Cursor { .. } => [A_CLOSED_PANEL],
+        .Quit { .. } => [THE_QUIT],
+        .Speed { .. } => [A_MEASUREMENT],
+        .Host | .Xbe | .BuildExit | .Program { .. } | .StageReady | .BridgeAnswers { .. } | .NoCrash | .Boxes { .. } | .StateMarks | .PanelTook { .. } | .Icon | .Later { .. } => [],
+    }
+}
+
+priv fn borders_of(borders: values.FrameBorders) -> Vec<str> {
+    let out: Vec<str> = [mark_named(borders.loading_from), state_named(borders.play_from), mark_named(borders.closed_at), mark_named(borders.end_at)]
+    if borders.rows_from is .Some(name) { out.push(mark_named(name)) }
+    out
+}
+
+priv fn given(check: values.Check) -> Vec<str> {
+    let out: Vec<str> = []
+    for act in if check.visit is .Some(visit) { visit.acts.clone() } else { [] } {
+        match act {
+            .Walk(walk) => out.append_move(given_by(walk)),
+            .Frame(picture) => out.push(picture_named(picture)),
+            .Capture(picture) => out.push(picture_named(picture)),
+            .WaitForDraws { picture, .. } => out.push(picture_named(picture)),
+            .PanelPicture(picture) => out.push(picture_named(picture)),
+            .AskState { name, .. } => out.push("the answer `$name`"),
+            .Measure(speed) => {
+                out.push(A_MEASUREMENT.clone())
+                if speed.trip is .Some(trip) { out.append_move(given_by(trip.walk)); out.append_move(given_by(trip.destination)) }
+            }
+            .Cursor => out.push(A_CLOSED_PANEL.clone()),
+            .Quit => out.push(THE_QUIT.clone()),
+            .PauseCaptures(_) | .DisplayRows(_) => {}
+        }
+    }
+    out
+}
+
+priv fn given_by(walk: values.Walk) -> Vec<str> {
+    let out: Vec<str> = [walk_named(walk.name)]
+    for step in walk.steps {
+        match step {
+            .Mark(name) => out.push(mark_named(name)),
+            .Press { until, .. } => out.push(state_named(until)),
+            .Wait { until, .. } => out.push(state_named(until)),
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn limits(check: values.Check) -> Vec<values.Limit> {
+    let out: Vec<values.Limit> = []
+    for row in check.rows { out.append_move(limits_of(row.judge)) }
+    for act in if check.visit is .Some(visit) { visit.acts.clone() } else { [] } {
+        match act {
+            .Walk(walk) => out.append_move(limits_of_steps(walk)),
+            .WaitForDraws { limits, .. } => out.append_cloned(limits),
+            .Measure(speed) => if speed.trip is .Some(trip) { out.append_move(limits_of_steps(trip.walk)); out.append_move(limits_of_steps(trip.destination)) },
+            _ => {}
+        }
+    }
+    out
+}
+
+priv fn limits_of(judge: values.Judge) -> Vec<values.Limit> {
+    match judge {
+        .RanWithoutButton { frames, .. } => [frames.clone()],
+        .Program(fact) => match fact { .Size(limit) => [limit.clone()], .MacosFloor(limit) => [limit.clone()], _ => [] },
+        .Picture { rule, .. } => match rule { .EveryPixel { lit, luma, colours } => [lit.clone(), luma.clone(), colours.clone()], .SmallCopy { lit, colours } => [lit.clone(), colours.clone()] },
+        .Draws { limits, .. } => limits.clone(),
+        .Boxes { rule, .. } => [rule.offset.clone(), rule.smaller.clone()],
+        .LateFrames { limits, borders, .. } => {
+            let out = limits_of_borders(borders)
+            for one in [limits.late_in_span.clone(), limits.late.clone(), limits.longest_ms.clone()] { if one is .Some(limit) { out.push(limit.clone()) } }
+            out
+        }
+        .LateFramesLogged(borders) => limits_of_borders(borders),
+        .LateFramesToldOnly(borders) => limits_of_borders(borders),
+        .Waits { limit, borders } => {
+            let out = limits_of_borders(borders)
+            out.push(limit.clone())
+            out
+        }
+        .Cursor(within) => [within.clone()],
+        .Quit(part) => if part is .Time(limit) { [limit.clone()] } else { [] },
+        .Speed(part) => limits_of_speed(part),
+        .Host | .Xbe | .BuildExit | .StageReady | .BridgeAnswers { .. } | .Walk { .. } | .StateAt { .. } | .NoCrash | .PictureExists { .. } | .StateMarks | .PanelTook { .. } | .Icon | .Later { .. } => [],
+    }
+}
+
+priv fn limits_of_borders(borders: values.FrameBorders) -> Vec<values.Limit> { [borders.not_judged.clone(), borders.span.clone()] }
+
+priv fn limits_of_speed(part: values.SpeedPart) -> Vec<values.Limit> {
+    match part {
+        .CapRate(limit) => [limit.clone()],
+        .HudRate(limit) => [limit.clone()],
+        .GameSpeed(limit) => [limit.clone()],
+        .SoundRate(limit) => [limit.clone()],
+        .TripCamera(limit) => [limit.clone()],
+        .TripGap(limit) => [limit.clone()],
+        .CameraInterruptions(limit) => [limit.clone()],
+        .MenuHoldTime(limit) => [limit.clone()],
+        .CameraZoom(frames) => [frames.clone()],
+        .CameraTurn(frames) => [frames.clone()],
+        .CameraMenu(moves) => [moves.clone()],
+        .CapSet | .HudClockRuns | .IntervalLogged | .TripShots | .TripArrives | .CameraSteps | .CameraMotion => [],
+    }
+}
+
+priv fn limits_of_steps(walk: values.Walk) -> Vec<values.Limit> {
+    let out: Vec<values.Limit> = []
+    for step in walk.steps {
+        match step {
+            .LeavePage(page) => if page.left_when is .Draws { limit, .. } { out.push(limit.clone()) },
+            .StandStill { still, .. } => out.append_cloned([still.draws.clone(), still.spread.clone(), still.bars.lit.clone()]),
+            _ => {}
+        }
+    }
+    out
+}
