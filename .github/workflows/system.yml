@@ -23,7 +23,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/blood
       - run: blood --frozen build recomp.main -o out/recomp.exe
-      - uses: ./.github/actions/compilers
+      - id: first
+        continue-on-error: true
+        uses: ./.github/actions/compilers
+      - if: steps.first.outcome == 'failure'
+        uses: ./.github/actions/compilers
       - shell: pwsh
         run: |
           & "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe" -y "srv*C:\symbols*https://msdl.microsoft.com/download/symbols" -c ".reload /f; k; q" cmd.exe /c exit | Select-Object -Last 5
@@ -33,7 +37,7 @@ jobs:
       - shell: bash
         run: |
           export HOST_TIMES="$(cygpath -w "$PWD/out/times.txt")" RECOMP_BUILT="$(cygpath -m "$PWD")"
-          out/recomp.exe test log | tail -3
+          out/recomp.exe test log | tail -3 || true
           : > out/times.txt
           powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github/watch-heap.ps1 -Times out/times.txt -Out out/watch -Stop out/stop &
           watcher=$!

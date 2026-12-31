@@ -33,18 +33,32 @@ void LogCrash(int sig) {
 char g_end[32];
 char g_mode[32];
 
+HANDLE g_times = INVALID_HANDLE_VALUE;
+
+char* Put(char* at, const char* text) {
+    while (*text) *at++ = *text++;
+    return at;
+}
+
+char* Put(char* at, unsigned long long number) {
+    char digits[24];
+    int n = 0;
+    do digits[n++] = char('0' + number % 10);
+    while (number /= 10);
+    while (n) *at++ = digits[--n];
+    return at;
+}
+
 void Note(const char* what) {
-    char path[MAX_PATH];
-    if (!GetEnvironmentVariableA("HOST_TIMES", path, sizeof(path))) return;
     FILETIME now;
     GetSystemTimePreciseAsFileTime(&now);
-    const unsigned long long at = (unsigned long long)(now.dwHighDateTime) << 32 | now.dwLowDateTime;
     char line[128];
-    const int n = std::snprintf(line, sizeof(line), "%lu %s %s %llu\n", GetCurrentProcessId(), g_end, what, at);
-    HANDLE file = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, 0, nullptr);
+    char* at = Put(line, (unsigned long long)GetCurrentProcessId());
+    at = Put(Put(Put(Put(at, " "), g_end), " "), what);
+    at = Put(Put(at, " "), (unsigned long long)(now.dwHighDateTime) << 32 | now.dwLowDateTime);
+    at = Put(at, "\n");
     DWORD written;
-    WriteFile(file, line, DWORD(n), &written, nullptr);
-    CloseHandle(file);
+    WriteFile(g_times, line, DWORD(at - line), &written, nullptr);
 }
 
 LONG AfterTheRuntime(EXCEPTION_POINTERS* e) {
@@ -58,6 +72,9 @@ LONG AfterTheRuntime(EXCEPTION_POINTERS* e) {
 
 void Measure(const std::string& end) {
     std::snprintf(g_end, sizeof(g_end), "%s", end.c_str());
+    char path[MAX_PATH] = "";
+    GetEnvironmentVariableA("HOST_TIMES", path, sizeof(path));
+    g_times = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, 0, nullptr);
     GetEnvironmentVariableA("HOST_END", g_mode, sizeof(g_mode));
     if (!std::strcmp(g_mode, "error_mode")) SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     AddVectoredExceptionHandler(0, AfterTheRuntime);
