@@ -5,6 +5,7 @@ const NOT_ON_WINDOWS: str = "steps.changes.outputs.docs_only != 'true' && runner
 const WITH_CODE: str = "steps.changes.outputs.docs_only != 'true'"
 const DOCS_OF_A_GAME: str = "inputs.changes-in == '.' && runner.os == 'Linux'"
 const FAULTS: str = r"blood --frozen run --dev recomp.main -- mutations --part ${{ matrix.part }}/${{ strategy.job-total }}"
+const RUNNER_OF_THE_CALLER: str = r"${{ inputs.runner }}"
 const PARTS: str = "        part: $${{ fromJSON(inputs.parts) }}\n"
 const LINT: str = "      - run: blood --frozen lint\n"
 const DOCS: str = r#"
@@ -73,12 +74,13 @@ priv fn system_yml() -> Vec<core.workflow.Job> {
         }
     }
     let game = core.workflow.Step { inputs: ["changes-in: sdk", r"may-lack-values: ${{ matrix.game != 'templates/game' }}"], ..does("./sdk/.github/actions/build-game") }
-    [
+    let jobs: Vec<core.workflow.Job> = [
         core.workflow.Job { id: "game", matrix: ["game: bustinout-recomp urbz-recomp templates/game"], steps: [game] },
         core.workflow.Job { id: "tests", steps: tests },
         core.workflow.Job { id: "compare", steps: compare },
         core.workflow.Job { id: "mutations", matrix: [PARTS.trim()], steps: [blood, compilers, does(FAULTS)] },
     ]
+    [core.workflow.Job { runner: RUNNER_OF_THE_CALLER, ..job.clone() } for job in jobs]
 }
 
 priv fn build_game() -> Vec<core.workflow.Job> {
@@ -87,7 +89,7 @@ priv fn build_game() -> Vec<core.workflow.Job> {
         core.workflow.Step { inputs: ["sdk: sdk"], ..only_when("$WITH_CODE || ($DOCS_OF_A_GAME)", "./sdk/.github/actions/blood") },
         only_when(DOCS_OF_A_GAME, DOCS),
         core.workflow.Step { folder: "sdk", ..only_when(WITH_CODE, "blood --frozen run recomp.main -- xbe stand-in ..") },
-        only_when(ON_WINDOWS, "call build.bat || call build.bat"),
+        only_when(ON_WINDOWS, r"call .\build.bat || call .\build.bat"),
         only_when(NOT_ON_WINDOWS, "bash build.sh || bash build.sh"),
         only_when(WITH_CODE, tools),
         only_when(WITH_CODE, EXIT_CODES),
@@ -131,6 +133,15 @@ priv fn wrong(github: Github) -> Vec<str> {
     out
 }
 
+test "the XBE of a game is the one that its settings name last" {
+    provide { std.sys.MemFs } {
+        host.files.write(".recomp.json", r#"{"original": {"sha1": "old"}, "original": {"sha1": 1, "sha1": "new"}}"#)?
+        assert sha1_of(".recomp.json")? == "new"
+        host.files.write(".recomp.json", r#"{"original": {"sha1": "old", "sha1": 1}}"#)?
+        assert (try sha1_of(".recomp.json")).is_err()
+    }
+}
+
 test "GitHub runs every step of the Mac status, and no failure of one can be a success" {
     provide { std.sys.Host } { assert std.text.join(wrong(read_github()?), "\n") == "" }
 }
@@ -159,11 +170,19 @@ test "a workflow that leaves a check out, or passes over its failure, is refused
             ("matrix.game != 'templates/game' }}\n", "true }}\n"),
             ("permissions:\n", "defaults:\n  run:\n    shell: bash {0}\npermissions:\n"),
         ]
+        for name in [r"${{ matrix.game }}", "tests", "compare", r"mutations ${{ matrix.part }}"] {
+            let from_its_name = good.system[good.system.find("    name: $name\n")?..]
+            let up_to_its_runner = from_its_name[..from_its_name.find("    runs-on: $RUNNER_OF_THE_CALLER\n")?]
+            in_system.push(("$up_to_its_runner    runs-on: $RUNNER_OF_THE_CALLER\n", "$up_to_its_runner    runs-on: ubuntu-24.04\n"))
+        }
         for (from_text, to_text) in in_system {
             assert std.text.count(good.system, from_text) > 0
             assert !wrong(Github { system: good.system.replace(from_text, to_text), ..good.clone() }).is_empty()
         }
         let in_build: Vec<(str, str)> = [
+            ("      runner: windows-2025\n", "      runner: ubuntu-24.04\n"),
+            ("      runner: ubuntu-24.04\n", "      runner: windows-2025\n"),
+            ("    if: always()\n    runs-on: ubuntu-24.04\n", "    if: always()\n    runs-on: self-hosted\n"),
             ("[1, 2, 3]", "[1, 1, 3]"),
             ("[1, 2, 3]", "[2, 3]"),
             ("      parts: \"[1, 2, 3]\"\n", ""),
@@ -183,7 +202,7 @@ test "a workflow that leaves a check out, or passes over its failure, is refused
             ("        blood --frozen test\n", "        blood --frozen test || true\n"),
             ("        blood --frozen test\n", "        exit 0\n        blood --frozen test\n"),
             ("pins --copy ..)\n", "pins --copy ..) || exit 0\n"),
-            ("call build.bat || call build.bat", "call build.bat || exit /b 0"),
+            (r"call .\build.bat || call .\build.bat", r"call .\build.bat || exit /b 0"),
             ("bash build.sh || bash build.sh", "bash build.sh || true"),
             ("        cd sdk\n", "        cd sdk\n        set +e\n"),
             ("xbe stand-in ..\n", "xbe stand-in ..\n      continue-on-error: true\n"),

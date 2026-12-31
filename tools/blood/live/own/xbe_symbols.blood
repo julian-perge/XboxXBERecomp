@@ -36,6 +36,10 @@ priv fn takes_set(mut c: live.checks.Checks, name: str, done: host.program.Ended
     c.that(done.stderr.contains(FALLBACK) == says_fallback, "$name: the fallback is said when it is not used, or the reverse: ${done.stderr}")
 }
 
+priv fn cannot_write(mut c: live.checks.Checks, name: str, done: host.program.Ended, path: str) {
+    c.that(done.exit == 1 && done.stderr.contains("$path cannot be written"), "$name: exit code ${done.exit}: ${done.stderr}")
+}
+
 priv fn stops(mut c: live.checks.Checks, name: str, done: host.program.Ended) {
     c.that(done.exit == 1 && done.stdout.is_empty() && done.stderr.contains(NOTHING_TO_USE), "$name: exit code ${done.exit}: ${done.stderr}")
 }
@@ -45,7 +49,7 @@ pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.s
     let (config, xbe, set) = ("$game/config/game.toml", "$game/assets/default.xbe", "$game/set.toml")
     host.files.write(config, CONFIG_OF_BUILD_5558)?
     place.must(host.program.Call { words: [live.place.recomp()?, "xbe", "stand-in", game.clone()], folder: place.sdk.clone() })?
-    let signed = symbols(place, ["--sign", config, "--out", set.clone()])?
+    let signed = symbols(place, ["--sign", config.clone(), "--out", set.clone()])?
     c.that(signed.exit == 0, "--sign: exit code ${signed.exit}: ${signed.stderr}")
     let signatures = host.files.read_text(set)?
 
@@ -54,6 +58,12 @@ pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.s
     for build in ["4831", "5300", "5659", "5849"] { host.files.write("$xdk/$build/signatures.toml", signatures.replace("FromSet", "From$build"))? }
     for build in ["5557", "5558"] { host.files.write("$xdk/$build/layout.toml", "")? }
     takes_set(mut c, "the nearest is newer", scan(place, xbe, xdk)?, "5659", true)
+    let written = "$game/written.toml"
+    let to_a_file = symbols(place, [xbe.clone(), xdk.clone(), "--library", "Game.dll", "--out", written.clone()])?
+    c.that(to_a_file.exit == 0 && host.files.read_text(written)?.contains("\nFrom5659 = 0x021000\n"), "--out: exit code ${to_a_file.exit}: ${to_a_file.stderr}")
+    let nowhere = "$game/no_such_folder/written.toml"
+    cannot_write(mut c, "--out into a folder that is not there", symbols(place, [xbe.clone(), xdk.clone(), "--library", "Game.dll", "--out", nowhere.clone()])?, nowhere)
+    cannot_write(mut c, "--sign into a folder that is not there", symbols(place, ["--sign", config.clone(), "--out", nowhere.clone()])?, nowhere)
     host.files.remove("$xdk/5659")?
     takes_set(mut c, "the nearest is older", scan(place, xbe, xdk)?, "5300", true)
     host.files.write("$xdk/5558/signatures.toml", signatures.replace("FromSet", "From5558"))?

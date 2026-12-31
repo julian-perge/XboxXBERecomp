@@ -105,6 +105,10 @@ const FOLDER_IS_REQUIRED: str = "the game folder is a required argument, because
 const NO_TRACEBACK: str = "a sentence with the file or the value, and not a traceback"
 const OTHER_PARSER: str = "the usage text is the one of cli.Command and not of argparse"
 
+const BACK_TO_THE_CONFIG: str = "includes = [\"game.toml\"]\n"
+const TOO_DEEP: str = "{traceback} RecursionError: maximum recursion depth exceeded\n"
+const CIRCLE_OF_TWO: str = "these configs include each other in a circle: {game}/config/game.toml, {game}/config/more.toml, {game}/config/game.toml"
+
 priv fn differs(part: core.compare.Part, old: str, new: str, why: str) -> core.compare.Difference {
     core.compare.Difference { part, old: old.clone(), new: new.clone(), why: why.clone() }
 }
@@ -152,6 +156,19 @@ pub fn stand_in_xbe() -> core.compare.Tool {
             small(),
             file("config/another.toml", "[xbe]\npath = \"assets/other/second.xbe\"\nxdk = 4831\n[functions]\n\"0x50000\" = \"\"\n"),
         ]),
+        core.compare.Case {
+            systems: [.MacOs, .Linux],
+            ..case("a_link_to_the_config_of_another_game", .Empty, [
+                symbolic_link("config/game.toml", "../real/config/game.toml"),
+                file("real/config/game.toml", "includes = [\"more.toml\"]\n$SMALL"),
+                file("config/more.toml", "[functions]\n\"0x31000\" = \"\"\n"),
+                file("real/config/more.toml", "[functions]\n\"0x32000\" = \"\"\n"),
+            ]),
+        },
+        core.compare.Case {
+            wanted: [differs(.Stderr, TOO_DEEP, "$CIRCLE_OF_TWO\n", NO_TRACEBACK)],
+            ..case("a_circle_of_two_configs", .Empty, [file("config/game.toml", "includes = [\"more.toml\"]\n$SMALL"), file("config/more.toml", BACK_TO_THE_CONFIG)]),
+        },
         case("no_xbe_path", .Empty, [file("config/game.toml", "[functions]\n\"0x30000\" = \"\"\n")]),
         case("no_config_folder", .Empty, []),
         case("below_the_first_section", .Empty, [file("config/game.toml", "[xbe]\npath = \"a.xbe\"\n[functions]\n\"0x10FFF\" = \"\"\n")]),

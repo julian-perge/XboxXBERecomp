@@ -9,6 +9,7 @@ pub struct Job {
     pub title: str = ""
     pub condition: str = ""
     pub needs: str = ""
+    pub runner: str = ""
     pub matrix: Vec<str> = []
     pub uses: str = ""
     pub inputs: Vec<str> = []
@@ -78,7 +79,7 @@ pub fn Workflow.parse(name: str, content: str) -> Workflow fails { core.Problem 
     unknown(doc, root, false, mut out)
     let jobs = [
         Job {
-            id: id.clone(), title: field(doc, job, "name"), condition: field(doc, job, "if"), needs: field(doc, job, "needs"),
+            id: id.clone(), title: field(doc, job, "name"), condition: field(doc, job, "if"), needs: field(doc, job, "needs"), runner: field(doc, job, "runs-on"),
             matrix: if doc.get(job, "strategy") is .Some(strategy) { entries(doc, doc.get(strategy, "matrix")) } else { [] },
             uses: field(doc, job, "uses"), inputs: entries(doc, doc.get(job, "with")), steps: steps(doc, job),
         }
@@ -89,11 +90,11 @@ pub fn Workflow.parse(name: str, content: str) -> Workflow fails { core.Problem 
 }
 
 pub fn Step.checks(s: Step) -> bool {
-    s.does.contains("blood --frozen") || s.does.contains("bash build.sh") || s.does.contains("call build.bat") || s.does.starts_with("./")
+    s.does.contains("blood --frozen") || s.does.contains("bash build.sh") || s.does.contains(r"call .\build.bat") || s.does.starts_with("./")
 }
 
 pub fn Job.only_checks(j: Job) -> Job { Job { title: "", steps: [step.clone() for step in j.steps if step.checks()], ..j.clone() } }
 
 pub fn status_job(id: str, title: str, of_job: str) -> Job {
-    Job { id: id.clone(), title: title.clone(), condition: "always()", needs: of_job.clone(), steps: [Step { does: "test '$${{ needs.$of_job.result }}' = success" }] }
+    Job { id: id.clone(), title: title.clone(), condition: "always()", needs: of_job.clone(), runner: "ubuntu-24.04", steps: [Step { does: "test '$${{ needs.$of_job.result }}' = success" }] }
 }

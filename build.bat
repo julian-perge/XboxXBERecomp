@@ -50,13 +50,21 @@ if %CLANG_MAJOR% lss %WANTED_CLANG% goto :old_clang
 
 :symbols
 echo [2/3] XDK symbols
-set "FRESH_AFTER_ANOTHER_COMPILER="
-for /d %%d in (out\build\release\CMakeFiles\*) do if exist "%%d\CMakeCXXCompiler.cmake" (
-    findstr /i /l /c:"%CLANG:\=/%" "%%d\CMakeCXXCompiler.cmake" >nul || set "FRESH_AFTER_ANOTHER_COMPILER=--fresh"
-    findstr /l /c:"CMAKE_CXX_COMPILER_VERSION \"%CLANG_VERSION%\"" "%%d\CMakeCXXCompiler.cmake" >nul || set "FRESH_AFTER_ANOTHER_COMPILER=--fresh"
-)
-if defined FRESH_AFTER_ANOTHER_COMPILER echo       the last build had another compiler, so all of it is built again
-cmake --preset release %FRESH_AFTER_ANOTHER_COMPILER% >nul || goto :fail
+set "BUILT_WITH=out\build\release\built_with.txt"
+set "NINJA_LOG=out\build\release\.ninja_log"
+set "FRESH="
+if not exist out\build\release mkdir out\build\release
+>"%BUILT_WITH%.new" echo %CLANG%
+"%CLANG%" --version >>"%BUILT_WITH%.new" || goto :fail
+fc /b "%BUILT_WITH%" "%BUILT_WITH%.new" >nul 2>nul && goto :configure
+if exist "%NINJA_LOG%" echo       the last build had another compiler, or did not name it, so all of it is built again
+if exist "%NINJA_LOG%" del "%NINJA_LOG%"
+if exist "%NINJA_LOG%" goto :fail
+if exist out\build\release\CMakeCache.txt set "FRESH=--fresh"
+
+:configure
+cmake --preset release %FRESH% >nul || goto :fail
+move /y "%BUILT_WITH%.new" "%BUILT_WITH%" >nul || goto :fail
 findstr /b /l /c:"[symbols]" config\game.toml >nul 2>nul && echo       config\game.toml already written && goto :game
 cmake --build out\build\release --target xbe_symbols >nul || goto :fail
 if not exist config mkdir config

@@ -67,7 +67,7 @@ if [ -n "$MISSING" ]; then
     echo "  ${INSTALL}" >&2
     exit 1
 fi
-clang++ --version | head -n 1
+echo "      $(clang++ --version | head -n 1): $(command -v clang++)"
 if [ "$(uname -s)" = "Darwin" ]; then
     BREW_PREFIX="$(brew --prefix 2>/dev/null || true)"
     MISSING=""
@@ -82,7 +82,18 @@ if [ "$(uname -s)" = "Darwin" ]; then
 fi
 
 echo "[2/3] XDK symbols"
-cmake --preset "${PRESET}" > /dev/null
+BUILT_WITH="${OUT}/built_with.txt"
+COMPILERS="$(for tool in clang clang++; do command -v "$tool"; "$tool" --version; done)"
+FRESH=""
+if [ "$(cat "$BUILT_WITH" 2>/dev/null || true)" != "$COMPILERS" ]; then
+    if [ -f "${OUT}/.ninja_log" ]; then
+        echo "      the last build had another compiler, or did not name it, so all of it is built again"
+    fi
+    rm -f "${OUT}/.ninja_log" "${OUT}/host-tools/.ninja_log"
+    if [ -f "${OUT}/CMakeCache.txt" ]; then FRESH="--fresh"; fi
+fi
+cmake --preset "${PRESET}" ${FRESH} > /dev/null
+printf '%s\n' "$COMPILERS" > "$BUILT_WITH"
 if config_stays; then
     echo "      config/game.toml already present"
 else
