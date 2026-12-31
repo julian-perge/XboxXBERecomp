@@ -1,36 +1,317 @@
 namespace core.walk
 
+@derive(Eq, Show)
+pub enum Call {
+    Status
+    Press { button: Option<values.Button>, time: values.Frames, until: Option<str> }
+    Wait { until: str, time: values.Frames }
+}
+
 pub enum Next {
-    Ask { words: Vec<str> }
+    Ask { call: Call }
     Sleep { time: values.Seconds }
     Mark { name: str }
     Pulse { word: str, hold: values.Seconds, rest: values.Seconds }
-    Look { captures: u64, controls: Vec<values.Control>, bars: Option<values.Bars>, within: values.Seconds }
+    LookForControl { controls: Vec<values.Control>, captures: u64, each_within: values.Seconds }
+    LookBack { captures: u64, bars: Option<values.Bars> }
     Finished
     Missed { missed: core.record.Missed }
 }
 
+@derive(Eq, Show)
 pub enum Got {
     Nothing
-    Answer { matched: Option<bool>, value: Option<f64> }
+    Answer { matched: bool }
     Refused { why: str }
-    Seen { draws: Vec<u64>, chosen: Option<str>, has_bars: bool }
-    SawNothing
+    Chosen { control: Option<str> }
+    Drawn { draws: Vec<u64>, has_bars: bool }
 }
 
 pub struct Walker {
     priv walk: values.Walk
     priv pace: values.Pace
     priv step_pad: Option<values.StepPad>
+    priv has_greeted: bool
+    priv is_on_its_way: bool = false
     priv step: u64 = 0
-    priv step_began: Option<f64> = .None
+    priv step_began: f64 = 0.0
+    priv doing: Doing = .Beginning
     priv tries: u64 = 0
+    priv moves: u64 = 0
+    priv last_draws: Vec<u64> = []
 }
 
-pub fn Walker.of(walk: values.Walk, run: values.Run) -> Walker { core.unwritten("P13") }
+@derive(Copy, Eq, Show)
+priv enum Doing {
+    Beginning
+    Acted
+    Rested
+    BetweenPresses { until: f64 }
+    Moved
+    Looked
+    LeftThePage { at: f64 }
+    AskedTheMemory { number: u64 }
+}
 
-pub fn Walker.next(mut w: Walker, now: f64, got: Got) -> Next { core.unwritten("P13") }
+const FRAMES_PER_S: f64 = 60.0
+const BETWEEN_TWO_LOOKS_AT_THE_CLOCK_S: f64 = 0.00001
+const ONE_FRAME: values.Frames = values.Frames { count: 1 }
+const LETTING_GO: values.Frames = values.Frames { count: 30 }
+const CAPTURES_AFTER_A_MOVE: u64 = 4
+const MORE_MOVES_THAN_PRESSES: u64 = 4
+const A_NEW_CAPTURE_WITHIN: values.Seconds = values.Seconds { count: 8.0 }
+const BETWEEN_TWO_LOOKS_BACK: values.Seconds = values.Seconds { count: 0.5 }
 
-pub fn condition(number: values.GuestNumber, is: values.Expected) -> str { core.unwritten("P13") }
+priv fn count_of(time: values.Frames) -> u64 { time.count }
 
-pub fn states_of(walk: values.Walk) -> Vec<str> { core.unwritten("P13") }
+pub fn Call.words(c: Call) -> Vec<str> {
+    match c {
+        .Status => ["status"],
+        .Press { button, time, until } => {
+            let words: Vec<str> = ["press", if button is .Some(b) { b.name() } else { "none" }, "--frames", "${count_of(time)}"]
+            if until is .Some(state) { words.append_move(["--until", state.clone()]) }
+            words
+        }
+        .Wait { until, time } => ["wait", "--until", until.clone(), "--frames", "${count_of(time)}"],
+    }
+}
+
+priv fn calls_only_the_bridge(step: values.Step) -> bool {
+    match step {
+        .Press { .. } | .Wait { .. } | .Tap { .. } | .Delay { .. } | .HoldNoButton { .. } => true,
+        .Mark { .. } | .Choose { .. } | .LeavePage { .. } | .Answer { .. } | .StandStill { .. } | .CloseMessages { .. } | .TapUntil { .. } => false,
+    }
+}
+
+pub fn Walker.of(walk: values.Walk, run: values.Run) -> Walker {
+    let needs_no_status = [step.clone() for step in walk.steps if calls_only_the_bridge(step)].is_empty()
+    Walker { walk: walk.clone(), pace: run.pace, step_pad: run.step_pad, has_greeted: needs_no_status }
+}
+
+pub fn Walker.steps_taken(w: Walker) -> u64 { w.step }
+
+pub fn Walker.is_where(w: Walker, other: Walker) -> bool {
+    w.step == other.step && w.step_began == other.step_began && w.doing == other.doing && w.tries == other.tries && w.moves == other.moves
+}
+
+pub fn Walker.next(mut w: Walker, now: f64, got: Got) -> Next {
+    if got is .Refused(why) { return w.missed(why) }
+    if !w.has_greeted {
+        w.has_greeted = true
+        return .Ask(.Status)
+    }
+    if !w.is_on_its_way {
+        w.is_on_its_way = true
+        w.step_began = now
+    }
+    w.take(now, got)
+}
+
+priv fn Walker.missed(w: Walker, why: str) -> Next { .Missed(core.record.Missed { step: w.step, why: why.clone() }) }
+
+priv fn Walker.pass(mut w: Walker, now: f64) -> Next {
+    w.step += 1
+    w.step_began = now
+    w.doing = .Beginning
+    w.tries = 0
+    w.moves = 0
+    w.take(now, .Nothing)
+}
+
+priv fn Walker.does(mut w: Walker, doing: Doing, next: Next) -> Next {
+    w.doing = doing
+    next.clone()
+}
+
+priv fn Walker.take(mut w: Walker, now: f64, got: Got) -> Next {
+    if w.step >= w.walk.steps.len() { return .Finished }
+    match w.walk.steps[w.step].clone() {
+        .Mark(name) => w.once(now, .Mark(name)),
+        .Delay(time) => w.once(now, .Sleep(time)),
+        .HoldNoButton(time) => w.once(now, .Ask(.Press { button: .None, time, until: .None })),
+        .Press { button, until, again, limit } => w.press(button, until, again, limit, now, got),
+        .Wait { until, limit } => {
+            if got == .Answer(true) { return w.pass(now) }
+            if w.is_over(limit, now) { return w.missed("the state $until did not hold within ${text(limit)}") }
+            w.wait(until, w.step_began + limit.count - now, w.pace.slice_in_wait)
+        }
+        .Tap { button, times } => w.tap(button, times, now),
+        .Choose(choice) => match w.choose(choice, got) {
+            .Going(next) => next.clone(),
+            .Chosen => w.pass(now),
+            .NotChosen => w.missed("the cursor did not reach ${choice.control.name}"),
+        },
+        .LeavePage(page) => w.leave(page, now, got),
+        .Answer { button, until, still_there, times } => w.answer(button, until, still_there, times, now, got),
+        .StandStill { button, still, limit } => w.stand_still(button, still, limit, now, got),
+        .CloseMessages { message, until, limit } => w.close_messages(message, until, limit, now, got),
+        .TapUntil { button, until, limit } => w.tap_until(button, until, limit, now, got),
+    }
+}
+
+priv fn text(time: values.Seconds) -> str { "${values.number_text(time.count)} s" }
+
+priv fn Walker.is_over(w: Walker, limit: values.Seconds, now: f64) -> bool { now - w.step_began >= limit.count }
+
+priv fn Walker.once(mut w: Walker, now: f64, next: Next) -> Next { if w.doing == .Beginning { w.does(.Acted, next) } else { w.pass(now) } }
+
+priv fn Walker.push(mut w: Walker, doing: Doing, button: values.Button, until: Option<str>) -> Next {
+    w.does(doing, .Ask(.Press { button: .Some(button), time: w.pace.press, until: until.clone() }))
+}
+
+priv fn Walker.wait(w: Walker, until: str, left: f64, slice: values.Frames) -> Next {
+    let rest = std.f64.max(std.f64.ceil((left - BETWEEN_TWO_LOOKS_AT_THE_CLOCK_S) * FRAMES_PER_S), 1.0)
+    let is_cut = w.pace.cuts_last_slice_to_the_limit && rest < count_of(slice).to_f64()
+    let time = if is_cut { values.Frames { count: values.FrameCount(rest.to_u64()) } } else { slice }
+    .Ask(.Wait { until: until.clone(), time })
+}
+
+priv fn Walker.press(mut w: Walker, button: values.Button, until: str, again: values.Seconds, limit: values.Seconds, now: f64, got: Got) -> Next {
+    if got == .Answer(true) { return w.pass(now) }
+    if w.doing == .Acted { w.doing = .BetweenPresses(std.num.min(w.step_began + limit.count, now + again.count)) }
+    if w.doing is .BetweenPresses(next_press) && now < next_press { return w.wait(until, next_press - now, w.pace.slice_after_press) }
+    if w.is_over(limit, now) { return w.missed("the state $until did not hold within ${text(limit)} and ${w.tries} presses of ${button.name()}") }
+    w.tries += 1
+    w.push(.Acted, button, .Some(until.clone()))
+}
+
+priv fn Walker.tap(mut w: Walker, button: values.Button, times: u64, now: f64) -> Next {
+    if w.doing == .Acted { return w.does(.Rested, .Sleep(w.pace.gap_after_tap)) }
+    if w.tries == times { return w.pass(now) }
+    w.tries += 1
+    w.push(.Acted, button, .None)
+}
+
+priv fn Walker.pulse(mut w: Walker, doing: Doing, button: values.Button, count: u64) -> Next {
+    let .Some(pad) = w.step_pad else { return w.missed("the values of the game name no times for its scripted pad") }
+    let name = std.text.ascii_upper_str(button.name())
+    let (word, hold) = if count == 1 { (name, pad.one.count) } else { ("${name}x$count", pad.many.count + pad.each_of_many.count * count.to_f64()) }
+    w.does(doing, .Pulse { word, hold: values.Seconds { count: hold }, rest: pad.rest })
+}
+
+priv fn look_for(controls: Vec<values.Control>, captures: u64) -> Next { .LookForControl { controls: controls.clone(), captures, each_within: A_NEW_CAPTURE_WITHIN } }
+
+priv enum Cursor { Going { next: Next }, Chosen, NotChosen }
+
+priv fn Walker.choose(mut w: Walker, choice: values.Choice, got: Got) -> Cursor {
+    if w.doing == .Beginning { return .Going(w.pulse(.Moved, choice.button, choice.presses)) }
+    if w.doing == .Moved { return .Going(w.does(.Looked, look_for([choice.control.clone()], CAPTURES_AFTER_A_MOVE))) }
+    if got is .Chosen(.Some(_)) { return .Chosen }
+    w.moves += 1
+    if w.moves == choice.presses + MORE_MOVES_THAN_PRESSES { return .NotChosen }
+    .Going(w.pulse(.Moved, choice.button, 1))
+}
+
+priv fn Walker.leave(mut w: Walker, page: values.Page, now: f64, got: Got) -> Next {
+    match w.doing {
+        .Acted => {
+            w.doing = .LeftThePage(now)
+            match page.left_when { .Draws { .. } => .LookBack { captures: 1, bars: .None }, .Chosen { control, captures } => look_for([control.clone()], captures) }
+        }
+        .LeftThePage(at) => match (page.left_when, got) {
+            (.Draws { limit, .. }, .Drawn { draws, .. }) => if !draws.is_empty() && limit.allows(draws[draws.len() - 1].to_f64()) { w.pass(now) } else { .Sleep(BETWEEN_TWO_LOOKS_BACK) },
+            (.Draws { within, .. }, _) if now - at < within.count => .LookBack { captures: 1, bars: .None },
+            (.Chosen { .. }, .Chosen(.Some(_))) => w.pass(now),
+            _ => w.leave_again(page, now),
+        },
+        _ => match w.choose(page.leave_by, got) {
+            .Going(next) => next.clone(),
+            .Chosen => w.pulse(.Acted, page.button, 1),
+            .NotChosen => w.missed("the cursor did not reach ${page.leave_by.control.name} on the ${page.name} page"),
+        },
+    }
+}
+
+priv fn Walker.leave_again(mut w: Walker, page: values.Page, now: f64) -> Next {
+    w.tries += 1
+    let is_last = match page.tries { .Times(count) => w.tries >= count, .For(time) => w.is_over(time, now) }
+    if is_last { return w.missed("${page.leave_by.control.name} did not leave the ${page.name} page in ${w.tries} tries") }
+    w.moves = 0
+    w.doing = .Beginning
+    w.leave(page, now, .Nothing)
+}
+
+priv fn Walker.answer(mut w: Walker, button: values.Button, until: values.Control, still_there: Vec<values.Control>, times: u64, now: f64, got: Got) -> Next {
+    if w.doing == .Acted {
+        let controls: Vec<values.Control> = [until.clone()]
+        controls.append_cloned(still_there)
+        return w.does(.Looked, look_for(controls, CAPTURES_AFTER_A_MOVE))
+    }
+    if w.doing == .Looked {
+        let .Chosen(.Some(name)) = got else { return w.missed("neither ${until.name} nor a control before it is chosen after ${button.name()}") }
+        if name == until.name { return w.pass(now) }
+    }
+    if w.tries == times { return w.missed("${until.name} is not chosen after $times presses of ${button.name()}") }
+    w.tries += 1
+    w.pulse(.Acted, button, 1)
+}
+
+pub fn stands_still(still: values.Still, draws: Vec<u64>, has_bars: bool) -> bool {
+    if draws.len() < still.captures || has_bars { return false }
+    let (least, most) = (draws[0], draws[0])
+    for count in draws { least = std.num.min(least, count); most = std.num.max(most, count) }
+    least > 0 && still.draws.allows(least.to_f64()) && still.spread.allows((most - least).to_f64() / least.to_f64())
+}
+
+priv fn Walker.stand_still(mut w: Walker, button: values.Button, still: values.Still, limit: values.Seconds, now: f64, got: Got) -> Next {
+    if w.doing == .Beginning { return w.pulse(.Acted, button, 1) }
+    if w.doing == .Acted { w.step_began = now; w.doing = .Looked }
+    if got is .Drawn { draws, has_bars } {
+        if stands_still(still, draws, has_bars) { return w.pass(now) }
+        w.last_draws = draws.clone()
+        return .Sleep(BETWEEN_TWO_LOOKS_BACK)
+    }
+    if w.is_over(limit, now) { return w.missed("the picture did not stand still within ${text(limit)}, and the last captures have ${w.last_draws} draws") }
+    .LookBack { captures: still.captures, bars: .Some(still.bars.clone()) }
+}
+
+priv fn Walker.ask_the_memory(mut w: Walker, tests: Vec<values.MemoryTest>, number: u64, now: f64) -> Next {
+    if number == tests.len() { return w.pass(now) }
+    w.does(.AskedTheMemory(number), .Ask(.Wait { until: condition(tests[number].number, tests[number].is), time: ONE_FRAME }))
+}
+
+priv fn Walker.close_messages(mut w: Walker, message: str, until: Vec<values.MemoryTest>, limit: values.Seconds, now: f64, got: Got) -> Next {
+    match w.doing {
+        .Acted if got == .Answer(true) => w.ask_the_memory(until, 0, now),
+        .AskedTheMemory(number) if got == .Answer(true) => w.ask_the_memory(until, number + 1, now),
+        .AskedTheMemory(_) => w.push(.Moved, .A, .None),
+        .Moved => w.does(.Rested, .Sleep(w.pace.gap_after_tap)),
+        _ => {
+            if w.is_over(limit, now) { return w.missed("the last $message did not open within ${text(limit)}") }
+            w.does(.Acted, .Ask(.Wait { until: message.clone(), time: w.pace.slice_in_wait }))
+        }
+    }
+}
+
+priv fn Walker.tap_until(mut w: Walker, button: values.Button, until: Vec<values.MemoryTest>, limit: values.Seconds, now: f64, got: Got) -> Next {
+    match w.doing {
+        .AskedTheMemory(number) if got == .Answer(true) => w.ask_the_memory(until, number + 1, now),
+        .AskedTheMemory(_) => {
+            if w.is_over(limit, now) { return w.missed("the memory of the game did not pass the tests within ${text(limit)}") }
+            w.push(.Acted, button, .None)
+        }
+        .Acted => w.does(.Rested, .Ask(.Press { button: .None, time: LETTING_GO, until: .None })),
+        _ => w.ask_the_memory(until, 0, now),
+    }
+}
+
+pub fn address(number: values.GuestNumber) -> str {
+    let kind = match number.kind { .U8 => "u8", .U16 => "u16", .U32 => "u32", .I32 => "i32", .F32 => "f32" }
+    let chain = hex(number.base)
+    for offset in number.offsets { chain = "[$chain]+${hex(offset)}" }
+    "$kind@$chain"
+}
+
+priv fn hex(number: u64) -> str { "0x${std.text.fmt_hex_u64(number, 1)}" }
+
+pub fn condition(number: values.GuestNumber, is: values.Expected) -> str {
+    match is { .Equal(value) => "${address(number)}==$value", .Not(value) => "${address(number)}!=$value" }
+}
+
+pub fn states_of(walk: values.Walk) -> Vec<str> {
+    let states: Vec<str> = []
+    for step in walk.steps {
+        match step { .Press { until, .. } | .Wait { until, .. } => states.push(until.clone()), .CloseMessages { message, .. } => states.push(message.clone()), _ => {} }
+    }
+    states
+}

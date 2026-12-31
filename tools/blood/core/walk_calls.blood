@@ -1,0 +1,111 @@
+namespace core.walk_calls
+
+pub enum Part {
+    Walk { walk: values.Walk }
+    One { words: Vec<str> }
+}
+
+priv fn is_in_an_old_log(step: values.Step) -> bool {
+    match step {
+        .Mark { .. } | .Press { .. } | .Wait { .. } | .Tap { .. } | .Delay { .. } | .HoldNoButton { .. } | .CloseMessages { .. } => true,
+        .Choose { .. } | .LeavePage { .. } | .Answer { .. } | .StandStill { .. } | .TapUntil { .. } => false,
+    }
+}
+
+pub fn parts_of(visit: values.Visit) -> Vec<Part> {
+    let parts: Vec<Part> = []
+    for act in visit.acts {
+        match act {
+            .Walk(walk) => if walk.steps.all({ step => is_in_an_old_log(step) }) { parts.push(.Walk(walk.clone())) },
+            .Frame(_) => parts.push(.One(["frame"])),
+            .AskState { state, .. } => parts.push(.One(core.walk.Call.Wait { until: state.clone(), time: values.Frames { count: 1 } }.words())),
+            .Measure(_) => return parts,
+            .PauseCaptures { .. } | .Capture { .. } | .WaitForDraws { .. } | .PanelPicture { .. } | .DisplayRows { .. } | .Cursor | .Quit => {}
+        }
+    }
+    parts
+}
+
+const ROUNDING_OF_THE_TIMES_S: Vec<f64> = [0.0, -0.0025, 0.0025, -0.005, 0.005]
+const SHORTER_PAUSE_S: f64 = 0.02
+const LONGER_PAUSE_S: f64 = 0.2
+
+priv struct Ahead { walker: core.walk.Walker, slept: f64, next: core.walk.Next }
+
+priv fn ahead(from: core.walk.Walker, now: f64, got: core.walk.Got) -> Ahead {
+    let walker = from.clone()
+    let slept = 0.0
+    let next = walker.next(now, got)
+    loop {
+        match next {
+            .Sleep(time) => slept += time.count,
+            .Mark(_) => {}
+            _ => return Ahead { walker, slept, next },
+        }
+        next = walker.next(now, .Nothing)
+    }
+}
+
+@derive(std.Json)
+priv struct Reply { matched: Option<bool> }
+
+priv fn got(call: core.record.Call) -> core.walk.Got {
+    if !call.is_answer { return .Refused(call.reply.clone()) }
+    let reply = std.json.decode<Reply>(call.reply) catch { std.json.Bad { .. } => return .Refused(call.reply.clone()) }
+    .Answer(reply.matched == .Some(true))
+}
+
+priv enum Followed { Until { call: u64 }, Differs { why: str } }
+
+priv fn follow(walk: values.Walk, run: values.Run, calls: [core.record.Call], first: u64) -> Followed {
+    let could_be: Vec<core.walk.Walker> = [core.walk.Walker.of(walk, run)]
+    let answer: core.walk.Got = .Nothing
+    let left_at: Option<f64> = .None
+    for i in first..=calls.len() {
+        let at = if i < calls.len() { calls[i].at } else { left_at ?? 0.0 }
+        let going: Vec<core.walk.Walker> = []
+        let has_ended = false
+        let wants = ""
+        for walker in could_be {
+            for rounding in ROUNDING_OF_THE_TIMES_S {
+                let one = ahead(walker, at + rounding, answer)
+                match one.next {
+                    .Finished => has_ended = true,
+                    .Missed(missed) => wants = "no call, because the walk ${walk.name} missed: ${missed.why}",
+                    .Ask(call) => {
+                        let pause = at - (left_at ?? at)
+                        wants = "`${std.text.join(call.words(), " ")}` after a pause of ${one.slept} s"
+                        let is_the_call = i < calls.len() && call.words() == calls[i].words && pause >= one.slept - SHORTER_PAUSE_S && pause <= one.slept + LONGER_PAUSE_S
+                        if is_the_call && !going.any({ known => known.is_where(one.walker) }) { going.push(one.walker.clone()) }
+                    }
+                    _ => return .Differs("the walk ${walk.name} looks at captures, and a log of calls has none"),
+                }
+            }
+        }
+        if going.is_empty() {
+            if has_ended { return .Until(i) }
+            let there = if i < calls.len() { "`${std.text.join(calls[i].words, " ")}` after a pause of ${at - (left_at ?? at)} s" } else { "no call" }
+            return .Differs("call ${i + 1} is $there, and the walk ${walk.name} makes $wants")
+        }
+        could_be = going
+        answer = got(calls[i])
+        left_at = .Some(calls[i].at + calls[i].took)
+    }
+    .Differs("the walk ${walk.name} did not end")
+}
+
+/// Whether these walks make the calls that another program recorded, in the same order and with the same pauses. The
+/// answers and the times are those of the record, whose times are rounded to 10 ms.
+pub fn judge(parts: Vec<Part>, run: values.Run, calls: [core.record.Call]) -> core.Verdict {
+    let at: u64 = 0
+    for part in parts {
+        match part {
+            .Walk(walk) => match follow(walk, run, calls, at) { .Until(call) => at = call, .Differs(why) => return .Fail(why.clone()) },
+            .One(words) => {
+                if at == calls.len() || calls[at].words.len() < words.len() || calls[at].words[..words.len()].to_vec() != words { return .Fail("call ${at + 1} is not `${std.text.join(words, " ")}`") }
+                at += 1
+            }
+        }
+    }
+    core.Verdict.passed(at)
+}
