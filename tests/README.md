@@ -6,6 +6,8 @@ blood run recomp.main -- test
 
 This runs every test of the table `tools/blood/live/table.blood` that this computer can run, and ends with one line for each. `blood test` in the root runs the tests of the tools in `tools/blood`. A merge into `main` needs both to pass on Windows, Linux and macOS, because `recomp-build/windows`, `recomp-build/linux` and `recomp-build/macos` cover them ([AGENTS.md](../AGENTS.md)).
 Name tests to run only those, such as `blood run recomp.main -- test memory files`. A test that is named twice runs twice.
+
+A game can have checks that no other game needs. Each is a program in the package `own` in `tools/own` of the game, and `own` in `tools/game/values.blood` names it. `recomp test` in the game starts `own.<name>.main` for each of them, and `recomp test own.<name>` starts one alone. Such a program ends with `host.report.ended`, so that `recomp test` can read its record. A program in `tools/own` that the values do not name fails.
 `--part K/N` runs share K of N. The N shares together run each test once, and the verdict line names the share. On GitHub each share has a job, and the list `test-parts` of `build.yml` sets their number for each system.
 
 A row of the table is a C++ program with its sources, a Blood test in `tools/blood/live/own`, or a `run.py` that has no Blood port yet. A folder here without a row fails the run, and so does a row without its files. A test that needs another system is `not run`, and nothing else is: a missing program is a failure.
