@@ -21,20 +21,124 @@ pub struct Pass {
     pub again: Option<str>
 }
 
+@derive(Eq, Show)
 pub enum Plan {
-    Run
+    Run { why_none_counts: Option<str> }
     RunAgain { why: str }
     Proven { pass: Pass }
 }
 
-pub fn read(text: str, file: str) -> Vec<Pass> fails { core.Problem } { core.unwritten("P31") }
+pub const NOTE: str = "built_with.txt"
+const FROM_COMMIT: str = "built from commit "
+const WITH_SDK: str = " with sdk "
+const CHECKOUT_WITHOUT_CHANGES: str = "built from a checkout without changes"
+
+@derive(Eq, Show)
+pub struct Note { pub compiler: str, pub source: Option<Source> }
+
+@derive(Eq, Show)
+pub struct Source { pub commit: str, pub sdk: str, pub has_changes: bool }
+
+pub fn Note.parse(text: str) -> Note {
+    let lines = text.replace("\r\n", "\n").trim().lines()
+    let note = Note { compiler: "", source: .None }
+    for i in 0..lines.len() {
+        if !lines[i].starts_with(FROM_COMMIT) { continue }
+        note.compiler = std.text.join(lines[..i].to_vec(), "\n")
+        let words = lines[i][FROM_COMMIT.len()..].clone().split(WITH_SDK)
+        if words.len() == 2 { note.source = .Some(Source { commit: words[0].clone(), sdk: words[1].clone(), has_changes: lines[i + 1..].to_vec() != [CHECKOUT_WITHOUT_CHANGES] }) }
+        return note
+    }
+    note.compiler = std.text.join(lines, "\n")
+    note
+}
+
+pub struct Checkout { pub commit: str, pub sdk: str, pub has_changes: bool }
+
+pub struct Program { pub note: Option<Note>, pub not_of_its_build: Vec<str> }
+
+pub struct Now {
+    pub game: str
+    pub options: Vec<str>
+    pub system: values.System
+    pub made: core.record.Made
+    pub same_but_for_documents: Vec<str>
+}
+
+pub fn Now.key(n: Now, mode: values.Mode) -> Key { key_of(n.made, n.game, mode, n.options, n.system) }
+
+priv fn key_of(made: core.record.Made, game: str, mode: values.Mode, options: Vec<str>, system: values.System) -> Key {
+    Key {
+        game: game.clone(), mode, options: options.clone(), system,
+        computer: made.computer.clone(), commit: made.commit.clone(), sdk: made.sdk.clone(), compiler: made.compiler.clone(),
+    }
+}
+
+pub fn unproven(made: core.record.Made) -> Option<str> {
+    match made.built {
+        .Some(.FromTheCommit) => .None,
+        .Some(.Unproven(why)) => .Some(why.clone()),
+        .None => .Some("the record does not say from which commit the program was built"),
+    }
+}
+
+pub fn built(checkout: Checkout, program: Program, same_but_for_documents: Vec<str>) -> core.record.Built {
+    if checkout.has_changes { return .Unproven("the checkout has changes that no commit holds") }
+    let .Some(note) = program.note else { return .Unproven("no $NOTE stands beside the program") }
+    let .Some(source) = note.source else { return .Unproven("$NOTE names no commit, so its last build did not succeed or had no Git checkout") }
+    if note.compiler.is_empty() { return .Unproven("$NOTE names no compiler") }
+    if source.has_changes { return .Unproven("the program was built from a checkout with changes") }
+    if source.commit != checkout.commit && !same_but_for_documents.contains(source.commit) { return .Unproven("the program was built from commit ${short(source.commit)}, and the checkout is at ${short(checkout.commit)}") }
+    let sdk = if checkout.sdk.is_empty() { source.commit.clone() } else { checkout.sdk.clone() }
+    if source.sdk != sdk { return .Unproven("the program was built with sdk ${short(source.sdk)}, and the checkout has ${short(sdk)}") }
+    if !program.not_of_its_build.is_empty() { return .Unproven("${std.text.join(program.not_of_its_build, " and ")} is gone, or changed after $NOTE was written") }
+    .FromTheCommit
+}
+
+priv fn short(commit: str) -> str { commit[..commit.floor_char_boundary(std.num.min(commit.len(), 12))].clone() }
+
+pub fn read(text: str, file: str) -> Vec<Pass> fails { core.Problem } {
+    let lines = text.lines()
+    let out: Vec<Pass> = []
+    for i in 0..lines.len() {
+        out.push(std.json.decode<Pass>(lines[i]) catch { std.json.Bad { .. } => fail damaged(file, i + 1) })
+    }
+    if !text.is_empty() && !text.ends_with("\n") { fail damaged(file, lines.len()) }
+    out
+}
+
+priv fn damaged(file: str, line: u64) -> core.Problem {
+    core.Problem { why: "$file:$line is cut or damaged, so no pass of this ledger counts. Remove that line: its mode then runs once more" }
+}
 
 pub fn Pass.line(p: Pass) -> str { std.json.encode(p) }
 
-pub fn Pass.of(made: core.record.Made, record: core.record.Record, folder: str, report: core.Report, again: Option<str>) -> Option<Pass> { core.unwritten("P31") }
+pub fn Pass.of(made: core.record.Made, record: core.record.Record, folder: str, report: core.Report, again: Option<str>) -> Option<Pass> {
+    let is_proof = report.exit_code() == 0 && record.writer is .Driver && unproven(made).is_none()
+    if !is_proof { return .None }
+    let key = key_of(made, record.game, record.mode, record.options, record.system)
+    let lines = report.text().trim().lines()
+    .Some(Pass { key, date: made.date.clone(), record: folder.clone(), verdict: lines[lines.len() - 1].clone(), again: again.clone() })
+}
 
-pub fn plan(passes: Vec<Pass>, now: Key, has_changes: bool, same_but_for_documents: Vec<str>, again: Option<str>) -> Plan { core.unwritten("P31") }
+priv fn Pass.is_of_the_same_but_for_the_commit(p: Pass, key: Key) -> bool { p.key == (Key { commit: p.key.commit.clone(), ..key.clone() }) }
 
-pub fn is_document(path: str) -> bool { core.unwritten("P31") }
+pub fn commits(passes: Vec<Pass>, key: Key) -> Vec<str> { [pass.key.commit.clone() for pass in passes if pass.is_of_the_same_but_for_the_commit(key)] }
 
-pub fn of_a_release(modes: Vec<values.Mode>, passes: Vec<Pass>, now: Key) -> Vec<values.Mode> { core.unwritten("P31") }
+pub fn plan(passes: Vec<Pass>, now: Now, mode: values.Mode, again: Option<str>) -> Plan {
+    if unproven(now.made) is .Some(why) { return .Run(.Some(why)) }
+    let key = now.key(mode)
+    let proofs = [pass.clone() for pass in passes if pass.is_of_the_same_but_for_the_commit(key) && (pass.key.commit == key.commit || now.same_but_for_documents.contains(pass.key.commit))]
+    if proofs.is_empty() { return .Run(.None) }
+    if again is .Some(why) { .RunAgain(why.clone()) } else { .Proven(proofs[proofs.len() - 1].clone()) }
+}
+
+pub fn changes_only_documents(paths: Vec<str>) -> bool { ![is_document(path) for path in paths].contains(false) }
+
+pub fn is_document(path: str) -> bool { path.ends_with(".md") || path.starts_with("docs/") }
+
+const JUDGE_THE_PACKAGE: [values.Mode; 3] = [.Tools, .Package, .FirstStart]
+
+pub fn of_a_release(modes: Vec<values.Mode>, passes: Vec<Pass>, now: Now) -> Vec<values.Mode> {
+    [mode for mode in modes if JUDGE_THE_PACKAGE.to_vec().contains(mode) || !(plan(passes, now, mode, .None) is .Proven(_))]
+}

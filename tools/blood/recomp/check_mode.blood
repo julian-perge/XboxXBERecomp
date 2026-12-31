@@ -31,11 +31,12 @@ pub fn run(mode: values.Mode, options: Options) -> recomp.Done needs { host.syst
     let check = check_of(mode)?
     if options.replay is .Some(folder) { return .Judged(replay(mode, folder)?) }
     let checkout = host.sdk.game_folder()?
-    match host.ledger.plan(checkout, mode, words_of(options), options.again)? {
+    match host.ledger.plan(checkout, game.GAME.program, program_to_judge(checkout, options), mode, words_of(options), options.again)? {
         .Proven(pass) => { recomp.say("${pass.verdict} (from the ledger, ${pass.date})")?; return .Ended(0) }
-        .Run | .RunAgain { .. } => {}
+        .Run(.Some(why)) => recomp.say("The ledger cannot skip ${mode.name()}: $why")?,
+        .Run(.None) | .RunAgain { .. } => {}
     }
-    let turn = host.turn.take(mode.name())?
+    let turn = host.turn.take(mode.name(), checkout)?
     let judged: Result<core.Report, core.run.Broken> = try { .Ok(in_turn(check, checkout, options)?) } catch {
         core.Problem { why } => .Err(.Problem(why)),
         core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
@@ -61,7 +62,7 @@ pub fn in_turn(check: values.Check, checkout: str, options: Options) -> core.Rep
     host.evidence.save(place.folder, record)?
     let report = replay(check.mode, place.folder)?
     if record.made is .Some(made) {
-        if core.ledger.Pass.of(made, record, place.folder, report, options.again) is .Some(pass) { host.ledger.add(pass)? }
+        if host.ledger.note(made, record, place.folder, report, options.again)? is .Some(why) { recomp.say("The ledger does not hold this pass: $why")? }
     }
     report
 }
@@ -76,5 +77,7 @@ priv fn drive(check: values.Check, place: Place, options: Options) -> core.recor
 }
 
 priv fn words_of(options: Options) -> Vec<str> { if options.package is .Some(folder) { ["--package", folder.clone()] } else { [] } }
+
+priv fn program_to_judge(checkout: str, options: Options) -> str { core.unwritten("P12") }
 
 priv fn place(check: values.Check, checkout: str, options: Options) -> Place needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } { core.unwritten("P12") }

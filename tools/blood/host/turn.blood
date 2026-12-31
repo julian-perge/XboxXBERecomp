@@ -2,19 +2,76 @@ namespace host.turn
 
 pub const OWNER: str = "RECOMP_TURN"
 pub const FILE: str = "turn"
+const HOLDER: str = "turn.json"
+const SECOND_NS: u64 = 1000000000
 
 @derive(Copy, Eq, Show)
 pub enum Kind { Timed, Beside }
 
+const BESIDE: [values.Mode; 3] = [.Build, .Tools, .Package]
+
+pub fn kind(mode: values.Mode) -> Kind { if BESIDE.to_vec().contains(mode) { .Beside } else { .Timed } }
+
+pub fn state_folder() -> str needs { std.sys.Env } fails { core.Problem } {
+    let (name, below) = match std.os.target() {
+        .Windows => ("LOCALAPPDATA", "recomp"),
+        .MacOs => ("HOME", "Library/Application Support/recomp"),
+        _ => {
+            if std.sys.Env.var_non_empty("XDG_STATE_HOME") is .Some(folder) && folder.starts_with("/") { return std.path.join(folder, "recomp") }
+            ("HOME", ".local/state/recomp")
+        }
+    }
+    let .Some(home) = std.sys.Env.var_non_empty(name) else { fail core.Problem { why: "no $name, so there is no folder for the turn and the ledger" } }
+    std.path.join(if std.os.target() is .Windows { home.replace("\\", "/") } else { home }, below)
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Holder { pub id: str, pub what: str }
+
 pub linear struct Turn { priv lock: Option<std.sys.Fs.Lock>, priv id: str }
 
-pub linear struct Watch { priv from_ns: u64, priv next_ns: u64, priv seen: Vec<core.record.Disturbance> }
+pub fn take(what: str, checkout: str) -> Turn needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let turn = wait_for_turn(what)?
+    let left = host.stage.games_left(checkout) catch { e => { turn.release(); fail e } }
+    if !left.is_empty() {
+        turn.release()
+        fail core.Problem { why: "a game of an earlier run still runs: ${std.text.join(["${game.program} (pid ${game.pid})" for game in left], ", ")}. Close it first" }
+    }
+    turn
+}
 
-pub fn kind(mode: values.Mode) -> Kind { core.unwritten("P16") }
+pub fn wait_for_turn(what: str) -> Turn needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = state_folder()?
+    host.files.make_folder(folder)?
+    let path = std.path.join(folder, FILE)
+    let free = std.sys.Fs.try_lock_path(path) catch { e => fail host.files.problem(e) }
+    match move free {
+        .Some(lock) => own(move lock, what, folder)?,
+        .None => {
+            let owner = std.sys.Env.var_non_empty(OWNER)
+            if owner is .Some(id) && noted_holder(folder)? is .Some(holder) && holder.id == id { return Turn { lock: .None, id } }
+            own(std.sys.Fs.lock_path(path) catch { e => fail host.files.problem(e) }, what, folder)?
+        }
+    }
+}
 
-pub fn state_folder() -> str needs { std.sys.Env } fails { core.Problem } { core.unwritten("P16") }
+priv fn own(move lock: std.sys.Fs.Lock, what: str, folder: str) -> Turn needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let id = "${std.sys.Process.pid()}-${std.sys.Clock.wall().ns}"
+    host.files.write(std.path.join(folder, HOLDER), std.json.encode(Holder { id: id.clone(), what: what.clone() })) catch { e => { lock.release(); fail e } }
+    Turn { lock: .Some(move lock), id }
+}
 
-pub fn take(what: str) -> Turn needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { core.unwritten("P16") }
+priv fn noted_holder(folder: str) -> Option<Holder> needs { std.sys.Fs } fails { core.Problem } {
+    let file = std.path.join(folder, HOLDER)
+    if host.files.is_there(file)? { (try std.json.decode<Holder>(host.files.read_text(file)?)).ok() } else { .None }
+}
+
+pub fn holder() -> Option<Holder> needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let folder = state_folder()?
+    host.files.make_folder(folder)?
+    let free = std.sys.Fs.try_lock_path(std.path.join(folder, FILE)) catch { e => fail host.files.problem(e) }
+    match move free { .Some(lock) => { lock.release(); .None }, .None => noted_holder(folder)? }
+}
 
 pub fn Turn.is_borrowed(t: Turn) -> bool { t.lock is .None }
 
@@ -25,8 +82,31 @@ pub fn Turn.release(move t: Turn) needs { std.sys.Fs } {
     if move lock is .Some(held) { held.release() }
 }
 
-pub fn Watch.begin() -> Watch needs { std.sys.Clock } { core.unwritten("P16") }
+const COMPILERS: [str; 20] = ["ar", "c++", "cc", "cc1", "cc1plus", "cl", "clang", "clang++", "clang-cl", "cmake", "g++", "gcc", "ld", "ld.lld", "link", "lld-link", "make", "ninja", "rustc", "xbe_recomp"]
+const GAMES: [str; 2] = ["SimsBustinOut", "Urbz"]
 
-pub fn Watch.look(mut w: Watch, own: Vec<u64>) needs { host.system.System, std.sys.Clock } fails { core.Problem } { core.unwritten("P16") }
+pub linear struct Watch { priv from_ns: u64, priv next_ns: u64, priv seen: Vec<core.record.Disturbance> }
+
+pub fn Watch.begin() -> Watch needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    Watch { from_ns: now, next_ns: now, seen: [] }
+}
+
+priv fn disturbs(program: str) -> bool {
+    let name = host.files.name(program)
+    if name.ends_with(".exe") { name = name[..name.len() - 4].clone() }
+    let version = name.find("-") catch { NotFound { .. } => name.len() }
+    let is_versioned = version + 1 < name.len() && std.text.is_ascii_digit(name.byte(version + 1))
+    if is_versioned { name = name[..version].clone() }
+    COMPILERS.to_vec().contains(name) || GAMES.to_vec().contains(name)
+}
+
+pub fn Watch.look(mut w: Watch, own: Vec<u64>) needs { host.system.System, std.sys.Clock } fails { core.Problem } {
+    let now = std.sys.Clock.now()
+    if now < w.next_ns { return }
+    w.next_ns = now + SECOND_NS
+    let programs = [process.program.clone() for process in host.system.System.processes()? if disturbs(process.program) && !own.contains(process.pid)]
+    if !programs.is_empty() { w.seen.push(core.record.Disturbance { at: (now - w.from_ns).to_f64() / 1000000000.0, load: host.system.System.load(), programs }) }
+}
 
 pub fn Watch.end(move w: Watch) -> Vec<core.record.Disturbance> { let Watch { from_ns: _, next_ns: _, seen } = move w; seen }

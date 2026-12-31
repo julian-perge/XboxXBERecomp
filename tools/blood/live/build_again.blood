@@ -91,4 +91,63 @@ pub fn run(place: live.place.Place, mut c: live.checks.Checks, run: live.build_s
         start_before = start
     }
     for path in FILES_OF_THE_PLAYER { c.that(host.files.is_file("$build/$path")?, "${script.name}: a build with another compiler removes $path") }
+    notes_its_commit(mut c, run, script)?
+}
+
+priv fn git(folder: str, words: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let all: Vec<str> = ["git", "-C", folder.clone(), "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "advice.addEmbeddedRepo=false"]
+    all.append_cloned(words)
+    host.program.must(all, ".", [])?.trim()
+}
+
+priv fn commit_all(folder: str) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let _ = git(folder, ["add", "--all", "."])?
+    let _ = git(folder, ["commit", "--quiet", "--message", "a change"])?
+}
+
+@derive(Copy)
+priv enum Noted { Source { has_changes: bool }, NoSource }
+
+priv struct Change { name: str, files: Vec<(str, str)> = [], is_committed: bool = false, changed_by_the_compiler: str = "", builds_nothing: bool = true, fails: bool = false, noted: Noted }
+
+priv fn changes() -> Vec<Change> {
+    [
+        Change { name: "a commit", noted: .Source(false) },
+        Change { name: "a commit with a document", files: [("README.md", "how to play")], is_committed: true, noted: .Source(false) },
+        Change { name: "a file that no commit holds", files: [("new.txt", "new")], noted: .Source(true) },
+        Change { name: "a file of the SDK that no commit holds", files: [("sdk/new.txt", "new")], noted: .Source(true) },
+        Change { name: "a file that changes while the build runs", files: [("last.cpp", "int FromLast() { return 2 + 3; }\n")], is_committed: true, changed_by_the_compiler: "new.txt", builds_nothing: false, noted: .NoSource },
+        Change { name: "a build that fails", files: [("last.cpp", "no C++\n")], is_committed: true, fails: true, noted: .NoSource },
+    ]
+}
+
+priv fn notes_its_commit(mut c: live.checks.Checks, run: live.build_scripts.Run, script: Script) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let game = "${run.folder}/game"
+    let build = "$game/out/build/${script.preset}"
+    host.files.write("$game/.gitignore", "/out/\n/sdk/\n")?
+    for folder in ["$game/sdk", game.clone()] {
+        let _ = git(folder, ["init", "--quiet", "--initial-branch", "main", "."])?
+        commit_all(folder)?
+    }
+    for change in changes() {
+        for (path, text) in change.files { host.files.write("$game/$path", text)? }
+        if change.is_committed { commit_all(game)? }
+        let start = "${run.folder}/start-of-a-change.txt"
+        note_the_time(start)?
+        let env = script.env.clone()
+        env.push(("PATH", live.build_scripts.path_with("${run.folder}/$OTHER_FOLDER")))
+        if !change.changed_by_the_compiler.is_empty() { env.push(("STAND_IN_CHANGES", live.place.native("$game/${change.changed_by_the_compiler}"))) }
+        let got = live.build_scripts.start(run, live.build_scripts.Case { name: "" }, script.words, env)?
+        let name = "${script.name}: ${change.name}"
+        c.that((got.exit != 0) == change.fails, "$name: it ends with ${got.exit}: ${std.text.fmt_quoted("${got.stdout}${got.stderr}")}")
+        let (all, older) = ages(build, start)?
+        c.that(all > 0 && (all == older) == change.builds_nothing, "$name: $older of $all objects are older than its start")
+        let note = core.ledger.Note.parse(host.files.read_text("$build/${core.ledger.NOTE}")?)
+        let want: Option<core.ledger.Source> = match change.noted {
+            .Source(has_changes) => .Some(core.ledger.Source { commit: git(game, ["rev-parse", "HEAD"])?, sdk: git("$game/sdk", ["rev-parse", "HEAD"])?, has_changes }),
+            .NoSource => .None,
+        }
+        c.that(note.source == want && note.compiler.contains("clang version 1.0.3 "), "$name: its note is $note, not $want")
+        for folder in [game.clone(), "$game/sdk"] { let _ = git(folder, ["clean", "--quiet", "--force"])? }
+    }
 }
