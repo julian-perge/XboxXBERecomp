@@ -1,0 +1,141 @@
+namespace stand_ins.walk
+
+@derive(cli.Command)
+pub struct Options {
+    /// The folder of the made-up checkout
+    @cli.Command(positional: true)
+    checkout: str
+    /// The bridge host that was built
+    @cli.Command(positional: true)
+    program: str
+    /// The file with the commands of the bridge host
+    @cli.Command(positional: true)
+    script: str
+    /// The walks to take, one after the other
+    @cli.Command(positional: true)
+    walks: Vec<str>
+    /// Write the pictures of the made-up menus to this folder first
+    @cli.Command(value_name: "FOLDER")
+    menu: Option<str>
+    /// The walks that one round may have
+    @cli.Command(value_name: "COUNT")
+    most: Option<u64>
+    /// Start the host without its bridge
+    without_bridge: bool
+}
+
+const SECOND: f64 = 1000000000.0
+const NEVER: values.Walk = values.Walk { name: "never", counts: true, steps: [.Wait { until: "never", limit: values.Seconds { count: 60.0 } }] }
+const TAP: values.Walk = values.Walk { name: "tap", counts: true, steps: [.Tap { button: .A, times: 1 }] }
+
+priv fn walk_of(name: str) -> values.Walk fails { core.Problem } {
+    for walk in [stand_ins.walks.TO_ROOM, stand_ins.walks.PAGES, stand_ins.walks.NAMES, stand_ins.walks.TO_CITY, NEVER, TAP] { if walk.name == name { return walk.clone() } }
+    fail core.Problem { why: "no walk has the name $name" }
+}
+
+priv struct Scene { chosen: Option<values.Control> = .None, draws: u64 }
+
+priv fn picture(scene: Scene) -> Vec<u8> fails { core.Problem } {
+    let (width, height): (u64, u64) = (640, 480)
+    let pixels: Vec<u8> = []
+    for y in 0..height {
+        for x in 0..width {
+            let is_warm = if scene.chosen is .Some(control) {
+                let (column, row, b) = (x.to_i64(), y.to_i64(), control.box)
+                column >= b.x && column < b.x + b.width && row >= b.y && row < b.y + b.height
+            } else { false }
+            pixels.append_move(if is_warm { [220, 120, 20, 255] } else { [90, 90, 90, 255] })
+        }
+    }
+    image.bmp_encode(image.Image { w: width.to_u32(), h: height.to_u32(), pixels }) catch { _ => fail core.Problem { why: "the made-up picture cannot be written" } }
+}
+
+priv struct Menu { folder: str, ways: Vec<str> = [] }
+
+priv fn Menu.shows(m: Menu, name: str, scene: Scene) needs { std.sys.Fs } fails { core.Problem } {
+    host.files.write("${m.folder}/$name.bmp", picture(scene)?)?
+    host.files.write("${m.folder}/$name.txt", std.text.join(["$i draw 6 vertices" for i in 0..scene.draws], "\n"))?
+}
+
+priv fn Menu.row(mut m: Menu, name: str, button: str, moves: u64, last: values.Control, draws: u64) needs { std.sys.Fs } fails { core.Problem } {
+    for i in 0..moves {
+        m.shows("$name$i", Scene { draws })?
+        m.ways.push("$name$i $button $name${i + 1}")
+    }
+    m.shows("$name$moves", Scene { chosen: .Some(last.clone()), draws })?
+}
+
+priv fn write_menu(folder: str) needs { std.sys.Fs } fails { core.Problem } {
+    let m = Menu { folder: folder.clone() }
+    m.row("gender", "DOWN", 4, stand_ins.walks.NEXT_MENU, 500)?
+    m.ways.push("gender4 A hair0")
+    m.row("hair", "DOWN", 6, stand_ins.walks.NEXT_MENU, 400)?
+    m.ways.push("hair6 A first")
+    m.shows("first", Scene { chosen: .Some(stand_ins.walks.FIRST_NAME), draws: 430 })?
+    m.ways.push("first RIGHT letters1")
+    m.row("letters", "RIGHT", 10, stand_ins.walks.BACKSPACE, 430)?
+    m.ways.push("letters10 DOWN keys1")
+    m.row("keys", "DOWN", 4, stand_ins.walks.ENTER, 430)?
+    m.ways.push("keys4 A last")
+    m.shows("last", Scene { chosen: .Some(stand_ins.walks.LAST_NAME), draws: 430 })?
+    m.ways.push("last A yes")
+    m.shows("yes", Scene { chosen: .Some(stand_ins.walks.YES), draws: 430 })?
+    m.ways.push("yes A city")
+    m.shows("city", Scene { draws: 720 })?
+    host.files.write("$folder/ways.txt", std.text.join(m.ways, "\n"))?
+}
+
+priv fn game() -> values.Game {
+    let system: values.PerSystem<values.Stop> = stand_ins.walks.everywhere(values.Stop.Terminate { wait: values.Seconds { count: 1.0 } })
+    let run = values.Run {
+        log: stand_ins.walks.everywhere(values.LogFile.Output { file: "run.log" })
+        stop: values.PerSystem { windows: .CloseWindow(values.Seconds { count: 1.0 }), ..system }
+        kept_captures: stand_ins.walks.everywhere(values.KeptCaptures.Last { count: 12 })
+        step_pad: .Some(values.StepPad { one: values.Seconds { count: 0.12 }, many: values.Seconds { count: 0.12 }, each_of_many: values.Seconds { count: 0.0 }, rest: values.Seconds { count: 0.12 } })
+        ..stand_ins.walks.urbz()
+    }
+    values.Game {
+        program: "Game", title: "Game", repo: "", app: values.App { name: "", identifier: "" }, xbe: values.Xbe { sha1: "", also_accepted: [] }, env_prefix: "GAME_",
+        modes: stand_ins.walks.everywhere(Vec.new<str>()), walks_per_round: stand_ins.walks.everywhere(Option<values.Limit>.None), limits: [], places: [], run: .Some(run),
+    }
+}
+
+priv fn take_all(options: Options, run: values.Run, mut r: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+    let most: Option<values.Limit> = if options.most is .Some(count) { .Some(values.Limit { value: count.to_f64(), direction: .AtMost, accepted: .NotAccepted, limits: "the walks of the test" }) } else { .None }
+    let round = host.walker.Round.of(most, std.path.join(options.checkout, host.walker.WALKS_FILE))
+    let hands = host.walker.connect(mut r, run, std.path.join(options.checkout, "states.toml"))?
+    for name in options.walks {
+        let began = std.sys.Clock.now()
+        let has_passed = host.walker.take(walk_of(name)?, run, mut r, hands, round, mut start)?
+        stand_ins.say("walk $name ${if has_passed { "passed" } else { "missed" }} after ${(std.sys.Clock.now() - began).to_f64() / SECOND} s\n")?
+    }
+}
+
+priv fn walk(options: Options) needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+    if options.menu is .Some(folder) { write_menu(folder)? }
+    let game = game()
+    let .Some(run) = game.run else { return }
+    let stage = host.stage.Stage.of(options.checkout, "walk")?
+    stage.wipe()?
+    stage.fill(host.stage.Contents { program: options.program.clone() }, .OfTheBuild)?
+    let switches: Vec<(str, str)> = [("XBE_BRIDGE", "1"), ("GAME_STEP", std.path.join(stage.data(), host.walker.STEP_FILE))]
+    let r = host.run.start(game, stage, host.run.Start { words: ["walk", if options.without_bridge { "off" } else { "on" }, options.script.clone()], switches })?
+    let start = core.record.Start.with_nothing("walk")
+    let took: Result<(), core.run.Broken> = try { .Ok(take_all(options, run, mut r, mut start)?) } catch {
+        core.Problem { why } => .Err(.Problem(why)),
+        core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
+    }
+    let _ = r.stop()
+    stand_ins.say("${std.json.encode(start)}\n")?
+    match took { .Ok(_) => {}, .Err(broken) => broken.raise()? }
+}
+
+pub fn run(options: Options) -> u8 needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem } {
+    try {
+        walk(options)?
+        0
+    } catch {
+        core.Problem { why } => { stand_ins.say("problem $why\n")?; 1 }
+        core.run.Interrupted { signal } => core.run.Interrupted { signal }.exit_code(),
+    }
+}

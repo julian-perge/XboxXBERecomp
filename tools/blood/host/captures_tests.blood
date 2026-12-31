@@ -1,0 +1,57 @@
+namespace host.captures
+
+const FOLDER: str = "/stage/cap"
+
+priv fn written(name: str, second: i64, files: [str]) needs { std.sys.Fs } fails { core.Problem } {
+    let folder = std.path.join(FOLDER, name)
+    host.files.make_folder(folder)?
+    for file in files { host.files.write(std.path.join(folder, file), "0001 draw 6 vertices\n0002 clear\n0003 draw 3 vertices\n")? }
+    let time = std.sys.FileTime.At { value: std.time.Timestamp { ns: second * 1000000000 } }
+    std.sys.Fs.set_times(folder, time, time) catch { e => fail host.files.problem(e) }
+}
+
+priv fn names(captures: Vec<Capture>) -> Vec<str> { [host.files.name(one.folder) for one in captures] }
+
+test "the newest capture can still be in writing, and one without a picture is not finished" {
+    provide { std.sys.MemFs } {
+        assert finished(FOLDER, .All)?.is_empty()
+        written("000009", 1, [PICTURE, LIST])?
+        assert finished(FOLDER, .All)?.is_empty()
+        written("000001", 2, [LIST])?
+        written("000002", 3, [PICTURE, LIST])?
+        written("000000", 4, [PICTURE, LIST])?
+        host.files.write("$FOLDER/$PAUSE", "")?
+        assert names(finished(FOLDER, .All)?) == ["000009", "000002"]
+        assert names(begun(FOLDER)?) == ["000009", "000001", "000002", "000000"]
+    }
+}
+
+test "captures of one moment have the order of their names, and only the last ones are kept" {
+    provide { std.sys.MemFs } {
+        for name in ["d", "a", "e", "c", "b"] { written(name, 5, [PICTURE])? }
+        assert names(finished(FOLDER, .Last(2))?) == ["c", "d"]
+        assert names(begun(FOLDER)?) == ["c", "d", "e"]
+        assert names(finished(FOLDER, .Last(2))?) == ["c", "d"]
+    }
+}
+
+test "the draws of a capture come from its list" {
+    provide { std.sys.MemFs } {
+        written("a", 1, [PICTURE, LIST])?
+        written("b", 2, [PICTURE])?
+        assert [draws(one)? for one in begun(FOLDER)?] == [2, 0]
+    }
+}
+
+test "a pause begins and ends as often as it is asked to" {
+    provide { std.sys.MemFs } {
+        host.files.make_folder(FOLDER)?
+        for _ in 0..2 { pause(FOLDER, true)?; assert host.files.is_there("$FOLDER/$PAUSE")? }
+        for _ in 0..2 { pause(FOLDER, false)?; assert !host.files.is_there("$FOLDER/$PAUSE")? }
+    }
+}
+
+test "the last capture that the log names after a line counts, with the folders of each system" {
+    let log = core.log.lines("[ 1.0] vulkan: frame captured to /a/cap/000001\n[ 2.0] d3d12: frame captured to C:\\a\\cap\\000002\r\n[ 3.0] d3d12: frame captured to C:\\a\\cap\\000003\r\n[ 4.0] end\n")
+    assert newest_in(log, 0) == .Some("000003") && newest_in(log, 2) == .Some("000003") && newest_in(log, 3) == .None
+}
