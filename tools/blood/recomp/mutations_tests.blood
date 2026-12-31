@@ -76,6 +76,28 @@ test "a test that is too slow in the VM of Blood is run natively, and one that f
     assert refused_by_the_vm("{\"refusals\": [], \"choices\": [${std.text.join(ended, ", ")}]}")? == ["a.Timeout"]
 }
 
+priv fn fault_of(check: str, case: Option<str>) -> core.mutations.Mutation {
+    core.mutations.Mutation { name: "stands_still", check: core.mutations.Check.Command { words: ["test", check.clone()], criterion: check.clone() }, case: case.clone(), file: "a", search: "a", replace: "b", expect: "c", why: "d" }
+}
+
+test "a fault has three times the seconds of its row, and at least five minutes" {
+    assert limit_s(fault_of("speed", .None)) == 408
+    assert limit_s(fault_of("speed", .Some("a speed with two limits"))) == 300
+    assert limit_s(fault_of("no such row", .None)) == 300
+}
+
+test "a fault whose check hangs is named at once, and its check gives no report" {
+    provide { std.sys.Host } {
+        let hangs = try ended(["git", "-c", "alias.wait=!sleep 20", "wait"], ".", [], 1)
+        assert hangs is .Err(core.Problem { why }) && why == "git still ran after 1 s"
+    }
+    provide { std.sys.Stdio.Capture } {
+        let run = without_a_report(Check { mutation: fault_of("speed", .None), side: .Faulty }, "git still ran after 1 s")
+        assert run is .NoReport("git still ran after 1 s")
+        assert std.sys.Stdio.Capture.stdout_text()? == "stands_still, with the fault: git still ran after 1 s\n"
+    }
+}
+
 test "a test that ended in the VM of Blood keeps that outcome when another one is run natively" {
     let ended = [r#"{"name": "a.STOP", "refusal": "", "observation": {"stop": "STOP", "detail": "of the VM"}}"#.replace("STOP", stop) for stop in ["Complete", "Failure", "Timeout"]]
     ended.push(r#"{"name": "a.foreign", "refusal": "host effects require native execution", "observation": null}"#)

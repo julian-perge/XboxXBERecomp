@@ -57,6 +57,18 @@ test "a program of this one is not told where the record of this one goes, unles
     }
 }
 
+test "a start that names no limit ends at the limit of this program, and its own programs are not told that limit" {
+    provide { std.sys.Host } {
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set(LIMIT_S, "2")?) } {
+            let before = std.sys.Clock.now()
+            assert run(["git", "-c", "alias.wait=!sleep 20", "wait"], ".", [])? is .NoExitCode("git still ran after 2 s")
+            assert std.sys.Clock.now() - before < 15000000000
+            let .Ended(told) = start(Call { words: ["git", "-c", "alias.tell=!echo \"[$$$LIMIT_S]\"", "tell"], limit_s: 20 })? else { assert false; return }
+            assert told.stdout == "[]\n"
+        }
+    }
+}
+
 test "a blood that this program starts follows the pin of its own folder" {
     provide { std.sys.Host } {
         provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("BLOOD_TOOLCHAIN_ACTIVE", "1")?) } {
