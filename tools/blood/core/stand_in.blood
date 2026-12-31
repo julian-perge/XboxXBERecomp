@@ -5,10 +5,8 @@ namespace core.stand_in
 
 /// cmake/XbeRecomp.cmake looks for it at 0xF00, so that an executable made from the file runs no other XBE.
 const MARK: str = "STAND-IN XBE, NOT THE GAME"
-const BASE: u64 = 0x10000
-const HEADER: u64 = 0x1000
-const RETAIL_ENTRY_KEY: u32 = 0xA8FC57AB
-const RETAIL_THUNK_KEY: u32 = 0x5B6D40B6
+const BASE: u64 = core.xbe_write.BASE
+const HEADER: u64 = core.xbe_write.HEADER
 const RET: Vec<u8> = b"\xc3"
 const JMP_EAX: Vec<u8> = b"\xff\xe0"
 const NOP_RET: Vec<u8> = b"\x90\xc3"
@@ -82,10 +80,6 @@ priv fn sample_code(at: u64) -> Vec<u8> fails { core.Problem } {
     b.into_vec()
 }
 
-priv fn put(mut b: std.bytes.Bytes, at: u64, words: [u64]) {
-    for i in 0..words.len() { b.put_u32_le(at + 4 * i, words[i].to_u32()) }
-}
-
 priv fn put_bytes(mut b: std.bytes.Bytes, at: u64, bytes: [u8]) { b.copy_from_slice(at, bytes, 0, bytes.len()) }
 
 /// `newest` is the build of the XDK for a config that names none.
@@ -114,27 +108,19 @@ pub fn build(c: core.xbe_config.Config, sources: [str], newest: u64) -> Vec<u8> 
     addresses.sort()
     for at in addresses { if code.get_view(at) is .Some(bytes) { put_bytes(mut text, at - start, bytes.view_of()) } }
 
-    let header = std.bytes.Bytes.from_vec(Vec.filled(HEADER, 0))
-    put_bytes(mut header, 0, b"XBEH")
-    put(mut header, 0x104, [BASE, HEADER, start + text.len() - BASE])
-    put(mut header, 0x110, [0x178])
-    put(mut header, 0x118, [BASE + 0x200, 1, BASE + 0x400])
-    header.put_u32_le(0x128, entry.to_u32() ^ RETAIL_ENTRY_KEY)
-    header.put_u32_le(0x158, THUNK.to_u32() ^ RETAIL_THUNK_KEY)
-    put(mut header, 0x160, [1, BASE + 0x700])
-    put(mut header, 0x200, [0x1D0])
-    let title = if c.xbe("title") is .Some(v) { core.xbe_config.number(v, "title in [xbe]")? } else { 0 }
-    put(mut header, 0x208, [title])
-    put(mut header, 0x400, [6, start, text.len(), HEADER, text.len(), BASE + 0x600])
     let sections: Vec<toml.Value> = if c.xbe("code_sections") is .Some(.Array(items)) { items.clone() } else { [] }
-    let section = if !sections.is_empty() && sections[0] is .Str(v) { v.clone() } else { ".text" }
-    put_bytes(mut header, 0x600, section)
-    put_bytes(mut header, 0x700, "XAPILIB")
-    let xdk = if c.xbe("xdk") is .Some(v) { core.xbe_config.number(v, "xdk in [xbe]")? } else { newest }
-    header.put_u16_le(0x708, 1)
-    header.put_u16_le(0x70C, xdk.to_u16())
-    put(mut header, THUNK - BASE, [0x80000001])
-    put_bytes(mut header, 0xF00, MARK)
-    header.push_bytes(text)
-    header.into_vec()
+    let section = core.xbe_write.Section {
+        name: if !sections.is_empty() && sections[0] is .Str(v) { v.clone() } else { ".text" },
+        at: start,
+        data: text.into_vec(),
+    }
+    let image = core.xbe_write.Image {
+        section: .Some(section),
+        entry,
+        thunk: THUNK,
+        title_id: if c.xbe("title") is .Some(v) { core.xbe_config.number(v, "title in [xbe]")? } else { 0 },
+        xdk: .Some(if c.xbe("xdk") is .Some(v) { core.xbe_config.number(v, "xdk in [xbe]")? } else { newest }),
+    }
+    // One import, the first of the kernel.
+    core.xbe_write.build(image, [(THUNK - BASE, b"\x01\x00\x00\x80"), (0xF00, std.bytes.of_str(MARK))])
 }
