@@ -1,0 +1,63 @@
+/// Wrong command lines of rlctl.py, standin_site.py and setup_cases.py, and of the commands in their place. Each ends with 2.
+namespace recomp.cases
+
+const TRY_HELP: str = "\nFor more information, try '--help'.\n"
+const RLCTL_USAGE: str = "usage: rlctl.py [-h] {start,call,snap,click,pick,wait,press,shot,stop} ...\nrlctl.py: error:"
+const WAIT_USAGE: str = "usage: rlctl.py wait [-h] state seconds texts [texts ...]\nrlctl.py wait: error:"
+const NEW_WAIT_USAGE: str = "Usage: recomp launcher ctl wait <STATE> <SECONDS> <TEXT> [OTHER_TEXT]...\n"
+const SITE_USAGE: str = "usage: standin_site.py [-h] [--port PORT] [--catalog CATALOG] folder\nstandin_site.py: error:"
+const NEW_SITE_USAGE: str = "Usage: recomp launcher site [OPTIONS] <FOLDER>\n"
+const SETUP_USAGE: str = """
+    usage: setup_cases.py [-h] --disc DISC [--other OTHER] [--work WORK]
+                          [--small-drive SMALL_DRIVE]
+                          game [CASE ...]
+    setup_cases.py: error:
+    """
+
+priv struct Refused { name: str, words: Vec<str>, old: str, new: str }
+
+priv fn refused_line(r: Refused, old: Vec<str>, new: Vec<str>) -> core.compare.Case {
+    core.compare.Case { name: r.name.clone(), input: .Empty, old: old.clone(), new: new.clone(), wanted: [differs(.Stderr, "${r.old}\n", r.new, OTHER_PARSER)] }
+}
+
+priv fn refused_ctl(r: Refused) -> core.compare.Case { refused_line(r, old_ctl(r.words), new_ctl(r.words)) }
+
+priv fn refused_site(r: Refused) -> core.compare.Case { refused_line(r, old_site(r.words), new_site(r.words)) }
+
+priv fn refused_setup(r: Refused) -> core.compare.Case { refused_line(r, old_setup(r.words), new_setup(r.words)) }
+
+priv fn missing(what: str) -> str { "error: the following required arguments were not provided:\n  $what\n\n" }
+
+pub fn launcher_usage() -> core.compare.Tool {
+    let ctl_commands = "Usage: recomp launcher ctl <COMMAND>\n$TRY_HELP"
+    let known = "first, second, kill-translate, kill-compile, kill-link, kill-update, two-at-once, wrong-disc, empty-file, cut-image, only-xbe, read-only, full-drive"
+    let cases: Vec<core.compare.Case> = [
+        refused_ctl(Refused { name: "ctl_without_a_command", words: [], old: "$RLCTL_USAGE the following arguments are required: command", new: "error: 'recomp launcher ctl' requires a subcommand but one was not provided\n\n$ctl_commands" }),
+        refused_ctl(Refused {
+            name: "ctl_with_an_unknown_command", words: ["nope"],
+            old: "$RLCTL_USAGE argument command: invalid choice: 'nope' (choose from 'start', 'call', 'snap', 'click', 'pick', 'wait', 'press', 'shot', 'stop')",
+            new: "error: unrecognized subcommand 'nope'\n\n$ctl_commands",
+        }),
+        refused_ctl(Refused { name: "ctl_without_a_text", words: ["wait", "state", "5"], old: "$WAIT_USAGE the following arguments are required: texts", new: "${missing("<TEXT>")}$NEW_WAIT_USAGE$TRY_HELP" }),
+        refused_ctl(Refused {
+            name: "ctl_with_no_number", words: ["wait", "state", "soon", "Ready"], old: "$WAIT_USAGE argument seconds: invalid float value: 'soon'",
+            new: "error: invalid value 'soon' for '<SECONDS>': expected a number\n\n$NEW_WAIT_USAGE$TRY_HELP",
+        }),
+        refused_site(Refused { name: "site_without_a_folder", words: [], old: "$SITE_USAGE the following arguments are required: folder", new: "${missing("<FOLDER>")}$NEW_SITE_USAGE$TRY_HELP" }),
+        refused_site(Refused {
+            name: "site_with_no_port", words: [".", "--port", "x"], old: "$SITE_USAGE argument --port: invalid int value: 'x'",
+            new: "error: invalid value 'x' for '--port <PORT>': expected a number\n\n$NEW_SITE_USAGE$TRY_HELP",
+        }),
+        refused_setup(Refused {
+            name: "setup_without_a_disc", words: ["game"], old: "$SETUP_USAGE the following arguments are required: --disc",
+            new: "${missing("--disc <DISC>")}Usage: recomp launcher setup-cases [OPTIONS] --disc <DISC> <GAME> [CASE]...\n$TRY_HELP",
+        }),
+        // Windows has no case read-only, so the list is another one there.
+        core.compare.Case { systems: [.MacOs, .Linux], ..refused_setup(Refused {
+            name: "setup_with_an_unknown_case", words: ["game", "--disc", "disc.iso", "third"],
+            old: "$SETUP_USAGE argument CASE: invalid choice: 'third' (choose from '${known.replace(", ", "', '")}', '[]')",
+            new: "no case `third`. The cases are $known\n",
+        }) },
+    ]
+    core.compare.Tool { name: "launcher_usage", commit: LAUNCHER_COMMIT, cases }
+}

@@ -59,11 +59,19 @@ priv fn is_full(data: str) -> bool needs { std.sys.Clock, std.sys.Fs } fails { c
     false
 }
 
+/// A process that goes on after the game. It ends when the test has removed the data folder, however long that takes.
+priv fn stay_behind(data: str) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    for _ in 0..LONG_S * 20 {
+        if !host.files.is_there(data)? { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
 /// The exit code of the setup, whose last line is on stdout.
 pub fn prepare() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let words = std.os.args()
     let fault = std.sys.Env.var_non_empty(FAULT) ?? ""
-    if words[0] == "stay-behind" { std.sys.Clock.sleep(std.time.seconds(4)); return 0 }
+    if words[0] == "stay-behind" { stay_behind(words[1])?; return 0 }
     let .Some(disc) = option(words, "--game") else { stand_ins.say("wrong-input game No disc was chosen.\n")?; return 2 }
     if why_no_disc(disc)? is .Some(why) { stand_ins.say("wrong-input game $why\n")?; return if fault == "wrong-code" { 7 } else { 2 } }
 
