@@ -160,11 +160,15 @@ priv fn Check.floors(mut c: Check, items: Vec<host.archive.Item>) needs { std.sy
 priv fn Check.executable(mut c: Check, items: Vec<host.archive.Item>, package: str, system: core.release.System, exe: Vec<u8>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let (passed, refusals) = core.release.made_for(exe, c.xbe_sha1)
     c.judge(passed, refusals)?
-    if system is .Macos | .Linux { c.judge("the executable holds no sub_ symbols and is ${exe.len()} bytes", core.release.game_code(exe.len(), c.dump(exe, core.release.SYMBOLS)?, c.release.executable_bytes))? }
+    if system is .Macos | .Linux {
+        let refusals = core.release.game_functions(c.dump(exe, core.release.SYMBOLS)?)
+        refusals.append_move(core.release_limits.too_large(exe.len(), c.release.executable_bytes))
+        c.judge("the executable holds no sub_ symbols and is ${exe.len()} bytes", refusals)?
+    }
     match system {
         .Macos => {
             let files = [(file.name.clone(), core.release.Loads.of(file.bytes)) for file in programs(items, core.release.is_mach_o)]
-            let floor = core.release.macos_version(c.release.oldest_macos)
+            let floor = core.release_limits.macos_version(c.release.oldest_macos)
             let (homebrew, newer): (Vec<str>, Vec<str>) = ([], [])
             for (name, loads) in files {
                 homebrew.append_move(core.release.homebrew_libraries(name, loads))
