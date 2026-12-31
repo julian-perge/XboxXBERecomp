@@ -1,0 +1,78 @@
+namespace core
+
+priv fn report(verdicts: Vec<Verdict>, may_skip: Option<str>) -> Report {
+    let criteria: Vec<Criterion> = []
+    let lines: Vec<Line> = []
+    for i in 0..verdicts.len() {
+        criteria.push(Criterion { id: "c$i", may_skip: may_skip.clone() })
+        lines.push(Line { criterion: "c$i", verdict: verdicts[i].clone() })
+    }
+    Report.of("MyGame", criteria, lines)
+}
+
+test "each verdict has its line, and the verdict line counts them" {
+    let r = report([.passed(3), .Fail("too dark"), .CouldNotJudge("no log"), .NotRun("no game")], .Some("no game"))
+    assert r.text() == """
+        PASS MyGame c0: 3 compared
+        FAIL MyGame c1: too dark
+        COULD NOT JUDGE MyGame c2: no log
+        NOT RUN MyGame c3: no game
+        VERDICT fail: 1 passed, 1 failed, 1 could not be judged, 1 not run
+
+        """
+}
+
+test "the exit codes 0, 1, 3 and 4" {
+    let skip: Option<str> = .Some("no game")
+    assert report([.passed(1), .NotRun("no game")], skip).exit_code() == 0
+    assert report([.passed(1), .Fail("no"), .CouldNotJudge("no log")], skip).exit_code() == 1
+    assert report([.passed(1), .CouldNotJudge("no log")], skip).exit_code() == 3
+    assert report([.NotRun("no game")], skip).exit_code() == 4
+    assert report([.NotRun("no game")], skip).text().contains("VERDICT not run: 0 passed")
+    assert report([.CouldNotJudge("no log")], skip).text().contains("VERDICT could not judge: 0 passed")
+    assert report([.passed(1)], skip).text().contains("VERDICT pass: 1 passed")
+}
+
+test "a check that compared nothing fails" {
+    assert Verdict.passed(0) == .Fail("it compared nothing")
+    assert report([.passed(0)], .None).exit_code() == 1
+}
+
+test "an empty report fails" {
+    let r = Report.of("MyGame", [], [])
+    assert r.exit_code() == 1
+    assert r.text().contains("FAIL MyGame report: it compared nothing")
+}
+
+test "a missing, a doubled and an unknown line fail" {
+    let two: Vec<Criterion> = [Criterion { id: "a" }, Criterion { id: "b" }]
+    let missing = Report.of("MyGame", two, [Line { criterion: "a", verdict: .passed(1) }])
+    assert missing.exit_code() == 1
+    assert missing.text().contains("FAIL MyGame b: it has no line in the report")
+
+    let pass_a = Line { criterion: "a", verdict: .passed(1) }
+    let doubled = Report.of("MyGame", [Criterion { id: "a" }], [pass_a.clone(), pass_a.clone()])
+    assert doubled.exit_code() == 1
+    assert doubled.text().contains("FAIL MyGame a: it has 2 lines in the report")
+
+    let unknown = Report.of("MyGame", [Criterion { id: "a" }], [pass_a.clone(), Line { criterion: "x", verdict: .passed(1) }])
+    assert unknown.exit_code() == 1
+    assert unknown.text().contains("FAIL MyGame x: no criterion has this name")
+}
+
+test "a criterion that stands twice in the list fails, also with one line or two" {
+    let twice: Vec<Criterion> = [Criterion { id: "a" }, Criterion { id: "b" }, Criterion { id: "a" }]
+    let (a, b) = (Line { criterion: "a", verdict: .passed(1) }, Line { criterion: "b", verdict: .passed(1) })
+    let given: Vec<Vec<Line>> = [[a.clone(), b.clone()], [a.clone(), b.clone(), a.clone()]]
+    for lines in given {
+        let r = Report.of("MyGame", twice, lines)
+        assert r.exit_code() == 1
+        assert r.text().contains("FAIL MyGame a: the list of criteria has it 2 times")
+        assert r.text().contains("PASS MyGame b: 1 compared")
+    }
+}
+
+test "not run is a failure where the list does not allow it, or for another reason" {
+    assert report([.passed(1), .NotRun("no uv")], .None).exit_code() == 1
+    assert report([.passed(1), .NotRun("no uv")], .Some("no game")).exit_code() == 1
+}

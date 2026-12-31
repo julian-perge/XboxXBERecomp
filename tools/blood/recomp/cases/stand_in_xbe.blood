@@ -1,0 +1,206 @@
+/// tools/stand_in_xbe.py and `recomp xbe stand-in`.
+namespace recomp.cases
+
+const COMMIT: str = "46de75f896a7a01d09c06525273aaf6850de6a05"
+const BUSTINOUT: str = "fc276862fa595e21b26fb2fbf60e5c4d8b5b99fe"
+const URBZ: str = "c9c00ad45f930f6b4667f8bbfde45de7016f4e12"
+
+/// It uses each part of a config that names an address.
+const EVERY_PART: str = """
+    includes = ["more.toml"]
+    [xbe]
+    path = "assets/default.xbe"
+    title = 0x12345678
+    entry = 0x20000
+    xdk = 5558
+    code_sections = ["CODE", "D3D"]
+    [functions]
+    "0x21000" = ""
+    "139520" = "decimal"
+    [symbols]
+    D3DDevice_Swap = 0x22000
+    D3DDevice_Clear = 0
+    [names]
+    Main = 0x22100
+    [[hook]]
+    at = 0x23000
+    call = "Hook"
+    on_true = "ret"
+    on_false = 0x23010
+    [[function]]
+    at = 0x24000
+    end = 0x24010
+    [[switch]]
+    at = 0x24000
+    targets = [0x24004, 0x23000, 0x24008]
+    """
+const SOURCE: str = """
+    X86_FUNC(__imp__sub_00026000);
+    X86_FUNC(sub_00027000) { __imp__sub_00026000(ctx, base); my_sub_00028000(); sub_0002900(); sub_0002A0000(); }
+    """
+const SMALL: str = """
+    [xbe]
+    path = "assets/default.xbe"
+    [functions]
+    "0x30000" = ""
+    """
+const OLD_HELP: str = """
+    usage: stand_in_xbe.py [-h] [game]
+
+    Writes a stand-in for a game's XBE, so that the game builds without the game.
+
+      uv run sdk/tools/stand_in_xbe.py [GAME FOLDER]
+
+    It reads config/*.toml and the sub_<address> names in src of the game folder, and writes
+    assets/<xbe>. Each address that they name holds a function of a few bytes, and the entry point holds
+    one of each instruction in SAMPLE, so that the translated code calls the runtime as a game does. The
+    file has no byte of the game. xbe_recomp translates it as it translates the game, and the executable
+    that comes out plays no other XBE.
+
+    It never replaces a file that it did not write.
+
+    positional arguments:
+      game
+
+    options:
+      -h, --help  show this help message and exit
+
+    """
+const NEW_HELP: str = """
+    Write a stand-in for the XBE of a game, to build the game without it
+
+    Usage: recomp xbe stand-in <GAME_FOLDER>
+
+    Arguments:
+      <GAME_FOLDER>  The game folder
+
+    Options:
+      -h, --help  Print help
+
+    """
+const NO_FOLDER: str = """
+    error: the following required arguments were not provided:
+      <GAME_FOLDER>
+
+    Usage: recomp xbe stand-in <GAME_FOLDER>
+
+    For more information, try '--help'.
+
+    """
+
+/// The old tool took the start folder. The new one starts in the SDK, where that is never the game.
+const FUNCTIONS: str = "[xbe]\npath = \"assets/default.xbe\"\n[functions]\n"
+/// Each form of a number that Python takes in a key.
+const ADDRESS_FORMS: str = """
+    "0x21000" = ""
+    "0X21010" = ""
+    "0x2_1020" = ""
+    "0x_21030" = ""
+    "0o410100" = ""
+    "0O41_0120" = ""
+    "0b100001000001100000" = ""
+    "0B_1000_0100_0001_110000" = ""
+    "135296" = ""
+    "135_312" = ""
+    "+0x210A0" = ""
+    " 0x210b0\\t" = ""
+    """
+const FOLDER_IS_REQUIRED: str = "the game folder is a required argument, because the tool starts in the SDK"
+const NO_TRACEBACK: str = "a sentence with the file or the value, and not a traceback"
+const OTHER_PARSER: str = "the usage text is the one of cli.Command and not of argparse"
+
+priv fn differs(part: core.compare.Part, old: str, new: str, why: str) -> core.compare.Difference {
+    core.compare.Difference { part, old: old.clone(), new: new.clone(), why: why.clone() }
+}
+
+/// Another usage text for a word that the command line has no place for.
+priv fn unknown(word: str, tip: str) -> core.compare.Difference {
+    differs(
+        .Stderr,
+        "usage: stand_in_xbe.py [-h] [game]\nstand_in_xbe.py: error: unrecognized arguments: $word\n",
+        "error: unexpected argument '$word' found\n\n${tip}Usage: recomp xbe stand-in <GAME_FOLDER>\n\nFor more information, try '--help'.\n",
+        OTHER_PARSER,
+    )
+}
+
+priv fn case(name: str, input: core.compare.Input, files: Vec<core.compare.File>) -> core.compare.Case {
+    called(name, input, files, .Sdk, ["{game}"], ["{game}"])
+}
+
+/// `old` and `new` are the words after each tool's own name.
+priv fn called(name: str, input: core.compare.Input, files: Vec<core.compare.File>, start_in: core.compare.Folder, old: Vec<str>, new: Vec<str>) -> core.compare.Case {
+    let old_line: Vec<str> = ["uv", "run", "--quiet", "--python", "3.15", "{sdk}/tools/stand_in_xbe.py"]
+    old_line.append_cloned(old)
+    let new_line: Vec<str> = ["xbe", "stand-in"]
+    new_line.append_cloned(new)
+    core.compare.Case { name: name.clone(), input: input.clone(), files: files.clone(), start_in, old: old_line, new: new_line }
+}
+
+priv fn file(path: str, text: str) -> core.compare.File {
+    core.compare.File { path: path.clone(), content: .Text(text.clone()) }
+}
+
+priv fn small() -> core.compare.File { file("config/game.toml", SMALL) }
+
+pub fn stand_in_xbe() -> core.compare.Tool {
+    let cases: Vec<core.compare.Case> = [
+        case("template", .Sdk("templates/game"), []),
+        case("bustinout", .Repo { name: "bustinout-recomp", commit: BUSTINOUT }, []),
+        case("urbz", .Repo { name: "urbz-recomp", commit: URBZ }, []),
+        case("every_part", .Empty, [
+            file("config/game.toml", EVERY_PART),
+            file("config/more.toml", "[functions]\n\"0x25000\" = \"\"\n[symbols]\nD3DDevice_Swap = 0x2F000\n"),
+            file("src/game/hooks.cpp", SOURCE),
+            file("src/deep/er/names.h", "void sub_0002b000();\n"),
+            file("src/notes.txt", "sub_00040000"),
+        ]),
+        case("two_xbes", .Empty, [
+            small(),
+            file("config/another.toml", "[xbe]\npath = \"assets/other/second.xbe\"\nxdk = 4831\n[functions]\n\"0x50000\" = \"\"\n"),
+        ]),
+        case("no_xbe_path", .Empty, [file("config/game.toml", "[functions]\n\"0x30000\" = \"\"\n")]),
+        case("no_config_folder", .Empty, []),
+        case("below_the_first_section", .Empty, [file("config/game.toml", "[xbe]\npath = \"a.xbe\"\n[functions]\n\"0x10FFF\" = \"\"\n")]),
+        case("address_forms", .Empty, [file("config/game.toml", "$FUNCTIONS$ADDRESS_FORMS")]),
+        case("address_zero", .Empty, [file("config/game.toml", "$FUNCTIONS\"0_0\" = \"\"")]),
+        case("address_below_zero", .Empty, [file("config/game.toml", "$FUNCTIONS\"0x30000\" = \"\"\n\"-0x5\" = \"\"")]),
+        core.compare.Case {
+            wanted: [differs(.Stderr, "{traceback} ValueError: invalid literal for int() with base 0: '021000'\n", "`021000` is not an address\n", NO_TRACEBACK)],
+            ..case("address_with_a_leading_zero", .Empty, [file("config/game.toml", "$FUNCTIONS\"021000\" = \"\"")])
+        },
+        case("the_highest_address", .Empty, [file("config/game.toml", "$FUNCTIONS\"0xFFFFFEEF\" = \"\"")]),
+        core.compare.Case {
+            wanted: [differs(.Stderr, "{traceback} struct.error: 'I' format requires 0 <= number <= 4294967295\n", "0xfffffef0 is too high: the code that follows it does not fit in 32 bits.\n", NO_TRACEBACK)],
+            ..case("an_address_that_is_too_high", .Empty, [file("config/game.toml", "$FUNCTIONS\"0xFFFFFEF0\" = \"\"")])
+        },
+        case("a_later_xbe_below_the_first_section", .Empty, [small(), file("config/z.toml", "[xbe]\npath = \"z.xbe\"\n[functions]\n\"0x5\" = \"\"\n")]),
+        core.compare.Case {
+            wanted: [differs(.Stderr, "{traceback} tomllib.TOMLDecodeError: Expected ']' at the end of a table declaration (at end of document)\n", "{game}/config/z.toml:1: expected ']' to close the table header\n", NO_TRACEBACK)],
+            ..case("a_later_config_is_broken", .Empty, [small(), file("config/z.toml", "[bad")])
+        },
+        core.compare.Case {
+            wanted: [differs(.Stderr, "{traceback} UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 7: invalid start byte\n", "{game}/src/z.cpp: byte 7 is not UTF-8\n", NO_TRACEBACK)],
+            ..case("a_source_is_no_text", .Empty, [small(), core.compare.File { path: "src/z.cpp", content: .Bytes(b"int a;\n\xff\n") }])
+        },
+        case("another_xbe_in_the_way", .Empty, [small(), file("assets/default.xbe", "XBEH, and no mark of a stand-in")]),
+        case("an_older_stand_in", .Empty, [small(), file("assets/default.xbe", "XBEH STAND-IN XBE, NOT THE GAME")]),
+        core.compare.Case { runs: 2, ..case("second_run", .Empty, [small()]) },
+        called("start_folder", .Empty, [small()], .Game, ["."], ["."]),
+        core.compare.Case {
+            wanted: [
+                differs(.Exit, "0", "2", FOLDER_IS_REQUIRED),
+                differs(.Stdout, "assets/default.xbe: a stand-in, 4382 bytes\n", "", FOLDER_IS_REQUIRED),
+                differs(.Stderr, "", NO_FOLDER, FOLDER_IS_REQUIRED),
+                differs(.Written, "assets/default.xbe 4382 51192597f44dc74ce5ff8275ca99584da1443d7de25d252072386fab1bc1980d", "", FOLDER_IS_REQUIRED),
+            ],
+            ..called("no_folder", .Empty, [small()], .Game, [], []),
+        },
+        core.compare.Case { wanted: [differs(.Stdout, OLD_HELP, NEW_HELP, OTHER_PARSER)], ..called("help", .Empty, [small()], .Sdk, ["--help"], ["--help"]) },
+        core.compare.Case { wanted: [unknown("--nope", "  tip: to pass '--nope' as a value, use '-- --nope'\n\n")], ..called("unknown_option", .Empty, [small()], .Sdk, ["--nope", "{game}"], ["--nope", "{game}"]) },
+        core.compare.Case { wanted: [unknown("b", "")], ..called("two_folders", .Empty, [small()], .Sdk, ["{game}", "b"], ["{game}", "b"]) },
+        case("bustinout_real_xbe", .Repo { name: "bustinout-recomp", commit: BUSTINOUT }, [
+            core.compare.File { path: "assets/default.xbe", content: .Kept("bustinout-recomp/default.xbe") },
+        ]),
+    ]
+    core.compare.Tool { name: "stand_in_xbe", commit: COMMIT, cases }
+}

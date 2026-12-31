@@ -373,7 +373,7 @@ function(xbe_launcher_files target)
     set(${target}_LAUNCHER_FILES ${out} PARENT_SCOPE)
 endfunction()
 
-# tools/stand_in_xbe.py writes this mark into its file at 0xF00. An executable made from that file runs no other XBE,
+# `recomp xbe stand-in` writes this mark into its file at 0xF00. An executable made from that file runs no other XBE,
 # also not the releases that the game lists.
 function(xbe_refuse_other_releases xbe_file)
     file(READ ${xbe_file} mark OFFSET 3840 LIMIT 26 HEX)

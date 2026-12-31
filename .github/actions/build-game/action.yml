@@ -1,7 +1,7 @@
 name: Build a game with a stand-in XBE
 description: >-
   Builds the game in the workspace with the SDK in its sdk folder. It needs no file of the game, because
-  tools/stand_in_xbe.py writes a stand-in for the XBE.
+  `recomp xbe stand-in` of the SDK writes a stand-in for the XBE.
 inputs:
   changes-in:
     description: The checkout whose pull request this is. One that changes only documents skips the build.
@@ -12,10 +12,6 @@ runs:
     - id: changes
       shell: bash
       run: sdk/.github/docs_only.sh "${{ inputs.changes-in }}" | tee -a "$GITHUB_OUTPUT"
-    - if: steps.changes.outputs.docs_only != 'true'
-      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-      with:
-        enable-cache: false
     # build.bat prefers this LLVM 20 to the clang of Visual Studio, whose C++ library needs Clang 22:
     # https://github.com/julian-perge/XboxXBERecomp/issues/204
     - if: steps.changes.outputs.docs_only != 'true' && runner.os == 'Windows'
@@ -29,9 +25,15 @@ runs:
         libxi-dev libxfixes-dev libxss-dev libxtst-dev libwayland-dev wayland-protocols libxkbcommon-dev
         libdecor-0-dev libegl-dev libgl-dev libpipewire-0.3-dev libpulse-dev libasound2-dev libusb-1.0-0-dev
         libdbus-1-dev libudev-dev
+    # Blood starts in the SDK, because a game needs no Blood file for this.
+    - if: steps.changes.outputs.docs_only != 'true'
+      uses: ./sdk/.github/actions/blood
+      with:
+        sdk: sdk
     - if: steps.changes.outputs.docs_only != 'true'
       shell: bash
-      run: uv run sdk/tools/stand_in_xbe.py
+      working-directory: sdk
+      run: blood --frozen run recomp.main -- xbe stand-in ..
     # A failed build starts once more and goes on where it stopped, because one failed download of a
     # dependency fails the configure step: https://github.com/julian-perge/bustinout-recomp/issues/187
     - if: steps.changes.outputs.docs_only != 'true' && runner.os == 'Windows'

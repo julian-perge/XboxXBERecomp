@@ -3,7 +3,7 @@
 # requires-python = ">=3.15"
 # dependencies = []
 # ///
-"""Checks that xbe_recomp translates the stand-in XBE of tools/stand_in_xbe.py.
+"""Checks that xbe_recomp translates the stand-in XBE of `recomp xbe stand-in`.
 
   uv run tests/stand_in_xbe/run.py
 
@@ -21,7 +21,7 @@ REPO = HERE.parent.parent
 OUT = REPO / "out" / "stand_in_xbe"
 # tests/x86_oracle builds the same program in this folder, so the second of the two tests has it
 TOOLS = REPO / "out" / "x86_oracle" / "host-tools"
-MAKE = REPO / "tools" / "stand_in_xbe.py"
+MAKE = ("blood", "run", "recomp.main", "--", "xbe", "stand-in")
 
 CONFIG = """
 includes = ["more.toml"]
@@ -60,7 +60,7 @@ FUNCTIONS = {0x20000, 0x21000, 0x22000, 0x23000, 0x24000, 0x25000, 0x26000, 0x27
 
 
 def run(*command: str | Path) -> subprocess.CompletedProcess:
-    return subprocess.run(command, capture_output=True, text=True, check=False)
+    return subprocess.run(command, cwd=REPO, capture_output=True, text=True, check=False)
 
 
 def build_recompiler() -> Path:
@@ -83,9 +83,9 @@ def main() -> int:
     failed = []
     xbe = OUT / "assets" / "default.xbe"
 
-    made = run("uv", "run", MAKE, OUT)
+    made = run(*MAKE, OUT)
     if made.returncode:
-        sys.exit(f"FAIL: {MAKE.name} ended with {made.returncode}: {made.stderr}")
+        sys.exit(f"FAIL: {' '.join(MAKE)} ended with {made.returncode}: {made.stderr}")
     config = OUT / "config" / "game.toml"
     recompiled = run(build_recompiler(), config, "--xdk", REPO / "xdk")
     if recompiled.returncode:
@@ -104,12 +104,12 @@ def main() -> int:
         failed.append("xbe_recomp does not know an instruction of the sample")
 
     before = xbe.stat().st_mtime_ns
-    run("uv", "run", MAKE, OUT)
+    run(*MAKE, OUT)
     if xbe.stat().st_mtime_ns != before:
         failed.append("a second run writes the same file again, which rebuilds the game")
     game = b"XBEH" + bytes(0x2000)
     xbe.write_bytes(game)
-    if run("uv", "run", MAKE, OUT).returncode == 0 or xbe.read_bytes() != game:
+    if run(*MAKE, OUT).returncode != 1 or xbe.read_bytes() != game:
         failed.append("it replaces an XBE that is not a stand-in")
     print("\n".join([*(f"FAIL {why}" for why in failed), "FAIL" if failed else "PASS"]))
     return 1 if failed else 0

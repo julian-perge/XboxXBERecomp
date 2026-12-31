@@ -1,0 +1,144 @@
+/// A stand-in for a game's XBE. Each address that the config or the source of the game names holds a function of a
+/// few bytes, and the entry point holds one of each instruction in SAMPLE, so that the translated code calls the
+/// runtime as a game does. The file has no byte of the game.
+namespace core.stand_in
+
+/// cmake/XbeRecomp.cmake looks for it at 0xF00, so that an executable made from the file runs no other XBE.
+const MARK: str = "STAND-IN XBE, NOT THE GAME"
+const BASE: u64 = 0x10000
+const HEADER: u64 = 0x1000
+const RETAIL_ENTRY_KEY: u32 = 0xA8FC57AB
+const RETAIL_THUNK_KEY: u32 = 0x5B6D40B6
+const RET: Vec<u8> = b"\xc3"
+const JMP_EAX: Vec<u8> = b"\xff\xe0"
+const NOP_RET: Vec<u8> = b"\x90\xc3"
+const PADDING: u8 = 0xCC
+const THUNK: u64 = 0x10800
+const SAMPLE: str = """
+    d9f8 d9f5 d9fe d9ff d9f2 d9f3 d9f0 d9f1 d9fd d9fa d9f4 d9fc d9e1 db28 db38 db18 df38 df18 dfe0 d938
+    d928 d8d9 f3a5 f3ab f2ae f3a6 fc f00fc101 f00fb111 f00101 8701 f00901 f02101 f03101 f00fc709 0f31
+    0fa2 fa 0f51c1 f30f51c1 0f53c1 0f52c1 0f58c1 f30f2cc1 f30f2ac1 0fc6c11b 0f28c1 0fc2c101 0f2fc1
+    0f50c1 0f5dc1 0f5fc1 0fae18 0fae10 0ffdc1 0fe5c1 0f67c1 0fd1c1 0f6fc1 0f77 0f70c11b 0ff5c1 f7e1
+    f7f1 f7f9 0fafc1 0fa4c805 0facc805 0fa3c8 0fabc8 0fbcc1 0fbdc1 0fc8 99 9e 9f 11c8 19c8 d1d0 d1d8
+    c1c003 0f94c0 0f44c1 0fb6c1 0fbec1 60 61 9c 9d ffd0 648925 00000000
+    """
+
+/// Whether the file at the place of the XBE is a stand-in, which may be replaced.
+pub fn is_stand_in(file: [u8]) -> bool {
+    let end = std.num.min(file.len(), HEADER)
+    std.bytes.find(file, 0, end, MARK) < end
+}
+
+/// The addresses in the names `sub_<address>` and `__imp__sub_<address>` of a source file.
+priv fn named(source: str, names: regex.Matcher, mut code: Map<i64, Vec<u8>>) fails { core.Problem } {
+    for found in names.captures_all(source) {
+        if found.text(source, 1) is .Some(digits) { code.insert(core.xbe_config.address("0x$digits")?, RET.clone()) }
+    }
+}
+
+priv fn code_of(c: core.xbe_config.Config, sources: [str]) -> Map<i64, Vec<u8>> fails { core.Problem } {
+    let code: Map<i64, Vec<u8>> = Map.new()
+    for key in c.keys("functions") { code.insert(core.xbe_config.address(key)?, RET.clone()) }
+    for table in ["symbols", "names"] {
+        for value in c.values(table) {
+            let at = core.xbe_config.place(value, "an address in [$table]")?
+            if at != 0 { code.insert(at, RET.clone()) }
+        }
+    }
+    let names = regex.Matcher.compile(r"(?:\b|__imp__)sub_([0-9A-Fa-f]{8})\b", regex.CompileOptions {}) catch {
+        regex.Refused { .. } => fail core.Problem { why: "the pattern of the function names does not compile" },
+    }
+    for source in sources { named(source, names, mut code)? }
+    for item in c.items("function") { code.insert(core.xbe_config.field(item, "at")?, RET.clone()) }
+    for hook in c.items("hook") {
+        code.insert(core.xbe_config.field(hook, "at")?, NOP_RET.clone())
+        for key in ["on_true", "on_false"] {
+            if hook.get_int(key) is .Some(_) {
+                let at = core.xbe_config.field(hook, key)?
+                if !code.contains(at) { code.insert(at, RET.clone()) }
+            }
+        }
+    }
+    for table in c.items("switch") {
+        code.insert(core.xbe_config.field(table, "at")?, JMP_EAX.clone())
+        for target in table.get_array("targets") ?? [] {
+            let at = core.xbe_config.place(target, "a target of [[switch]]")?
+            if !code.contains(at) { code.insert(at, RET.clone()) }
+        }
+    }
+    code
+}
+
+priv fn sample_code(at: u64) -> Vec<u8> fails { core.Problem } {
+    let hex = SAMPLE.replace(" ", "").replace("\n", "")
+    let body = std.text.from_hex(hex) catch { std.Malformed { .. } => fail core.Problem { why: "SAMPLE is not hexadecimal" } }
+    let b = std.bytes.Bytes.from_vec(move body)
+    b.push_bytes(b"\xff\x15")
+    b.push_u32_le(THUNK.to_u32())
+    let table = at + b.len() + 7
+    b.push_bytes(b"\xff\x24\x85")
+    for word in [table, table + 8, table + 9] { b.push_u32_le(word.to_u32()) }
+    b.push_bytes(NOP_RET)
+    b.into_vec()
+}
+
+priv fn put(mut b: std.bytes.Bytes, at: u64, words: [u64]) {
+    for i in 0..words.len() { b.put_u32_le(at + 4 * i, words[i].to_u32()) }
+}
+
+priv fn put_bytes(mut b: std.bytes.Bytes, at: u64, bytes: [u8]) { b.copy_from_slice(at, bytes, 0, bytes.len()) }
+
+/// `newest` is the build of the XDK for a config that names none.
+pub fn build(c: core.xbe_config.Config, sources: [str], newest: u64) -> Vec<u8> fails { core.Problem } {
+    let code = code_of(c, sources)?
+    let given = if c.xbe("entry") is .Some(v) { core.xbe_config.place(v, "entry in [xbe]")? } else { 0 }
+    let addresses = code.keys()
+    addresses.sort()
+    let first: i64 = addresses.get(0) ?? (BASE + HEADER).to_i64()
+    let entry = if given != 0 { given } else { first }
+    if !code.contains(entry) { addresses.push(entry) }
+    addresses.sort()
+    let lowest = addresses[0]
+    if lowest < (BASE + HEADER).to_i64() {
+        let hex = std.text.fmt_hex_u64((if lowest < 0 { -lowest } else { lowest }).to_u64(), 0)
+        fail core.Problem { why: "${if lowest < 0 { "-" } else { "" }}0x$hex is below the first section of an XBE." }
+    }
+    let (entry, start, highest) = (entry.to_u64(), lowest.to_u64(), addresses[addresses.len() - 1].to_u64())
+    let sample = (highest + 32) / 16 * 16
+    let sampled = sample_code(sample)?
+    if sample + sampled.len() > 0x100000000 {
+        fail core.Problem { why: "0x${std.text.fmt_hex_u64(highest, 0)} is too high: the code that follows it does not fit in 32 bits." }
+    }
+    let jump = std.bytes.Bytes.from_vec(b"\xe9")
+    jump.push_u32_le((sample - entry - 5).to_u32())
+    code.insert(entry.to_i64(), jump.into_vec())
+    code.insert(sample.to_i64(), sampled.clone())
+    addresses.push(sample.to_i64())
+
+    let text = std.bytes.Bytes.from_vec(Vec.filled(sample + sampled.len() - start, PADDING))
+    for at in addresses { if code.get_view(at) is .Some(bytes) { put_bytes(mut text, at.to_u64() - start, bytes.view_of()) } }
+
+    let header = std.bytes.Bytes.from_vec(Vec.filled(HEADER, 0))
+    put_bytes(mut header, 0, b"XBEH")
+    put(mut header, 0x104, [BASE, HEADER, start + text.len() - BASE])
+    put(mut header, 0x110, [0x178])
+    put(mut header, 0x118, [BASE + 0x200, 1, BASE + 0x400])
+    header.put_u32_le(0x128, entry.to_u32() ^ RETAIL_ENTRY_KEY)
+    header.put_u32_le(0x158, THUNK.to_u32() ^ RETAIL_THUNK_KEY)
+    put(mut header, 0x160, [1, BASE + 0x700])
+    put(mut header, 0x200, [0x1D0])
+    let title = if c.xbe("title") is .Some(v) { core.xbe_config.number(v, "title in [xbe]")? } else { 0 }
+    put(mut header, 0x208, [title])
+    put(mut header, 0x400, [6, start, text.len(), HEADER, text.len(), BASE + 0x600])
+    let sections: Vec<toml.Value> = if c.xbe("code_sections") is .Some(.Array(items)) { items.clone() } else { [] }
+    let section = if !sections.is_empty() && sections[0] is .Str(v) { v.clone() } else { ".text" }
+    put_bytes(mut header, 0x600, section)
+    put_bytes(mut header, 0x700, "XAPILIB")
+    let xdk = if c.xbe("xdk") is .Some(v) { core.xbe_config.number(v, "xdk in [xbe]")? } else { newest }
+    header.put_u16_le(0x708, 1)
+    header.put_u16_le(0x70C, xdk.to_u16())
+    put(mut header, THUNK - BASE, [0x80000001])
+    put_bytes(mut header, 0xF00, MARK)
+    header.push_bytes(text)
+    header.into_vec()
+}

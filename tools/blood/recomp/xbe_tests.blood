@@ -1,0 +1,30 @@
+namespace recomp.xbe
+
+test "a config stands on the layout of its XDK and on its includes, which stand on theirs" {
+    provide { std.sys.MemFs } {
+        host.files.write("xdk/5558/layout.toml", "[symbols]\nfrom_xdk = 1\nshared = 1\n")?
+        host.files.write("config/deep/most.toml", "[symbols]\nfrom_most = 4\nshared = 4\n")?
+        host.files.write("config/more.toml", "includes = [\"deep/most.toml\"]\n[symbols]\nfrom_more = 2\nshared = 2\n")?
+        host.files.write("config/game.toml", "includes = [\"more.toml\"]\n[xbe]\nxdk = 5558\n[symbols]\nown = 3\nshared = 3\n")?
+        let config = core.xbe_config.Config.new()
+        add_config(mut config, "config/game.toml", "xdk")?
+        assert config.keys("symbols") == ["from_xdk", "shared", "from_most", "from_more", "own"]
+        assert core.xbe_config.number(config.values("symbols")[1], "shared")? == 3
+    }
+}
+
+test "a config that is no TOML gives its path and line" {
+    provide { std.sys.MemFs } {
+        host.files.write("config/game.toml", "[xbe]\npath = \n")?
+        let config = core.xbe_config.Config.new()
+        assert (try add_config(mut config, "config/game.toml", "xdk")) is .Err(core.Problem { why }) && why.starts_with("config/game.toml:2: ")
+    }
+}
+
+test "the newest XDK is the largest build with signatures" {
+    provide { std.sys.MemFs } {
+        for path in ["xdk/4831/signatures.toml", "xdk/5849/signatures.toml", "xdk/5933/layout.toml"] { host.files.write(path, "")? }
+        assert newest("xdk")? == 5849
+        assert (try newest("nothing")) is .Err(_)
+    }
+}

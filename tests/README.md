@@ -4,7 +4,7 @@
 uv run tests/run.py
 ```
 
-This runs every `tests/*/run.py` that this computer can run. A merge into `main` needs it to pass on Windows, Linux and macOS, because `recomp-build/windows`, `recomp-build/linux` and `recomp-build/macos` cover it ([AGENTS.md](../AGENTS.md)).
+This runs every `tests/*/run.py` that this computer can run. `blood test` in the root runs the tests of the tools in `tools/blood`. A merge into `main` needs it to pass on Windows, Linux and macOS, because `recomp-build/windows`, `recomp-build/linux` and `recomp-build/macos` cover it ([AGENTS.md](../AGENTS.md)).
 A new folder with a `run.py` needs no entry anywhere, unless it runs on one system only (`ONLY_ON` in `tests/run.py`).
 Name folders to run only those, such as `uv run tests/run.py memory files`.
 
@@ -17,8 +17,21 @@ The shader oracle runs on Windows only and the stand-in test on macOS only, so a
 uv run tests/stand_in_xbe/run.py
 ```
 
-It checks that `xbe_recomp` translates the file that `tools/stand_in_xbe.py` writes for a made-up game, with a function at each address that a config or a source file names.
-Run it before you merge a change in `tools/stand_in_xbe.py` or in the config that `xbe_recomp` reads. It needs `uv`, `clang`, `cmake` and `ninja` on PATH.
+It checks that `xbe_recomp` translates the file that `recomp xbe stand-in` writes for a made-up game, with a function at each address that a config or a source file names.
+Run it before you merge a change in `tools/blood/core/stand_in.blood` or in the config that `xbe_recomp` reads. It needs `uv`, `blood`, `clang`, `cmake` and `ninja` on PATH.
+
+## Old tools beside their Blood ports
+
+```
+blood run recomp.main -- compare [TOOL]
+```
+
+For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool and the new one on the same game folder. It compares the exit code, stdout, stderr and the written files. The old tool runs from a checkout of the last commit that has it, which `compare` fetches from GitHub into `out/compare`, so the file can be gone from the tree. It needs `uv` and `git`.
+
+- The output of the old tool must be the record `tests/compare/<tool>/<case>.json`. The new tool must give that record too, except for the differences that the case lists with their old text, new text and reason.
+- `--record` writes the record of a case that has none. A record does not change after that: a changed one fails, because the old tool does not give it.
+- A case with a file from a game needs `RECOMP_RECORDS`, a folder outside the repository that holds the file and the record. It is `not run` when the variable is not set.
+- A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
 
 ## Rules
 
@@ -26,7 +39,7 @@ Run it before you merge a change in `tools/stand_in_xbe.py` or in the config tha
 uv run tests/rules/run.py
 ```
 
-It searches the source and the commits of the branch for what `AGENTS.md` forbids, and each finding names what to use instead.
+It searches the source and the commits of the branch for what `AGENTS.md` forbids, such as a new script under `tools` or `tests`, and each finding names what to use instead.
 `--root <checkout>` checks another checkout, and `--base <commit>` names the commit that the branch started from (default: the merge base with `origin/main`).
 
 ## x86 oracle

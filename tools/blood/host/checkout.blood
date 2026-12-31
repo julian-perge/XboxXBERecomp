@@ -1,0 +1,20 @@
+/// One commit of a repository of this project, as files.
+namespace host.checkout
+
+const OWNER: str = "https://github.com/julian-perge"
+
+/// Fetches the commit by its SHA and writes its files to `<folder>/<repo>-<commit>`. It has a Git folder of its own, so
+/// it needs no history of the checkout that it runs in, which is shallow on GitHub, and it changes nothing there. Line
+/// ends are the ones of the repository on every system.
+pub fn at(repo: str, commit: str, folder: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let place = std.path.join(folder, "$repo-$commit")
+    if host.files.is_there(place)? { return place }
+    let part = "$place.part"
+    host.files.remove(part)?
+    host.files.make_folder(part)?
+    host.program.must(["git", "init", "--quiet", "."], part, [])?
+    host.program.must(["git", "fetch", "--quiet", "--depth", "1", "$OWNER/$repo.git", commit.clone()], part, [])?
+    host.program.must(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "checkout", "--quiet", "FETCH_HEAD"], part, [])?
+    host.files.rename(part, place)?
+    place
+}

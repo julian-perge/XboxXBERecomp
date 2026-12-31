@@ -1,0 +1,84 @@
+/// Files and folders, with a sentence for each failure.
+namespace host.files
+
+priv fn problem(e: std.sys.IoError) -> core.Problem { core.Problem { why: "${e.path}: ${reason(e.kind)}" } }
+
+priv fn reason(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "no such file or folder",
+        .Denied | .NotPermitted => "permission denied",
+        .IsDir => "is a folder",
+        .NotDir => "is not a folder",
+        .Exists => "is there already",
+        .Other(code) => "error $code of the system",
+        _ => "cannot be read or written",
+    }
+}
+
+pub fn is_there(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    std.sys.Fs.exists(path) catch { e => fail problem(e) }
+}
+
+pub fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { core.Problem } {
+    std.sys.Fs.read(path) catch { e => fail problem(e) }
+}
+
+pub fn read_text(path: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    std.sys.Fs.read_text(path) catch {
+        std.Malformed { at } => fail core.Problem { why: "$path: byte $at is not UTF-8" },
+        std.sys.IoError { path: at, kind } => fail problem(std.sys.IoError { path: at.clone(), kind }),
+    }
+}
+
+/// Writes the file in place and makes its folder.
+pub fn write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { core.Problem } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        let file = std.sys.Fs.open(path, .Truncate)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.write_all(file, bytes)?
+    } catch { e => fail problem(e) }
+}
+
+pub fn make_folder(path: str) needs { std.sys.Fs } fails { core.Problem } {
+    std.sys.Fs.make_dir_all(path) catch { e => fail problem(e) }
+}
+
+/// The names in a folder, sorted. A folder that is not there has none.
+pub fn names(folder: str) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
+    if !is_there(folder)? { return [] }
+    [entry.name.clone() for entry in std.sys.Fs.list(folder) catch { e => fail problem(e) }]
+}
+
+/// The paths of all files below a folder, relative to it and with `/`. Hidden files count, and a linked folder is not
+/// entered. A folder that is not there has none.
+pub fn below(folder: str) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
+    let out: Vec<str> = []
+    for entry in std.sys.Fs.list(folder) catch { std.sys.IoError { kind: .NotFound, .. } => [], e => fail problem(e) } {
+        if entry.kind is .Dir {
+            for inner in below(std.path.join(folder, entry.name))? { out.push("${entry.name}/$inner") }
+        } else {
+            out.push(entry.name.clone())
+        }
+    }
+    out
+}
+
+pub fn stat(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { core.Problem } {
+    std.sys.Fs.stat(path) catch { e => fail problem(e) }
+}
+
+/// Removes a folder with all that is in it. A link in it is removed and not followed.
+pub fn remove(folder: str) needs { std.sys.Fs } fails { core.Problem } {
+    std.sys.Fs.remove_tree(folder) catch { e => fail problem(e) }
+}
+
+pub fn rename(from_path: str, to_path: str) needs { std.sys.Fs } fails { core.Problem } {
+    std.sys.Fs.rename(from_path, to_path) catch { e => fail problem(e) }
+}
+
+/// The absolute path, with `/` on every system.
+pub fn absolute(path: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let full = std.sys.Fs.resolve(path) catch { e => fail problem(e) }
+    if std.os.target() is .Windows { full.replace("\\", "/") } else { full }
+}
