@@ -19,7 +19,7 @@ priv fn place_in(root: str, xbe: str) -> recomp.check_mode.Place needs { std.sys
     let checkout = "$root/checkout"
     host.files.write("$checkout/assets/default.xbe", xbe)?
     let program = recomp.check_mode.built_program(my_game(), checkout)
-    recomp.check_mode.Place { checkout: checkout.clone(), program, stage: host.stage.Stage.of(checkout, "build")?, folder: "$root/evidence", round: host.walker.Round.of(.None, "$root/walks.txt") }
+    recomp.check_mode.Place { game: my_game(), checkout: checkout.clone(), program, stage: host.stage.Stage.of(checkout, "build")?, folder: "$root/evidence", round: host.walker.Round.of(.None, "$root/walks.txt") }
 }
 
 priv fn write_build_script(place: recomp.check_mode.Place, text: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -44,7 +44,7 @@ priv fn a_build_that_ends_with_0() needs { host.system.System, std.sys.Env, std.
     let place = place_in(host.files.absolute(path)?, TEXT_OF_THE_XBE)?
     write_build_script(place, "for n in 1 2 3 4 5 6 7 8 9 10 11 12 13; do echo \"line $$n\"; done; echo a warning >&2; mkdir -p '${host.files.parent(place.program)}'; echo a program > '${place.program}'")?
     let (build, said) = provide { std.sys.Stdio.Capture } {
-        let build = build_of(my_game(), check([.BuildExit]), place)?
+        let build = build_of(check([.BuildExit]), place)?
         (build, std.sys.Stdio.Capture.stdout_text()?)
     }
     assert build.exit == .Some(0) && build.xbe_sha1 == .Some(my_game().xbe.sha1.clone())
@@ -69,7 +69,7 @@ test "a build that fails gives its exit code and no program, also with an old pr
         defer std.r#test.TempDir.close_quiet(move dir)
         let place = place_in(host.files.absolute(path)?, TEXT_OF_THE_XBE)?
         host.files.write(place.program, "an old program")?
-        let build = provide { WithABuildThatFails } { build_of(my_game(), check([.BuildExit]), place)? }
+        let build = provide { WithABuildThatFails } { build_of(check([.BuildExit]), place)? }
         assert build.exit == .Some(7) && build.program.is_none()
     }
 }
@@ -80,11 +80,11 @@ test "another XBE is not built" {
         let path = dir.path().clone()
         defer std.r#test.TempDir.close_quiet(move dir)
         let place = place_in(host.files.absolute(path)?, "another XBE")?
-        let build = build_of(my_game(), check([.BuildExit]), place)?
+        let build = build_of(check([.BuildExit]), place)?
         assert build.exit.is_none() && build.program.is_none()
         assert core.program.judge_xbe(build.xbe_sha1 ?? "", my_game().xbe) is .Fail(_)
         host.files.remove("${place.checkout}/assets")?
-        assert (try build_of(my_game(), check([.BuildExit]), place)) is .Err(core.Problem { why }) && why == "${place.checkout}/assets/default.xbe is missing"
+        assert (try build_of(check([.BuildExit]), place)) is .Err(core.Problem { why }) && why == "${place.checkout}/assets/default.xbe is missing"
     }
 }
 
@@ -95,12 +95,12 @@ test "a mode without a build judges the program that is there, and a package has
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = host.files.absolute(path)?
         let place = place_in(root, TEXT_OF_THE_XBE)?
-        assert (try build_of(my_game(), check([.Xbe]), place)) is .Err(core.Problem { why }) && why == "no built program at ${place.program}: run ${if std.os.target() is .Windows { "build.bat" } else { "`check build`" }} first"
+        assert (try build_of(check([.Xbe]), place)) is .Err(core.Problem { why }) && why == "no built program at ${place.program}: run ${if std.os.target() is .Windows { "build.bat" } else { "`check build`" }} first"
         host.files.write(place.program, "a program")?
-        let build = build_of(my_game(), check([.Xbe]), place)?
+        let build = build_of(check([.Xbe]), place)?
         assert build.exit.is_none() && build.program is .Some(program) && program.kind == host.files.parent(place.program)
         host.files.write("$root/package/MyGame", "a program")?
-        let packed = facts_of(my_game(), recomp.check_mode.Place { program: "$root/package/MyGame", ..place })?
+        let packed = facts(recomp.check_mode.Place { program: "$root/package/MyGame", ..place })?
         assert packed.program is .Some(program) && program.kind == ""
     }
 }

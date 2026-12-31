@@ -104,6 +104,11 @@ blood run recomp.main -- config add-misses config/game.toml out/build/release/lo
 
 A command that judges ends with a `VERDICT` line and one of these exit codes: 0 passed, 1 failed, 2 wrong command line, 3 could not be judged, 4 nothing ran.
 
+The checks of the games keep two things in one folder for each user of a computer: `~/Library/Application Support/recomp` on macOS, `%LOCALAPPDATA%\recomp` on Windows, and `~/.local/state/recomp` on Linux (`$XDG_STATE_HOME/recomp` when that is set).
+
+- `passes.jsonl` is the ledger of passes, with one line for each pass. A mode that has passed on this commit and computer does not start the game again. It prints the verdict from the ledger with its date and ends with 0. `--again "<reason>"` runs it anyway, and the reason goes into the ledger. A pass counts only for a program that `build.sh` or `build.bat` built from a commit without changes, with the same compiler. A commit that changes only documents keeps the passes of the commit before it. A damaged line stops the check, which names the file and the line to remove.
+- `turn` is the lock that lets one check run at a time, and `turn.json` names its owner. The lock is free as soon as its owner ends, also when it was killed. A game that a killed check left must be closed first, and the next check names its pid. The owner passes its id in `RECOMP_TURN` to the modes that it starts, so they run in its turn.
+
 ### Windows measurement round
 
 `tools/windows_round.py` runs one measurement round of the two game repositories on a Windows PC with one command, and writes the time of each step:

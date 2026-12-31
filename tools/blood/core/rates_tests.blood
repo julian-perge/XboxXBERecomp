@@ -134,6 +134,26 @@ test "the row 144 | 119.8 fails" {
     }
 }
 
+priv fn told_at_rate(speed: values.Speed, cap: str, fps: str) -> str {
+    told_with(.CapRate(within(0.01)), speed, good_start(), good_log().replace("at $cap.0 fps", "at $fps fps"))
+}
+
+test "a rate at the border of 1% passes, and one tenth of a frame more or less fails, at each frame limit" {
+    let borders: Vec<(str, Vec<str>, Vec<str>)> = [
+        ("30", ["29.7", "30.0", "30.3"], ["29.6", "30.4"])
+        ("60", ["59.4", "60.0", "60.6"], ["59.3", "60.7"])
+        ("120", ["118.8", "120.0", "121.2"], ["118.7", "121.3"])
+        ("144", ["142.6", "144.0", "145.4"], ["142.5", "145.5"])
+        ("240", ["237.6", "240.0", "242.4"], ["237.5", "242.5"])
+    ]
+    for speed in [bustin_out(), urbz()] {
+        for (cap, right, wrong) in borders {
+            for fps in right { assert told_at_rate(speed, cap, fps) == "pass" }
+            for fps in wrong { assert told_at_rate(speed, cap, fps) == "$cap | $fps: the game does not run at its limit" }
+        }
+    }
+}
+
 test "the rate of the HUD clock is within 5% of the one at the first limit" {
     let slow = core.record.AtCap { hud: .Some(core.record.HudRun { minutes: 30.0, seconds: 40.0, fault: .None }), ..good_caps()[4].clone() }
     assert told_with(.HudRate(within(0.05)), urbz(), with_cap(4, slow), good_log()) == "240: 0.7500 HUD minutes/s, and 0.8000 at 60"

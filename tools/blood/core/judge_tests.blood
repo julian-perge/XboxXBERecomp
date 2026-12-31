@@ -88,6 +88,20 @@ test "each criterion has its line, and the late frames are told" {
     ]
 }
 
+test "a build passes with 0 only, and one that did not run is not judged" {
+    let game = game_with([criterion("household.host", .Host), criterion("household.exit", .BuildExit)])
+    let cases: Vec<(Option<u64>, str)> = [
+        (.Some(0), "PASS household.exit: 1 compared"),
+        (.Some(7), "FAIL household.exit: ./build.sh exited 7"),
+        (.None, "COULD NOT JUDGE household.exit: the record has no exit code of the build"),
+    ]
+    for (exit, wanted) in cases {
+        let built = core.record.Record { build: .Some(core.record.Build { exit, xbe_sha1: .None, program: .None }), ..record_of([start("first")]) }
+        let got = provide { Files([("first.log", LOG)]) } { record(game, built)? }
+        assert outcomes(got) == ["PASS household.host: 1 compared", wanted.clone()]
+    }
+}
+
 test "a late frame that fails nothing is a warning" {
     let got = judged([criterion("household.play", play(80.1))], [start("first")])?
     assert outcomes(got) == ["PASS household.play: 2 compared"]
