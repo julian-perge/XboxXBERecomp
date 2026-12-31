@@ -30,7 +30,8 @@ pub fn program(place: live.place.Place, name: str) -> str { std.path.join(place.
 
 pub fn file_name(program: str) -> str { if std.os.target() is .Windows { "$program.exe" } else { program.clone() } }
 
-/// Compiles and links the sources to `name`, from the root of the SDK. `more` follows the flags of every program.
+/// Compiles and links the sources to `name`, from the root of the SDK. `more` follows the flags of every
+/// program, and a library in it, such as `-lws2_32`, follows the objects of the link, because GNU ld needs that order.
 pub fn compile(mut place: live.place.Place, name: str, more: [str], sources: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     compile_with(mut place, name, more, sources, .OnPath)?
 }
@@ -42,7 +43,7 @@ pub fn compile_with(mut place: live.place.Place, name: str, more: [str], sources
     let tree = live.built.Tree.of(place)?
     let clang: Vec<str> = ["clang++"]
     for word in FLAGS { clang.push(word.clone()) }
-    for word in more { clang.push(word.clone()) }
+    for word in more { if !word.starts_with("-l") { clang.push(word.clone()) } }
     let link = clang.clone()
     link.push("-o")
     link.push(program(place, name))
@@ -54,6 +55,7 @@ pub fn compile_with(mut place: live.place.Place, name: str, more: [str], sources
         let others = [other.clone() for other in sources if other != source]
         made(mut place, tree, live.built.Product { command: compile, folder: place.out.clone(), names: [object], other_sources: others }, mut env, toolchain)?
     }
+    for word in more { if word.starts_with("-l") { link.push(word.clone()) } }
     made(mut place, tree, live.built.Product { command: link, folder: place.out.clone(), names: [file_name(name)] }, mut env, toolchain)?
 }
 
