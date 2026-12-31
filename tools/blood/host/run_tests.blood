@@ -40,25 +40,26 @@ const LAST_LINE: str = "the last line"
 
 layer WritesBeforeItsEndIsSeen(move log: str): host.system.System needs { host.system.System, std.sys.Fs } {
     fn exit_code(child: std.sys.IoChild, seen: std.sys.Exit) -> u64 {
-        host.files.append(log, "$LAST_LINE\n") ?? ()
+        host.files.append(log, "$SOUND_IS_OFF\n$LAST_LINE\n") ?? ()
         host.system.System.exit_code(child, seen)
     }
     ..
 }
 
-@target(os: "linux")
 test "a line that a game writes just before its end is seen is found" {
     provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
         let dir = std.r#test.TempDir.new()?
         let path = dir.path().clone()
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = host.files.absolute(path)?
-        host.files.copy(host.files.absolute("/bin/sh")?, "$root/built/Game")?
-        host.files.write("$root/built/Game.so", "a library")?
+        let library = match std.os.target() { .MacOs => "Game.dylib", .Windows => "Game.dll", _ => "Game.so" }
+        host.files.write("$root/built/Game", "a program that git reads")?
+        host.files.write("$root/built/$library", "a library")?
+        host.files.make_folder("$root/checkout/assets")?
         let stage = host.stage.Stage.of("$root/checkout", "household")?
         stage.fill(host.stage.Contents { program: "$root/built/Game" }, .Cold)?
         let (waited, stopped) = provide { WritesBeforeItsEndIsSeen("${stage.data()}/run.log") } {
-            let r = start(game(.Names([])), stage, Start { words: ["-c", "sleep 0.3"] })?
+            let r = start(game(.Names([])), stage, Start { through: ["git", "hash-object"] }) catch { core.Problem { .. } => { assert false; return } }
             let waited: Option<core.run.Waited> = try r.wait(.Text(LAST_LINE), 0, values.Seconds { count: 20.0 })
             (waited, r.stop())
         }

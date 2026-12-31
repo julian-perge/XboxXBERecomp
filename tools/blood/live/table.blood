@@ -4,6 +4,7 @@ pub struct Test {
     pub name: str
     pub how: How
     pub only_on: Option<std.os.Os> = .None
+    pub not_on: Option<std.os.Os> = .None
     pub disk: core.compare.Disk = .Any
     pub turn: Turn = .Beside
 }
@@ -15,7 +16,7 @@ pub enum How {
 }
 
 @derive(Copy)
-pub enum Own { Bridge, BuildBat, BuildSh, BuiltProgram, ExitCodes, GameCodeStamp, Launcher, Log, Run, Settings, Setup, Stage, StageNames, StageRealFolders, StandInXbe, TitleImage, Window, WindowsPaths, XbeSymbols }
+pub enum Own { Bridge, BuildBat, BuildSh, BuiltProgram, DriverEnds, ExitCodes, GameCodeStamp, Launcher, Log, Run, Settings, Setup, Stage, StageNames, StageRealFolders, StandInXbe, TitleImage, Window, WindowsPaths, XbeSymbols }
 
 pub enum Turn {
     Beside
@@ -34,6 +35,7 @@ pub fn table() -> Vec<Test> {
         Test { name: "build_bat", how: .Blood(.BuildBat), only_on: .Some(.Windows) },
         Test { name: "build_sh", how: .Blood(.BuildSh) },
         Test { name: "built_program", how: .Blood(.BuiltProgram) },
+        Test { name: "driver_ends", how: .Blood(.DriverEnds), not_on: .Some(.Windows), turn: .Alone("a made-up game must end within a second after it is asked to") },
         Test { name: "exit_codes", how: .Blood(.ExitCodes) },
         Test {
             name: "files",
@@ -78,7 +80,13 @@ pub fn table() -> Vec<Test> {
     ]
 }
 
-pub fn Test.runs_here(t: Test) -> bool { if t.only_on is .Some(system) { system == std.os.target() } else { true } }
+pub fn Test.why_not_on(t: Test, system: std.os.Os) -> Option<str> {
+    if t.only_on is .Some(only) && only != system { return .Some("needs ${name_of(only)}") }
+    if t.not_on is .Some(other) && other == system { return .Some("does not run on ${name_of(other)}") }
+    .None
+}
+
+pub fn Test.runs_here(t: Test) -> bool { t.why_not_on(std.os.target()).is_none() }
 
 pub fn Test.files(t: Test) -> Vec<str> {
     match t.how {
@@ -100,6 +108,7 @@ pub fn Test.build(t: Test, mut place: live.place.Place) needs { std.sys.Env, std
             .BuildBat => live.own.build_bat.build(mut place)?,
             .BuildSh => live.own.build_sh.build(mut place)?,
             .BuiltProgram => {}
+            .DriverEnds => live.own.driver_ends.build(mut place)?,
             .Run => live.own.run.build(mut place)?,
             .ExitCodes => live.own.exit_codes.build(mut place)?,
             .GameCodeStamp => live.own.game_code_stamp.build(mut place)?,
@@ -142,7 +151,8 @@ priv fn run_own(own: Own, mut place: live.place.Place, mut c: live.checks.Checks
         .BuildBat => live.own.build_bat.run(mut place, mut c)?,
         .BuildSh => live.own.build_sh.run(mut place, mut c)?,
         .BuiltProgram => live.own.built_program.run(place, mut c)?,
-        .Run => live.own.run.run(mut place, mut c)?,
+        .DriverEnds => live.own.driver_ends.run(place, mut c)?,
+        .Run => live.own.run.run(place, mut c)?,
         .ExitCodes => live.own.exit_codes.run(mut place, mut c)?,
         .GameCodeStamp => live.own.game_code_stamp.run(mut place, mut c)?,
         .Launcher => live.own.launcher.run(mut place, mut c)?,

@@ -47,7 +47,14 @@ test "a build that ends with 0 gives the facts of the built program, and its log
     }
 }
 
-@target(os: "linux")
+layer WithABuildThatFails: std.sys.Process needs { std.sys.Fs, std.sys.Process } {
+    fn run_status(command: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if command.stdout is .File { path, .. } { std.sys.Fs.write(path, std.bytes.of_str("an error"))? }
+        std.sys.Output { status: .Code(7), stdout: "", stderr: "" }
+    }
+    ..
+}
+
 test "a build that fails gives its exit code and no program, also with an old program there" {
     provide { std.sys.Host, host.system.System.Native, host.windows.Api, WithAMadeUpProgram } {
         let dir = std.r#test.TempDir.new()?
@@ -55,8 +62,7 @@ test "a build that fails gives its exit code and no program, also with an old pr
         defer std.r#test.TempDir.close_quiet(move dir)
         let place = place_in(host.files.absolute(path)?, TEXT_OF_THE_XBE)?
         host.files.write(place.program, "an old program")?
-        write_build_script(place, "exit 7")?
-        let build = build_of(my_game(), check([.BuildExit]), place)?
+        let build = provide { WithABuildThatFails } { build_of(my_game(), check([.BuildExit]), place)? }
         assert build.exit == .Some(7) && build.program.is_none()
     }
 }
