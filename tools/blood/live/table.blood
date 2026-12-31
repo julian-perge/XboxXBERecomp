@@ -4,6 +4,8 @@ pub struct Test {
     pub name: str
     pub how: How
     pub only_on: Option<std.os.Os> = .None
+    pub not_on: Option<std.os.Os> = .None
+    pub disk: core.compare.Disk = .Any
     pub turn: Turn = .Beside
 }
 
@@ -14,7 +16,7 @@ pub enum How {
 }
 
 @derive(Copy)
-pub enum Own { Bridge, BuildAgain, BuildAgainBat, BuildBat, BuildSh, ExitCodes, GameCodeStamp, Launcher, Log, Settings, Setup, StandInXbe, TitleImage, Turn, Window, WindowsPaths, XbeSymbols }
+pub enum Own { Bridge, BuildAgain, BuildAgainBat, BuildBat, BuildSh, BuiltProgram, DriverEnds, ExitCodes, GameCodeStamp, Launcher, Log, MacStart, Run, Settings, Setup, Stage, StageNames, StageRealFolders, StandInXbe, TitleImage, Turn, Window, WindowsPaths, WindowsStart, XbeSymbols }
 
 pub enum Turn {
     Beside
@@ -34,6 +36,8 @@ pub fn table() -> Vec<Test> {
         Test { name: "build_again_bat", how: .Blood(.BuildAgainBat), only_on: .Some(.Windows) },
         Test { name: "build_bat", how: .Blood(.BuildBat), only_on: .Some(.Windows) },
         Test { name: "build_sh", how: .Blood(.BuildSh) },
+        Test { name: "built_program", how: .Blood(.BuiltProgram) },
+        Test { name: "driver_ends", how: .Blood(.DriverEnds), not_on: .Some(.Windows), turn: .Alone("a made-up game must end within a second after it is asked to") },
         Test { name: "exit_codes", how: .Blood(.ExitCodes) },
         Test {
             name: "files",
@@ -56,13 +60,18 @@ pub fn table() -> Vec<Test> {
         Test { name: "log", how: .Blood(.Log), turn: .Alone("a thread must go on within 5 seconds while its output is blocked") },
         Test { name: "mac_app", how: .Script, only_on: .Some(.MacOs) },
         Test { name: "mac_package", how: .Script, only_on: .Some(.MacOs) },
+        Test { name: "mac_start", how: .Blood(.MacStart), only_on: .Some(.MacOs), turn: .Alone("a made-up game must end within a second after it is asked to") },
         Test {
             name: "memory",
             how: .Host(live.cxx.Host { build: .Clang(["tests/memory/host.cpp", "runtime/kernel/memory.cpp"]), address_sanitizer: true }),
         },
+        Test { name: "run", how: .Blood(.Run), turn: .Alone("a made-up game must end within a second after it is asked to") },
         Test { name: "settings", how: .Blood(.Settings) },
         Test { name: "setup", how: .Blood(.Setup) },
         Test { name: "shader_oracle", how: .Script, only_on: .Some(.Windows) },
+        Test { name: "stage", how: .Blood(.Stage) },
+        Test { name: "stage_names", how: .Blood(.StageNames), disk: .WithoutCase },
+        Test { name: "stage_real_folders", how: .Blood(.StageRealFolders), only_on: .Some(.Windows) },
         Test { name: "stand_in", how: .Script, only_on: .Some(.MacOs) },
         Test { name: "stand_in_xbe", how: .Blood(.StandInXbe), turn: .After("x86_oracle") },
         Test { name: "texcoords", how: .Host(live.cxx.Host { build: .Clang(["tests/texcoords/host.cpp"]) }) },
@@ -71,11 +80,18 @@ pub fn table() -> Vec<Test> {
         Test { name: "window", how: .Blood(.Window) },
         Test { name: "windows_paths", how: .Blood(.WindowsPaths), only_on: .Some(.Windows) },
         Test { name: "windows_round", how: .Script },
+        Test { name: "windows_start", how: .Blood(.WindowsStart), only_on: .Some(.Windows), turn: .Alone("a made-up game must end within a second after it is asked to") },
         Test { name: "xbe_symbols", how: .Blood(.XbeSymbols) },
     ]
 }
 
-pub fn Test.runs_here(t: Test) -> bool { if t.only_on is .Some(system) { system == std.os.target() } else { true } }
+pub fn Test.why_not_on(t: Test, system: std.os.Os) -> Option<str> {
+    if t.only_on is .Some(only) && only != system { return .Some("needs ${name_of(only)}") }
+    if t.not_on is .Some(other) && other == system { return .Some("does not run on ${name_of(other)}") }
+    .None
+}
+
+pub fn Test.runs_here(t: Test) -> bool { t.why_not_on(std.os.target()).is_none() }
 
 pub fn Test.files(t: Test) -> Vec<str> {
     match t.how {
@@ -98,23 +114,32 @@ pub fn Test.build(t: Test, mut place: live.place.Place) needs { std.sys.Env, std
             .BuildAgainBat => live.own.build_again_bat.build(mut place)?,
             .BuildBat => live.own.build_bat.build(mut place)?,
             .BuildSh => live.own.build_sh.build(mut place)?,
+            .BuiltProgram => {}
+            .DriverEnds => live.own.driver_ends.build(mut place)?,
+            .Run => live.own.run.build(mut place)?,
             .ExitCodes => live.own.exit_codes.build(mut place)?,
             .GameCodeStamp => live.own.game_code_stamp.build(mut place)?,
             .Launcher => {}
             .Log => live.own.log.build(mut place)?,
+            .MacStart => live.own.mac_start.build(mut place)?,
             .Settings => live.own.settings.build(mut place)?,
             .Setup => live.own.setup.build(mut place)?,
+            .Stage => live.own.stage.build(mut place)?,
+            .StageNames => live.own.stage_names.build(mut place)?,
+            .StageRealFolders => live.own.stage_real_folders.build(mut place)?,
             .StandInXbe => live.own.stand_in_xbe.build(mut place)?,
             .TitleImage => live.own.title_image.build(mut place)?,
             .Turn => live.own.turn.build(mut place)?,
             .Window => live.own.window.build(mut place)?,
             .WindowsPaths => live.own.windows_paths.build(mut place)?,
+            .WindowsStart => live.own.windows_start.build(mut place)?,
             .XbeSymbols => live.own.xbe_symbols.build(mut place)?,
         },
     }
 }
 
 pub fn Test.run(t: Test, mut place: live.place.Place) -> core.Verdict needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+    if t.disk.reason() is .Some(why) && host.files.has_case(place.out)? != (t.disk == .WithCase) { return .NotRun(why) }
     match t.how {
         .Script => judge(place.start(host.program.Call { words: ["uv", "run", "tests/${t.name}/run.py"], folder: place.sdk.clone() })?),
         .Host(host) => {
@@ -137,17 +162,25 @@ priv fn run_own(own: Own, mut place: live.place.Place, mut c: live.checks.Checks
         .BuildAgainBat => live.own.build_again_bat.run(mut place, mut c)?,
         .BuildBat => live.own.build_bat.run(mut place, mut c)?,
         .BuildSh => live.own.build_sh.run(mut place, mut c)?,
+        .BuiltProgram => live.own.built_program.run(place, mut c)?,
+        .DriverEnds => live.own.driver_ends.run(place, mut c)?,
+        .Run => live.own.run.run(place, mut c)?,
         .ExitCodes => live.own.exit_codes.run(mut place, mut c)?,
         .GameCodeStamp => live.own.game_code_stamp.run(mut place, mut c)?,
         .Launcher => live.own.launcher.run(mut place, mut c)?,
         .Log => live.own.log.run(mut place, mut c),
+        .MacStart => live.own.mac_start.run(place, mut c)?,
         .Settings => live.own.settings.run(mut place, mut c)?,
         .Setup => live.own.setup.run(mut place, mut c)?,
+        .Stage => live.own.stage.run(place, mut c)?,
+        .StageNames => live.own.stage_names.run(place, mut c)?,
+        .StageRealFolders => live.own.stage_real_folders.run(place, mut c)?,
         .StandInXbe => live.own.stand_in_xbe.run(mut place, mut c)?,
         .TitleImage => live.own.title_image.run(mut place, mut c)?,
         .Turn => live.own.turn.run(mut place, mut c)?,
         .Window => live.own.window.run(mut place, mut c)?,
         .WindowsPaths => live.own.windows_paths.run(mut place, mut c)?,
+        .WindowsStart => live.own.windows_start.run(place, mut c)?,
         .XbeSymbols => live.own.xbe_symbols.run(mut place, mut c)?,
     }
 }

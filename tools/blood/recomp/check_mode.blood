@@ -16,55 +16,66 @@ pub struct Options {
     package: Option<str>
 }
 
-pub struct Place { pub checkout: str, pub program: str, pub stage: host.stage.Stage, pub folder: str, pub round: host.walker.Round }
+pub struct Place { pub game: values.Game, pub checkout: str, pub program: str, pub stage: host.stage.Stage, pub folder: str, pub round: host.walker.Round }
 
-pub fn check_of(mode: values.Mode) -> values.Check fails { cli.Usage } {
+pub fn check_of(game: values.Game, mode: values.Mode) -> values.Check fails { cli.Usage } {
     let here = values.System.here()
-    let modes = std.text.join([check.mode.name() for check in game.GAME.checks.on(here)], ", ")
-    let .Some(check) = core.criteria.find(game.GAME, mode, here) else { fail cli.refuse("${game.GAME.program} has no mode ${mode.name()} on ${here.name()}. It has ${if modes.is_empty() { "none" } else { modes }}") }
+    let modes = std.text.join([check.mode.name() for check in game.checks.on(here)], ", ")
+    let .Some(check) = core.criteria.find(game, mode, here) else { fail cli.refuse("${game.program} has no mode ${mode.name()} on ${here.name()}. It has ${if modes.is_empty() { "none" } else { modes }}") }
     let missing = core.criteria.not_ported(check)
     if !missing.is_empty() { fail cli.refuse("the mode ${mode.name()} is not in Blood yet: ${missing.len()} of its criteria have no judge") }
     check
 }
 
-pub fn run(mode: values.Mode, options: Options) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, core.Problem, core.run.Interrupted } {
-    let check = check_of(mode)?
-    if options.replay is .Some(folder) { return .Judged(replay(mode, folder)?) }
-    let checkout = host.sdk.game_folder()?
-    match host.ledger.plan(checkout, game.GAME.program, program(game.GAME, mode, checkout, options)?, mode, words_of(options), options.again)? {
-        .Proven(pass) => { recomp.say("${pass.verdict} (from the ledger, ${pass.date})")?; return .Ended(0) }
-        .Run(.Some(why)) => recomp.say("The ledger cannot skip ${mode.name()}: $why")?,
-        .Run(.None) | .RunAgain { .. } => {}
-    }
-    let turn = host.turn.take(mode.name(), checkout)?
-    let judged: Result<core.Report, core.run.Broken> = try { .Ok(in_turn(check, checkout, options)?) } catch {
+pub fn run(game: values.Game, mode: values.Mode, options: Options) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, core.Problem, core.run.Interrupted } {
+    let check = check_of(game, mode)?
+    if options.replay is .Some(folder) { return .Judged(replay(game, mode, folder)?) }
+    run_in(host.sdk.game_folder()?, game, check, options)?
+}
+
+priv fn run_in(checkout: str, game: values.Game, check: values.Check, options: Options) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+    let before_the_turn = ask_the_ledger(checkout, game, check, options)?
+    if before_the_turn is .Proven(pass) { return from_the_ledger(pass)? }
+    if before_the_turn is .Run(.Some(why)) { recomp.say("The ledger cannot skip ${check.mode.name()}: $why")? }
+    let turn = host.turn.take(check.mode.name(), checkout)?
+    let done: Result<recomp.Done, core.run.Broken> = try { .Ok(in_turn(checkout, game, check, options)?) } catch {
         core.Problem { why } => .Err(.Problem(why)),
         core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
     }
     turn.release()
-    match judged { .Ok(report) => .Judged(report), .Err(broken) => broken.raise()? }
+    match move done { .Ok(done) => done, .Err(broken) => broken.raise()? }
 }
 
-pub fn replay(mode: values.Mode, folder: str) -> core.Report needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
-    let stored = host.evidence.load(folder)?
-    let root = folder.clone()
-    let judged = provide { host.evidence.Folder(move root) } {
-        let record = stored ?? core.old_evidence.record(game.GAME, mode)?
-        core.judge.record(game.GAME, record)?
-    }
-    for line in judged.told { recomp.say(line)? }
-    judged.report
+priv fn ask_the_ledger(checkout: str, game: values.Game, check: values.Check, options: Options) -> core.ledger.Plan needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.ledger.plan(checkout, game.program, program(game, check.mode, checkout, options)?, check.mode, words_of(options), options.again)?
 }
 
-pub fn in_turn(check: values.Check, checkout: str, options: Options) -> core.Report needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
-    let place = place(check, checkout, options)?
+priv fn from_the_ledger(pass: core.ledger.Pass) -> recomp.Done needs { std.sys.Stdio } fails { core.Problem } {
+    recomp.say("${pass.verdict} (from the ledger, ${pass.date})")?
+    .Ended(0)
+}
+
+priv fn in_turn(checkout: str, game: values.Game, check: values.Check, options: Options) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+    if ask_the_ledger(checkout, game, check, options)? is .Proven(pass_of_the_run_before) { return from_the_ledger(pass_of_the_run_before)? }
+    let place = place(game, check, checkout, options)?
     let record = drive(check, place, options)?
     host.evidence.save(place.folder, record)?
-    let report = replay(check.mode, place.folder)?
+    let report = replay(game, check.mode, place.folder)?
     if record.made is .Some(made) {
         if host.ledger.note(made, record, place.folder, report, options.again)? is .Some(why) { recomp.say("The ledger does not hold this pass: $why")? }
     }
-    report
+    .Judged(report)
+}
+
+pub fn replay(game: values.Game, mode: values.Mode, folder: str) -> core.Report needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let stored = host.evidence.load(folder)?
+    let root = folder.clone()
+    let judged = provide { host.evidence.Folder(move root) } {
+        let record = stored ?? core.old_evidence.record(game, mode)?
+        core.judge.record(game, record)?
+    }
+    for line in judged.told { recomp.say(line)? }
+    judged.report
 }
 
 priv fn drive(check: values.Check, place: Place, options: Options) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
@@ -109,22 +120,22 @@ pub fn program(game: values.Game, mode: values.Mode, checkout: str, options: Opt
     built_program(game, checkout)
 }
 
-priv fn evidence(mode: values.Mode, checkout: str, options: Options) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
-    let given: Option<str> = if options.evidence is .Some(folder) { .Some(folder.clone()) } else if std.sys.Env.var_non_empty("${game.GAME.env_prefix}EVIDENCE_DIR") is .Some(folder) { .Some("$folder/${mode.name()}") } else { .None }
+priv fn evidence(game: values.Game, mode: values.Mode, checkout: str, options: Options) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let given: Option<str> = if options.evidence is .Some(folder) { .Some(folder.clone()) } else if std.sys.Env.var_non_empty("${game.env_prefix}EVIDENCE_DIR") is .Some(folder) { .Some("$folder/${mode.name()}") } else { .None }
     let .Some(folder) = given else { return host.evidence.new_folder(checkout, mode, std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%Y-%m-%d_%H%M%S"))? }
     host.files.make_folder(folder)?
     host.files.absolute(folder)?
 }
 
-priv fn round(folder: str) -> host.walker.Round needs { std.sys.Env } {
-    if std.sys.Env.var_non_empty("${game.GAME.env_prefix}WALKS") is .Some(file) { return host.walker.Round.of(game.GAME.walks_per_round.on(.here()), file) }
+priv fn round(game: values.Game, folder: str) -> host.walker.Round needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("${game.env_prefix}WALKS") is .Some(file) { return host.walker.Round.of(game.walks_per_round.on(.here()), file) }
     host.walker.Round.of(.None, "$folder/${host.walker.WALKS_FILE}")
 }
 
-priv fn place(check: values.Check, checkout: str, options: Options) -> Place needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
-    let folder = evidence(check.mode, checkout, options)?
+priv fn place(game: values.Game, check: values.Check, checkout: str, options: Options) -> Place needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let folder = evidence(game, check.mode, checkout, options)?
     Place {
-        checkout: checkout.clone(), program: program(game.GAME, check.mode, checkout, options)?, stage: host.stage.Stage.of(checkout, check.mode.name())?,
-        folder: folder.clone(), round: round(folder),
+        game: game.clone(), checkout: checkout.clone(), program: program(game, check.mode, checkout, options)?, stage: host.stage.Stage.of(checkout, check.mode.name())?,
+        folder: folder.clone(), round: round(game, folder),
     }
 }

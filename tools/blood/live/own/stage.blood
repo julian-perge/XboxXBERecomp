@@ -1,0 +1,45 @@
+namespace live.own.stage
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { live.made_up_game.build(mut place)? }
+
+priv fn files_behind_the_links(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = live.made_up_game.Scene.of(place, "links")?
+    let stage = scene.stage()
+    for round in ["the first start", "a start over an old stage"] {
+        live.made_up_game.says(mut c, round, scene.drive(place, [], ["ends", "0"])?, ["waited Waited.Ended { code: 0 }"])
+        for (link, file, text) in [("assets", "default.xbe", "a made-up XBE"), ("shadercache", "of-an-earlier-run", "a shader")] {
+            c.that(host.files.stat("$stage/$link")?.kind is .Symlink, "$round: $link of the stage is no link")
+            c.equal("$round: $link/$file through the stage", host.files.read_text("$stage/$link/$file") ?? "no file", text)
+        }
+        c.equal("$round: the XBE of the owner", host.files.read_text("${scene.checkout}/assets/default.xbe") ?? "no file", "a made-up XBE")
+        c.equal("$round: the shader cache of the build", host.files.read_text("${host.files.parent(scene.program)}/shadercache/of-an-earlier-run") ?? "no file", "a shader")
+    }
+    host.files.write("$stage/cap/old-picture", "a picture of the start before")?
+    let _ = scene.drive(place, [], ["ends", "0"])?
+    c.that(!host.files.is_there("$stage/cap/old-picture")?, "a file of an earlier start is still in the stage")
+}
+
+priv fn a_file_that_stays(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = live.made_up_game.Scene.of(place, "leftover")?
+    let stage = scene.stage()
+    let _ = scene.drive(place, [], ["ends", "0"])?
+    if std.os.target() is .Windows {
+        host.files.copy(scene.program, "$stage/held/held.exe")?
+        let held = host.program.in_background(host.program.Call { words: ["$stage/held/held.exe", "stays"], folder: host.files.parent(scene.program) }, "${place.out}/held.txt")?
+        let refused = try scene.drive(place, [], ["ends", "0"])
+        held.abort()
+        live.made_up_game.refuses(mut c, "a file that is held open", refused?, "held.exe")
+    } else {
+        host.files.write("$stage/held/file", "an old file")?
+        host.program.must(["chmod", "a-w", "$stage/held"], ".", [])?
+        let refused = try scene.drive(place, [], ["ends", "0"])
+        host.program.must(["chmod", "u+w", "$stage/held"], ".", [])?
+        live.made_up_game.refuses(mut c, "a file that cannot be deleted", refused?, "permission denied")
+    }
+    live.made_up_game.says(mut c, "the start after that", scene.drive(place, [], ["ends", "0"])?, ["waited Waited.Ended { code: 0 }"])
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    files_behind_the_links(place, mut c)?
+    a_file_that_stays(place, mut c)?
+}

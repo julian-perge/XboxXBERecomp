@@ -1,0 +1,90 @@
+namespace live.made_up_game
+
+const SECOND: u64 = 1000000000
+const WAIT_S: u64 = 20
+const SIGKILL: i32 = 9
+
+pub struct Scene { pub driver: str, pub checkout: str, pub program: str }
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let of_windows: Vec<str> = if std.os.target() is .Windows { ["-static", "-luser32"] } else { [] }
+    live.cxx.compile(mut place, "host", of_windows, ["tests/run/host.cpp"])?
+}
+
+pub fn Scene.of(place: live.place.Place, name: str) -> Scene needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = place.new_folder(name)?
+    let program = "$folder/built/${live.cxx.file_name("Game")}"
+    let library = match std.os.target() { .MacOs => "Game.dylib", .Windows => "Game.dll", _ => "Game.so" }
+    host.files.copy(live.cxx.program(place, "host"), program)?
+    host.files.write("$folder/built/$library", "a library")?
+    host.files.write("$folder/built/shadercache/of-an-earlier-run", "a shader")?
+    host.files.write("$folder/checkout/assets/default.xbe", "a made-up XBE")?
+    Scene { driver: live.stand_ins.program(place.sdk)?, checkout: "$folder/checkout", program }
+}
+
+pub fn Scene.stage(s: Scene) -> str { "${s.checkout}/out/check/drive" }
+
+priv fn Scene.words(s: Scene, options: [str], game: [str]) -> Vec<str> {
+    let words: Vec<str> = [s.driver.clone(), "drive"]
+    for word in options { words.push(word.clone()) }
+    words.append_move([s.checkout.clone(), s.program.clone()])
+    for word in game { words.push(word.clone()) }
+    words
+}
+
+pub fn Scene.drive(s: Scene, place: live.place.Place, options: [str], game: [str]) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    place.ended(host.program.Call { words: s.words(options, game), env: [("XBE_NO_DRAW_REUSE", "1"), ("XBE_SKIP_LAUNCHER", "0")], limit_s: 60 })?
+}
+
+pub fn says(mut c: live.checks.Checks, name: str, ended: host.program.Ended, wanted: [str]) {
+    let lines = ended.stdout.lines()
+    for line in wanted { c.that(lines.contains(line), "$name: the driver ended with ${ended.exit} and did not say `$line`: ${std.text.fmt_quoted("${ended.stdout}${ended.stderr}")}") }
+}
+
+pub fn refuses(mut c: live.checks.Checks, name: str, ended: host.program.Ended, why: str) {
+    c.that(ended.exit == 1 && !ended.stdout.contains("started ") && ended.stdout.contains(why), "$name: the driver ended with ${ended.exit} and did not refuse with `$why`: ${std.text.fmt_quoted("${ended.stdout}${ended.stderr}")}")
+}
+
+pub fn pid_of(said: str) -> u64 fails { core.Problem } {
+    for line in said.lines() {
+        if (try std.text.strip_prefix(line, "started ")) is .Ok(pid) { return std.num.parse_u64(pid) catch { _ => fail core.Problem { why: "the driver says `$line`" } } }
+    }
+    fail core.Problem { why: "the driver started no game: $said" }
+}
+
+pub fn lives(pid: u64) -> bool needs { std.sys.Process } { (try std.sys.Process.kill(pid, 0)).is_ok() }
+
+pub fn kill(pid: u64) needs { std.sys.Process } { std.sys.Process.kill(pid, SIGKILL) catch { std.os.Errno { .. } => {} } }
+
+pub fn ends_soon(pid: u64) -> bool needs { std.sys.Clock, std.sys.Process } {
+    let until = std.sys.Clock.now() + WAIT_S * SECOND
+    while std.sys.Clock.now() < until {
+        if !lives(pid) { return true }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    false
+}
+
+pub linear struct Driver { priv child: std.sys.IoChild, pub game: u64 }
+
+pub fn Scene.begin(s: Scene, options: [str]) -> Driver needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let command = host.program.command(host.program.Call { words: s.words(options, ["stays"]) })?
+    let streams = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, streams) catch { std.sys.IoError { .. } => fail core.Problem { why: "the driver does not start" } }
+    let said = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + WAIT_S * SECOND
+    while !std.text.from_utf8_lossy(said).contains("\n") && std.sys.Clock.now() < until {
+        let got = child.read_stdout_within(mut said, SECOND) catch { std.sys.IoError { kind: .TimedOut, .. } => 1, std.sys.IoError { .. } => 0 }
+        if got == 0 { break }
+    }
+    let game = pid_of(std.text.from_utf8_lossy(said)) catch { core.Problem { why } => { child.abort(); fail core.Problem { why: why.clone() } } }
+    Driver { child, game }
+}
+
+pub fn Driver.end(move d: Driver, signal: Option<i32>) -> Option<std.sys.Exit> needs { std.sys.Process } {
+    let Driver { child, game: _ } = move d
+    if signal is .Some(number) { std.sys.Process.kill(child.pid().to_u64(), number) catch { std.os.Errno { .. } => {} } }
+    let exit = child.wait_within(WAIT_S * SECOND) ?? .None
+    child.abort()
+    exit
+}

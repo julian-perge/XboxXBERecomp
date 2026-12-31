@@ -1,0 +1,148 @@
+namespace recomp.check_mode
+
+const TEXT_OF_THE_XBE: str = "a made-up XBE"
+const BUILDS: str = "out/builds.txt"
+
+layer ABuildScript: std.sys.Process needs { std.sys.Fs, std.sys.Process } {
+    fn run_status(command: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if command.program != "./build.sh" { return std.sys.Process.run_status(command)? }
+        let is_built = try build(command.cwd)
+        if command.stdout is .File { path, .. } { std.sys.Fs.write(path, std.bytes.of_str("a build"))? }
+        std.sys.Output { status: .Code(if is_built.is_ok() { 0 } else { 1 }), stdout: "", stderr: "" }
+    }
+    ..
+}
+
+priv fn head_of(folder: str) -> str needs { std.sys.Process } fails { core.Problem } {
+    let command = std.sys.command("git")
+    for word in ["rev-parse", "HEAD"] { std.sys.arg(mut command, word) }
+    std.sys.in_dir(mut command, folder)
+    let ended = std.sys.Process.run_status(command) catch { std.sys.IoError { .. } => fail core.Problem { why: "git does not start" } }
+    ended.stdout.trim()
+}
+
+priv fn build(checkout: str) needs { std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = host.ledger.build_folder(checkout)
+    for name in ["MyGame", "MyGame.dll", "MyGame.dylib", "MyGame.exe", "MyGame.so"] { host.files.write("$folder/$name", "a program")? }
+    host.files.write("$folder/${core.ledger.NOTE}", "a compiler\nbuilt from commit ${head_of(checkout)?} with sdk ${head_of("$checkout/sdk")?}\nbuilt from a checkout without changes\n")?
+    host.files.append("$checkout/$BUILDS", "a build\n")?
+}
+
+layer AMadeUpProgram: host.system.System needs { host.system.System } {
+    fn program(_path: str, _build_folder: str, _xbe: values.Xbe) -> core.record.Program fails { core.Problem } {
+        core.record.Program { kind: "", is_executable: true, bytes: 1, sha1_texts: [], game_symbols: [], libraries: [], macos_floor: .None, beside: [], objects: .None }
+    }
+    ..
+}
+
+priv fn built_game() -> values.Game {
+    let rows = [values.Row { id: "build.${name}", judge: judge.clone() } for (name, judge) in [("host", values.Judge.Host), ("xbe", values.Judge.Xbe), ("exit", values.Judge.BuildExit)]]
+    let checks: Vec<values.Check> = [values.Check { mode: .Build, rows }]
+    let second = values.Seconds { count: 1.0 }
+    let frame = values.Frames { count: 1 }
+    let run = values.Run {
+        stop: values.PerSystem { macos: .Terminate(second), windows: .CloseWindow(second), linux: .Terminate(second) }
+        crash_words: values.PerSystem { macos: "a", windows: "a", linux: "a" }
+        taken_out: values.PerSystem { macos: .Names([]), windows: .Names([]), linux: .Names([]) }
+        shader_cache: values.PerSystem { macos: .Cold, windows: .Cold, linux: .Cold }
+        kept_captures: values.PerSystem { macos: .All, windows: .All, linux: .All }
+        log: values.PerSystem { macos: .Output("run.log"), windows: .Output("run.log"), linux: .Output("run.log") }
+        icon_lines: values.PerSystem { macos: [], windows: [], linux: [] }
+        pace: values.Pace { connect: second, press: frame, gap_after_tap: second, slice_after_press: frame, slice_in_wait: frame, cuts_last_slice_to_the_limit: true }
+    }
+    values.Game {
+        xbe: values.Xbe { sha1: std.enc.hex_str(std.crypto.sha1(TEXT_OF_THE_XBE)), also_accepted: [] }, run: .Some(run),
+        checks: values.PerSystem { macos: checks.clone(), windows: checks.clone(), linux: checks }, ..my_game()
+    }
+}
+
+priv fn git(folder: str, words: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let all: Vec<str> = ["git", "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "advice.addEmbeddedRepo=false", "-c", "core.autocrlf=false"]
+    all.append_cloned(words)
+    host.program.must(all, folder, [])?
+}
+
+priv fn commit(checkout: str, file: str, text: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.write("$checkout/$file", text)?
+    let _ = git(checkout, ["add", "--all", "."])?
+    let _ = git(checkout, ["commit", "--quiet", "--message", "change $file"])?
+}
+
+priv fn checkout_in(root: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let checkout = "$root/game"
+    for folder in [checkout.clone(), "$checkout/sdk"] {
+        host.files.make_folder(folder)?
+        let _ = git(folder, ["init", "--quiet", "--initial-branch", "main", "."])?
+    }
+    commit("$checkout/sdk", "sdk.cpp", "the sdk")?
+    host.files.write("$checkout/.gitignore", "/out/\n")?
+    host.files.write("$checkout/assets/default.xbe", TEXT_OF_THE_XBE)?
+    commit(checkout, "game.cpp", "first")?
+    checkout
+}
+
+priv fn builds(checkout: str) -> u64 needs { std.sys.Fs } fails { core.Problem } { host.files.read_text("$checkout/$BUILDS")?.lines().len() }
+
+priv fn home_in(root: str) -> std.sys.EnvPatch fails { std.Malformed } {
+    std.sys.EnvPatch.new().set("HOME", root)?.set("LOCALAPPDATA", root)?.set("XDG_STATE_HOME", "$root/state")?.set(host.turn.OWNER, "")?
+}
+
+priv fn exit_of(done: recomp.Done) -> u8 {
+    match done { .Judged(report) => report.exit_code(), .Ended(exit) => exit, .Data => 0, .No => 1 }
+}
+
+priv fn check(checkout: str) -> (u8, str) needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted, std.Malformed } {
+    provide { std.sys.Stdio.Capture } {
+        let exit = exit_of(run_in(checkout, built_game(), built_game().checks.on(.here())[0], with_package(.None))?)
+        (exit, std.sys.Stdio.Capture.stdout_text()?)
+    }
+}
+
+test "a mode that passed is told from the ledger and starts nothing, until a commit changes the game" {
+    provide { std.sys.Host, host.system.System.Native, host.windows.Api, ABuildScript, AMadeUpProgram } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-twice")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = host.files.absolute(temp.path())?
+        provide { std.sys.Env.Overlay(home_in(root)?) } {
+            let checkout = checkout_in(root)?
+            let (first, _) = check(checkout)?
+            let (second, said) = check(checkout)?
+            assert first == 0 && second == 0 && builds(checkout)? == 1
+            assert said.starts_with("VERDICT pass: 3 passed, 0 failed") && said.contains("(from the ledger, ")
+            commit(checkout, "game.cpp", "second")?
+            let (third, _) = check(checkout)?
+            let (fourth, again) = check(checkout)?
+            assert third == 0 && fourth == 0 && builds(checkout)? == 2
+            assert again.contains("(from the ledger, ")
+        }
+    }
+}
+
+layer TheFirstEndsWhenTheTurnIsFree(move checkout: str): host.system.System needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    fn processes() -> Vec<host.system.Process> fails { core.Problem } {
+        let first = in_turn(checkout, built_game(), built_game().checks.on(.here())[0], with_package(.None)) catch {
+            core.Problem { why } => fail core.Problem { why: why.clone() }
+            core.run.Interrupted { .. } => fail core.Problem { why: "the first start got a signal" }
+        }
+        if exit_of(first) != 0 { fail core.Problem { why: "the first start did not pass" } }
+        []
+    }
+    ..
+}
+
+test "of two starts at once, the second waits and then takes the pass of the first" {
+    provide { std.sys.Host, host.system.System.Native, host.windows.Api, ABuildScript, AMadeUpProgram } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-twice")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = host.files.absolute(temp.path())?
+        provide { std.sys.Env.Overlay(home_in(root)?) } {
+            let checkout = checkout_in(root)?
+            let stage_with_a_pid = host.stage.Stage.of(checkout, "another")?
+            host.files.make_folder(stage_with_a_pid.folder())?
+            stage_with_a_pid.note_pid(host.stage.Left { pid: 1, program: "a game that has ended" })?
+            let (second, said) = provide { TheFirstEndsWhenTheTurnIsFree(checkout.clone()) } { check(checkout)? }
+            assert second == 0 && builds(checkout)? == 1
+            assert said.contains("(from the ledger, ")
+        }
+    }
+}
