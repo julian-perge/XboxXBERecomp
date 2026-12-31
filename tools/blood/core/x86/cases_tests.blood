@@ -1,0 +1,77 @@
+namespace core.x86
+
+priv fn hex_of(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for byte in bytes { out.push_hex(byte.to_u64(), 2, .Lower) }
+    out.into_str_lossy()
+}
+
+priv fn bare(value: u64) -> str { std.text.fmt_hex_u64(value, 0) }
+
+priv fn number_of(x: Xmm) -> str {
+    let high = (x.lanes[3].to_u64() << 32) | x.lanes[2].to_u64()
+    let low = (x.lanes[1].to_u64() << 32) | x.lanes[0].to_u64()
+    if high == 0 { bare(low) } else { "${bare(high)}${std.text.fmt_hex_u64(low, 16)}" }
+}
+
+priv fn sha256_of(text: str) -> str { hex_of(std.crypto.sha256(std.bytes.of_str(text))) }
+
+priv fn list_of(cases: [Case]) -> str {
+    let out = std.bytes.Bytes.new()
+    for c in cases {
+        out.push_str("S ${c.name}|${c.source.name()}|${if c.tolerance == 0.0 { "0.0" } else { "1e-15" }}|${hex_of(c.code)}\nA ${std.text.join(c.asm, ";")}\n")
+        for i in c.inputs {
+            let regs = std.text.join([bare(word.to_u64()) for word in i.regs.words()], " ")
+            let patches = std.text.join(["${bare(p.address.to_u64())}:${hex_of(p.bytes)}" for p in i.patches], " ")
+            let xmm = std.text.join([number_of(x) for x in i.xmm], " ")
+            let mm = std.text.join([bare(m) for m in i.mm], " ")
+            out.push_str("R ${i.label}|$regs|${bare(i.flags.to_u64())}|${i.fill}|$patches|$xmm|$mm|${bare(i.fcw.to_u64())}\n")
+        }
+    }
+    out.into_str_lossy()
+}
+
+priv fn all_cases(seed: i64) -> Vec<Case> fails { core.Problem } {
+    let out = conformance_cases()?
+    out.append_move(local_cases())
+    out.append_move(reference_cases(seed, 200)?)
+    out.append_move(wide_cases(seed, 3000))
+    out
+}
+
+test "the cases of seed 1 are those of tests/x86_oracle/run.py" {
+    let cases = all_cases(1)?
+    assert cases.len() == 3451
+    assert sha256_of(list_of(cases)) == "68137b3192ad5b768499e63c6c613be56411a2508aa2df3df1513c87b4e44b98"
+}
+
+test "the cases of seed 7 are those of tests/x86_oracle/run.py" {
+    let cases = all_cases(7)?
+    assert cases.len() == 3451
+    assert sha256_of(list_of(cases)) == "895295a0b12ac60ae9f17ee9dbcd494b8ed79c8324ce570f722624f2be0eb001"
+}
+
+test "the data area of a run holds the bytes of tests/x86_oracle/run.py" {
+    let wanted = [
+        "4fe7b59af6de3b665b67788cc2f99892ab827efae3a467342b3bb4e3bc8e5bfe",
+        "8329080709a6457fac7bf591abe27ea024e292761c60990662d10f4a5d949904",
+        "d2c56673482b2bb7695e2e5c11e48d9e49f73c40bb3c3773a23854d976a92800",
+        "3ae8f20a5c9a9a4fe50ba2c4b6d0deedac038fdf61ddfaa0dc91f8ec652ee9b6",
+        "e37ee0392ccea29cc74393fdd0f0e01bf7185b194b0d011abec51fa7f2519c8c",
+    ]
+    for seed in 0..5u32 { assert hex_of(std.crypto.sha256(fill_bytes(seed))) == wanted[seed.to_u64()] }
+}
+
+test "a number is written as Python writes it" {
+    let written: Vec<(f64, str)> = [(0.0, "0.0"), (-0.0, "-0.0"), (100.0, "100.0"), (0.1, "0.1"), (1e-10, "1e-10"), (0.0001, "0.0001"), (0.00001, "1e-05"), (1e15, "1000000000000000.0"), (1e16, "1e+16"), (-3.25, "-3.25"), (9223372036854775808.0, "9.223372036854776e+18"), (3.141592653589793, "3.141592653589793"), (INF, "inf"), (NEG_INF, "-inf"), (NAN, "nan")]
+    for (value, text) in written { assert python_repr(value) == text }
+}
+
+test "the assembler gets a label per case, and a cut object file is told" {
+    let jump = Case { name: "a", source: .Local, asm: ["jz @l1", "nop", "@l1:"], inputs: [] }
+    assert listing([jump]) == ".intel_syntax noprefix\n.text\noracle_snippet_0:\njz .Loracle_0_l1\nnop\n.Loracle_0_l1:\noracle_snippet_1:\n"
+    for (object, why) in [([0x4Du8, 0x5A, 0, 0], "the assembler wrote no ELF file"), ([0x7F, 0x45, 0x4C, 0x46], "the object file of the assembler ends at 4, and a number is at 32")] {
+        let told = try codes(object, 1)
+        assert told is .Err(problem) && problem.why == why
+    }
+}

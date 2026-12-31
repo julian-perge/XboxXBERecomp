@@ -1,0 +1,643 @@
+namespace core.x86
+
+const R32: [str; 4] = ["eax", "ebx", "ecx", "edx"]
+const R16: [str; 4] = ["ax", "bx", "cx", "dx"]
+const R8: [str; 8] = ["al", "bl", "cl", "dl", "ah", "bh", "ch", "dh"]
+const SOURCES32: [str; 7] = ["eax", "ebx", "ecx", "edx", "esi", "edi", "ebp"]
+const CONDITIONS: [str; 16] = ["o", "no", "b", "ae", "e", "ne", "be", "a", "s", "ns", "p", "np", "l", "ge", "le", "g"]
+const VALUES: [u32; 18] = [
+    0, 1, 2, 0x7F, 0x80, 0xFF, 0x100, 0x7FFF, 0x8000, 0xFFFF, 0x10000, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF,
+    0x12345678, 0xFFFFFFFE, 0x55555555, 0xAAAAAAAA,
+]
+const SHIFT_COUNTS: [u32; 17] = [0, 1, 1, 1, 2, 3, 4, 7, 8, 9, 15, 16, 17, 24, 31, 32, 33]
+const ROUNDING_CONTROL_WORDS: [u32; 4] = [0x027F, 0x067F, 0x0A7F, 0x0E7F]
+
+const MEMORY: u32 = 0x100
+const BIT_MEMORY: u32 = 0x200
+const STRING_SOURCE: u32 = 0x400
+const STRING_TARGET: u32 = 0x800
+const CONTROL_WORD: u32 = 0x1380
+const STORE: u32 = 0x1400
+const STACK: u32 = 0x3000
+
+const COMPARE_STATUS: [str; 2] = ["fnstsw ax", "and eax, 0x4500"]
+
+@derive(Copy, Eq)
+enum Op {
+    Alu2, Alu1, Moves, Shifts, DoubleShifts, Multiplies, Divides, BitTests, BitScans, Consumer, CompareThenConsume, FlagOps, StackOps, StringOps, Loops
+    X87Load, X87Arithmetic, X87Unary, X87Store, X87Compare, X87Control
+    Sse, Mmx
+}
+
+@derive(Copy)
+struct Weighted { weight: u64, op: Op }
+
+const INTEGER: [Weighted; 15] = [
+    Weighted { weight: 10, op: .Alu2 }, Weighted { weight: 3, op: .Alu1 }, Weighted { weight: 6, op: .Moves }, Weighted { weight: 6, op: .Shifts },
+    Weighted { weight: 2, op: .DoubleShifts }, Weighted { weight: 3, op: .Multiplies }, Weighted { weight: 3, op: .Divides }, Weighted { weight: 4, op: .BitTests },
+    Weighted { weight: 2, op: .BitScans }, Weighted { weight: 3, op: .Consumer }, Weighted { weight: 5, op: .CompareThenConsume }, Weighted { weight: 3, op: .FlagOps },
+    Weighted { weight: 3, op: .StackOps }, Weighted { weight: 3, op: .StringOps }, Weighted { weight: 2, op: .Loops },
+]
+const X87: [Weighted; 6] = [
+    Weighted { weight: 6, op: .X87Load }, Weighted { weight: 6, op: .X87Arithmetic }, Weighted { weight: 3, op: .X87Unary },
+    Weighted { weight: 4, op: .X87Store }, Weighted { weight: 4, op: .X87Compare }, Weighted { weight: 1, op: .X87Control },
+]
+const SSE: [Weighted; 1] = [Weighted { weight: 1, op: .Sse }]
+const MMX: [Weighted; 1] = [Weighted { weight: 1, op: .Mmx }]
+const NOTHING: [Weighted; 0] = []
+
+struct Writer {
+    rng: core.pyrandom.PyRandom
+    lines: Vec<str> = []
+    labels: u32 = 0
+    depth: u32 = 0
+    entered: bool = false
+}
+
+priv fn Writer.pick(mut w: Writer, items: [str]) -> str requires items.len() > 0 { w.rng.choice(items) }
+
+priv fn Writer.pick_number(mut w: Writer, items: [u32]) -> u32 requires items.len() > 0 { w.rng.choice(items) }
+
+priv fn Writer.chance(mut w: Writer, probability: f64) -> bool { w.rng.random() < probability }
+
+priv fn Writer.under(mut w: Writer, count: u32) -> u32 requires count > 0 { w.rng.below(count.to_u64()).to_u32() }
+
+priv fn Writer.emit(mut w: Writer, line: str) { w.lines.push(line.clone()) }
+
+priv fn Writer.emit_all(mut w: Writer, lines: Vec<str>) { w.lines.append_cloned(lines) }
+
+priv fn Writer.label(mut w: Writer) -> str {
+    w.labels += 1
+    "@l${w.labels}"
+}
+
+priv fn Writer.reg(mut w: Writer, width: u32) -> str {
+    match width { 8 => w.pick(R8), 16 => w.pick(R16), _ => w.pick(R32) }
+}
+
+priv fn Writer.source(mut w: Writer, width: u32) -> str {
+    if width == 32 && w.chance(0.3) { w.pick(SOURCES32) } else { w.reg(width) }
+}
+
+priv fn size(width: u32) -> str {
+    match width { 8 => "byte", 16 => "word", 32 => "dword", 64 => "qword", 80 => "tbyte", _ => "xmmword" }
+}
+
+priv fn at(width: u32, offset: u32) -> str { "${size(width)} ptr [${hex((DATA + offset).to_u64())}]" }
+
+priv fn Writer.mem(mut w: Writer, width: u32) -> str {
+    let offset = w.under(0x40) * 4
+    let kind = w.rng.random()
+    if kind < 0.5 { return at(width, MEMORY + offset) }
+    if kind < 0.9 { return "${size(width)} ptr [${if kind < 0.75 { "esi" } else { "edi" }}+$offset]" }
+    w.emit("movzx edx, dl")
+    "${size(width)} ptr [esi+edx*${w.pick_number([1, 2, 4, 8])}+$offset]"
+}
+
+priv fn Writer.lock(mut w: Writer) -> str { if w.chance(0.15) { "lock " } else { "" } }
+
+priv fn Writer.entry(mut w: Writer, table: Table) -> str { at(table.width, table.base + w.under(table.count) * table.step) }
+
+priv fn Writer.store(mut w: Writer, width: u32) -> str { at(width, STORE + w.under(12) * 16) }
+
+priv fn Writer.rm(mut w: Writer, width: u32) -> str { if w.chance(0.35) { w.mem(width) } else { w.source(width) } }
+
+priv fn Writer.imm(mut w: Writer, width: u32) -> str {
+    let value = if w.chance(0.5) { w.pick_number(VALUES).to_u64() } else { w.rng.getrandbits(32) }
+    hex(value & ((1u64 << width) - 1))
+}
+
+priv fn Writer.width(mut w: Writer) -> u32 { w.pick_number([8, 16, 32]) }
+
+priv fn alu2(mut w: Writer) {
+    let op = w.pick(["add", "adc", "sub", "sbb", "and", "or", "xor", "cmp", "test"])
+    let width = w.width()
+    let form = w.pick(["rr", "ri", "rm", "mr", "mi"])
+    let only_reads = op == "cmp" || op == "test"
+    match if op == "test" && form == "rm" { "mr" } else { form } {
+        "rr" => w.emit("$op ${w.reg(width)}, ${w.source(width)}"),
+        "ri" => w.emit("$op ${w.reg(width)}, ${w.imm(width)}"),
+        "rm" => w.emit("$op ${w.reg(width)}, ${w.mem(width)}"),
+        "mr" => w.emit("${if only_reads { "" } else { w.lock() }}$op ${w.mem(width)}, ${w.source(width)}"),
+        _ => w.emit("${if only_reads { "" } else { w.lock() }}$op ${w.mem(width)}, ${w.imm(width)}"),
+    }
+}
+
+priv fn alu1(mut w: Writer) {
+    let width = w.width()
+    if w.chance(0.3) {
+        w.emit("${w.lock()}${w.pick(["inc", "dec", "neg", "not"])} ${w.mem(width)}")
+    } else {
+        w.emit("${w.pick(["inc", "dec", "neg", "not"])} ${w.reg(width)}")
+    }
+}
+
+priv fn moves(mut w: Writer) {
+    let kind = w.under(15)
+    let width = w.width()
+    match kind {
+        0 => w.emit("mov ${w.reg(width)}, ${w.rm(width)}"),
+        1 => w.emit("mov ${w.mem(width)}, ${if w.chance(0.6) { w.source(width) } else { w.imm(width) }}"),
+        2 => w.emit("mov ${w.reg(width)}, ${w.imm(width)}"),
+        3 => {
+            let small = w.pick_number([8, 16])
+            let wide = if small == 16 { 32 } else { w.pick_number([16, 32]) }
+            let source = if w.chance(0.4) { w.mem(small) } else { w.reg(small) }
+            w.emit("${w.pick(["movzx", "movsx"])} ${w.reg(wide)}, $source")
+        }
+        4 => {
+            let scale = w.pick_number([1, 2, 4, 8])
+            w.emit("lea ${w.reg(32)}, [${w.pick(SOURCES32)}+${w.pick(R32)}*$scale+${w.imm(32)}]")
+        }
+        5 => w.emit("xchg ${w.reg(width)}, ${if w.chance(0.4) { w.mem(width) } else { w.reg(width) }}"),
+        6 | 7 => {
+            let op = if kind == 6 { "xadd" } else { "cmpxchg" }
+            if w.chance(0.4) { w.emit("${w.lock()}$op ${w.mem(width)}, ${w.reg(width)}") } else { w.emit("$op ${w.reg(width)}, ${w.reg(width)}") }
+        }
+        8 => w.emit("bswap ${w.reg(32)}"),
+        9 => w.emit(w.pick(["cdq", "cwde", "cbw", "cwd"])),
+        10 => w.emit_all(["mov ebx, ${hex((DATA + MEMORY).to_u64())}", "xlatb"]),
+        12 => w.emit("cmpxchg8b ${w.mem(64)}"),
+        13 => {
+            let other = "prefetchnta ${w.mem(8)}"
+            w.emit(w.pick(["nop", "sfence", other, "mov ${w.reg(32)}, dword ptr fs:[${hex((DATA + MEMORY).to_u64())}]"]))
+        }
+        14 => w.emit("mov dword ptr fs:[${hex((DATA + MEMORY + 8).to_u64())}], ${w.pick(SOURCES32)}"),
+        _ => w.emit("mov ${w.reg(32)}, ${w.pick(SOURCES32)}"),
+    }
+}
+
+priv fn shifts(mut w: Writer) {
+    let op = w.pick(["shl", "shr", "sar", "rol", "ror", "rcl", "rcr"])
+    let width = w.width()
+    let target = if w.chance(0.3) { w.mem(width) } else { w.reg(width) }
+    if w.chance(0.4) {
+        if w.chance(0.7) { w.emit("mov cl, ${w.pick_number(SHIFT_COUNTS)}") }
+        w.emit("$op $target, cl")
+    } else {
+        w.emit("$op $target, ${w.pick_number(SHIFT_COUNTS)}")
+    }
+}
+
+priv fn double_shifts(mut w: Writer) {
+    let width = w.pick_number([16, 32])
+    let target = if w.chance(0.3) { w.mem(width) } else { w.reg(width) }
+    if w.chance(0.4) {
+        w.emit("mov cl, ${w.pick_number(SHIFT_COUNTS)}")
+        w.emit("${w.pick(["shld", "shrd"])} $target, ${w.reg(width)}, cl")
+    } else {
+        w.emit("${w.pick(["shld", "shrd"])} $target, ${w.reg(width)}, ${w.pick_number(SHIFT_COUNTS)}")
+    }
+}
+
+priv fn multiplies(mut w: Writer) {
+    match w.under(3) {
+        0 => {
+            let width = w.width()
+            w.emit("${w.pick(["mul", "imul"])} ${w.rm(width)}")
+        }
+        1 => {
+            let width = w.pick_number([16, 32])
+            w.emit("imul ${w.reg(width)}, ${w.rm(width)}")
+        }
+        _ => {
+            let width = w.pick_number([16, 32])
+            w.emit("imul ${w.reg(width)}, ${w.rm(width)}, ${w.imm(w.pick_number([8, width]))}")
+        }
+    }
+}
+
+priv fn divides(mut w: Writer) {
+    let op = w.pick(["div", "idiv"])
+    let width = w.width()
+    let target = match width { 8 => w.pick(["bl", "bh", "cl", "ch"]), 16 => w.pick(["bx", "cx"]), _ => w.pick(["ebx", "ecx", "esi", "ebp"]) }
+    if w.chance(0.7) {
+        w.emit("or $target, 1")
+        let signed = match width { 8 => "cbw", 16 => "cwd", _ => "cdq" }
+        w.emit(if op == "idiv" { signed } else if width == 8 { "movzx eax, al" } else { "xor edx, edx" })
+    }
+    if w.chance(0.2) { w.emit_all(["mov ${at(width, MEMORY)}, $target", "$op ${at(width, MEMORY)}"]) } else { w.emit("$op $target") }
+}
+
+priv fn bit_tests(mut w: Writer) {
+    let op = w.pick(["bt", "bts", "btr", "btc"])
+    let width = w.pick_number([16, 32])
+    match w.under(4) {
+        0 => w.emit("$op ${w.reg(width)}, ${w.reg(width)}"),
+        1 => w.emit("$op ${w.reg(width)}, ${w.under(256)}"),
+        2 => w.emit("${if op == "bt" { "" } else { w.lock() }}$op ${at(width, BIT_MEMORY)}, ${w.under(256)}"),
+        _ => {
+            w.emit("mov edx, ${w.rng.randrange(-200, 200)}")
+            w.emit("$op ${at(width, BIT_MEMORY)}, ${if width == 32 { "edx" } else { "dx" }}")
+        }
+    }
+}
+
+priv fn bit_scans(mut w: Writer) {
+    let width = w.pick_number([16, 32])
+    w.emit("${w.pick(["bsf", "bsr"])} ${w.reg(width)}, ${w.rm(width)}")
+}
+
+priv fn consumer(mut w: Writer) {
+    let kind = w.under(5)
+    let cc = w.pick(CONDITIONS)
+    match kind {
+        0 => w.emit("set$cc ${if w.chance(0.3) { w.mem(8) } else { w.reg(8) }}"),
+        1 => {
+            let width = w.pick_number([16, 32])
+            w.emit("cmov$cc ${w.reg(width)}, ${w.rm(width)}")
+        }
+        2 => {
+            let label = w.label()
+            w.emit_all(["j$cc $label", "${w.pick(["add", "xor", "mov", "sub"])} ${w.reg(32)}, ${w.imm(32)}", "$label:"])
+        }
+        3 => w.emit("${w.pick(["adc", "sbb"])} ${w.reg(32)}, ${w.source(32)}"),
+        _ => w.emit("${w.pick(["rcl", "rcr"])} ${w.reg(32)}, 1"),
+    }
+}
+
+priv fn compare_then_consume(mut w: Writer) {
+    let width = w.width()
+    let right = w.pick([w.source(width), w.imm(width), w.mem(width)])
+    let op = if right.contains("ptr") { "cmp" } else { w.pick(["cmp", "test", "cmp"]) }
+    w.emit("$op ${w.reg(width)}, $right")
+    if w.chance(0.5) {
+        match w.under(5) {
+            0 => w.emit("mov ${w.reg(width)}, ${w.source(width)}"),
+            1 => w.emit("lea ${w.reg(32)}, [${w.pick(R32)}+${w.pick(R32)}]"),
+            2 => w.emit("not ${w.reg(width)}"),
+            3 => w.emit_all(["push ${w.reg(32)}", "pop ${w.reg(32)}"]),
+            _ => w.emit("movzx ${w.reg(32)}, ${w.reg(8)}"),
+        }
+    }
+    consumer(mut w)
+}
+
+priv fn flag_ops(mut w: Writer) {
+    match w.under(6) {
+        0 => w.emit(w.pick(["clc", "stc", "cmc"])),
+        1 => w.emit_all(["cmp ${w.reg(32)}, ${w.source(32)}", "lahf", "and ah, 0xc5"]),
+        2 => w.emit_all(["mov ah, ${hex(w.rng.getrandbits(8))}", "sahf"]),
+        3 => w.emit_all(["add ${w.reg(32)}, ${w.source(32)}", "pushfd", "and dword ptr [esp], 0xcc5", "pop ${w.reg(32)}"]),
+        4 => w.emit_all(["push ${hex((w.rng.getrandbits(12) & 0x8C5) | 2)}", "popfd"]),
+        _ => consumer(mut w),
+    }
+}
+
+priv fn stack_ops(mut w: Writer) {
+    match w.under(8) {
+        0 => w.emit("push ${w.pick(SOURCES32)}"),
+        1 => w.emit("push ${w.imm(32)}"),
+        2 => w.emit("push ${w.mem(32)}"),
+        3 => w.emit("pop ${w.reg(32)}"),
+        4 => w.emit("pop ${w.mem(32)}"),
+        5 => w.emit_all(["push ${w.reg(16)}", "pop ${w.reg(16)}"]),
+        6 => w.emit_all(["pushad", "mov ${w.reg(32)}, ${w.imm(32)}", "popad"]),
+        _ => {
+            if w.entered { w.emit("leave") } else { w.emit("enter ${w.pick_number([0, 4, 8, 16])}, 0") }
+            w.entered = !w.entered
+        }
+    }
+}
+
+priv fn string_ops(mut w: Writer) {
+    let suffix = w.pick(["b", "w", "d"])
+    let op = w.pick(["movs", "stos", "lods", "scas", "cmps"])
+    let prefix = ""
+    if w.chance(0.6) {
+        prefix = if op == "scas" || op == "cmps" { w.pick(["repe ", "repne "]) } else { "rep " }
+        w.emit("mov ecx, ${w.under(6)}")
+    }
+    let backward = w.chance(0.15)
+    if backward { w.emit("std") }
+    w.emit("$prefix$op$suffix")
+    if backward { w.emit("cld") }
+}
+
+priv fn loops(mut w: Writer) {
+    let kind = w.under(3)
+    let label = w.label()
+    let target = w.pick(["eax", "ebx", "edx"])
+    let body = "${w.pick(["add", "sub", "xor", "adc"])} $target, ${w.pick(["eax", "ebx", "edx", "esi"])}"
+    match kind {
+        0 => w.emit_all(["mov ecx, ${1 + w.under(4)}", "$label:", body, "dec ecx", "jnz $label"]),
+        1 => w.emit_all(["mov ecx, ${1 + w.under(4)}", "$label:", body, "loop $label"]),
+        _ => w.emit_all(["jecxz $label", body, "$label:"]),
+    }
+}
+
+priv fn x87_load(mut w: Writer) -> bool {
+    if w.depth >= 8 { return false }
+    match w.under(8) {
+        0 => w.emit("fld ${w.entry(F32_ENTRIES)}"),
+        1 => w.emit("fld ${w.entry(F64_ENTRIES)}"),
+        2 => w.emit("fild ${w.entry(I16_ENTRIES)}"),
+        3 => w.emit("fild ${w.entry(I32_ENTRIES)}"),
+        4 => w.emit(w.pick(["fld1", "fldz"])),
+        5 if w.depth > 0 => w.emit("fld st(${w.under(w.depth)})"),
+        6 => {
+            w.emit_all(["fild ${w.entry(I64_ENTRIES)}", "fistp ${w.store(64)}"])
+            return true
+        }
+        _ => {
+            let constant = w.pick(["fldpi", "fldl2e", "fldl2t", "fldlg2", "fldln2"])
+            let loaded = "fld ${w.entry(F80_ENTRIES)}"
+            if w.chance(0.5) { w.emit_all([constant, "fstp ${w.store(64)}"]) } else { w.emit_all([loaded, "fstp ${w.store(w.pick_number([64, 80]))}"]) }
+            return true
+        }
+    }
+    w.depth += 1
+    true
+}
+
+priv fn x87_arithmetic(mut w: Writer) -> bool {
+    let op = w.pick(["add", "sub", "subr", "mul", "div", "divr"])
+    let kind = w.under(6)
+    if kind < 3 && w.depth >= 2 {
+        let i = 1 + w.under(w.depth - 1)
+        match kind {
+            0 => w.emit("f$op st, st($i)"),
+            1 => w.emit("f$op st($i), st"),
+            _ => {
+                w.emit("f${op}p st($i)")
+                w.depth -= 1
+            }
+        }
+        return true
+    }
+    if kind < 3 || w.depth == 0 { return false }
+    match kind {
+        3 => w.emit("f$op ${w.entry(F32_ENTRIES)}"),
+        4 => w.emit("f$op ${w.entry(F64_ENTRIES)}"),
+        _ => {
+            let table = if w.pick_number([16, 32]) == 16 { I16_ENTRIES } else { I32_ENTRIES }
+            w.emit("fi$op ${w.entry(table)}")
+        }
+    }
+    true
+}
+
+priv fn x87_unary(mut w: Writer) -> bool {
+    if w.depth == 0 { return false }
+    match w.under(6) {
+        0 => w.emit("fchs"),
+        1 => w.emit("fabs"),
+        2 => w.emit("fsqrt"),
+        3 => w.emit("frndint"),
+        4 => w.emit("fxch st(${w.under(w.depth)})"),
+        _ => w.emit_all(["fabs", "fsqrt"]),
+    }
+    true
+}
+
+priv fn x87_store(mut w: Writer) -> bool {
+    if w.depth == 0 { return false }
+    let kind = w.under(6)
+    match kind {
+        0 => w.emit("fst ${w.store(w.pick_number([32, 64]))}"),
+        1 => w.emit("fstp ${w.store(w.pick_number([32, 64, 80]))}"),
+        2 => w.emit("fst st(${w.under(w.depth)})"),
+        3 => w.emit("fstp st(${w.under(w.depth)})"),
+        4 => w.emit("fist ${w.store(w.pick_number([16, 32]))}"),
+        _ => w.emit("fistp ${w.store(w.pick_number([16, 32, 64]))}"),
+    }
+    if kind == 1 || kind == 3 || kind == 5 { w.depth -= 1 }
+    true
+}
+
+priv fn x87_compare(mut w: Writer) -> bool {
+    if w.depth == 0 { return false }
+    let kind = w.under(9)
+    let other = w.under(w.depth)
+    match kind {
+        0 => {
+            w.emit("${w.pick(["fcom", "fucom"])} st($other)")
+            w.emit_all(COMPARE_STATUS.to_vec())
+        }
+        1 => {
+            w.emit("${w.pick(["fcomp", "fucomp"])} st($other)")
+            w.emit_all(COMPARE_STATUS.to_vec())
+            w.depth -= 1
+        }
+        2 if w.depth >= 2 => {
+            w.emit(w.pick(["fcompp", "fucompp"]))
+            w.emit_all(COMPARE_STATUS.to_vec())
+            w.depth -= 2
+        }
+        3 => {
+            let table = if w.pick_number([32, 64]) == 32 { F32_ENTRIES } else { F64_ENTRIES }
+            w.emit("fcom ${w.entry(table)}")
+            w.emit_all(COMPARE_STATUS.to_vec())
+        }
+        4 => {
+            w.emit("ftst")
+            w.emit_all(COMPARE_STATUS.to_vec())
+        }
+        5 => w.emit_all(["fxam", "fnstsw ax", "and eax, 0x4700"]),
+        6 => {
+            w.emit("ficom ${w.entry(I32_ENTRIES)}")
+            w.emit_all(COMPARE_STATUS.to_vec())
+        }
+        7 => {
+            w.emit("${w.pick(["fcomi", "fucomi"])} st, st($other)")
+            consumer(mut w)
+        }
+        _ => {
+            w.emit("${w.pick(["fcomip", "fucomip"])} st, st($other)")
+            w.depth -= 1
+            consumer(mut w)
+        }
+    }
+    true
+}
+
+priv fn x87_control(mut w: Writer) -> bool {
+    let word = at(16, CONTROL_WORD)
+    match w.under(4) {
+        0 if w.depth > 0 => {
+            let rounded = w.pick(["fist ${w.store(w.pick_number([16, 32]))}", "frndint", "fist ${w.store(32)}"])
+            w.emit_all(["mov $word, ${hex(w.pick_number(ROUNDING_CONTROL_WORDS).to_u64())}", "fldcw $word", rounded])
+            w.emit_all(["mov $word, 0x27f", "fldcw $word"])
+        }
+        1 => w.emit("fnstcw ${w.store(16)}"),
+        3 => w.emit_all(["mov $word, 0x7f", "fldcw $word"]),
+        _ => {
+            if w.depth < 2 { return false }
+            let cc = w.pick(["b", "e", "be", "u", "nb", "ne", "nbe", "nu"])
+            w.emit_all(["cmp ${w.reg(32)}, ${w.source(32)}", "fcmov$cc st, st(${1 + w.under(w.depth - 1)})"])
+        }
+    }
+    true
+}
+
+priv fn Writer.xmm(mut w: Writer) -> str { "xmm${w.under(8)}" }
+
+priv fn Writer.xmm_or(mut w: Writer, table: Table) -> str { if w.chance(0.4) { w.entry(table) } else { w.xmm() } }
+
+priv fn sse(mut w: Writer) {
+    match w.under(15) {
+        0 => w.emit(w.pick(["movaps ${w.xmm()}, ${w.xmm()}", "movaps ${w.xmm()}, ${w.entry(VECTOR_ENTRIES)}", "movaps ${w.store(128)}, ${w.xmm()}"])),
+        1 => {
+            let unaligned = at(128, VECTOR_ENTRIES.base + 4 * w.under(4))
+            w.emit(w.pick(["movups ${w.xmm()}, $unaligned", "movups ${at(128, STORE + 1)}, ${w.xmm()}"]))
+        }
+        2 => w.emit(w.pick(["movss ${w.xmm()}, ${w.xmm()}", "movss ${w.xmm()}, ${w.entry(F32_ENTRIES)}", "movss ${w.store(32)}, ${w.xmm()}"])),
+        3 => {
+            let half = w.pick(["movlps", "movhps"])
+            w.emit(w.pick(["$half ${w.xmm()}, ${w.entry(HALF_ENTRIES)}", "$half ${w.store(64)}, ${w.xmm()}"]))
+        }
+        4 => w.emit("${w.pick(["movlhps", "movhlps", "unpcklps", "unpckhps"])} ${w.xmm()}, ${w.xmm()}"),
+        5 | 6 => {
+            let op = w.pick(["add", "sub", "mul", "div", "min", "max", "sqrt"])
+            if w.chance(0.5) { w.emit("${op}ps ${w.xmm()}, ${w.xmm_or(VECTOR_ENTRIES)}") } else { w.emit("${op}ss ${w.xmm()}, ${w.xmm_or(F32_ENTRIES)}") }
+        }
+        7 => w.emit("${w.pick(["andps", "andnps", "orps", "xorps"])} ${w.xmm()}, ${w.xmm_or(VECTOR_ENTRIES)}"),
+        8 => {
+            if w.chance(0.5) {
+                w.emit("cmpps ${w.xmm()}, ${w.xmm_or(VECTOR_ENTRIES)}, ${w.under(8)}")
+            } else {
+                w.emit("cmpss ${w.xmm()}, ${w.xmm_or(F32_ENTRIES)}, ${w.under(8)}")
+            }
+        }
+        9 => w.emit("shufps ${w.xmm()}, ${w.xmm_or(VECTOR_ENTRIES)}, ${hex(w.rng.getrandbits(8))}"),
+        10 => {
+            w.emit("${w.pick(["comiss", "ucomiss"])} ${w.xmm()}, ${w.xmm_or(F32_ENTRIES)}")
+            consumer(mut w)
+        }
+        11 => w.emit("cvtsi2ss ${w.xmm()}, ${if w.chance(0.4) { w.mem(32) } else { w.source(32) }}"),
+        12 => {
+            let op = w.pick(["cvtss2si", "cvttss2si"])
+            w.emit("$op ${w.reg(32)}, ${w.xmm_or(F32_ENTRIES)}")
+        }
+        14 => {
+            let word = at(32, CONTROL_WORD)
+            w.emit_all(["mov $word, 0x1f80", "ldmxcsr $word"])
+        }
+        _ => w.emit(w.pick(["movmskps ${w.reg(32)}, ${w.xmm()}", "movntps ${w.store(128)}, ${w.xmm()}"])),
+    }
+}
+
+const MMX_BINARY: str = "paddb paddw paddd paddsb paddsw paddusb paddusw psubb psubw psubd psubsb psubsw psubusb psubusw pmullw pmulhw pmaddwd pcmpeqb pcmpeqw pcmpeqd pcmpgtb pcmpgtw pcmpgtd pand pandn por pxor punpcklbw punpcklwd punpckldq punpckhbw punpckhwd punpckhdq packsswb packssdw packuswb pavgb pavgw pminub pmaxub pminsw pmaxsw pmulhuw psadbw"
+const MMX_SHIFTS: [str; 8] = ["psllw", "pslld", "psllq", "psrlw", "psrld", "psrlq", "psraw", "psrad"]
+
+priv fn Writer.mm(mut w: Writer) -> str { "mm${w.under(8)}" }
+
+priv fn Writer.mm_or_mem(mut w: Writer, width: u32) -> str { if w.chance(0.3) { w.mem(width) } else { w.mm() } }
+
+priv fn mmx(mut w: Writer) {
+    match w.under(12) {
+        0 => w.emit(w.pick(["movq ${w.mm()}, ${w.mm()}", "movq ${w.mm()}, ${w.mem(64)}", "movq ${w.store(64)}, ${w.mm()}"])),
+        1 => w.emit(w.pick(["movd ${w.mm()}, ${w.rm(32)}", "movd ${w.reg(32)}, ${w.mm()}", "movd ${w.store(32)}, ${w.mm()}"])),
+        2 | 3 | 4 | 5 => {
+            let op = w.pick(MMX_BINARY.split(" "))
+            w.emit("$op ${w.mm()}, ${w.mm_or_mem(if op.starts_with("punpckl") { 32 } else { 64 })}")
+        }
+        6 => {
+            let count = w.pick_number([0, 1, 3, 8, 15, 16, 17, 31, 32, 33, 63, 64, 70])
+            w.emit("${w.pick(MMX_SHIFTS)} ${w.mm()}, $count")
+        }
+        7 => {
+            let count = w.mm()
+            w.emit_all(["mov eax, ${w.pick_number([0, 1, 5, 15, 16, 31, 32, 63, 64, 200])}", "movd $count, eax"])
+            w.emit("${w.pick(MMX_SHIFTS)} ${w.mm()}, $count")
+        }
+        8 => w.emit("pshufw ${w.mm()}, ${w.mm_or_mem(64)}, ${hex(w.rng.getrandbits(8))}"),
+        9 => {
+            let extract = "pextrw ${w.reg(32)}, ${w.mm()}, ${w.under(8)}"
+            let insert = "pinsrw ${w.mm()}, ${if w.chance(0.3) { w.mem(16) } else { w.reg(32) }}, ${w.under(8)}"
+            w.emit(w.pick([extract, insert, "pmovmskb ${w.reg(32)}, ${w.mm()}", "movntq ${w.store(64)}, ${w.mm()}"]))
+        }
+        10 => {
+            let to_float = "cvtpi2ps ${w.xmm()}, ${w.mm_or_mem(64)}"
+            let floats = if w.chance(0.3) { w.entry(HALF_ENTRIES) } else { w.xmm() }
+            let to_int = "${w.pick(["cvtps2pi", "cvttps2pi"])} ${w.mm()}, $floats"
+            w.emit(w.pick([to_float, to_int]))
+        }
+        _ => w.emit("emms"),
+    }
+}
+
+/// Whether the operation fits the depth of the x87 stack; one that does not draws its numbers and writes nothing.
+priv fn write(mut w: Writer, op: Op) -> bool {
+    match op {
+        .X87Load => return x87_load(mut w),
+        .X87Arithmetic => return x87_arithmetic(mut w),
+        .X87Unary => return x87_unary(mut w),
+        .X87Store => return x87_store(mut w),
+        .X87Compare => return x87_compare(mut w),
+        .X87Control => return x87_control(mut w),
+        .Alu2 => alu2(mut w),
+        .Alu1 => alu1(mut w),
+        .Moves => moves(mut w),
+        .Shifts => shifts(mut w),
+        .DoubleShifts => double_shifts(mut w),
+        .Multiplies => multiplies(mut w),
+        .Divides => divides(mut w),
+        .BitTests => bit_tests(mut w),
+        .BitScans => bit_scans(mut w),
+        .Consumer => consumer(mut w),
+        .CompareThenConsume => compare_then_consume(mut w),
+        .FlagOps => flag_ops(mut w),
+        .StackOps => stack_ops(mut w),
+        .StringOps => string_ops(mut w),
+        .Loops => loops(mut w),
+        .Sse => sse(mut w),
+        .Mmx => mmx(mut w),
+    }
+    true
+}
+
+priv fn Writer.op(mut w: Writer, choices: [Weighted]) -> Op requires choices.len() > 0 {
+    choices[w.rng.place_by_weight([choice.weight for choice in choices])].op
+}
+
+priv fn random_value(mut rng: core.pyrandom.PyRandom) -> u32 { if rng.random() < 0.4 { rng.choice(VALUES) } else { rng.getrandbits(32).to_u32() } }
+
+priv fn random_lane(mut rng: core.pyrandom.PyRandom) -> u32 {
+    if rng.random() < 0.3 { rng.getrandbits(32).to_u32() } else { rng.choice(F32).to_f32().to_bits() }
+}
+
+priv fn random_xmm(mut rng: core.pyrandom.PyRandom) -> Xmm {
+    let a = random_lane(mut rng)
+    let b = random_lane(mut rng)
+    let c = random_lane(mut rng)
+    let d = random_lane(mut rng)
+    Xmm { lanes: [a, b, c, d] }
+}
+
+priv fn random_input(mut rng: core.pyrandom.PyRandom, at: u64) -> Input {
+    let eax = random_value(mut rng)
+    let ebx = random_value(mut rng)
+    let ecx = random_value(mut rng)
+    let edx = random_value(mut rng)
+    let ebp = random_value(mut rng)
+    let regs = Regs { eax, ecx, edx, ebx, esp: DATA + STACK, ebp, esi: DATA + STRING_SOURCE, edi: DATA + STRING_TARGET }
+    let flags = rng.getrandbits(12).to_u32() & 0x8C5
+    let fill = 1 + rng.below(4).to_u32()
+    let xmm = [random_xmm(mut rng) for _ in 0..8]
+    Input { label: "state $at", regs, flags, fill, xmm, mm: [rng.getrandbits(64) for _ in 0..8] }
+}
+
+@overflow(wrap)
+priv fn seed_of(seed: i64, index: u64) -> i64 { seed * 1000003 + index.to_i64() }
+
+priv fn wide_case(seed: i64, index: u64) -> Case {
+    let w = Writer { rng: core.pyrandom.PyRandom.new(seed_of(seed, index)) }
+    let (flavor, special) = match w.rng.place_by_weight([55, 15, 15, 15]) {
+        0 => ("integer", NOTHING.to_vec()),
+        1 => ("x87", X87.to_vec()),
+        2 => ("sse", SSE.to_vec()),
+        _ => ("mmx", MMX.to_vec()),
+    }
+    for _ in 0..1 + w.under(10) {
+        if special.len() > 0 && w.chance(0.7) {
+            while !write(mut w, w.op(special)) {}
+        } else {
+            let _ = write(mut w, w.op(INTEGER))
+        }
+    }
+    let inputs = [random_input(mut w.rng, at) for at in 0..3]
+    Case { name: "wide-fuzz/$flavor-$seed-$index", source: .WideFuzz, asm: w.lines, inputs }
+}
+
+pub fn wide_cases(seed: i64, count: u64) -> Vec<Case> { [wide_case(seed, index) for index in 0..count] }

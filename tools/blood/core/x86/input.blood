@@ -1,0 +1,98 @@
+namespace core.x86
+
+pub const DATA: u32 = 0x8000
+pub const DATA_SIZE: u32 = 0x4000
+pub const SCRATCH: u32 = 0x8100
+pub const STACK_TOP: u32 = 0xB000
+pub const DEFAULT_FCW: u32 = 0x027F
+
+pub const REGS: [str; 8] = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"]
+
+@derive(Copy, Eq, Show)
+pub struct Regs { pub eax: u32 = 0, pub ecx: u32 = 0, pub edx: u32 = 0, pub ebx: u32 = 0, pub esp: u32 = STACK_TOP, pub ebp: u32 = 0, pub esi: u32 = 0, pub edi: u32 = 0 }
+
+pub fn Regs.words(r: Regs) -> Vec<u32> { [r.eax, r.ecx, r.edx, r.ebx, r.esp, r.ebp, r.esi, r.edi] }
+
+pub fn Regs.of_words(w: [u32]) -> Regs requires w.len() == 8 {
+    Regs { eax: w[0], ecx: w[1], edx: w[2], ebx: w[3], esp: w[4], ebp: w[5], esi: w[6], edi: w[7] }
+}
+
+@derive(Eq, Show)
+pub struct Patch { pub address: u32, pub bytes: Vec<u8> }
+
+@derive(Copy, Eq, Show)
+pub struct Xmm { pub lanes: [u32; 4] }
+
+const NO_XMM: Xmm = Xmm { lanes: [0, 0, 0, 0] }
+
+pub struct Input {
+    pub label: str
+    pub regs: Regs
+    pub flags: u32 = 0
+    pub fill: u32 = 0
+    pub patches: Vec<Patch> = []
+    pub xmm: Vec<Xmm> = [NO_XMM, NO_XMM, NO_XMM, NO_XMM, NO_XMM, NO_XMM, NO_XMM, NO_XMM]
+    pub mm: Vec<u64> = [0, 0, 0, 0, 0, 0, 0, 0]
+    pub fcw: u32 = DEFAULT_FCW
+}
+
+@derive(Copy, Eq)
+pub enum Source { Conformance, Local, ReferenceFuzz, WideFuzz, CaseFile, Prefix }
+
+pub fn Source.name(s: Source) -> str {
+    match s { .Conformance => "conformance", .Local => "local", .ReferenceFuzz => "reference-fuzz", .WideFuzz => "wide-fuzz", .CaseFile => "case", .Prefix => "prefix" }
+}
+
+pub fn Source.is_fuzz(s: Source) -> bool { s is .ReferenceFuzz || s is .WideFuzz }
+
+pub struct Case {
+    pub name: str
+    pub source: Source
+    pub asm: Vec<str> = []
+    pub code: Vec<u8> = []
+    pub tolerance: f64 = 0.0
+    pub inputs: Vec<Input>
+}
+
+pub fn bytes_of_f64s(values: [f64]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for value in values { b.push_u64_le(value.to_bits()) }
+    b.into_vec()
+}
+
+pub fn bytes_of_f32s(values: [f64]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for value in values { b.push_u32_le(value.to_f32().to_bits()) }
+    b.into_vec()
+}
+
+pub fn hex(value: u64) -> str { "0x${std.text.fmt_hex_u64(value, 0)}" }
+
+priv fn shortest(x: f64) -> str {
+    for decimals in 0..17 {
+        let text = std.text.fmt_f64_sci(x, decimals)
+        if (std.num.parse_f64(text) catch { std.Malformed { .. } => 0.0 }) == x { return text }
+    }
+    std.text.fmt_f64_sci(x, 16)
+}
+
+/// The text of `repr(x)`: https://docs.python.org/3/library/functions.html#repr
+pub fn python_repr(x: f64) -> str {
+    if x.is_nan() { return "nan" }
+    let sign = if x.to_bits() >> 63 == 1 { "-" } else { "" }
+    let size = x.abs()
+    if size.is_infinite() { return "${sign}inf" }
+    if size == 0.0 { return "${sign}0.0" }
+    let parts = shortest(size).split("e")
+    let digits = parts[0].replace(".", "")
+    let exponent = std.num.parse_i64(parts[1].replace("+", "")) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+    if exponent < -4 || exponent >= 16 {
+        let rest = if digits.len() > 1 { ".${digits[1..]}" } else { "" }
+        let power = exponent.unsigned_abs()
+        return "$sign${digits[..1]}${rest}e${if exponent < 0 { "-" } else { "+" }}${if power < 10 { "0" } else { "" }}$power"
+    }
+    if exponent < 0 { return "${sign}0.${"0".repeat((-exponent - 1).to_u64())}$digits" }
+    let whole = exponent.to_u64() + 1
+    if digits.len() <= whole { return "$sign$digits${"0".repeat(whole - digits.len())}.0" }
+    "$sign${digits[..whole]}.${digits[whole..]}"
+}

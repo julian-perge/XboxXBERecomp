@@ -1,0 +1,86 @@
+namespace core.x86
+
+const PI: f64 = 3.141592653589793
+const E: f64 = 2.718281828459045
+const THIRD: f64 = 0.3333333333333333
+
+const F64: [f64; 32] = [
+    0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 1.5, 2.5, -2.5, 3.0, 7.0, 10.0, 100.0, 0.1, THIRD, PI, E, 1e10,
+    -1e10, 1e-10, 65536.0, 2147483647.0, 2147483648.0, -2147483649.0, 4294967296.5, 1e15, 123456.789, -0.001, INF, NEG_INF, NAN, 32767.5,
+]
+const F32: [f64; 32] = [
+    0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 1.5, 2.5, -2.5, 3.0, 7.0, 10.0, 100.0, 0.1, THIRD, PI, E, 1e10,
+    -1e10, 1e-10, 65536.0, 2147483520.0, 2147483648.0, -2147483904.0, 16777216.0, 1e15, 123456.789, -0.001, INF, NEG_INF, NAN, 32767.5,
+]
+const I32: [i64; 16] = [0, 1, -1, 2, 7, 100, -100, 0x7FFFFFFF, -0x80000000, 65536, 12345678, -3, 255, 256, 1000000, -65537]
+const I16: [i64; 16] = [0, 1, -1, 2, 7, 100, -100, 0x7FFF, -0x8000, 255, 256, 1000, -3, 12345, -12345, 10]
+const I64: [i64; 16] = [
+    0, 1, -1, 9007199254740992, 9007199254740993, -9007199254740993, 4611686018427400249, std.i64.MIN, std.i64.MAX, 123456789012345678,
+    4294967296, -4294967297, 1000000007, 9007199254740993, 5, -5,
+]
+const F80: [f64; 8] = [1.0, -2.5, 1e10, 0.0, PI, INF, 65536.5, -0.75]
+
+@derive(Copy)
+struct Table { width: u32, base: u32, count: u32, step: u32 }
+
+const F64_ENTRIES: Table = Table { width: 64, base: 0x1000, count: 32, step: 8 }
+const F32_ENTRIES: Table = Table { width: 32, base: 0x1100, count: 32, step: 4 }
+const I32_ENTRIES: Table = Table { width: 32, base: 0x1180, count: 16, step: 4 }
+const I16_ENTRIES: Table = Table { width: 16, base: 0x11C0, count: 16, step: 2 }
+const I64_ENTRIES: Table = Table { width: 64, base: 0x1200, count: 16, step: 8 }
+const F80_ENTRIES: Table = Table { width: 80, base: 0x1280, count: 8, step: 16 }
+const VECTOR_ENTRIES: Table = Table { width: 128, base: 0x1300, count: 8, step: 16 }
+const HALF_ENTRIES: Table = Table { width: 64, base: 0x1300, count: 16, step: 8 }
+
+priv fn Table.patch(table: Table, bytes: Vec<u8>) -> Patch { Patch { address: DATA + table.base, bytes: bytes.clone() } }
+
+priv fn little_endian(values: [i64], size: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for value in values {
+        for at in 0..size { out.push(((value.cast_unsigned() >> (at.to_u32() * 8)) & 0xFF).to_u8()) }
+    }
+    out
+}
+
+/// The 80 bits of an x87 register that holds the double, as mantissa and sign with exponent; the double is no NaN and not denormal.
+pub fn extended_of(value: f64) -> (u64, u32) {
+    let bits = value.to_bits()
+    let sign = (bits >> 63).to_u32() << 15
+    let exponent = ((bits >> 52) & 0x7FF).to_u32()
+    if exponent == 0 { return (0, sign) }
+    let mantissa = (1u64 << 63) | ((bits & 0xFFFFFFFFFFFFF) << 11)
+    (mantissa, sign | (if exponent == 0x7FF { 0x7FFF } else { exponent + 16383 - 1023 }))
+}
+
+/// The tables of numbers that a case of the wide fuzz loads from.
+pub fn fill_patches(seed: u32) -> Vec<Patch> {
+    if seed == 0 { return [] }
+    let vectors: Vec<f64> = []
+    for i in 0..8 { for lane in 0..4 { vectors.push(F32[(i * 5 + lane * 3) % 32]) } }
+    let wide = std.bytes.Bytes.new()
+    for value in F80 {
+        let (mantissa, exponent) = extended_of(value)
+        wide.push_u64_le(mantissa)
+        wide.push_u64_le(exponent.to_u64())
+    }
+    [
+        F64_ENTRIES.patch(bytes_of_f64s(F64)), F32_ENTRIES.patch(bytes_of_f32s(F32)), I32_ENTRIES.patch(little_endian(I32, 4)), I16_ENTRIES.patch(little_endian(I16, 2)),
+        I64_ENTRIES.patch(little_endian(I64, 8)), F80_ENTRIES.patch(wide.into_vec()), VECTOR_ENTRIES.patch(bytes_of_f32s(vectors)),
+    ]
+}
+
+/// The bytes of the data area before a run: zeros for fill 0, else the same numbers that `tests/x86_oracle/host.cpp` draws and the tables.
+@overflow(wrap)
+pub fn fill_bytes(seed: u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.filled(DATA_SIZE.to_u64(), 0)
+    if seed == 0 { return out }
+    let x = seed
+    for at in 0..out.len() {
+        x = x * 1664525 + 1013904223
+        out[at] = (x >> 24).to_u8()
+    }
+    for patch in fill_patches(seed) {
+        for at in 0..patch.bytes.len() { out[(patch.address - DATA).to_u64() + at] = patch.bytes[at] }
+    }
+    out
+}
