@@ -1,0 +1,240 @@
+namespace core.shader
+
+const PIXEL_PATH: str = "DUMPS/made/pixel.state"
+const VERTEX_PATH: str = "DUMPS/made/vertex.state"
+const TOLERANCE: f64 = 1e-4
+const PIXEL_REFERENCE: Vec<f64> = [0.25, 0.5, 0.75, 1.0]
+
+const TWO_KNOWN: str = """
+    [[known]]
+    issue = 7
+    summary = "two lanes that no program writes"
+    keys = ["vertex:unwritten oD1.?", "vertex:unwritten oT3.[wx]"]
+    states = ["dump/*"]
+
+    [[known]]
+    issue = 9
+    summary = "gone"
+    keys = ["pixel:stage.*"]
+    """
+
+priv fn pixel_case() -> Case { Case.of("dump/made/pixel", PIXEL_PATH, "kind pixel\ncount 1\n") }
+
+priv fn vertex_case() -> Case { Case.of("dump/made/vertex", VERTEX_PATH, "kind vertex\nprogram 0 20001B 836086C 1000E800 0 22001B C36086C 10001801\n") }
+
+priv fn words(values: [f64]) -> str { std.text.join([std.text.fmt_hex_u64_upper(value.to_f32().to_bits().to_u64(), 8) for value in values], " ") }
+
+priv fn sample_line(kind: Kind, at: u64, ours: Vec<f64>, reference: Vec<f64>) -> str {
+    let inputs = match kind { .Pixel => [i.to_f64() / 4.0 for i in 0..28u64], .Vertex => [0.0 - i.to_f64() / 8.0 for i in 0..64u64] }
+    "${kind.name()} $at in ${words(inputs)} ours ${words(ours)} ref ${words(reference)}\n"
+}
+
+priv fn pixels(at: u64, alpha: f64, count: u64) -> str {
+    let out = "state $PIXEL_PATH\nseed 1 2\n"
+    for i in 0..count { out.push(sample_line(.Pixel, i, [0.25, 0.5, 0.75, if i == at { alpha } else { 2.0 }], PIXEL_REFERENCE)) }
+    out
+}
+
+priv fn vertex_reference() -> Vec<f64> { [i.to_f64() for i in 0..29u64] }
+
+priv fn vertex(changes: Vec<(u64, f64)>) -> str {
+    let ours = vertex_reference()
+    for (lane, value) in changes { ours[lane] = value }
+    "state $VERTEX_PATH\n${sample_line(.Vertex, 0, ours, vertex_reference())}"
+}
+
+priv fn judged(cases: Vec<Case>, output: str, ledger: str, tolerance: f64, is_narrowed: bool) -> Verdict fails { core.Problem } {
+    let answers = answers(output, [case.path.clone() for case in cases], cases)?
+    let mismatches = mismatches_of(answers, tolerance)
+    for i in 0..mismatches.len() {
+        if !Mismatch.is_unwritten(mut mismatches[i], cases[mismatches[i].case].state)? {
+            mismatches[i].keys = ["${mismatches[i].kind.name()}:not localized"]
+            mismatches[i].found_at = "past the limit of --localize"
+        }
+    }
+    Findings { cases: cases.clone(), answers, mismatches, known: known_of(ledger)?, tolerance, dumps_from: "from made in DUMPS", is_narrowed }.judged()?
+}
+
+priv fn of_both(output: str, tolerance: f64) -> Verdict fails { core.Problem } { judged([pixel_case(), vertex_case()], output, "", tolerance, true)? }
+
+priv fn why(cases: Vec<Case>, output: str) -> str {
+    try {
+        match judged(cases, output, "", TOLERANCE, true)?.outcome { .Fail(why) => why.clone(), _ => "it passes" }
+    } catch { core.Problem { why } => why }
+}
+
+priv fn why_pixels(output: str) -> str { why([pixel_case()], output) }
+
+test "equal answers pass, with the count of the pixels and the vertices" {
+    let verdict = of_both("${pixels(0, 1.0, 48)}${vertex([])}", TOLERANCE)?
+    assert verdict.outcome == core.Verdict.passed(49)
+    assert verdict.lines[verdict.lines.len() - 1] == "PASS: 48 pixels and 1 vertices, 0 of them mismatch and all are known"
+}
+
+test "two wrong lanes of a vertex and a wrong pixel are told in the words of the old test" {
+    let verdict = of_both("${pixels(3, 0.125, 48)}${vertex([(8, 8.5), (28, std.f64.NAN)])}", TOLERANCE)?
+    let text = "${std.text.join(verdict.lines, "\n")}\n"
+    assert std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text))) == "fe53b15aa4d88035aaf7f4ff15f7e85024923d06eced5968dc1d47abdca32cbf"
+    assert verdict.outcome == .Fail("2 new mismatches and 0 states that did not run, first dump/made/pixel: pixel:not localized")
+}
+
+test "a pixel that is off by less than the tolerance passes, and one that is off by more fails" {
+    assert why_pixels(pixels(5, 0.99991, 48)) == "it passes"
+    assert why_pixels(pixels(5, 0.99985, 48)) == "1 new mismatches and 0 states that did not run, first dump/made/pixel: pixel:not localized"
+}
+
+test "the tolerance itself still passes" {
+    assert close(0.75, 0.5, 0.25, 0.0)
+    assert !close(0.7500001, 0.5, 0.25, 0.0)
+    assert close(8.0, 6.0, 0.0, 0.25)
+    assert !close(8.0, 5.9, 0.0, 0.25)
+}
+
+test "a vertex may also be off by the tolerance of its size, and a pixel may not" {
+    assert why([vertex_case()], vertex([(27, 27.0025)])) == "it passes"
+    assert why([vertex_case()], vertex([(27, 27.003)])) == "1 new mismatches and 0 states that did not run, first dump/made/vertex: vertex:unwritten oT3.z"
+}
+
+test "NaN equals only NaN, and an infinity only itself" {
+    assert why_pixels(pixels(5, std.f64.NAN, 48)).starts_with("1 new mismatches")
+    assert close(std.f64.NAN, std.f64.NAN, 0.0, 0.0)
+    assert close(std.f64.INFINITY, std.f64.INFINITY, 0.0, 0.0)
+    assert !close(std.f64.INFINITY, -std.f64.INFINITY, 1.0, 1.0)
+    assert !close(1e30, std.f64.INFINITY, 1.0, 1.0)
+}
+
+test "a sample whose reference is not finite is counted and not compared" {
+    let reference = vertex_reference()
+    reference[1] = std.f64.NAN
+    let verdict = judged([vertex_case()], "state $VERTEX_PATH\n${sample_line(.Vertex, 0, vertex_reference(), reference)}", "", TOLERANCE, true)?
+    assert verdict.lines[3] == "vertex: 1 states, 0 vertices compared, 1 not compared (reference not finite)"
+    assert verdict.lines[verdict.lines.len() - 1] == "FAIL: no pixel and no vertex was compared"
+    assert verdict.outcome == .Fail("it compared nothing")
+}
+
+test "an empty case list fails" {
+    let verdict = judged([], "", "", TOLERANCE, false)?
+    assert verdict.outcome == .Fail("it compared nothing")
+}
+
+test "a state without an answer is told by its name" {
+    assert why([pixel_case(), vertex_case()], pixels(0, 1.0, 48)) == "the host gave no result for 1 states, first dump/made/vertex"
+    assert why_pixels("") == "the host gave no result for 1 states, first dump/made/pixel"
+}
+
+test "a missing pixel, a pixel too many and one out of its place are refused" {
+    assert why_pixels(pixels(0, 1.0, 47)) == "the host gave 47 pixel answers for dump/made/pixel, not 48"
+    assert why_pixels(pixels(0, 1.0, 49)) == "the host gave 49 pixel answers for dump/made/pixel, not 48"
+    assert why_pixels("state $PIXEL_PATH\n${sample_line(.Pixel, 1, PIXEL_REFERENCE, PIXEL_REFERENCE)}") == "the host answered dump/made/pixel with pixel 1 in the place of 0"
+}
+
+test "an answer too many and an answer to nothing are refused" {
+    let one = pixels(0, 1.0, 48)
+    assert why_pixels("$one$one") == "the host answered dump/made/pixel twice"
+    assert why_pixels("$one${vertex([])}") == "the host answered a state that it did not get: $VERTEX_PATH"
+    assert why_pixels("seed 1 2\n") == "the host answered before it named a state: `seed 1 2`"
+    assert why_pixels("${one}done\n") == "the host printed a line that is no answer: `done`"
+}
+
+test "a sample with a value too few is refused" {
+    let output = "state $PIXEL_PATH\n${sample_line(.Pixel, 0, [0.25, 0.5, 0.75], PIXEL_REFERENCE)}"
+    assert why_pixels(output).starts_with("the host answered dump/made/pixel with a pixel that has not 28 inputs and 4 values on both sides: `0 in ")
+}
+
+test "a state that the host could not run fails, and one that it skips does not" {
+    assert why_pixels("state $PIXEL_PATH\nerror no shader\n") == "0 new mismatches and 1 states that did not run, first dump/made/pixel: no shader"
+    let verdict = of_both("state $PIXEL_PATH\nskip no combiner\n${vertex([])}", TOLERANCE)?
+    assert verdict.lines.contains("skipped: 1 states (no combiner)")
+    assert verdict.outcome == core.Verdict.passed(1)
+}
+
+test "an answer of the other kind than its state is refused" {
+    assert why([vertex_case()], pixels(0, 1.0, 48).replace(PIXEL_PATH, VERTEX_PATH)) == "the host answered dump/made/vertex, a vertex state, with a pixel"
+    assert why_pixels(vertex([]).replace(VERTEX_PATH, PIXEL_PATH)) == "the host answered dump/made/pixel, a pixel state, with a vertex"
+    let both = "${pixels(0, 1.0, 48)}${sample_line(.Vertex, 48, vertex_reference(), vertex_reference())}"
+    assert why_pixels(both) == "the host answered dump/made/pixel, a pixel state, with a vertex"
+}
+
+test "a state that is no pixel and no vertex state has no result" {
+    let odd = Case.of("case/odd", PIXEL_PATH, "kind texture\n")
+    assert why([odd.clone()], pixels(0, 1.0, 48)) == "case/odd is of the kind texture, and not pixel or vertex"
+    assert why([odd], "state $PIXEL_PATH\nerror neither\n") == "0 new mismatches and 1 states that did not run, first case/odd: neither"
+}
+
+test "a state with a result and a skip is refused, in both orders" {
+    let wrong = sample_line(.Pixel, 0, [0.0, 0.0, 0.0, 0.0], PIXEL_REFERENCE)
+    assert why_pixels("state $PIXEL_PATH\nseed 1 2\n${wrong}skip no combiner\n") == "the host skipped dump/made/pixel after 1 results"
+    assert why_pixels("${pixels(0, 1.0, 48)}skip no combiner\n") == "the host skipped dump/made/pixel after 48 results"
+    assert why_pixels("state $PIXEL_PATH\nskip no combiner\n$wrong") == "the host gave a result for dump/made/pixel after it skipped the state"
+}
+
+test "a known mismatch passes and is counted, and an entry that no longer happens is told" {
+    let output = vertex([(8, 8.5), (28, 0.0)])
+    let verdict = judged([vertex_case()], output, TWO_KNOWN, TOLERANCE, false)?
+    assert verdict.outcome == core.Verdict.passed(1)
+    assert verdict.lines[4..].to_vec() == [
+        "known #7 (two lanes that no program writes): 1 samples in 1 states, 2 keys",
+        "  vertex:unwritten oD1.r: 1 states",
+        "  vertex:unwritten oT3.w: 1 states",
+        "note: known #9 (gone) did not occur: remove its entry if it is fixed",
+        "PASS: 0 pixels and 1 vertices, 1 of them mismatch and all are known",
+    ]
+    let narrowed = judged([vertex_case()], output, TWO_KNOWN, TOLERANCE, true)?
+    assert [line.clone() for line in narrowed.lines if line.starts_with("note")] == []
+    assert narrowed.lines[7].starts_with("  dump/made/vertex [vertex 0] differs in oD1.r, oT3.w\n")
+}
+
+test "a mismatch with one key that no entry names is new" {
+    let verdict = judged([vertex_case()], vertex([(8, 8.5), (12, 0.0)]), TWO_KNOWN, TOLERANCE, false)?
+    assert verdict.outcome == .Fail("1 new mismatches and 0 states that did not run, first dump/made/vertex: vertex:unwritten oD1.r")
+}
+
+test "an entry holds only for its states" {
+    let known = known_of(TWO_KNOWN)?
+    assert entry_of(known, "vertex:unwritten oD1.r", "dump/made/vertex") == .Some(0)
+    assert entry_of(known, "vertex:unwritten oD1.r", "case/made") == .None
+    assert entry_of(known, "pixel:stage.rgb.dot", "case/made") == .Some(1)
+}
+
+priv fn refusal_of(ledger: str) -> str { try { let _ = known_of(ledger)?; "nothing" } catch { core.Problem { why } => why } }
+
+test "an entry without keys is refused" {
+    assert refusal_of("[[known]]\nissue = 3\nsummary = \"x\"\n") == "known_mismatches.toml: known #3 has no keys"
+}
+
+test "an empty list of an entry is refused by its name" {
+    for (keys, states, field) in [("[]", "[\"b\"]", "keys"), ("[\"a\"]", "[]", "states")] {
+        assert refusal_of("[[known]]\nissue = 3\nsummary = \"s\"\nkeys = $keys\nstates = $states") == "known_mismatches.toml: `$field` of known #3 must be a list with at least one text"
+    }
+}
+
+test "a field of an entry with a wrong type is refused by its name" {
+    for (field, wrong, wanted) in [
+        ("issue", "\"3\"", "`issue` of known 1 must be a whole number"),
+        ("summary", "3", "`summary` of known #3 must be a text"),
+        ("keys", "\"a\"", "`keys` of known #3 must be a list of texts"),
+        ("states", "7", "`states` of known #3 must be a list of texts"),
+        ("states", "\"case/*\"", "`states` of known #3 must be a list of texts"),
+        ("states", "[7]", "`states` of known #3 must be a list of texts"),
+    ] {
+        let lines = ["$name = ${if name == field { wrong } else { right }}" for (name, right) in [("issue", "3"), ("summary", "\"s\""), ("keys", "[\"a\"]"), ("states", "[\"b\"]")]]
+        assert refusal_of("[[known]]\n${std.text.join(lines, "\n")}") == "known_mismatches.toml: $wanted"
+    }
+    assert refusal_of("known = 5") == "known_mismatches.toml: `known` of the file must be a list of tables"
+}
+
+test "an unknown field of an entry and an unknown list are refused by their names" {
+    let entry = "[[known]]\nissue = 3\nsummary = \"s\"\nkeys = [\"a\"]\n"
+    assert refusal_of(entry) == "nothing"
+    assert refusal_of("${entry}state = [\"case/*\"]") == "known_mismatches.toml: known #3 has no field `state`: its fields are issue, summary, keys, states"
+    assert refusal_of("[[knwon]]\nissue = 3") == "known_mismatches.toml: the file has no field `knwon`: its fields are known"
+}
+
+test "a pattern fits as fnmatchcase of Python fits it" {
+    for (text, pattern, is_fit) in [
+        ("case/a", "case/*", true), ("case/a", "case", false), ("case/a", "CASE/*", false), ("a/b/c", "a*c", true), ("ab", "a?", true), ("a", "a?", false),
+        ("a1", "a[0-4]", true), ("a5", "a[0-4]", false), ("a5", "a[!0-4]", true), ("a-", "a[x-]", true), ("a]", "a[]]", true), ("a[", "a[", true), ("", "*", true), ("", "?", false),
+    ] {
+        assert fits(text, pattern) == is_fit
+    }
+}

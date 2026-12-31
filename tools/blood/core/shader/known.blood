@@ -1,0 +1,60 @@
+namespace core.shader
+
+pub struct Known { pub issue: i64, pub summary: str, pub keys: Vec<str>, pub states: Vec<str> }
+
+pub fn known_of(text: str) -> Vec<Known> fails { core.Problem } {
+    let out: Vec<Known> = []
+    for one in core.known_file.known(core.known_file.parse(text, ["known"])?, ["states"])? {
+        out.push(Known { issue: one.issue, summary: one.summary.clone(), keys: one.keys.clone(), states: one.entry.texts("states")? })
+    }
+    out
+}
+
+pub fn Known.title(k: Known) -> str { "known #${k.issue} (${k.summary})" }
+
+priv fn in_class(byte: u8, class: [u8]) -> bool {
+    let i = 0u64
+    while i < class.len() {
+        let is_range = i + 2 < class.len() && class[i + 1] == 0x2D
+        if is_range && class[i] <= byte && byte <= class[i + 2] || !is_range && class[i] == byte { return true }
+        i += if is_range { 3 } else { 1 }
+    }
+    false
+}
+
+priv fn class_end(pattern: [u8]) -> Option<u64> {
+    let from: u64 = if pattern.len() > 1 && pattern[1] == 0x21 { 3 } else { 2 }
+    for i in from..std.num.max(from, pattern.len()) { if pattern[i] == 0x5D { return .Some(i) } }
+    .None
+}
+
+priv fn fits_bytes(text: [u8], pattern: [u8]) -> bool {
+    if pattern.is_empty() { return text.is_empty() }
+    if pattern[0] == 0x2A {
+        for i in 0..text.len() + 1 { if fits_bytes(text[i..], pattern[1..]) { return true } }
+        return false
+    }
+    if text.is_empty() { return false }
+    if pattern[0] == 0x5B && class_end(pattern) is .Some(end) {
+        let is_not = pattern[1] == 0x21
+        let class = pattern[(if is_not { 2 } else { 1 })..end]
+        return in_class(text[0], class) != is_not && fits_bytes(text[1..], pattern[end + 1..])
+    }
+    (pattern[0] == 0x3F || pattern[0] == text[0]) && fits_bytes(text[1..], pattern[1..])
+}
+
+/// Whether the text fits a pattern with `*`, `?`, `[abc]` and `[!abc]`: https://docs.python.org/3/library/fnmatch.html#fnmatch.fnmatchcase
+pub fn fits(text: str, pattern: str) -> bool { fits_bytes(std.bytes.of_str(text), std.bytes.of_str(pattern)) }
+
+pub fn fits_one(text: str, patterns: [str]) -> bool {
+    for pattern in patterns { if fits(text, pattern) { return true } }
+    false
+}
+
+pub fn entry_of(known: [Known], key: str, state: str) -> Option<u64> {
+    for i in 0..known.len() {
+        if !known[i].states.is_empty() && !fits_one(state, known[i].states) { continue }
+        if fits_one(key, known[i].keys) { return .Some(i) }
+    }
+    .None
+}

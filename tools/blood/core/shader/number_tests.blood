@@ -1,0 +1,27 @@
+namespace core.shader
+
+priv fn sha256_of_numbers(numbers: [f64]) -> str {
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.text.join(["${general(number)}\n" for number in numbers], ""))))
+}
+
+test "20000 random binary32 numbers are written as Python's .7g writes them" {
+    let rng = core.pyrandom.PyRandom.new(11)
+    let numbers = [std.f32.from_bits(rng.randrange(0, 0x100000000).to_u32()).to_f64() for _ in 0..20000]
+    assert sha256_of_numbers(numbers) == "c99b8183f78d31d8625faa4f07631a566d46d2426dc8c1209185250d969a56b0"
+}
+
+test "20000 numbers of which many end in a half are written as Python's .7g writes them" {
+    let rng = core.pyrandom.PyRandom.new(12)
+    let numbers = [(rng.randrange(0, 20000000).to_f64() / 2.0).to_f32().to_f64() for _ in 0..20000]
+    assert sha256_of_numbers(numbers) == "66e6445fbddce82dc52d2744f35c318d0959c600d95345c19b98867896e1b042"
+}
+
+test "a half goes to the even digit, and the exponent begins below 0.0001 and at 1e+07" {
+    for (number, text) in [
+        (2097152.5f64,"2097152"), (2097153.5, "2097154"), (1234567.5, "1234568"), (12345665.0, "1.234566e+07"), (9999999.5, "1e+07"),
+        (0.0001, "0.0001"), (0.00001, "1e-05"), (1.2e-30, "1.2e-30"), (1.84467e19, "1.84467e+19"), (-0.0, "-0"), (0.0, "0"), (-2.5, "-2.5"),
+        (std.f64.NAN, "nan"), (std.f64.INFINITY, "inf"), (-std.f64.INFINITY, "-inf"),
+    ] {
+        assert general(number) == text
+    }
+}

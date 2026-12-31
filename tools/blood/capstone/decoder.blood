@@ -1,0 +1,56 @@
+namespace capstone
+
+@repr(C)
+@derive(Copy)
+struct Line { address: u32 = 0, size: u32 = 0, defines: u32 = 0, undefines: u32 = 0, groups: u32 = 0, operands: u32 = 0 }
+
+@repr(C)
+@derive(Copy)
+struct RawOperand { immediate: i64 = 0, kind: u32 = 0, size: u32 = 0 }
+
+pub extern service Capstone {
+    priv fn open() -> u64 = "x86_decoder"
+    priv fn close(decoder: u64) = "x86_close"
+    priv fn decode(decoder: u64, code: [u8], address: u32, mut line: Line, mut operands: [RawOperand], mut text: [u8]) -> u32 = "x86_decode"
+}
+
+const MOST_OPERANDS: u64 = 8
+const LONGEST_TEXT: u64 = 512
+
+/// The `x86_op_type` of https://github.com/capstone-engine/capstone/blob/5.0.9/include/capstone/x86.h
+priv fn operand(raw: RawOperand, register: str) -> core.x86.Operand {
+    match raw.kind {
+        1 => .Register { name: register.clone(), bits: raw.size * 8 },
+        2 => .Immediate { value: raw.immediate },
+        3 => .Memory { bits: raw.size * 8 },
+        _ => .Other,
+    }
+}
+
+priv fn opened() -> u64 needs { Capstone } fails { core.Problem } {
+    let handle = Capstone.open()
+    if handle == 0 { fail core.Problem { why: "capstone does not open" } }
+    handle
+}
+
+priv fn close(handle: u64) needs { Capstone } { Capstone.close(handle) }
+
+priv fn decoded(handle: u64, code: [u8], address: u64) -> Option<core.x86.Insn> needs { Capstone } {
+    let line = Line {}
+    let operands = Vec.filled(MOST_OPERANDS, RawOperand {})
+    let text: Vec<u8> = Vec.filled(LONGEST_TEXT, 0)
+    let size = Capstone.decode(handle, code, address.to_u32(), mut line, mut operands, mut text).to_u64()
+    if size == 0 { return .None }
+    let words = std.text.from_utf8_lossy(text[..size]).split("\n")
+    .Some(core.x86.Insn {
+        address: line.address, size: line.size, mnemonic: words[0].clone(), text: words[1].clone(), defines: line.defines, undefines: line.undefines,
+        operands: [operand(operands[i], words[2 + i]) for i in 0..line.operands.to_u64()],
+        sse1: line.groups & 1 != 0, sse2: line.groups & 2 != 0, mmx: line.groups & 4 != 0,
+    })
+}
+
+pub layer Live: core.x86.Decoder needs { Capstone } fails { core.Problem } {
+    let handle: u64 = opened()?
+    defer close(handle)
+    fn at(code: [u8], address: u64) -> Option<core.x86.Insn> { decoded(handle, code, address) }
+}

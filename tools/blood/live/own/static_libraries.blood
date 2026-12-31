@@ -1,0 +1,45 @@
+namespace live.own.static_libraries
+
+const PROGRAM: str = "inc_decoded.main"
+const PACKAGE: str = "tools/blood/capstone/package.blood"
+const WORKSPACE: [str; 4] = ["package.lock", "workspace.blood", "tools/blood", "templates/game/tools"]
+const PF_ZF_SF_OF: u64 = 0x8C4
+
+priv fn build(place: live.place.Place, folder: str, program: str) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    place.ended(host.program.Call { words: ["blood", "build", PROGRAM, "-o", program.clone()], folder: folder.clone(), limit_s: 120 })?
+}
+
+priv fn this_system() -> str {
+    let cpu = if std.os.host_cpu() == .Aarch64 { "arm64" } else { "x64" }
+    match std.os.target() { .MacOs => "macos-$cpu", .Windows => "windows-$cpu", _ => "linux-$cpu" }
+}
+
+priv fn copy_of_the_workspace(place: live.place.Place) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let copy = place.new_folder("without_this_system")?
+    for part in WORKSPACE {
+        let from = std.path.join(place.sdk, part)
+        if part.ends_with(".lock") || part.ends_with(".blood") { host.files.copy(from, std.path.join(copy, part))?; continue }
+        for file in host.files.below(from)? { host.files.copy(std.path.join(from, file), std.path.join(copy, std.path.join(part, file)))? }
+    }
+    copy
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let program = live.cxx.program(place, "decoded")
+    host.files.make_folder(place.out)?
+    let built = build(place, place.sdk, program)?
+    if built.exit != 0 { fail core.Problem { why: "the archive of Capstone gives no program: ${built.stderr.trim()}" } }
+    let done = place.ended(host.program.Call { words: [program], limit_s: 30 })?
+    c.equal("inc eax through the library", done.stdout.trim(), "inc r32 writes $PF_ZF_SF_OF")
+
+    let copy = copy_of_the_workspace(place)?
+    let package = std.path.join(copy, PACKAGE)
+    let lines = host.files.read_text(package)?.lines()
+    let others = [line.clone() for line in lines if !line.contains("target: \"${this_system()}\"")]
+    c.that(others.len() + 1 == lines.len(), "$PACKAGE names ${this_system()} ${lines.len() - others.len()} times, not once")
+    host.files.write(package, "${std.text.join(others, "\n")}\n")?
+    let stopped = build(place, copy, std.path.join(copy, "decoded"))?
+    c.that(stopped.exit != 0, "a build without an archive for ${this_system()} goes through")
+    let why = "declares no prebuilt native archive for target '${this_system()}'"
+    c.that(stopped.stderr.contains(why), "a build without an archive for ${this_system()} does not say `$why`: ${stopped.stderr}")
+}

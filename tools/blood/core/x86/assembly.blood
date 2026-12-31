@@ -1,0 +1,78 @@
+namespace core.x86
+
+pub const ASSEMBLER: [str; 5] = ["clang", "--target=i386-unknown-linux-gnu", "-c", "-x", "assembler"]
+
+const SYMBOL: str = "oracle_snippet_"
+const SYMBOL_TABLE: u32 = 2
+
+pub fn listing(cases: [Case]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(".intel_syntax noprefix\n.text\n")
+    for i in 0..cases.len() {
+        out.push_str("$SYMBOL$i:\n")
+        for line in cases[i].asm { out.push_str("${line.replace("@", ".Loracle_${i}_")}\n") }
+    }
+    out.push_str("$SYMBOL${cases.len()}:\n")
+    out.into_str_lossy()
+}
+
+@derive(Copy)
+struct Section { name: u32, kind: u32, at: u64, size: u64, link: u32 }
+
+priv struct Object { bytes: Vec<u8> }
+
+priv fn Object.number(o: Object, at: u64, size: u64) -> u64 fails { core.Problem } {
+    if size > 8 || at > o.bytes.len() || size > o.bytes.len() - at { fail core.Problem { why: "the object file of the assembler ends at ${o.bytes.len()}, and a number is at $at" } }
+    let out = 0u64
+    for i in 0..size { out |= o.bytes[at + i].to_u64() << (i.to_u32() * 8) }
+    out
+}
+
+priv fn Object.text(o: Object, at: u64) -> str fails { core.Problem } {
+    let end = at
+    while o.number(end, 1)? != 0 { end += 1 }
+    std.bytes.to_str(o.bytes[at..end]) catch { _ => fail core.Problem { why: "a name in the object file of the assembler is no text" } }
+}
+
+/// A section of a 32-bit ELF file: https://refspecs.linuxfoundation.org/elf/elf.pdf
+priv fn Object.section(o: Object, at: u64) -> Section fails { core.Problem } {
+    Section { name: o.number(at, 4)?.to_u32(), kind: o.number(at + 4, 4)?.to_u32(), at: o.number(at + 16, 4)?, size: o.number(at + 20, 4)?, link: o.number(at + 24, 4)?.to_u32() }
+}
+
+pub fn codes(object: [u8], count: u64) -> Vec<Vec<u8>> fails { core.Problem } {
+    let o = Object { bytes: object.to_vec() }
+    if object.len() < 4 || object[..4] != [0x7F, 0x45, 0x4C, 0x46] { fail core.Problem { why: "the assembler wrote no ELF file" } }
+    let sections_at = o.number(0x20, 4)?
+    let entry_size = o.number(0x2E, 2)?
+    let sections: Vec<Section> = []
+    for i in 0..o.number(0x30, 2)? { sections.push(o.section(sections_at + i * entry_size)?) }
+    let names = o.number(0x32, 2)?
+    if names >= sections.len() { fail core.Problem { why: "the object file of the assembler has no names" } }
+    let text: Option<u64> = .None
+    for i in 0..sections.len() {
+        let name = o.text(sections[names].at + sections[i].name.to_u64())?
+        if name == ".text" { text = .Some(i) }
+        if name.starts_with(".rel") && sections[i].size > 0 { fail core.Problem { why: "the assembled cases need relocations ($name): a symbol is undefined" } }
+    }
+    let .Some(text_index) = text else { fail core.Problem { why: "the object file of the assembler has no .text" } }
+    let bounds: Vec<Option<u64>> = Vec.filled(count + 1, .None)
+    for section in sections {
+        if section.kind != SYMBOL_TABLE || section.link.to_u64() >= sections.len() { continue }
+        for i in 0..section.size / 16 {
+            let at = section.at + i * 16
+            if o.number(at + 14, 2)? != text_index { continue }
+            let name = o.text(sections[section.link.to_u64()].at + o.number(at, 4)?)?
+            if !name.starts_with(SYMBOL) { continue }
+            let which = std.num.parse_u64(name[SYMBOL.len()..]) catch { std.Malformed { .. } => continue, std.Overflow { .. } => continue }
+            if which <= count { bounds[which] = .Some(o.number(at + 4, 4)?) }
+        }
+    }
+    let out: Vec<Vec<u8>> = []
+    let from = sections[text_index].at
+    for i in 0..count {
+        let (.Some(start), .Some(end)) = (bounds[i], bounds[i + 1]) else { fail core.Problem { why: "the object file of the assembler misses case $i" } }
+        if start > end || from + end > object.len() { fail core.Problem { why: "case $i has no place in the object file of the assembler" } }
+        out.push(object[from + start..from + end].to_vec())
+    }
+    out
+}
