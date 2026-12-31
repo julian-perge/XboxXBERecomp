@@ -33,7 +33,7 @@ const FAULTS_OF_A_PACKAGE: Vec<str> = [
 ]
 const FAULTS_OF_THE_CHECKOUT: Vec<str> = [
     "changes", "other-head", "tag-there", "tag-pushed", "no-notes", "gh-has-the-release", "gh-is-broken", "gh-fails", "build-fails", "no-image", "not-the-game", "not-ported", "speed-fails", "compiler-fails",
-    "head-moves", "stopped", "newer-glibc",
+    "head-moves", "stopped", "ignores-the-stop", "newer-glibc",
 ]
 
 const TAG: str = "v1.2.3-jp.4"
@@ -78,7 +78,8 @@ case "$name" in
             image) if fails no-image; then exit 1; fi ;;
             run)
                 while [ "$1" != bash ]; do shift; done
-                if fails stopped; then kill -TERM "$(ps -o ppid= -p "$PPID" | tr -d ' ')"; sleep 3; echo "it went on" > out/went-on; exit 1; fi
+                if fails ignores-the-stop; then trap '' TERM; "$STAND_INS" stop-release "$RELEASE_PID"; for ((i = 0; i < 300; i++)); do sleep 0.05; done; echo "it went on" > out/went-on; exit 1; fi
+                if fails stopped; then "$STAND_INS" stop-release "$RELEASE_PID"; sleep 3; echo "it went on" > out/went-on; exit 1; fi
                 "$@" ;;
         esac ;;
     7z) exec "$REAL_7Z" "$1" -mmt=4 "${@:2}" ;;
@@ -366,7 +367,7 @@ pub fn run(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
     let own = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail problem("this program does not know its own path") }
     let env: Vec<(str, str)> = [
         ("PATH", "$here/$BIN:${std.sys.Env.var("PATH") ?? ""}"), ("FAULTS", std.text.join(options.fault, " ")), ("CALLS", "$here/$CALLS"), ("READY", "$here/$READY"), ("LIBRARIES", "$here/$LIBRARIES"),
-        ("APP", "$here/$APP"), ("REPO", scene.game.repo.clone()), ("REAL_GIT", std.sys.which("git", .BinaryOnly) ?? ""), ("REAL_UV", std.sys.which("uv", .BinaryOnly) ?? ""), ("REAL_7Z", real_7z ?? ""),("STAND_INS", own),
+        ("APP", "$here/$APP"), ("REPO", scene.game.repo.clone()), ("REAL_GIT", std.sys.which("git", .BinaryOnly) ?? ""), ("REAL_UV", std.sys.which("uv", .BinaryOnly) ?? ""), ("REAL_7Z", real_7z ?? ""),("STAND_INS", own), (stand_ins.release.PID_FILE, "$here/out/release.pid"),
         ("XDG_STATE_HOME", "$here/out/state"), ("HOME", std.sys.Env.var("HOME") ?? ""), ("LC_ALL", "C.UTF-8"), ("MSYSTEM", ""),
     ]
     if scene.has("not-ported") { env.push((stand_ins.release.NOT_PORTED.clone(), "1")) }
