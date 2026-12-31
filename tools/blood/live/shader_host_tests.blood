@@ -1,0 +1,102 @@
+namespace live.shader_host
+
+const ORACLE: str = """
+    clang -O2 -w -ffp-contract=off -I /sdk/runtime -I /sdk/tests/shader_oracle/third_party/xboxrecomp/src/kernel -c /sdk/tests/shader_oracle/third_party/xboxrecomp/src/kernel/nv2a_combiner.c -o /work/build/nv2a_combiner.c.o
+    clang -O2 -w -ffp-contract=off -I /sdk/runtime -I /sdk/tests/shader_oracle/third_party/xboxrecomp/src/kernel -c /work/build/nv2a_vsh_interp.c -o /work/build/nv2a_vsh_interp.c.o
+    clang++ -std=c++20 -O2 -w -ffp-contract=off -I /sdk/runtime -I /sdk/tests/shader_oracle/third_party/xboxrecomp/src/kernel -c /sdk/runtime/gpu/shaders.cpp -o /work/build/shaders.cpp.o
+    clang++ -std=c++20 -O2 -Wall -Wextra -ffp-contract=off -I /sdk/runtime -I /sdk/tests/shader_oracle/third_party/xboxrecomp/src/kernel -c /sdk/tests/shader_oracle/host.cpp -o /work/build/host.cpp.o
+    clang++ /work/build/nv2a_combiner.c.o /work/build/nv2a_vsh_interp.c.o /work/build/shaders.cpp.o /work/build/host.cpp.o -static -ld3d11 -ld3dcompiler -o /work/build/host.exe
+    """
+
+const STAND_IN_INCLUDES: str = "-I /sdk/runtime -I /sdk/tests/shader_oracle/third_party/xboxrecomp/src/kernel -I /work/vulkan-headers-v1.4.304/include -I /brew/include"
+
+const STAND_IN: str = """
+    clang -O2 -w -ffp-contract=off INCLUDES -c /work/build/nv2a_vsh_interp.c -o /work/build/nv2a_vsh_interp.c.o
+    clang++ -std=c++20 -O1 -g -fno-strict-aliasing -DNDEBUG INCLUDES -c /sdk/runtime/gpu/shaders.cpp -o /work/build/shaders.cpp.o
+    clang++ -std=c++20 -O1 -g -fno-strict-aliasing -DNDEBUG INCLUDES -c /sdk/runtime/gpu/spirv.cpp -o /work/build/spirv.cpp.o
+    clang++ -std=c++20 -O1 -g -fno-strict-aliasing -DNDEBUG INCLUDES -c /sdk/runtime/gpu/stand_in.cpp -o /work/build/stand_in.cpp.o
+    clang++ -std=c++20 -O1 -g -fno-strict-aliasing -DNDEBUG INCLUDES -c /sdk/runtime/gpu/vertex.cpp -o /work/build/vertex.cpp.o
+    clang++ -std=c++20 -O1 -g -fno-strict-aliasing -DNDEBUG INCLUDES -c /sdk/runtime/gpu/backend_common.cpp -o /work/build/backend_common.cpp.o
+    clang++ -std=c++20 -O1 -g -fno-strict-aliasing -DNDEBUG INCLUDES -c /sdk/tests/stand_in/test.cpp -o /work/build/test.cpp.o
+    clang++ -std=c++20 -O1 -g -fno-strict-aliasing -DNDEBUG INCLUDES -c /sdk/tests/stand_in/gpu.cpp -o /work/build/gpu.cpp.o
+    clang++ -std=c++20 -O1 -g -fno-strict-aliasing -DNDEBUG INCLUDES -c /sdk/tests/stand_in/stubs.cpp -o /work/build/stubs.cpp.o
+    clang++ /work/build/nv2a_vsh_interp.c.o /work/build/shaders.cpp.o /work/build/spirv.cpp.o /work/build/stand_in.cpp.o /work/build/vertex.cpp.o /work/build/backend_common.cpp.o /work/build/test.cpp.o /work/build/gpu.cpp.o /work/build/stubs.cpp.o -Wl,-dead_strip -L /brew/lib -lvulkan -lglslang -lglslang-default-resource-limits -Wl,-rpath,/brew/lib -o /work/build/stand-in-test
+    """
+
+priv fn commands(program: Host) -> str {
+    let all = program.compile_commands("/work/build")
+    all.push(program.link_command("/work/build"))
+    std.text.join([std.text.join(words, " ").replace("\\", "/") for words in all], "\n")
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } fails { core.Problem } { host.files.read_text(std.path.join(host.sdk.folder()?, path))? }
+
+test "the host program of the shader oracle is built with the commands of tests/shader_oracle/run.py" {
+    assert commands(live.shader_oracle.host_program("/sdk", "/work")) == ORACLE
+}
+
+test "the stand-in test is built with the commands of tests/stand_in/run.py" {
+    let folders = live.stand_in_shaders.Folders { sdk: "/sdk", stage: "/work/build", headers: "/work/vulkan-headers-v1.4.304/include", prefix: "/brew" }
+    assert commands(live.stand_in_shaders.host_program(folders)) == STAND_IN.replace("INCLUDES", STAND_IN_INCLUDES)
+}
+
+test "the stand-in test gets the cases, the dumps and the options" {
+    let options = cli.parse<live.stand_in_shaders.Options>(["--only", "a b", "--seed", "5", "--show", "-1"])?
+    assert std.text.join(live.stand_in_shaders.words_of(options, "/p", "/sdk", "/none"), "|") == "/p|--cases|/sdk/tests/shader_oracle/cases|--dumps|/none|--only|a b|--seed|5|--show|-1"
+}
+
+test "the shader oracle without an option compares as tests/shader_oracle/run.py does" {
+    let words: Vec<str> = []
+    let options = cli.parse<live.shader_oracle.Options>(words)?
+    assert options.tolerance == 1e-4
+    assert options.seed == 1
+    assert (options.fuzz_pixel, options.fuzz_vertex, options.localize, options.show) == (400, 200, 60, 2)
+    assert options.game == "game"
+    assert options.only is .None && options.dumps is .None && options.collect is .None && options.work is .None && options.answers is .None
+}
+
+priv fn paths_or_why(asked: str, cases: Vec<core.shader.Case>, seed: i64) -> str {
+    try { std.text.join(live.shader_oracle.kept_paths(asked, live.shader_oracle.question(cases, seed), cases, 0)?, "|") } catch { core.Problem { why } => why }
+}
+
+test "the stand-in test without an option compares as tests/stand_in/run.py does" {
+    let words: Vec<str> = []
+    let options = cli.parse<live.stand_in_shaders.Options>(words)?
+    assert (options.only.clone(), options.seed, options.show, options.timeout) == ("", 1, 3, 600)
+}
+
+test "a kept answer of another seed, of another state or of another count is refused" {
+    let state = core.shader.State.parse("kind pixel\ncount 1\n")
+    let one = core.shader.Case { name: "case/one", path: "/new/one.state", state: state.clone() }
+    let other = core.shader.Case { name: "case/other", path: "/new/other.state", state: state.with("count", ["2"]) }
+    let old = core.shader.Case { path: "/old folder/one.state", ..one.clone() }
+    let asked = "${std.text.join(live.shader_oracle.question([old], 1), "\n")}\n"
+    assert paths_or_why(asked, [one.clone()], 1) == "/old folder/one.state"
+    assert paths_or_why(asked, [one.clone()], 2) == "the kept answer 0 is of seed 1, and this run asks with 2"
+    assert paths_or_why(asked, [other.clone()], 1) == "the kept answer 0 is of another state than case/other"
+    assert paths_or_why(asked, [one, other], 1) == "the kept answer 0 is of 2 lines of states, and this run asks 3"
+}
+
+test "the headers of Vulkan are those that the game is built with" {
+    let cmake = provide { std.sys.Host } { read("cmake/XbeRecomp.cmake")? }
+    let pin = live.stand_in_shaders.pin_of(cmake)?
+    assert pin.url == "https://github.com/KhronosGroup/Vulkan-Headers.git"
+    assert pin.tag.starts_with("v1.")
+    let told = try { let _ = live.stand_in_shaders.pin_of("GIT_REPOSITORY x")?; "" } catch { core.Problem { why } => why }
+    assert told == "cmake/XbeRecomp.cmake no longer pins Vulkan-Headers by GIT_REPOSITORY and GIT_TAG"
+}
+
+test "the corrected interpreters are those of the two run.py files" {
+    let text = provide { std.sys.Host } { read("$REFERENCE/${core.shader.INTERPRETER}")? }
+    for (correction, sha256) in [
+        (core.shader.Correction.RccAndZeroProducts, "141c6dc7e45c02732957b2ad8e8b4603f284bb35cf5d38bb953ffcd96111c969"),
+        (core.shader.Correction.RccAlone, "4e3fb24efc894ab856de3a9bf5ac448625f290724feb5c2b4b8b45fecd47be95"),
+    ] {
+        assert std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(core.shader.corrected_interpreter(text, correction)?))) == sha256
+    }
+}
+
+test "an interpreter without the wrong number is told" {
+    let told = try { let _ = core.shader.corrected_interpreter("", .RccAlone)?; "" } catch { core.Problem { why } => why }
+    assert told == "nv2a_vsh_interp.c no longer holds 1.884467e19f: remove its correction from tools/blood/core/shader/reference.blood"
+}
