@@ -116,12 +116,14 @@ priv fn Release.modes_to_run(r: Release) -> Vec<values.Mode> needs { std.sys.Clo
 
 const LOGGED: str = "set -o pipefail; \"$$@\" 2>&1 | tee \"$$0\""
 
-priv fn Release.run_logged(r: Release, words: Vec<str>, log: str, what: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+priv fn Release.run_logged(r: Release, words: Vec<str>, log: str, what: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     host.files.make_folder(r.at("out"))?
     let line: Vec<str> = ["bash", "-c", LOGGED.clone(), "out/$log"]
     line.append_cloned(words)
-    let start = std.sys.Clock.now()
     if host.program.instead_in(line, r.root)? != 0 { fail refusal("$what failed, see out/$log") }
+}
+
+priv fn took(start: u64, what: str) needs { std.sys.Clock, std.sys.Stdio } fails { core.Problem } {
     let seconds = (std.sys.Clock.now() - start + SECOND / 2) / SECOND
     host.release_check.say("$what took ${seconds / 60} min ${seconds % 60} s")?
 }
@@ -143,8 +145,10 @@ priv fn Release.container(r: Release, build: str) -> Vec<str> needs { std.sys.Fs
 
 priv fn Release.build_linux(r: Release) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let build = linux_build(r.game.program)
+    let start: u64 = 0
     if std.os.target() is .Linux && std.os.uname_arch() == .Some(.X86_64) {
         host.release_check.say("== Linux build and package (this machine)")?
+        start = std.sys.Clock.now()
         r.run_logged(["bash", "-c", build], "release-linux.log", "the Linux build")?
     } else {
         host.release_check.say("== Linux build and package (amd64 container, emulated on Apple Silicon)")?
@@ -153,9 +157,11 @@ priv fn Release.build_linux(r: Release) -> str needs { std.sys.Clock, std.sys.En
             let lists = r.at(core.release.LISTS)
             host.release_pack.must_end_well(["podman", "build", "--platform", "linux/amd64", "-t", IMAGE.clone(), "-f", "$lists/$CONTAINERFILE", lists.clone()], r.root)?
         }
+        start = std.sys.Clock.now()
         r.run_logged(r.container(build)?, "release-linux.log", "the Linux build")?
     }
     r.place().linux_from_stage(host.release_pack.LINUX_BUILD)?
+    took(start, "the Linux build")?
     r.at("${r.game.program}-linux-x64.tar.zst")
 }
 
@@ -169,8 +175,10 @@ priv fn Release.build(r: Release, system: core.release.System) -> str needs { st
         }
         .Windows | .Mingw => {
             host.release_check.say("== Windows build and package (windows-cross preset)")?
+            let start = std.sys.Clock.now()
             r.run_logged(["bash", "-c", host.release_pack.CROSS_COMMAND.clone()], "release-windows.log", "the Windows build")?
             r.place().windows_cross()?
+            took(start, "the Windows build")?
             r.at("${r.game.program}.zip")
         }
     }
@@ -196,7 +204,7 @@ pub fn Release.make<E>(r: Release, record: bool, check_modes: |Vec<values.Mode>|
     if builds_its_own {
         let modes = r.modes_to_run()?
         if !modes.is_empty() && !check_modes(modes)? { fail refusal("a mode of recomp check did not pass, so nothing is packed") }
-    }
+    } else { host.release_check.say("NOT CHECKED: the modes of recomp check, because this run does not build the ${system_of_this_computer().name()} package")? }
     let sources: Vec<(str, str)> = []
     for one in r.wanted() { sources.push((one.name.clone(), if one.given is .Some(file) { file.clone() } else { r.build(one.system)? })) }
     let folder = r.at(r.folder())

@@ -308,3 +308,51 @@ pub fn disk_size(bytes: u64) -> str {
 }
 
 priv fn rounded_up(size: u64, unit: u64) -> u64 { (size + unit - 1) / unit }
+
+pub struct Entry { pub path: str, pub mode: u32, pub links_to: Option<str> = .None, pub is_folder: bool = false }
+
+const PROGRAMS_OF_THE_COMPILER: [str; 4] = ["clang", "ld.lld", "ld64.lld", "xbe_recomp"]
+
+pub fn is_program(path: str, exe: str) -> bool { file_name(path) == exe || path.contains("compiler/") && PROGRAMS_OF_THE_COMPILER.to_vec().contains(file_name(path)) }
+
+priv fn octal(mode: u32) -> str { "${if mode >> 9 == 0 { "" } else { "${mode >> 9 & 7}" }}${mode >> 6 & 7}${mode >> 3 & 7}${mode & 7}" }
+
+pub fn wrong_modes(entries: Vec<Entry>, exe: str) -> (u64, Vec<str>) {
+    let out: Vec<str> = []
+    let programs: u64 = 0
+    for entry in entries {
+        if entry.links_to.is_some() { continue }
+        let is_program = !entry.is_folder && is_program(entry.path, exe)
+        if is_program { programs += 1 }
+        let is_right = entry.mode == 0o755 || entry.mode == 0o644 && !is_program && !entry.is_folder
+        if !is_right { out.push("${entry.path} has the mode ${octal(entry.mode)}, ${if is_program || entry.is_folder { "not 755" } else { "not 644 or 755" }}") }
+    }
+    if programs == 0 { out.push("the package holds no program, so no mode was compared") }
+    (programs, out)
+}
+
+pub fn wrong_links(entries: Vec<Entry>) -> (u64, Vec<str>) {
+    let paths = [entry.path.clone() for entry in entries]
+    let out: Vec<str> = []
+    let links: u64 = 0
+    for entry in entries {
+        let .Some(to) = entry.links_to else { continue }
+        links += 1
+        let place = place_of(entry.path, to)
+        if place is .None { out.push("${entry.path} is a link to $to, which leads out of the package") } else if !paths.contains(place ?? "") { out.push("${entry.path} is a link to $to, which is not in the package") }
+    }
+    (links, out)
+}
+
+priv fn place_of(link: str, to: str) -> Option<str> {
+    if to.is_empty() || to.starts_with("/") || to.contains("\\") { return .None }
+    let parts = link.split("/")
+    parts.truncate(parts.len() - 1)
+    for part in to.split("/") {
+        if part == ".." {
+            if parts.is_empty() { return .None }
+            parts.truncate(parts.len() - 1)
+        } else if part != "." && !part.is_empty() { parts.push(part.clone()) }
+    }
+    .Some(std.text.join(parts, "/"))
+}

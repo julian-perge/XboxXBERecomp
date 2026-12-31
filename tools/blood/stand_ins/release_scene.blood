@@ -178,12 +178,16 @@ priv fn Scene.items(s: Scene, system: core.release.System, version: str) -> Vec<
         out.push(host.archive.Item.file(name, s.content(system, name, version)?, if is_program { 0o755 } else { 0o644 }))
     }
     let top = if system is .Linux { "${s.game.program}-linux-x64/" } else { "" }
+    if s.has("compiler-imports") && system is .Windows {
+        out.push(host.archive.Item.file("compiler/libclang-cpp.dll", stand_ins.program_file.pe(stand_ins.program_file.Made { libraries: IMPORTED_BY_THAT })))
+        out.push(host.archive.Item.file("compiler/libLLVM.dll", stand_ins.program_file.pe(stand_ins.program_file.Made {})))
+    }
     if s.has("one-less") { out = [item.clone() for item in out if !item.path.ends_with("LLVM-LICENSE.txt")] }
     if s.has("one-more") { out.push(host.archive.Item.file("${top}notes.txt", std.bytes.of_str("more\n"))) }
     if s.has("game-file") { out.push(host.archive.Item.file("${top}assets/default.xbe", std.bytes.of_str("a game\n"))) }
     if s.has("no-manifest") { out = [item.clone() for item in out if !item.path.ends_with(core.launcher_file.MANIFEST)] }
     if s.has("mode") { out = [host.archive.Item { mode: if item.path.ends_with("compiler/clang") { 0o644 } else { item.mode }, ..item.clone() } for item in out] }
-    if s.has("link-out") { out = [if item.path.ends_with("THIRD_PARTY.txt") { host.archive.Item { path: item.path.clone(), mode: 0o755, content: .Link("../../outside.txt") } } else { item.clone() } for item in out] }
+    if s.has("link-out") { out = [if item.path.ends_with("THIRD_PARTY.txt") { host.archive.Item { path: item.path.clone(), mode: 0o755, content: .Link("../../../../../outside.txt") } } else { item.clone() } for item in out] }
     out
 }
 
@@ -218,10 +222,6 @@ priv fn Scene.build(s: Scene, system: core.release.System, folder: str) needs { 
     }
     if system is .Macos {
         in_build.push(host.archive.Item.file(s.game.program, s.game_program(system)?, 0o755))
-    }
-    if s.has("compiler-imports") && system is .Windows {
-        in_build.push(host.archive.Item.file("compiler/libclang-cpp.dll", stand_ins.program_file.pe(stand_ins.program_file.Made { libraries: IMPORTED_BY_THAT })))
-        in_build.push(host.archive.Item.file("compiler/libLLVM.dll", stand_ins.program_file.pe(stand_ins.program_file.Made {})))
     }
     if !(system is .Macos) { in_build.push(host.archive.Item.file("compiler/work/game code.cpp", std.bytes.of_str("game code\n"))) }
     in_build.push(host.archive.Item.file("sdk_dir.txt", std.bytes.of_str("${host.files.absolute(".")?}/sdk")))
@@ -332,6 +332,7 @@ pub fn run(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
     let before = host.files.names(".")?
     let lists_before = [(name.clone(), host.files.read("${core.release.LISTS}/$name")?) for name in host.files.names(core.release.LISTS)?]
     let scene = Scene { game: stand_ins.release.game_of(options.game)?, faults: options.fault.clone() }
+    let _ = host.program.must(["chmod", "755", "release.sh"], ".", [])?
     scene.checkout()?
     for name in ["linux", "windows", "macos"] { scene.build(system_named(name)?, if options.built.contains(name) { "out/build" } else { READY })? }
     if options.built.contains("mingw") { scene.build(.Mingw, "out/build")? }

@@ -104,12 +104,25 @@ priv fn Check.package(mut c: Check, package: str) needs { std.sys.Env, std.sys.F
     say("== ${host.files.name(package)} (${system.name()})")?
     c.judge("no game files and no game code", core.release.game_files(names, c.place.exe))?
     c.compare(names, "${system.name()}-files.txt")?
+    c.entries(items, system)?
     if !(system is .Mingw) { c.launcher(items, package, system, exe, launcher)? }
     if system is .Linux { c.floors(items)? }
     let kind = system.kind()
     let found = if exe is .Some(bytes) { core.release.kind_of(bytes) } else { "missing" }
     c.judge("the executable is $kind", if found == kind { [] } else { ["the executable is $found, expected $kind"] })?
     if exe is .Some(bytes) && found == kind { c.executable(items, package, system, bytes)? }
+}
+
+priv fn Check.entries(mut c: Check, items: Vec<host.archive.Item>, system: core.release.System) needs { std.sys.Stdio } fails { core.Problem } {
+    let entries = [core.release.Entry {
+        path: item.path.clone(), mode: item.mode, links_to: if item.content is .Link(to) { .Some(to.clone()) } else { .None }, is_folder: item.content is .Folder,
+    } for item in items]
+    if system is .Macos | .Linux {
+        let (programs, refusals) = core.release.wrong_modes(entries, c.place.exe)
+        c.judge("$programs programs have the mode 755, and each other file 644 or 755", refusals)?
+    }
+    let (links, refusals) = core.release.wrong_links(entries)
+    c.judge("the links among the ${entries.len()} names lead to files of the package: $links compared", refusals)?
 }
 
 priv fn Check.launcher(mut c: Check, items: Vec<host.archive.Item>, package: str, system: core.release.System, exe: Option<Vec<u8>>, launcher: Option<Vec<u8>>) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
