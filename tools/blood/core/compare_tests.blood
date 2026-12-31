@@ -78,6 +78,25 @@ test "a wanted difference passes only with the old text of the record and the ne
     assert fails_with(judged(empty, stored, did(old), did(old)), "the same text twice")
 }
 
+priv fn line(old: str) -> Case { a_case([Difference { part: .Stdout, old: old.clone(), new: "x\ny", why: "a reason", one_line: true }]) }
+
+test "a wanted difference of one line changes only that line, which must stand there once" {
+    let old = ran(0, "a\nb\nb\n")
+    assert judged(line("a"), record_of(old), did(old), did(ran(0, "x\ny\nb\nb\n"))) == .passed(3)
+    assert fails_with(judged(line("a"), record_of(old), did(old), did(old)), "stdout: line 1 is `a`, want `x`")
+    assert fails_with(judged(line("b"), record_of(old), did(old), did(old)), "stands 2 times in stdout: `b`")
+    assert fails_with(judged(line("c"), record_of(old), did(old), did(old)), "stands 0 times in stdout: `c`")
+}
+
+test "a case for other systems may be not run, and a record names the words before both commands" {
+    let elsewhere = Case { systems: [.Wasm], through: ["sh", "stage.sh"], ..a_case([]) }
+    assert elsewhere.other_system(.Wasm) == .None
+    assert elsewhere.other_system(.Linux).is_some()
+    assert a_case([]).other_system(.Linux) == .None
+    assert criterion(a_tool(), elsewhere).may_skip.is_some()
+    assert Record.of(a_tool(), elsewhere, "input", ran(0, "")).command == "sh stage.sh old {game}"
+}
+
 test "a case in which the old tool leaves no text and no file fails" {
     let quiet = Ran { exit: 0, stdout: "", stderr: "", written: [] }
     assert fails_with(judged(a_case([]), record_of(quiet), did(quiet), did(quiet)), "the case compares nothing")

@@ -21,6 +21,8 @@ pub struct Case {
     pub files: Vec<File> = []
     pub history: Vec<Step> = []
     pub start_in: Folder = .Sdk
+    pub through: Vec<str> = []
+    pub systems: Vec<std.os.Os> = []
     pub old: Vec<str>
     /// The words after `recomp`.
     pub new: Vec<str>
@@ -60,7 +62,13 @@ pub enum Content {
 pub enum Part { Exit, Stdout, Stderr, Written }
 
 /// A difference that the port wants. `old` is the whole part of the record and `new` the whole part of the new tool.
-pub struct Difference { pub part: Part, pub old: str, pub new: str, pub why: str }
+pub struct Difference {
+    pub part: Part
+    pub old: str
+    pub new: str
+    pub why: str
+    pub one_line: bool = false
+}
 
 /// What a tool did in its last run. Paths have `/`, lines end with `\n`, and the folders are `{game}`, `{sdk}` and `{repo}`.
 @derive(Eq, std.Json)
@@ -91,7 +99,9 @@ pub struct Record {
 /// The record that the old side gives now.
 pub fn Record.of(tool: Tool, case: Case, input_sha256: str, ran: Ran) -> Record {
     let system = match std.os.target() { .MacOs => "macos", .Linux => "linux", .Windows => "windows", .Wasm => "wasm" }
-    let command = std.text.join(case.old, " ")
+    let words = case.through.clone()
+    words.append_cloned(case.old)
+    let command = std.text.join(words, " ")
     Record { commit: tool.commit.clone(), command, input_sha256: input_sha256.clone(), system, ran: ran.clone() }
 }
 
@@ -101,11 +111,16 @@ pub fn Case.needs_game(c: Case) -> bool {
     false
 }
 
+pub fn Case.other_system(c: Case, system: std.os.Os) -> Option<str> {
+    if c.systems.is_empty() || c.systems.contains(system) { .None } else { .Some("it does not run on this system") }
+}
+
 /// A case with a file from a game does not run where RECOMP_RECORDS is not set.
 pub const NO_GAME: str = "needs the game, and RECOMP_RECORDS is not set"
 
 pub fn criterion(tool: Tool, case: Case) -> core.Criterion {
-    core.Criterion { id: "${tool.name}.${case.name}", may_skip: if case.needs_game() { .Some(NO_GAME) } else { .None } }
+    let other = case.other_system(std.os.target())
+    core.Criterion { id: "${tool.name}.${case.name}", may_skip: if other.is_some() { other } else if case.needs_game() { .Some(NO_GAME) } else { .None } }
 }
 
 priv fn text_of(ran: Ran, part: Part) -> str {
@@ -143,16 +158,24 @@ priv fn differences(want: Ran, got: Ran) -> Vec<str> {
     out
 }
 
+priv fn with_line(text: str, d: Difference) -> str fails { core.Problem } {
+    let lines = text.split("\n")
+    let count = [line.clone() for line in lines if line == d.old].len()
+    if count != 1 { fail core.Problem { why: "the old line of a wanted difference stands $count times in ${name_of(d.part)}: `${d.old}`" } }
+    std.text.join([if line == d.old { d.new.clone() } else { line.clone() } for line in lines], "\n")
+}
+
 /// The record with the wanted differences in it, as parts in the order of PARTS.
 priv fn wanted(case: Case, record: Ran) -> Vec<str> fails { core.Problem } {
     let out = [text_of(record, part) for part in PARTS]
     for d in case.wanted {
         for i in 0..PARTS.len() {
             if PARTS[i] == d.part {
+                if d.old == d.new { fail core.Problem { why: "a wanted difference of ${name_of(d.part)} has the same text twice" } }
+                if d.one_line { out[i] = with_line(out[i], d)?; continue }
                 if out[i] != d.old {
                     fail core.Problem { why: "the old text of a wanted difference is not the record: ${name_of(d.part)}: ${first_difference(out[i], d.old)}" }
                 }
-                if d.old == d.new { fail core.Problem { why: "a wanted difference of ${name_of(d.part)} has the same text twice" } }
                 out[i] = d.new.clone()
             }
         }
