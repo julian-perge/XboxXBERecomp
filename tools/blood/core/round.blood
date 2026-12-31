@@ -99,7 +99,6 @@ pub enum End { Ended { exit: u64, verdict: str }, NotStarted { why: str } }
 pub struct Ran { pub key: str, pub seconds: f64, pub end: End }
 
 const PASSED: str = "VERDICT pass: "
-const COLD: str = "the second start, after this cold failure: "
 
 /// The last line of a check that judges.
 pub fn verdict_in(output: str) -> str {
@@ -125,7 +124,7 @@ priv fn verdict(step: Step, ran: Ran) -> core.Verdict {
     match ran.end {
         .NotStarted(why) => .CouldNotJudge("not started: $why"),
         .Ended { exit, verdict } => {
-            if exit != 0 { return .Fail("${if verdict.contains(COLD) { "cold failure, " } else { "" }}it ended with $exit after $time: ${if verdict.is_empty() { "it printed no verdict" } else { verdict.clone() }}") }
+            if exit != 0 { return .Fail("it ended with $exit after $time: ${if verdict.is_empty() { "it printed no verdict" } else { verdict.clone() }}") }
             if step.key != BUILD && !verdict.starts_with(PASSED) { return .Fail("it ended with 0 after $time, and it printed no verdict that passes") }
             core.Verdict.passed(1).saw("$time${if verdict.is_empty() { "" } else { ", $verdict" }}")
         }
@@ -140,16 +139,17 @@ pub fn judge(steps: Vec<Step>, ran: Vec<Ran>) -> core.Report {
     for step in steps {
         for one in ran {
             if one.key != step.key { continue }
-            if one.end is .Ended { verdict, .. } && one.has_failed() && verdict.contains(COLD) { cold.push(step.key.clone()) }
+            if one.end is .Ended { verdict, .. } && verdict.contains("(${core.cold.IN_A_VERDICT}") { cold.push(step.key.clone()) }
             lines.push(core.Line { criterion: id(step), verdict: verdict(step, one) })
         }
     }
     let report = core.Report.of("round", [core.Criterion { id: id(step) } for step in steps], lines)
-    if cold.is_empty() { report } else { report.with_share("cold failure: ${std.text.join(cold, ", ")}") }
+    if cold.is_empty() { report } else { report.with_share("a second start decided ${std.text.join(cold, ", ")}") }
 }
 
 /// The output of one attempt of the old round, from `NN-<step>-try<K>.txt`. That round ran a failed step again and
-/// called it passed, so a second attempt says that the first one failed.
+/// called it passed, so a second attempt says that the first one failed. Its output does not name the rows that failed, so
+/// nobody can tell whether a warm start may decide them.
 priv struct Attempt { key: str, number: u64, last_line: str, shaders: u64 }
 
 priv fn attempt(name: str, text: str) -> Option<Attempt> {
@@ -176,7 +176,7 @@ pub fn of_an_old_round(files: Vec<(str, str)>) -> (Vec<Step>, Vec<Ran>) {
         if first.number != 1 { continue }
         let later = [one.last_line.clone() for one in attempts if one.key == first.key && one.number > 1]
         let has_failed = !later.is_empty() || first.last_line.starts_with("FAIL")
-        let again = if later.is_empty() { "" } else if first.shaders == 0 { "; the round ran it again: ${later[later.len() - 1]}" } else { "; $COLD${later[later.len() - 1]}" }
+        let again = if later.is_empty() { "" } else { "; the round ran it again: ${later[later.len() - 1]}" }
         let shaders = if has_failed { ", ${first.shaders} shaders compiled" } else { "" }
         steps.push(Step { key: first.key.clone(), game: .None, words: [] })
         ran.push(Ran { key: first.key.clone(), seconds: 0.0, end: .Ended { exit: if has_failed { 1 } else { 0 }, verdict: "${if has_failed { "" } else { PASSED }}${first.last_line}$shaders$again" } })
