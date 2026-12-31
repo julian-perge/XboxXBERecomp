@@ -76,7 +76,7 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - `.SymbolicLink` as the content of a file makes a symbolic link, also one to nothing. Its case names macOS and Linux in `systems`, because the tools make no link on Windows.
 - `site` lists the pages of a made-up site. Both sides reach it through the variable `http_proxy`, so a case with an `http` link needs no network.
 - `bridge` starts hosts of `tests/bridge` beside each side, for a client that needs a game that runs. The process of the host NAME is `{pid.NAME}` in the words and in the record.
-- The cases of a tool run beside each other, each in a folder of its own, so a case must not need a fixed port or folder that another one uses. `--time` runs them one after the other.
+- The cases of all tools run beside each other, one for each processor and each in a folder of its own, so a case must not need a fixed port or folder that another one uses. The report keeps the order of the list. `--time` runs them one after the other.
 - A PNG in the written files has the size and the hash of its pixels.
 - `through` puts a program before both commands, which sets the scene and then runs them. `{stand_ins}` in it is the program of `tools/blood/stand_ins`: it makes release packages, and it stands in for RecompLauncher, a game with only its setup step, `limactl`, `hdiutil` and `pgrep`.
 - `systems` names the systems that can run the case. On another one it is `not run`.
@@ -153,7 +153,7 @@ The action `build-game` runs it in the Linux job of each pull request of a game,
 ## Planted faults
 
 ```
-blood run recomp.main -- mutations [NAME...] [--part K/N]
+blood run recomp.main -- mutations [NAME...] [--part K/N] [--not-on-github]
 ```
 
 Each file `tests/mutations/<name>.toml` plants one fault that its check must catch:
@@ -169,10 +169,10 @@ why = "issue 97: only fclose saw that the disk was full"
 
 `check` is `test.<row of the table>`, `compare.<tool>.<case>`, `unit.<name that blood test prints>`, or the name of a line of another command, such as `rules.calls`. All six keys are needed.
 The runner copies the tracked files into folders below `out/mutations`, one for each processor. There it runs the check, which must pass. Faults of one check share that run. Then it writes the fault, runs the check again and takes the fault out. A test that runs alone in `recomp test` runs alone here too. The fault is caught when the named line is a `FAIL` with the text of `expect` in it, and no other line of the report changed.
-These are failures too: no fault file, a search text that does not stand exactly once, a file outside the copy, a fault that does not compile, and a check that fails without the fault. A check that needs another system is `not run`.
+These are failures too: no fault file, a search text that does not stand exactly once, a file outside the copy, a fault that does not compile, whose line ends with the last lines of the build, and a check that fails without the fault. A check that needs another system is `not run`. The row of the test or the case of `compare` names its systems, and a check that is `not run` on one of them fails the fault.
 A new file counts after `git add`. The runner builds the programs of the named tests in the checkout, unless `recomp test` built them from the same sources, and the copies take them from there.
 
-`--part K/N` plants share K of N. The N shares together hold each fault once, and the verdict line names the share. A share without a fault fails. On GitHub each share has a job, and the list `parts` of `build.yml` sets their number for each system: one more entry makes one more share. GitHub runs 20 jobs at once, also those of the games. `status macos` plants all faults in one run. The line before the results gives the seconds of each stage.
+`--part K/N` plants share K of N. The N shares together hold each fault once, and the verdict line names the share. A share without a fault fails. On GitHub each share has a job, and the list `parts` of `build.yml` sets their number for each system: one more entry makes one more share. GitHub runs 20 jobs at once, also those of the games. `status macos` plants the others in one run, with `--not-on-github`: the faults whose check runs neither on Windows nor on Linux. `blood test` fails when a fault has no status that plants it. Without an option, `mutations` plants all faults. The line before the results gives the seconds of each stage.
 
 ## x86 oracle
 

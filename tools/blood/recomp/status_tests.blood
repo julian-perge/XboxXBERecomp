@@ -146,6 +146,34 @@ test "GitHub runs every step of the Mac status, and no failure of one can be a s
     provide { std.sys.Host } { assert std.text.join(wrong(read_github()?), "\n") == "" }
 }
 
+priv fn without_a_status(parts_on_github: Vec<u64>, on_macos: Vec<core.status.Step>) -> Vec<str> needs { std.sys.Fs } fails { cli.Usage, core.Problem } {
+    let all = recomp.mutations.read_all(host.sdk.folder()?)?
+    let systems = recomp.mutations.Systems.known()
+    let planted: Set<str> = Set.new()
+    for i in 0..parts_on_github.len() {
+        for number in 1..=parts_on_github[i] {
+            let part = recomp.mutations.Options { names: [], part: .Some("$number/${parts_on_github[i]}"), not_on_github: false }
+            for m in recomp.mutations.chosen(part, all, systems)? { if systems.of(m).contains(core.status.ON_GITHUB[i]) { planted.insert(m.name.clone()) } }
+        }
+    }
+    for step in on_macos {
+        if step.name != "mutations" { continue }
+        let options = recomp.mutations.Options { names: [], part: .None, not_on_github: step.words.contains("--not-on-github") }
+        for m in recomp.mutations.chosen(options, all, systems)? { if systems.of(m).contains(.MacOs) { planted.insert(m.name.clone()) } }
+    }
+    [m.name.clone() for m in all if !planted.contains(m.name)]
+}
+
+test "each fault has a required status that plants it, and the one of macOS plants those that GitHub cannot" {
+    provide { std.sys.Host } {
+        let parts = parts_in(read_github()?.build)
+        assert parts.len() == core.status.ON_GITHUB.len()
+        assert std.text.join(without_a_status(parts, core.status.in_sdk())?, ", ") == ""
+        let only_macos = without_a_status(parts, [])?
+        assert only_macos.contains("status_context") && only_macos.contains("guest_disk_detached") && !only_macos.contains("disc_two_names")
+    }
+}
+
 test "a workflow that leaves a check out, or passes over its failure, is refused" {
     provide { std.sys.Host } {
         let good = read_github()?

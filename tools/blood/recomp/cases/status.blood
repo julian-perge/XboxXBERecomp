@@ -127,7 +127,27 @@ priv fn status_case(name: str, s: Scene, wanted: Vec<core.compare.Difference>) -
     }
 }
 
-const RUN_IT: str = "\"$$@\"\ncode=$$?\n"
+const FAULTS_CALL: str = "blood --frozen run recomp.main -- mutations"
+const REACH_THE_FAULTS: Vec<str> = [
+    "passes", "games_with_values", "no_status_with_changes", "another_folder_of_games", "a_later_run", "links_of_an_older_tool", "a_status_that_github_refuses",
+    "the_last_step_fails", "the_head_moves", "the_head_moves_without_a_status", "changes_during_the_run",
+]
+const FAULTS_OF_GITHUB: str = "GitHub plants a fault whose check runs on Windows or Linux, so the Mac plants only the others"
+
+priv fn stand_in_log(call: str) -> str {
+    let text = "$call did its work\n"
+    "out/mutations.log ${text.len()} ${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text)))}"
+}
+
+priv fn plants_what_github_cannot(case: core.compare.Case, writes_a_log: bool) -> core.compare.Case {
+    let new = "$FAULTS_CALL --not-on-github"
+    let wanted = case.wanted.clone()
+    wanted.push(core.compare.Difference { part: .Stdout, old: "$FAULTS_CALL, in {game}", new: "$new, in {game}", why: FAULTS_OF_GITHUB, one_line: true })
+    if writes_a_log { wanted.push(core.compare.Difference { part: .Written, old: stand_in_log(FAULTS_CALL), new: stand_in_log(new), why: FAULTS_OF_GITHUB, one_line: true }) }
+    core.compare.Case { wanted, ..case.clone() }
+}
+
+const RUN_IT: str ="\"$$@\"\ncode=$$?\n"
 const SHOW_ONLY_THE_RESULT: str = r#""$@" > all
 code=$?
 grep '^FAIL' all
@@ -292,7 +312,7 @@ pub fn status() -> core.compare.Tool {
         status_case("a_tool_of_a_game_fails", Scene { breaks: "case \"$$call, in $$PWD\" in *facts*/urbz-recomp) echo 1 is wrong; exit 1 ;; esac" }, posts("failure", status_report(.All, "urbz-recomp-facts", failed_with(1, "urbz-recomp-facts")))),
         status_case("a_tool_of_the_template_fails", Scene { breaks: when("*pins,*/template", "exit 1") }, posts("failure", status_report(.Template, "template-pins", failed_with(1, "template-pins")))),
         status_case("a_step_fails", Scene { breaks: when(LINT, "echo a finding >&2; exit 1") }, posts("failure", status_report(.Template, "blood-lint", failed_with(1, "blood-lint")))),
-        status_case("the_last_step_fails", Scene { breaks: when("*mutations,*", "exit 3"), words: ["--no-status"] }, [
+        status_case("the_last_step_fails", Scene { breaks: when("*mutations*,*", "exit 3"), words: ["--no-status"] }, [
             reports_after("FAIL mutations, the log is {game}/out/mutations.log", status_report(.Template, "mutations", failed_with(3, "mutations"))),
         ]),
 
@@ -334,5 +354,8 @@ pub fn status() -> core.compare.Tool {
             name: "another_system", input: .Empty, systems: [.Linux, .Windows], old: ["uv", "run", "--quiet", "--python", "3.15", "{sdk}/tools/post_macos.py"], new: ["status", "macos"],
         },
     ]
-    core.compare.Tool { name: "status", commit: STATUS_COMMIT, cases }
+    core.compare.Tool {
+        name: "status", commit: STATUS_COMMIT,
+        cases: [if REACH_THE_FAULTS.contains(case.name) { plants_what_github_cannot(case, case.name != "the_last_step_fails") } else { case.clone() } for case in cases],
+    }
 }
