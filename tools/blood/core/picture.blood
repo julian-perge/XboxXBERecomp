@@ -1,6 +1,6 @@
 namespace core.picture
 
-const LIT_LUMA: f64 = 24.0
+const LIT_LUMA_THOUSANDTHS: u64 = 24000
 const LIT_GREY: u32 = 24
 const SMALL: values.Size = values.Size { width: 160, height: 120 }
 const EVERY_COLOUR: u64 = 1 << 24
@@ -47,23 +47,20 @@ priv fn without_alpha(picture: view image.Image) -> image.Image {
     image.Image { w: picture.w, h: picture.h, pixels: move pixels }
 }
 
+priv fn luma_thousandths(pixels: [u8], at: u64) -> u64 { pixels[at].to_u64() * 299 + pixels[at + 1].to_u64() * 587 + pixels[at + 2].to_u64() * 114 }
+
 priv fn lit_share(picture: view image.Image) -> f64 {
-    let p = picture.pixels.view_of()
-    let count = p.len() / 4
+    let count = picture.pixels.len() / 4
     let lit: u64 = 0
-    for i in 0..count {
-        let luma = p[4 * i].to_f64() * 0.299 + p[4 * i + 1].to_f64() * 0.587 + p[4 * i + 2].to_f64() * 0.114
-        if luma > LIT_LUMA { lit += 1 }
-    }
+    for i in 0..count { if luma_thousandths(picture.pixels, 4 * i) > LIT_LUMA_THOUSANDTHS { lit += 1 } }
     lit.to_f64() / count.to_f64()
 }
 
 priv fn mean_luma(picture: view image.Image) -> f64 {
-    let p = picture.pixels.view_of()
-    let count = p.len() / 4
-    let thousandths: u64 = 0
-    for i in 0..count { thousandths += p[4 * i].to_u64() * 299 + p[4 * i + 1].to_u64() * 587 + p[4 * i + 2].to_u64() * 114 }
-    thousandths.to_f64() / (1000 * count).to_f64()
+    let count = picture.pixels.len() / 4
+    let sum: u64 = 0
+    for i in 0..count { sum += luma_thousandths(picture.pixels, 4 * i) }
+    sum.to_f64() / (1000 * count).to_f64()
 }
 
 priv fn colours(picture: view image.Image, step: u64) -> u64 {
