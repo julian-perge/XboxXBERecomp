@@ -1,0 +1,184 @@
+namespace stand_ins.mac_app
+
+@derive(cli.Command)
+pub struct Options {
+    /// The folder for the build, the compiler, Homebrew and the app
+    @cli.Command(positional: true)
+    folder: str
+    /// The file name of the executable
+    @cli.Command(value_name: "NAME")
+    program: str
+    /// A config of the game, once for each
+    @cli.Command(value_name: "NAME")
+    config: Vec<str>
+    /// Delete this file
+    @cli.Command(value_name: "FILE")
+    without: Option<str>
+    /// Add this file
+    @cli.Command(value_name: "FILE")
+    with: Option<str>
+    /// Build this file for the macOS of --macos and with the library of --loads
+    @cli.Command(value_name: "FILE")
+    rebuild: Option<str>
+    @cli.Command(value_name: "VERSION")
+    macos: Option<str>
+    /// The install name of a library that the file of --rebuild loads
+    @cli.Command(value_name: "PATH")
+    loads: Option<str>
+    /// The version of MoltenVK (default: 1.4.2_1)
+    @cli.Command(value_name: "VERSION")
+    moltenvk: Option<str>
+    /// Mark this file as a browser marks a download
+    @cli.Command(value_name: "FILE")
+    downloaded: Option<str>
+    /// The command. `{folder}` is the folder as an absolute path
+    @cli.Command(positional: true, trailing_var_arg: true)
+    command: Vec<str>
+}
+
+const PROGRAM: str = "#include <stdio.h>\nint main(int n, char** v) { return puts(v[0]) < 0; }\n"
+const NAME_IN_HOMEBREW: str = "/opt/homebrew/opt/molten-vk/lib/libMoltenVK.dylib"
+const NAME_IN_THE_APP: str = "@rpath/libMoltenVK.dylib"
+const MARK_OF_A_DOWNLOAD: str = "com.apple.quarantine"
+const TEXT_OF_A_SIGNATURE: [str; 4] = ["Identifier=", "CodeDirectory ", "Info.plist", "Sealed Resources"]
+
+priv struct Scene { folder: str, program: str, moltenvk: str }
+
+priv fn Scene.library(s: Scene) -> str { "Cellar/molten-vk/${s.moltenvk}/lib/libMoltenVK.dylib" }
+
+priv fn Scene.compile(s: Scene, file: str, macos: str, more: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let path = "${s.folder}/$file"
+    host.files.make_folder(host.files.parent(path))?
+    host.files.remove_file(path)?
+    let words: Vec<str> = ["/usr/bin/clang", "-arch", "arm64", "-mmacosx-version-min=$macos", "-o", path, "-x", "c", "${s.folder}/program.c", "-x", "none"]
+    if file.ends_with(".dylib") { words.append_move(["-dynamiclib", "-Wl,-install_name,$NAME_IN_HOMEBREW", "-Wl,-headerpad_max_install_names"]) }
+    words.append_cloned(more)
+    let _ = host.program.must(words, ".", [])?
+}
+
+priv fn Scene.put(s: Scene, file: str) needs { std.sys.Fs } fails { core.Problem } { host.files.write("${s.folder}/$file", "text of ${host.files.name(file)}\n")? }
+
+priv fn Scene.set(s: Scene, sdk: str, configs: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.write("${s.folder}/program.c", PROGRAM)?
+    for file in ["build/${s.program}", "build/compiler/xbe_recomp", "llvm", s.library()] { s.compile(file, "12.0", [])? }
+    host.files.set_mode("${s.folder}/${s.library()}", 0o444)?
+    s.put("Cellar/molten-vk/${s.moltenvk}/LICENSE")?
+    host.files.write("${s.folder}/bin/brew", "#!/bin/sh\necho '${s.folder}/Cellar/molten-vk/${s.moltenvk}'\n")?
+    host.files.set_mode("${s.folder}/bin/brew", 0o755)?
+    for name in configs { s.put("config/$name")?; s.put("build/compiler/config/$name")? }
+    let files: Vec<str> = ["clang_compile.txt", "clang_link.txt", "${s.program}_host.cpp", "include/cpu/x86_binding.h", "include/cpu/x86_context.h", "include/cpu/x86_ops.h", "work/${s.program}/x86_recomp.0.cpp"]
+    for name in host.files.names("$sdk/runtime/cpu/freestanding")? { files.push("include/freestanding/$name") }
+    for name in host.files.names("$sdk/xdk")? { files.push("xdk/$name/layout.toml") }
+    for file in files { s.put("build/compiler/$file")? }
+    s.put("out/${s.program}.app/Contents/of_an_older_app.txt")?
+}
+
+priv fn Scene.break_as(s: Scene, options: Options) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if options.without is .Some(file) { host.files.remove_file("${s.folder}/$file")? }
+    if options.with is .Some(file) { s.put(file)? }
+    if options.downloaded is .Some(file) { let _ = host.program.must(["/usr/bin/xattr", "-w", MARK_OF_A_DOWNLOAD, "0081;00000000;Safari;", "${s.folder}/$file"], ".", [])? }
+    let .Some(file) = options.rebuild else { return }
+    let more: Vec<str> = []
+    if options.loads is .Some(name) {
+        let _ = host.program.must(["/usr/bin/clang", "-arch", "arm64", "-mmacosx-version-min=12.0", "-dynamiclib", "-Wl,-install_name,$name", "-o", "${s.folder}/loaded.dylib", "${s.folder}/program.c"], ".", [])?
+        more.push("${s.folder}/loaded.dylib")
+    }
+    s.compile(if file == "moltenvk" { s.library() } else { file.clone() }, options.macos ?? "12.0", more)?
+}
+
+priv fn Scene.source_of(s: Scene, file: str) -> Option<str> {
+    match file {
+        "Contents/Frameworks/libMoltenVK.dylib" => .Some(s.library()),
+        "Contents/Resources/compiler/clang" => .Some("llvm"),
+        "Contents/Resources/compiler/xbe_recomp" => .Some("build/compiler/xbe_recomp"),
+        _ => if file == "Contents/MacOS/${s.program}" { .Some("build/${s.program}") } else { .None },
+    }
+}
+
+priv fn Scene.without_signature(s: Scene, path: str, is_from_homebrew: bool) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let copy = "${s.folder}/compared"
+    host.files.remove_file(copy)?
+    host.files.copy(path, copy)?
+    host.files.set_mode(copy, 0o755)?
+    if is_from_homebrew { let _ = host.program.must(["install_name_tool", "-id", NAME_IN_THE_APP, copy.clone()], ".", [])? }
+    let _ = host.program.must(["codesign", "--remove-signature", copy.clone()], ".", [])?
+    host.files.sha256(copy)?
+}
+
+priv fn without_hash_of_the_content(word: str) -> str {
+    let last = std.text.rsplit_once(word, "-") catch { NotFound { .. } => return word.clone() }
+    if last.after.len() == 40 { "${last.before}-{hash}" } else { word.clone() }
+}
+
+priv fn signature(path: str) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let .Ended(shown) = host.program.start(host.program.Call { words: ["codesign", "-dv", path.clone()] })? else { fail core.Problem { why: "codesign does not start" } }
+    let out: Vec<str> = []
+    for line in shown.stderr.lines() {
+        if ![line.starts_with(start) for start in TEXT_OF_A_SIGNATURE].contains(true) { continue }
+        if line.starts_with("CodeDirectory ") { for word in line.split(" ") { if word.starts_with("flags=") { out.push(word.clone()) } }; continue }
+        let is_with_a_count_of_macos = line.starts_with("Sealed Resources version")
+        out.push(if is_with_a_count_of_macos { "Sealed Resources ${line[line.find("files=") ?? 0..]}" } else { without_hash_of_the_content(line) })
+    }
+    std.text.join(out, ", ")
+}
+
+priv fn keys_before_the_rules_of_macos(list: str) -> str {
+    let out = ""
+    for line in list.lines() {
+        if line.trim() == "<key>rules</key>" { break }
+        if line.trim().starts_with("<key>") { out.push("    ${line.trim()}\n") }
+    }
+    out
+}
+
+priv fn Scene.shown(s: Scene, app: str, file: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let path = "$app/$file"
+    if host.files.link_target(path) is .Some(to) { return "$file -> $to\n" }
+    let mode = host.files.stat(path)?.mode.to_u64()
+    let head = "$file ${mode / 64 % 8}${mode / 8 % 8}${mode % 8}"
+    if s.source_of(file) is .Some(source) {
+        let is_from_homebrew = source == s.library()
+        let is_same = s.without_signature(path, false)? == s.without_signature("${s.folder}/$source", is_from_homebrew)?
+        return "$head, ${if is_same { "the program" } else { "NOT the program" }} $source, ${signature(path)?}\n"
+    }
+    if file.ends_with("/CodeResources") { return "$head with the keys\n${keys_before_the_rules_of_macos(host.files.read_text(path)?)}" }
+    if file.ends_with("Info.plist") { return "$head\n${host.files.read_text(path)?}" }
+    "$head ${host.files.stat(path)?.len} ${host.files.sha256(path)?}\n"
+}
+
+priv fn Scene.starts(s: Scene, app: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let out = ""
+    for file in ["Contents/MacOS/${s.program}", "Contents/Resources/compiler/ld64.lld"] { if host.files.is_file("$app/$file")? { out.push("starts as ${host.program.must(["$app/$file"], ".", [])?}") } }
+    out
+}
+
+priv fn Scene.listing(s: Scene) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let app = "${s.folder}/out/${s.program}.app"
+    let left = host.files.names("${s.folder}/out")?
+    left.sort()
+    let out = "in the folder for the app: ${if left.is_empty() { "nothing" } else { std.text.join(left, ", ") }}\n"
+    if !host.files.is_there(app)? { return out }
+    let files = host.files.below(app)?
+    files.sort()
+    for file in files { out.push(s.shown(app, file)?) }
+    let verified = host.program.start(host.program.Call { words: ["codesign", "--verify", "--deep", "--strict", app.clone()] })?
+    out.push(if verified is .Ended(ended) && ended.exit == 0 { "the signature is valid\n" } else { "the signature is NOT valid\n" })
+    let is_marked = host.program.must(["/usr/bin/xattr", "-r", app.clone()], ".", [])?.contains(MARK_OF_A_DOWNLOAD)
+    out.push(if is_marked { "a file has the mark of a download\n" } else { "no file has the mark of a download\n" })
+    out.push(s.starts(app)?)
+    out
+}
+
+pub fn run(options: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    host.files.make_folder(options.folder)?
+    let folder = host.files.absolute(options.folder)?
+    let scene = Scene { folder: folder.clone(), program: options.program.clone(), moltenvk: options.moltenvk.clone() ?? "1.4.2_1" }
+    scene.set(host.sdk.folder()?, options.config)?
+    scene.break_as(options)?
+    let words = [word.replace("{folder}", folder) for word in options.command]
+    let path = "$folder/bin:${std.sys.Env.var("PATH") ?? ""}"
+    let ran = stand_ins.passed_on(host.program.Call { words, env: [("PATH", path)] }, { text => text.replace(folder, "{folder}") })?
+    stand_ins.say(scene.listing()?.replace(folder, "{folder}"))?
+    for name in host.files.names(folder)? { if host.files.stat("$folder/$name")?.kind is .Dir { host.files.remove("$folder/$name")? } else { host.files.remove_file("$folder/$name")? } }
+    ran
+}

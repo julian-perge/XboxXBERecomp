@@ -1,0 +1,51 @@
+namespace core.mac_compiler
+
+pub const SOURCE_SHA256: str = "dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c"
+pub const VERSION_FILE: str = "cmake/XbeLinuxCompiler.cmake"
+const VERSION: str = "set(XBE_LLVM_LINUX_VERSION "
+const SOURCE_FOLDERS: [str; 7] = ["llvm", "clang", "lld", "cmake", "third-party", "libunwind", "libc"]
+const TOOL_OF_THE_ONE_PROGRAM: str = "GENERATE_DRIVER"
+
+const WITH_THE_TOOLS_OF_APPLE_FOR_ONE_PROGRAM: [str; 9] = [
+    "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=/usr/bin/clang", "-DCMAKE_CXX_COMPILER=/usr/bin/clang++", "-DCMAKE_OSX_ARCHITECTURES=arm64", "-DCMAKE_OSX_DEPLOYMENT_TARGET=12.0",
+    "-DLLVM_ENABLE_PROJECTS=clang;lld", "-DLLVM_TARGETS_TO_BUILD=AArch64", "-DLLVM_DEFAULT_TARGET_TRIPLE=arm64-apple-darwin", "-DLLVM_TOOL_LLVM_DRIVER_BUILD=ON",
+]
+const WITHOUT_LIBRARIES_OF_HOMEBREW: [str; 5] = ["-DLLVM_ENABLE_ZLIB=OFF", "-DLLVM_ENABLE_ZSTD=OFF", "-DLLVM_ENABLE_LIBXML2=OFF", "-DLLVM_ENABLE_LIBEDIT=OFF", "-DLLVM_ENABLE_CURL=OFF"]
+const WITHOUT_PARTS_FOR_DEVELOPERS: [str; 12] = [
+    "-DLLVM_ENABLE_PLUGINS=OFF", "-DLLVM_ENABLE_ASSERTIONS=OFF", "-DLLVM_INCLUDE_TESTS=OFF", "-DLLVM_INCLUDE_BENCHMARKS=OFF", "-DLLVM_INCLUDE_EXAMPLES=OFF", "-DLLVM_INCLUDE_DOCS=OFF", "-DLLVM_APPEND_VC_REV=OFF",
+    "-DCLANG_INCLUDE_TESTS=OFF", "-DCLANG_INCLUDE_DOCS=OFF", "-DCLANG_ENABLE_STATIC_ANALYZER=OFF", "-DCLANG_ENABLE_OBJC_REWRITER=OFF", "-DCLANG_PLUGIN_SUPPORT=OFF",
+]
+
+pub fn options() -> Vec<str> {
+    let out = WITH_THE_TOOLS_OF_APPLE_FOR_ONE_PROGRAM.to_vec()
+    out.append_cloned(WITHOUT_LIBRARIES_OF_HOMEBREW.to_vec())
+    out.append_cloned(WITHOUT_PARTS_FOR_DEVELOPERS.to_vec())
+    out
+}
+
+pub fn version_in(cmake: str) -> str fails { core.Problem } {
+    for line in cmake.lines() {
+        let rest = std.text.strip_prefix(line, VERSION) catch { NotFound { .. } => continue }
+        return rest.split(")")[0].clone()
+    }
+    fail core.Problem { why: "$VERSION_FILE names no version of LLVM" }
+}
+
+pub fn program(version: str) -> str {
+    let recipe = "$SOURCE_SHA256\n${std.text.join(options(), "\n")}"
+    "LLVM-$version-macOS-ARM64-${std.enc.hex_str(std.crypto.sha256(recipe))[..8]}"
+}
+
+pub fn archive(version: str) -> str { "llvm-project-$version.src.tar.xz" }
+
+pub fn address(version: str) -> str { "https://github.com/llvm/llvm-project/releases/download/llvmorg-$version/${archive(version)}" }
+
+pub fn folders_in_the_archive(version: str) -> Vec<str> { ["llvm-project-$version.src/$folder" for folder in SOURCE_FOLDERS] }
+
+pub fn switched_off(tools: Vec<(str, str)>) -> Vec<str> {
+    let names = [name.clone() for (name, cmake) in tools if cmake.contains(TOOL_OF_THE_ONE_PROGRAM)]
+    names.sort()
+    ["-DLLVM_TOOL_${std.text.ascii_upper_str(name).replace("-", "_")}_BUILD=OFF" for name in names]
+}
+
+pub fn refusal(archive: str, sha256: str) -> str { "$archive has the SHA-256 $sha256, expected $SOURCE_SHA256. Deleted it." }
