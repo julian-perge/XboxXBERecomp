@@ -1,0 +1,79 @@
+namespace live.own.check_all
+
+const SECOND: u64 = 1000000000
+const WAIT_S: u64 = 20
+const ENDS_WITHIN_S: u64 = 5
+const SIGTERM: i32 = 15
+const FROM_THE_LEDGER: str = "(from the ledger, "
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { live.speed_game.build(mut place, "bustinout")? }
+
+priv fn heads(ended: host.program.Ended) -> str { std.text.join([line.clone() for line in ended.stdout.lines() if line.starts_with("=== ")], " ") }
+
+priv fn from_the_ledger(ended: host.program.Ended) -> u64 { [line.len() for line in ended.stdout.lines() if line.contains(FROM_THE_LEDGER)].len() }
+
+priv fn a_mode_that_fails_in_the_middle(scene: live.speed_game.Scene, place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let ended = place.ended(scene.call(["all"], [("STAND_IN_FAULT", "crashes-in-the-scene")]))?
+    c.equal("the modes of a round", heads(ended), "=== check household === === check scene === === check speed ===")
+    c.that(ended.exit == 1 && live.speed_game.has_line(ended, "FAIL Game all.modes: ", "scene ended with 1"), "a round whose scene crashes ended with ${ended.exit}: ${live.speed_game.wrong_lines(ended)} ${ended.stderr}")
+    c.that(live.speed_game.has_line(ended, "PASS Game speed.trip_gap: ", ""), "the mode after the one that failed did not run whole: ${live.speed_game.wrong_lines(ended)}")
+    c.that(ended.stdout.contains("VERDICT pass: 18 passed, 0 failed, 0 could not be judged"), "the speed of a round has not 18 rows that pass: ${live.speed_game.wrong_lines(ended)}")
+    c.that(live.speed_game.has_line(ended, "PASS Game all.walks: ", "1 compared"), "a round with three walks has no pass of all.walks")
+    c.equal("the walks of a round", host.files.read_text("${scene.checkout}/out/check/all/walks.txt")?, "play\nplay\nplay\n")
+    let text = host.files.read_text("${scene.folder}/state/recomp/turn.json")?
+    let holder = std.json.decode<host.turn.Holder>(text) catch { e => fail core.Problem { why: "the holder of the turn cannot be read: $e" } }
+    c.equal("the only holder of the turn", holder.what, "all")
+}
+
+priv fn a_walk_too_many(scene: live.speed_game.Scene, place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let walks = "${scene.folder}/walks.txt"
+    host.files.write(walks, "a\nb\nc\n")?
+    let ended = place.ended(scene.call(["all"], [("GAME_WALKS", walks)]))?
+    c.that(from_the_ledger(ended) == 2, "a round after one with two passes took ${from_the_ledger(ended)} from the ledger: ${live.speed_game.shown(ended)}")
+    c.that(ended.exit == 1 && ended.stdout.contains("the walk play is number 4 of this round, and a round has at most 3"), "a round with a walk too many ended with ${ended.exit}: ${live.speed_game.shown(ended)}")
+}
+
+priv fn a_round_that_passes(scene: live.speed_game.Scene, place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let ended = place.ended(scene.call(["all"], []))?
+    c.that(ended.exit == 0 && live.speed_game.has_line(ended, "PASS Game all.modes: ", "3 compared"), "a round whose modes all pass ended with ${ended.exit}: ${live.speed_game.shown(ended)}")
+    c.equal("a round with two passes in the ledger walks once", host.files.read_text("${scene.checkout}/out/check/all/walks.txt")?, "play\n")
+}
+
+priv fn pid_in(file: str) -> u64 needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    let until = std.sys.Clock.now() + WAIT_S * SECOND
+    while std.sys.Clock.now() < until {
+        if host.files.is_there(file)? && (try std.json.decode<host.stage.Left>(host.files.read_text(file)?)) is .Ok(left) { return left.pid }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    fail core.Problem { why: "no game started: $file is not there" }
+}
+
+priv fn a_round_that_gets_sigterm(scene: live.speed_game.Scene, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let command = host.program.command(scene.call(["all", "--again", "the test ends it"], [("STAND_IN_FAULT", "takes-no-button")]))?
+    let round = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail core.Problem { why: "the round does not start" } }
+    let game = pid_in("${scene.checkout}/out/check/household/game.pid") catch { e => { round.abort(); fail e } }
+    std.sys.Process.kill(round.pid().to_u64(), SIGTERM) ?? ()
+    let exit = round.wait_within(ENDS_WITHIN_S * SECOND) ?? .None
+    round.abort()
+    let is_left = live.made_up_game.lives(game)
+    if is_left { live.made_up_game.kill(game) }
+    c.that(!is_left, "a round that gets SIGTERM leaves the game of its mode")
+    c.that(exit == .Some(.Code(143)), "a round that gets SIGTERM does not end with 143")
+}
+
+priv fn a_camera_whose_menu_changes(scene: live.speed_game.Scene, place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let base = "${scene.folder}/60.json"
+    let panel = ("SIMSBO_PANEL", "panel.txt")
+    let first = live.own.speed.a_camera(scene, place, "at 60", [panel.clone(), ("STAND_IN_CAP", "60")], ["--out", base.clone()])?
+    let second = live.own.speed.a_camera(scene, place, "at 240", [panel, ("STAND_IN_CAP", "240")], ["--base", base])?
+    c.that(first.exit == 0 && second.exit == 0 && second.stdout.contains("VERDICT pass: 5 passed"), "a camera whose menu has the time of its moves: ${live.speed_game.shown(first)} ${live.speed_game.shown(second)}")
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = live.speed_game.Scene.of(place, "round")?
+    a_mode_that_fails_in_the_middle(scene, place, mut c)?
+    a_walk_too_many(scene, place, mut c)?
+    a_round_that_passes(scene, place, mut c)?
+    a_round_that_gets_sigterm(scene, mut c)?
+    a_camera_whose_menu_changes(scene, place, mut c)?
+}

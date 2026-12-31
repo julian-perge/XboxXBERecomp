@@ -33,25 +33,43 @@ test "a stage lies inside out/check of the checkout" {
         host.files.make_folder("$root/out/check")?
         assert Stage.of(root, "household")?.folder() == "$root/out/check/household"
         assert Stage.of(root, "household/vulkan")?.folder() == "$root/out/check/household/vulkan"
-        for name in [".", "..", "../check2", "../../assets", "household/../..", "/", "a/b/c"] { assert (try Stage.of(root, name)).is_err() }
-        if !(std.os.target() is .Windows) {
-            host.files.make_folder("$root/assets")?
-            host.files.link("$root/out/check/linked", "$root/assets")?
-            assert (try Stage.of(root, "linked")).is_err()
-            assert (try Stage.of(root, "linked/deeper")).is_err()
-        }
+        for name in ["", ".", "..", "../check2", "../Check/household", "../../assets", "household/../..", "/", "a//b", "a/b/c", "C:", "..\\assets"] { assert (try Stage.of(root, name)).is_err() }
     }
 }
 
-test "a stage in another case is no stage, or the same one" {
-    provide { std.sys.Host } {
+const FILE_OF_THE_OWNER: str = "a file of the owner"
+
+test "a link in the way to a stage is refused by its name, and nothing behind it is read or deleted" {
+    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
         let dir = std.r#test.TempDir.new()?
         let path = dir.path().clone()
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = host.files.absolute(path)?
-        host.files.make_folder("$root/out/check/household")?
-        let other = try Stage.of(root, "../Check/household")
-        assert other.is_err() || other is .Ok(stage) && stage.folder().starts_with("$root/out/check/")
+        let has_case = host.files.has_case(root)?
+        let cases: Vec<(str, str, str)> = [
+            ("out", "out", "check/drive/inner"), ("OUT", "out", "check/drive/inner"), ("out/check", "out/check", "drive/inner"), ("out/CHECK", "out/check", "drive/inner"),
+            ("out/check/drive", "out/check/drive", "inner"), ("out/check/Drive", "out/check/drive", "inner"), ("out/check/drive/inner", "out/check/drive/inner", ""),
+        ]
+        for i in 0..cases.len() {
+            let (link, named, below) = cases[i].clone()
+            if has_case && link != named { continue }
+            let checkout = "$root/checkout-$i"
+            let outside = "$checkout-outside"
+            let kept = std.path.join(std.path.join(outside, below), FILE_OF_THE_OWNER)
+            host.files.write(kept, FILE_OF_THE_OWNER)?
+            host.files.write(std.path.join(std.path.join(outside, below), PID_FILE), "no pid file")?
+            host.files.make_folder(checkout)?
+            let made_before_the_link = Stage.of(checkout, "drive/inner")?
+            host.files.make_folder(host.files.parent("$checkout/$link"))?
+            host.system.System.link_folder("$checkout/$link", outside)?
+            let refused = Option<core.Problem>.Some(core.Problem { why: "$checkout/$named is a link. A check wipes its stage, so it would delete what is behind the link: put a real folder there" })
+            assert (try Stage.of(checkout, "drive/inner")).err() == refused
+            assert (try made_before_the_link.wipe()).err() == refused
+            assert (try made_before_the_link.fill(Contents { program: "$root/built/${name_of_program()}" }, .Cold)).err() == refused
+            let left = try games_left(checkout)
+            assert if named.starts_with("out/check/") { left is .Ok(games) && games.is_empty() } else { left.err() == refused }
+            assert host.files.read_text(kept)? == FILE_OF_THE_OWNER
+        }
     }
 }
 

@@ -516,3 +516,23 @@ It takes walks of both games through the host of `tests/bridge`, with the start,
 - A walk over the number of the values does not begin.
 - The walks through the pages, the keyboard and the crowd reach the end of a made-up menu that is one press longer than the walk expects.
 - A walk with an unknown button and a limit in frames do not compile.
+
+## Speed, camera and rounds
+
+```
+blood run recomp.main -- test speed check_all
+```
+
+It builds `recomp` with the values of a made-up game and runs its checks against the program of `tests/speed`. That program answers through the real bridge as both games do: it has their HUD clock, sound clock, vehicle trip, camera, menus and settings panel at the addresses of the games, and it takes the virtual pad. The tests need `blood`, `clang++`, `git` and `ninja` on PATH, run on Linux only, and take about 4 minutes. No other test runs beside them, because they measure rates.
+
+`speed` has the values of The Urbz:
+
+- A whole `check speed` passes at the seven limits and measures the camera at three of them, although the game opens two messages and takes the camera over once.
+- The same check ends with 3 beside a program named `ninja`.
+- `check camera --pid` writes its numbers with `--out`, passes with `--base` at another limit, and fails for a camera that turns with the frames.
+
+`check_all` has the values of The Sims: Bustin' Out:
+
+- A round goes on after a mode whose game crashes, names that mode, and counts the walks of all modes in one file.
+- The next round takes the modes that passed from the ledger, and a walk over the number of the values does not begin.
+- A round that gets SIGTERM ends its mode and the game.

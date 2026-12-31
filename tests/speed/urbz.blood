@@ -1,0 +1,51 @@
+namespace game
+
+const HUD: u64 = 0x35A740
+const CAMERA_OF_THE_PLAYER: u64 = 0x35A95C
+const ONE_WALK: values.Limit = game.parts.limit(1.0, .AtMost, "walks in one round")
+
+const HUD_IS_VISIBLE: Vec<values.MemoryTest> = [
+    values.MemoryTest { number: game.parts.number(.U8, HUD, [0xE5]), is: .Not(0) },
+    values.MemoryTest { number: game.parts.number(.U8, HUD, [0xE6]), is: .Equal(2) },
+]
+
+const SPEED: values.Speed = values.Speed {
+    caps: game.parts.CAPS
+    hud: .Read { at: game.parts.number(.U16, 0x2EDF60, [0x14]), each: game.parts.s(0.1), visible: HUD_IS_VISIBLE }
+    hud_runs: game.parts.s(2.0)
+    hud_within: game.parts.s(20.0)
+    hud_stands_still: game.parts.s(2.0)
+    message: .OneOf { number: game.parts.number(.U32, HUD, [0xE0]), values: [1, 2] }
+    sound: game.parts.number(.U32, 0x2EE088, [0x34])
+    averages: .Means
+    applied: .LogLine(game.parts.s(5.0))
+    camera: .Some(values.Camera {
+        caps: [60, 144, 240]
+        ready: HUD_IS_VISIBLE
+        distance: game.parts.number(.F32, CAMERA_OF_THE_PLAYER, [0x450])
+        nearest: game.parts.number(.F32, CAMERA_OF_THE_PLAYER, [8, 8])
+        yaw: game.parts.number(.F32, CAMERA_OF_THE_PLAYER, [0x454])
+        free: [values.MemoryTest { number: game.parts.number(.U32, 0x35A9C8, [0x160]), is: .Equal(0) }]
+        target: .Some(game.parts.number(.F32, CAMERA_OF_THE_PLAYER, [0x444]))
+        menu: .Falls { number: game.parts.number(.F32, 0x3584DC, []), button: .Down }
+        zoom: game.parts.s(0.12)
+        turn: game.parts.s(0.5)
+        menu_time: game.parts.s(1.0)
+        holds: 5
+        neutral: .Seconds(game.parts.s(0.25))
+    })
+}
+
+const CHECKS: Vec<values.Check> = [
+    values.Check {
+        mode: .Speed
+        rows: game.parts.joined([game.parts.of_the_start("speed"), game.parts.of_the_limits("speed"), [game.parts.row("speed.camera_steps", .Speed(.CameraSteps))], game.parts.of_the_camera("speed")])
+        visit: .Some(values.Visit {
+            settings: "fps_cap = 60\n"
+            switches: [("XBE_BRIDGE", "1"), ("XBE_PERF", "1"), ("URBZ_PANEL", "panel.txt"), ("XBE_VIRTUAL_PAD", "pad.txt")]
+            acts: [.Walk(game.parts.TO_PLAY), .Measure(SPEED)]
+        })
+    },
+]
+
+pub const GAME: values.Game = game.parts.game(["speed"], CHECKS, game.walks.urbz(), ONE_WALK)

@@ -1,3 +1,32 @@
 namespace recomp.check_scene
 
-pub fn drive(check: values.Check, place: recomp.check_mode.Place) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } { core.unwritten("P15") }
+pub fn drive(check: values.Check, place: recomp.check_mode.Place) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+    let .Some(visit) = check.visit else { fail core.Problem { why: "the mode ${check.mode.name()} of ${place.game.program} does not say what to do with the game" } }
+    let build = recomp.check_build.facts(place)?
+    let record = core.record.Record {
+        version: core.record.VERSION, writer: .Driver, mode: check.mode, system: .here(), game: place.game.program.clone(), options: [], made: .Some(host.ledger.made(place.checkout, place.program)?), build: .Some(build.clone()), starts: [],
+    }
+    if wrong_facts(check, build, place.game.xbe) is .Some(why) {
+        recomp.say("The game does not start: $why")?
+        return record
+    }
+    recomp.say("The game starts in ${place.stage.folder()}")?
+    let contents = host.stage.Contents { program: place.program.clone(), settings: .Some(settings(place.game, visit)) }
+    let driven = host.visit.drive(place.game, visit, contents, place.stage, place.round, place.folder)?
+    if driven.ended_early is .Some(why) { recomp.say("The visit ended early: $why")? }
+    core.record.Record { starts: [driven.start.clone()], ..record }
+}
+
+priv fn settings(game: values.Game, visit: values.Visit) -> str needs { std.sys.Env } { "${visit.settings}${std.sys.Env.var_non_empty("${game.env_prefix}SETTINGS") ?? ""}\n" }
+
+pub fn wrong_facts(check: values.Check, build: core.record.Build, xbe: values.Xbe) -> Option<str> {
+    for row in check.rows {
+        let verdict = match row.judge {
+            .Xbe => core.program.judge_xbe(build.xbe_sha1 ?? "", xbe),
+            .Program(fact) => if build.program is .Some(program) { core.program.judge(fact, program, xbe) } else { core.Verdict.Fail("there is no program") },
+            _ => continue,
+        }
+        if verdict is .Fail(why) { return .Some("${row.id}: $why") }
+    }
+    .None
+}

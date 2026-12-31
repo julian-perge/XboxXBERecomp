@@ -13,6 +13,127 @@ pub struct Camera {
     base: Option<str>
 }
 
-pub fn drive(check: values.Check, place: recomp.check_mode.Place, options: recomp.check_mode.Options) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } { core.unwritten("P16") }
+const SECOND: f64 = 1000000000.0
+const NAP: values.Seconds = values.Seconds { count: 0.001 }
 
-pub fn camera(options: Camera) -> core.Report needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { cli.Usage, core.Problem } { core.unwritten("P16") }
+pub fn drive(check: values.Check, place: recomp.check_mode.Place, options: recomp.check_mode.Options) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+    let record = recomp.check_scene.drive(check, place)?
+    core.record.Record { options: if options.package is .Some(folder) { ["--package", folder.clone()] } else { [] }, ..record }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+priv struct Numbers { fps: f64, zoom: f64, turn: f64, menu_moves: f64 }
+
+priv fn Numbers.of(one: core.record.CameraAtCap) -> Numbers { Numbers { fps: one.fps, zoom: one.zoom, turn: one.turn, menu_moves: one.menu_moves } }
+
+priv fn Numbers.at_no_limit(n: Numbers) -> core.record.CameraAtCap { core.record.CameraAtCap { setting: 0, fps: n.fps, zoom: n.zoom, turn: n.turn, menu_moves: n.menu_moves, menu_held: .None } }
+
+priv fn numbers_in(file: str) -> Numbers needs { std.sys.Fs } fails { core.Problem } {
+    let text = host.files.read_text(file)?
+    std.json.decode<Numbers>(text) catch { e => fail core.Problem { why: "$file holds no numbers of a camera: $e" } }
+}
+
+pub struct Job { check: values.Check, speed: values.Speed, camera: values.Camera }
+
+pub fn job_of(game: values.Game) -> Job fails { cli.Usage } {
+    for mode in [values.Mode.Camera, values.Mode.Speed] {
+        if core.criteria.find(game, mode, .here()) is .Some(check) && (try core.rates.speed_of(check)) is .Ok(speed) && speed.camera is .Some(camera) { return Job { check: check.clone(), speed: speed.clone(), camera: camera.clone() } }
+    }
+    fail cli.refuse("the values of ${game.program} on ${values.System.here().name()} do not say where its camera is")
+}
+
+pub struct Seen { one: core.record.CameraAtCap, interruptions: u64, disturbed: Vec<core.record.Disturbance> }
+
+priv fn Job.start(j: Job, seen: Seen) -> core.record.Start {
+    let camera = core.record.Camera { measured: [seen.one], interruptions: .Some(seen.interruptions), fault: .None }
+    core.record.Start { speed: .Some(core.record.Speed { caps: [], trip: .None, camera: .Some(camera) }), disturbed: .Some(seen.disturbed.clone()), ..core.record.Start.with_nothing(j.check.mode.name()) }
+}
+
+pub fn judge(j: Job, seen: Seen, base: Option<core.record.CameraAtCap>, program: str) -> (core.Report, Vec<str>) {
+    let start = j.start(seen)
+    let without_a_base = values.Reason.OptionNotGiven { option: "--base" }.text()
+    let criteria: Vec<core.Criterion> = []
+    let lines: Vec<core.Line> = []
+    let told: Vec<str> = []
+    for row in j.check.rows {
+        let .Speed(part) = row.judge else { continue }
+        let verdict: core.Verdict = match part {
+            .CameraMotion | .CameraInterruptions { .. } | .MenuHoldTime { .. } => core.rates.judge(part, j.speed, start, []) catch { core.evidence.Absent { field } => .CouldNotJudge("the record has no $field") },
+            .CameraZoom { .. } | .CameraTurn { .. } | .CameraMenu { .. } => {
+                if base is .Some(before) && core.rates.camera_change(part, j.camera, seen.one, before) is .Some((is_right, change)) {
+                    told.push(change.clone())
+                    if is_right { core.Verdict.passed(1) } else { .Fail(change.clone()) }
+                } else { .NotRun(without_a_base.clone()) }
+            }
+            _ => continue,
+        }
+        let may_skip: Option<str> = if base.is_none() { .Some(without_a_base.clone()) } else { .None }
+        criteria.push(core.Criterion { id: row.id.clone(), may_skip })
+        lines.push(core.Line { criterion: row.id.clone(), verdict: core.rates.undisturbed(start, verdict) })
+    }
+    (core.Report.of(program, criteria, lines), told)
+}
+
+priv linear struct Beside { signals: std.sys.SignalWatcher, watch: host.turn.Watch }
+
+pub fn number(signal: std.sys.Signal) -> u8 { match signal { .Hup => 1, .Int => 2, .Quit => 3, .Usr1 => 10, .Usr2 => 12, .Term => 15 } }
+
+priv fn Beside.rest(mut b: Beside, pid: u64, pause: host.meter.Pause) -> Result<(), host.meter.Halt> needs { host.system.System, std.sys.Clock, std.sys.Signals } {
+    let time = if pause is .Rest(long) {
+        b.watch.look([pid]) catch { core.Problem { why } => return .Err(host.meter.problem(why)) }
+        long
+    } else { NAP }
+    let seen = std.sys.Signals.wait(b.signals, .Some((time.count * SECOND).to_u64())) catch { std.sys.IoError { .. } => return .Err(host.meter.problem("this system tells the check of no signal")) }
+    if seen is .Some(signal) { .Err(.Broken(.Interrupted(number(signal)))) } else { .Ok(()) }
+}
+
+priv fn states(game: values.Game, message: values.Message) -> str needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    if !(message is .State { .. }) { return "" }
+    if std.sys.Env.var_non_empty("${game.env_prefix}STATES") is .Some(file) { return host.files.absolute(file)? }
+    host.bridge.states_file() catch { refusal => fail core.Problem { why: refusal.why } }
+}
+
+priv fn measure(j: Job, pid: u64, mut m: host.meter.Meter, mut b: Beside) -> (core.record.CameraAtCap, u64) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { host.meter.Halt } {
+    let log = host.camera.log_of(m, { pause => b.rest(pid, pause) })?
+    let stick = host.camera.Stick.of(log, host.camera.most_interruptions([j.check.clone()]))?
+    let one = host.camera.measure(j.camera, j.speed.message, 0, mut stick, mut m, { pause => b.rest(pid, pause) })?
+    (one, stick.interruptions)
+}
+
+priv fn in_turn(game: values.Game, j: Job, pid: u64) -> Seen needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let found = host.bridge.find(.None, .Some(pid.to_i64())) catch { refusal => fail core.Problem { why: refusal.why } }
+    let m = host.meter.Meter.of(found.session, states(game, j.speed.message)?, std.sys.Clock.now())
+    let signals = std.sys.Signals.open([.Term, .Hup, .Int]) catch { std.sys.IoError { .. } => fail core.Problem { why: "this system tells the check of no signal" } }
+    let beside = Beside { signals, watch: host.turn.Watch.begin(game.program) }
+    let done = try measure(j, pid, mut m, mut beside)
+    let Beside { signals, watch } = move beside
+    std.sys.Signals.close(move signals) ?? ()
+    let disturbed = watch.end()
+    match done {
+        .Ok((one, interruptions)) => Seen { one, interruptions, disturbed },
+        .Err(.Broken(why)) => why.raise()?,
+        .Err(.Fault(why)) | .Err(.Stopped(why)) => fail core.Problem { why: "camera: $why" },
+        .Err(.TakenOver) => fail core.Problem { why: "camera: the game took the camera over outside of a hold" },
+    }
+}
+
+pub fn camera(options: Camera) -> core.Report needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, core.Problem, core.run.Interrupted } {
+    let j = job_of(game.GAME)?
+    let base: Option<core.record.CameraAtCap> = if options.base is .Some(file) { .Some(numbers_in(file)?.at_no_limit()) } else { .None }
+    let turn = host.turn.wait_for_turn(values.Mode.Camera.name())?
+    let done: Result<Seen, core.run.Broken> = try { .Ok(in_turn(game.GAME, j, options.pid)?) } catch {
+        core.Problem { why } => .Err(.Problem(why)),
+        core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
+    }
+    turn.release()
+    let seen: Seen = match done { .Ok(seen) => seen.clone(), .Err(broken) => broken.raise()? }
+    let numbers = std.json.encode(Numbers.of(seen.one))
+    recomp.say(numbers)?
+    let (report, told) = judge(j, seen, base, game.GAME.program)
+    for change in told { recomp.say(change)? }
+    if options.out is .Some(file) {
+        let (alone, _) = judge(j, seen, .None, game.GAME.program)
+        if alone.exit_code() == 0 { host.files.write(file, "$numbers\n")? } else { recomp.say("$file is not written, because these numbers are no base for another run")? }
+    }
+    report
+}

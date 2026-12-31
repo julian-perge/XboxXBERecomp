@@ -121,6 +121,8 @@ priv fn changes() -> Vec<Change> {
     ]
 }
 
+priv fn name_of_library() -> str { match std.os.target() { .MacOs => "Game.dylib", .Windows => "Game.dll", _ => "Game.so" } }
+
 priv fn notes_its_commit(mut c: live.checks.Checks, run: live.build_scripts.Run, script: Script) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let game = "${run.folder}/game"
     let build = "$game/out/build/${script.preset}"
@@ -148,6 +150,9 @@ priv fn notes_its_commit(mut c: live.checks.Checks, run: live.build_scripts.Run,
             .NoSource => .None,
         }
         c.that(note.source == want && note.compiler.contains("clang version 1.0.3 "), "$name: its note is $note, not $want")
+        let files: Vec<core.ledger.BuiltFile> = []
+        if want.is_some() { for file in [live.cxx.file_name("Game"), name_of_library()] { files.push(core.ledger.BuiltFile { name: file.clone(), sha256: host.files.sha256("$build/$file")? }) } }
+        c.that(note.files == files, "$name: its note names the files ${note.files}, not $files")
         for folder in [game.clone(), "$game/sdk"] { let _ = git(folder, ["clean", "--quiet", "--force"])? }
     }
 }
