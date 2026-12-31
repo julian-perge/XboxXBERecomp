@@ -37,4 +37,91 @@ pub enum Command {
     }
 }
 
-pub fn run(command: Command) -> recomp.Done needs { std.sys.Fs, std.sys.Stdio } fails { cli.Usage, core.Problem } { core.unwritten("P14") }
+pub fn run(command: Command) -> recomp.Done needs { std.sys.Fs, std.sys.Stdio } fails { cli.Usage, core.Problem } {
+    match command {
+        .Judge(picture) => .Judged(judge(picture, game.GAME.checks.on(.here()))?),
+        .Box { picture, aspect, fit } => { compare_box(picture, aspect_named(aspect)?, fit_named(fit)?)?; .Data }
+        .Sheet { pictures, out } => { write_sheet(pictures, out)?; .Data }
+        .Compare { narrow, wide, part, anchor } => { compare(narrow, wide, box_named(part)?, anchor_named(anchor)?)?; .Data }
+    }
+}
+
+priv fn read(path: str) -> image.Image needs { std.sys.Fs } fails { core.Problem } {
+    let bytes = host.files.read(path)?
+    image.decode(bytes, image.Caps.default()) catch { e => fail core.Problem { why: "$path is no picture that this tool reads: $e" } }
+}
+
+priv fn rule_of(checks: Vec<values.Check>) -> Option<values.PictureRule> {
+    for check in checks {
+        for row in check.rows { if row.judge is .Picture { rule, .. } { return .Some(rule.clone()) } }
+    }
+    .None
+}
+
+priv fn judge(path: str, checks: Vec<values.Check>) -> core.Report needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let .Some(rule) = rule_of(checks) else { fail core.Problem { why: "this game has no picture rule on this system" } }
+    let look = core.picture.look(read(path)?, rule)?
+    recomp.say("$path: ${look.text()}")?
+    let parts: Vec<(str, values.PicturePart)> = if rule is .EveryPixel { .. } { [("picture.lit", .Lit), ("picture.luma", .Luma), ("picture.colours", .Colours)] } else { [("picture.lit", .Lit), ("picture.colours", .Colours)] }
+    core.Report.of(
+        game.GAME.program,
+        [core.Criterion { id: id.clone() } for (id, _) in parts],
+        [core.Line { criterion: id.clone(), verdict: core.picture.judge(look, rule, part) } for (id, part) in parts],
+    )
+}
+
+priv fn compare_box(path: str, aspect: values.Aspect, fit: values.Fit) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let picture = read(path)?
+    core.picture.whole(picture)?
+    let expected = core.aspect.picture_box(aspect, fit, core.picture.size_of(picture))
+    recomp.say("expected ${core.picture.box_text(expected)}")?
+    let .Some(found) = core.picture.lit_box(picture) else { return recomp.say("found    nothing lit")? }
+    recomp.say("found    ${core.picture.box_text(found)}")?
+    recomp.say("the found box is ${expected.width - found.width} pixels narrower and ${expected.height - found.height} lower, and starts ${found.x - expected.x} to the right and ${found.y - expected.y} below")?
+}
+
+priv fn write_sheet(paths: Vec<str>, out: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let pictures: Vec<(str, image.Image)> = []
+    for path in paths { pictures.push((path.clone(), read(path)?)) }
+    let sheet = core.aspect.sheet(pictures)?
+    let png = image.png_encode(sheet) catch { e => fail core.Problem { why: "the sheet cannot be written: $e" } }
+    host.files.write(out, png)?
+    recomp.say(out)?
+}
+
+priv fn compare(narrow: str, wide: str, part: values.Box, anchor: core.aspect.Anchor) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let compared = core.aspect.compare(read(narrow)?, read(wide)?, part, anchor)?
+    recomp.say("$narrow: ${shape(compared.narrow)}")?
+    recomp.say("$wide: ${shape(compared.wide)}")?
+    recomp.say("mean difference of the 16:9 middle: ${fixed(compared.centre_difference)} of 255")?
+}
+
+priv fn shape(seen: core.aspect.Region) -> str {
+    let .Some(lit) = seen.lit else { return "nothing lit in the region" }
+    let ratio = if seen.width_to_height is .Some(ratio) { "width to height ${fixed(ratio)}" } else { "no shape, because the lit part reaches the edge of the region" }
+    "lit ${core.picture.box_text(lit)}, $ratio"
+}
+
+priv fn fixed(number: f64) -> str { std.text.fmt_f64_fixed(number, 3) }
+
+priv fn wrong_value(option: str, value: str, wanted: str) -> cli.Usage { cli.refuse("$option is $wanted, not $value") }
+
+priv fn aspect_named(text: str) -> values.Aspect fails { cli.Usage } {
+    let .Some(aspect) = core.aspect.named(text) else { fail wrong_value("--aspect", text, "4:3, 16:10, 16:9, 21:9 or 32:9") }
+    aspect
+}
+
+priv fn fit_named(text: str) -> values.Fit fails { cli.Usage } {
+    match text { "bars" => .Bars, "stretch" => .Stretch, "fill" => .Fill, _ => fail wrong_value("--fit", text, "bars, stretch or fill") }
+}
+
+priv fn anchor_named(text: str) -> core.aspect.Anchor fails { cli.Usage } {
+    match text { "left" => .Left, "centre" => .Centre, "right" => .Right, _ => fail wrong_value("--anchor", text, "left, centre or right") }
+}
+
+priv fn box_named(text: str) -> values.Box fails { cli.Usage } {
+    let numbers: Vec<i64> = []
+    for part in text.split(",") { numbers.push(std.num.parse_i64(part.trim()) catch { _ => fail wrong_value("--region", text, "X,Y,WIDTH,HEIGHT") }) }
+    if numbers.len() != 4 { fail wrong_value("--region", text, "X,Y,WIDTH,HEIGHT") }
+    values.Box { x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3] }
+}

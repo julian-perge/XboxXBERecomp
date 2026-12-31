@@ -1,22 +1,159 @@
 namespace core.aspect
 
+/// The driver gives this start of a name to each picture that `judge_boxes` must judge.
+pub const BOX_PICTURE: str = "box "
+
+const SETTING: str = "aspect_ratio"
+const GAP: u64 = 8
+const PAPER: u8 = 48
+
 @derive(Copy, Eq, Show)
 pub enum Anchor { Left, Centre, Right }
 
+/// `width_to_height` is absent when the lit part reaches an edge of the region inside the picture: its shape is cut there.
 @derive(Copy, Eq, Show)
 pub struct Region { pub lit: Option<values.Box>, pub width_to_height: Option<f64> }
 
 @derive(Eq, Show)
 pub struct Compared { pub narrow: Region, pub wide: Region, pub centre_difference: f64 }
 
-pub fn named(text: str) -> Option<values.Aspect> { core.unwritten("P14") }
+pub fn named(text: str) -> Option<values.Aspect> {
+    match text { "4:3" => .Some(.FourThree), "16:10" => .Some(.SixteenTen), "16:9" => .Some(.SixteenNine), "21:9" => .Some(.TwentyOneNine), "32:9" => .Some(.ThirtyTwoNine), _ => .None }
+}
 
-pub fn picture_box(aspect: values.Aspect, fit: values.Fit, window: values.Size) -> values.Box { core.unwritten("P14") }
+priv fn ratio(aspect: values.Aspect) -> f64 {
+    match aspect { .FourThree => 4.0 / 3.0, .SixteenTen => 16.0 / 10.0, .SixteenNine => 16.0 / 9.0, .TwentyOneNine => 21.0 / 9.0, .ThirtyTwoNine => 32.0 / 9.0 }
+}
 
-pub fn box_of_setting(aspect_ratio: str, window: values.Size) -> values.Box { core.unwritten("P14") }
+priv fn rounded(number: f64) -> i64 { std.f64.round_ties_even(number).to_i64() }
 
-pub fn judge_boxes(start: core.record.Start, rule: values.BoxRule, boxes: u64) -> core.Verdict needs { core.evidence.Evidence } fails { core.evidence.Absent } { core.unwritten("P14") }
+/// The part of the window that the picture lights. A picture that is stretched or that fills the window lights all of it.
+pub fn picture_box(aspect: values.Aspect, fit: values.Fit, window: values.Size) -> values.Box {
+    if fit != .Bars { return values.Box { x: 0, y: 0, width: window.width, height: window.height } }
+    let (across, down) = (window.width.to_f64(), window.height.to_f64())
+    let width = std.num.min(across, down * ratio(aspect))
+    let height = width / ratio(aspect)
+    values.Box { x: rounded((across - width) / 2.0), y: rounded((down - height) / 2.0), width: rounded(width), height: rounded(height) }
+}
 
-pub fn sheet(pictures: Vec<(str, image.Image)>) -> image.Image fails { core.Problem } { core.unwritten("P14") }
+pub fn box_of_setting(aspect_ratio: str, window: values.Size) -> values.Box {
+    let is_wide = if aspect_ratio == "auto" { window.width * 2 >= window.height * 3 } else { aspect_ratio != "4:3" }
+    picture_box(if is_wide { .SixteenNine } else { .FourThree }, .Bars, window)
+}
 
-pub fn compare(narrow: view image.Image, wide: view image.Image, part: values.Box, anchor: Anchor) -> Compared fails { core.Problem } { core.unwritten("P14") }
+pub fn judge_boxes(start: core.record.Start, rule: values.BoxRule, boxes: u64) -> core.Verdict needs { core.evidence.Evidence } fails { core.evidence.Absent } {
+    let wrong: Vec<str> = []
+    let count: u64 = 0
+    for picture in start.pictures {
+        if !picture.name.starts_with(BOX_PICTURE) { continue }
+        count += 1
+        let shown = core.record.needed(picture.shown, "the window of ${picture.name}")?
+        let settings = [setting.value.clone() for setting in shown.settings if setting.key == SETTING]
+        if settings.is_empty() { fail core.evidence.Absent { field: "$SETTING of ${picture.name}" } }
+        let pixels = core.evidence.Evidence.picture(picture.file)?
+        let size = core.picture.size_of(pixels)
+        if size != shown.window {
+            wrong.push("${picture.name}: the picture is ${size.width}x${size.height}, the window was set to ${shown.window.width}x${shown.window.height}")
+        } else if core.picture.judge_box(core.picture.lit_box(pixels), box_of_setting(settings[0], size), rule) is .Fail(why) {
+            wrong.push("${picture.name}: $SETTING ${settings[0]}: $why")
+        }
+    }
+    if count == 0 { fail core.evidence.Absent { field: "a picture for each display setting" } }
+    if count != boxes { wrong.push("$count pictures of display settings, expected $boxes") }
+    if wrong.is_empty() { core.Verdict.passed(count) } else { .Fail(std.text.join(wrong, "; ")) }
+}
+
+/// The pictures get the height of the lowest one, so none is enlarged.
+pub fn sheet(pictures: Vec<(str, image.Image)>) -> image.Image fails { core.Problem } {
+    if pictures.is_empty() { fail core.Problem { why: "a sheet needs a picture" } }
+    let height = std.i64.MAX
+    for (_, picture) in pictures {
+        core.picture.whole(picture)?
+        height = std.num.min(height, picture.h.to_i64())
+    }
+    let columns: Vec<(image.Image, str, str, u64)> = []
+    let width = GAP
+    for (name, picture) in pictures {
+        let across = std.num.max(rounded(picture.w.to_f64() * height.to_f64() / picture.h.to_f64()), 1)
+        let size = "${picture.w}x${picture.h}"
+        let column = std.num.max(across.to_u64(), std.num.max(core.letters.width(name), core.letters.width(size)))
+        columns.push((core.picture.scaled(picture, values.Size { width: across, height })?, name.clone(), size, column))
+        width += column + GAP
+    }
+    let top = GAP + 2 * core.letters.LINE
+    let down = top + height.to_u64() + GAP
+    let bytes = image.pixel_bytes(width.to_u32(), down.to_u32(), image.MAX_RASTER_PIXELS) catch { _ => fail core.Problem { why: "a sheet of ${width}x$down is too large" } }
+    let out = image.Image { w: width.to_u32(), h: down.to_u32(), pixels: Vec.filled(bytes, PAPER) }
+    for i in 0..bytes / 4 { out.pixels[4 * i + 3] = 255 }
+    let left = GAP
+    for (picture, name, size, column) in columns {
+        core.letters.draw(mut out, name, left, GAP)
+        core.letters.draw(mut out, size, left, GAP + core.letters.LINE)
+        let line = 4 * picture.w.to_u64()
+        for y in 0..picture.h.to_u64() {
+            let to = 4 * ((top + y) * width + left)
+            for i in 0..line { out.pixels[to + i] = picture.pixels[y * line + i] }
+        }
+        left += column + GAP
+    }
+    out
+}
+
+pub fn compare(narrow: view image.Image, wide: view image.Image, part: values.Box, anchor: Anchor) -> Compared fails { core.Problem } {
+    core.picture.whole(narrow)?
+    core.picture.whole(wide)?
+    let (small, large) = (core.picture.size_of(narrow), core.picture.size_of(wide))
+    let sixteen_nine = ratio(.SixteenNine)
+    if small.width != rounded(small.height.to_f64() * sixteen_nine) && small.height != rounded(small.width.to_f64() / sixteen_nine) {
+        fail core.Problem { why: "the first picture must be 16:9, and it is ${small.width}x${small.height}" }
+    }
+    if large.width * small.height < small.width * large.height {
+        fail core.Problem { why: "the second picture must be at least as wide as 16:9, and it is ${large.width}x${large.height}" }
+    }
+    if part.x < 0 || part.y < 0 || part.width <= 0 || part.height <= 0 || part.x > small.width || part.y > small.height || part.width > small.width - part.x || part.height > small.height - part.y {
+        fail core.Problem { why: "the region ${core.picture.box_text(part)} is not inside the picture of ${small.width}x${small.height}" }
+    }
+    Compared {
+        narrow: region_of(narrow, part),
+        wide: region_of(wide, mapped(part, small, large, anchor)),
+        centre_difference: mean_difference(narrow, middle(wide, small)?),
+    }
+}
+
+priv fn mapped(part: values.Box, small: values.Size, large: values.Size, anchor: Anchor) -> values.Box {
+    let scale = large.height.to_f64() / small.height.to_f64()
+    let spare = large.width.to_f64() - small.width.to_f64() * scale
+    let shift = match anchor { .Left => 0.0, .Centre => spare / 2.0, .Right => spare }
+    let (left, top) = (rounded(part.x.to_f64() * scale + shift), rounded(part.y.to_f64() * scale))
+    let (right, bottom) = (rounded((part.x + part.width).to_f64() * scale + shift), rounded((part.y + part.height).to_f64() * scale))
+    values.Box { x: left, y: top, width: std.num.min(right, large.width) - left, height: bottom - top }
+}
+
+priv fn region_of(picture: view image.Image, part: values.Box) -> Region {
+    let .Some(lit) = core.picture.lit_box_in(picture, part) else { return Region { lit: .None, width_to_height: .None } }
+    let size = core.picture.size_of(picture)
+    let is_cut = is_cut(lit.x, lit.width, part.x, part.width, size.width) || is_cut(lit.y, lit.height, part.y, part.height, size.height)
+    Region { lit: .Some(lit), width_to_height: if is_cut { .None } else { .Some(lit.width.to_f64() / lit.height.to_f64()) } }
+}
+
+priv fn is_cut(lit_from: i64, lit_length: i64, part_from: i64, part_length: i64, length: i64) -> bool {
+    let (lit_to, part_to) = (lit_from + lit_length, part_from + part_length)
+    (lit_from == part_from && part_from > 0) || (lit_to == part_to && part_to < length)
+}
+
+priv fn middle(wide: view image.Image, small: values.Size) -> image.Image fails { core.Problem } {
+    let height = wide.h.to_i64()
+    let width = std.num.min(rounded(small.width.to_f64() * height.to_f64() / small.height.to_f64()), wide.w.to_i64())
+    let rect = image.Rect { x: ((wide.w.to_i64() - width) / 2).to_u32(), y: 0, w: width.to_u32(), h: wide.h }
+    let cut = image.crop(wide, rect) catch { e => fail core.Problem { why: "the middle of the wider picture cannot be cut out: $e" } }
+    core.picture.scaled(cut, small)?
+}
+
+priv fn mean_difference(a: view image.Image, b: view image.Image) -> f64 {
+    let sum: u64 = 0
+    let count = a.pixels.len() / 4
+    for i in 0..count {
+        for channel in 0..3 { sum += std.i64.abs(a.pixels[4 * i + channel].to_i64() - b.pixels[4 * i + channel].to_i64()).to_u64() }
+    }
+    sum.to_f64() / (3 * count).to_f64()
+}

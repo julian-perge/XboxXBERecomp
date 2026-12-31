@@ -1,20 +1,205 @@
 namespace core.picture
 
+const LIT_LUMA: f64 = 24.0
+const LIT_GREY: u32 = 24
+const SMALL: values.Size = values.Size { width: 160, height: 120 }
+const EVERY_COLOUR: u64 = 1 << 24
+const PLACES_OF_CONTROLS: values.Size = values.Size { width: 640, height: 480 }
+const WARM: i64 = 60
+const WARM_SHARE_OF_A_CHOSEN_CONTROL: f64 = 0.08
+const BLACK_BAR: u64 = 72
+const AFTER: str = "after the expected one"
+const SMALLER: str = "smaller than the expected one"
+
 @derive(Copy, Eq, Show)
 pub struct Look { pub size: values.Size, pub lit: f64, pub luma: Option<f64>, pub colours: u64 }
 
-pub fn look(picture: view image.Image, rule: values.PictureRule) -> Look fails { core.Problem } { core.unwritten("P14") }
+pub fn look(picture: view image.Image, rule: values.PictureRule) -> Look fails { core.Problem } {
+    whole(picture)?
+    let size = size_of(picture)
+    match rule {
+        .EveryPixel { .. } => Look { size, lit: lit_share(picture), luma: .Some(mean_luma(picture)), colours: colours(picture, 2) },
+        .SmallCopy { .. } => {
+            let small = scaled(picture, SMALL)?
+            Look { size, lit: lit_share(small), luma: .None, colours: colours(small, 1) }
+        }
+    }
+}
 
-pub fn judge(look: Look, rule: values.PictureRule, part: values.PicturePart) -> core.Verdict { core.unwritten("P14") }
+pub fn Look.text(l: Look) -> str {
+    let luma = if l.luma is .Some(mean) { ", mean luma ${std.text.fmt_f64_fixed_ties_even(mean, 1)}" } else { "" }
+    "${l.size.width}x${l.size.height}, lit ${std.text.fmt_f64_fixed_ties_even(l.lit, 2)}$luma, ${l.colours} colours"
+}
 
-pub fn draws_in(list: str) -> u64 { core.unwritten("P14") }
+pub fn whole(picture: view image.Image) fails { core.Problem } {
+    let _ = image.source_bytes(picture, image.MAX_RASTER_PIXELS) catch { e => fail core.Problem { why: "a picture of ${picture.w}x${picture.h} cannot be judged: $e" } }
+}
 
-pub fn judge_draws(draws: u64, limits: Vec<values.Limit>) -> core.Verdict { core.unwritten("P14") }
+pub fn size_of(picture: view image.Image) -> values.Size { values.Size { width: picture.w.to_i64(), height: picture.h.to_i64() } }
 
-pub fn lit_box(picture: view image.Image) -> Option<values.Box> { core.unwritten("P14") }
+pub fn scaled(picture: view image.Image, size: values.Size) -> image.Image fails { core.Problem } {
+    image.resample(without_alpha(picture), size.width.to_u32(), size.height.to_u32(), .Bicubic) catch { e => fail core.Problem { why: "a picture of ${picture.w}x${picture.h} cannot become ${size.width}x${size.height}: $e" } }
+}
 
-pub fn judge_box(found: Option<values.Box>, expected: values.Box, rule: values.BoxRule) -> core.Verdict { core.unwritten("P14") }
+priv fn without_alpha(picture: view image.Image) -> image.Image {
+    let pixels = picture.pixels.clone()
+    for i in 0..pixels.len() / 4 { pixels[4 * i + 3] = 255 }
+    image.Image { w: picture.w, h: picture.h, pixels: move pixels }
+}
 
-pub fn is_chosen(picture: view image.Image, control: values.Control) -> bool { core.unwritten("P14") }
+priv fn lit_share(picture: view image.Image) -> f64 {
+    let p = picture.pixels.view_of()
+    let count = p.len() / 4
+    let lit: u64 = 0
+    for i in 0..count {
+        let luma = p[4 * i].to_f64() * 0.299 + p[4 * i + 1].to_f64() * 0.587 + p[4 * i + 2].to_f64() * 0.114
+        if luma > LIT_LUMA { lit += 1 }
+    }
+    lit.to_f64() / count.to_f64()
+}
 
-pub fn has_bars(picture: view image.Image, bars: values.Bars) -> bool { core.unwritten("P14") }
+priv fn mean_luma(picture: view image.Image) -> f64 {
+    let p = picture.pixels.view_of()
+    let count = p.len() / 4
+    let thousandths: u64 = 0
+    for i in 0..count { thousandths += p[4 * i].to_u64() * 299 + p[4 * i + 1].to_u64() * 587 + p[4 * i + 2].to_u64() * 114 }
+    thousandths.to_f64() / (1000 * count).to_f64()
+}
+
+priv fn colours(picture: view image.Image, step: u64) -> u64 {
+    let p = picture.pixels.view_of()
+    let (width, height) = (picture.w.to_u64(), picture.h.to_u64())
+    let seen: Vec<u64> = Vec.filled(EVERY_COLOUR / 64, 0)
+    let count: u64 = 0
+    for row in 0..(height + step - 1) / step {
+        for column in 0..(width + step - 1) / step {
+            let at = 4 * (row * step * width + column * step)
+            let colour = (p[at].to_u64() << 16) | (p[at + 1].to_u64() << 8) | p[at + 2].to_u64()
+            let bit = 1u64 << (colour % 64)
+            if seen[colour / 64] & bit == 0 {
+                seen[colour / 64] = seen[colour / 64] | bit
+                count += 1
+            }
+        }
+    }
+    count
+}
+
+priv struct Floor { part: values.PicturePart, fault: str, what: str, unit: str, measured: f64, limit: values.Limit }
+
+priv fn floors(look: Look, rule: values.PictureRule) -> Vec<Floor> {
+    match rule {
+        .EveryPixel { lit, luma, colours } => [
+            lit_floor(look, lit),
+            Floor { part: .Luma, fault: "dark", what: "mean luma", unit: "", measured: look.luma ?? 0.0, limit: luma.clone() },
+            colour_floor(look, colours),
+        ],
+        .SmallCopy { lit, colours } => [lit_floor(look, lit), colour_floor(look, colours)],
+    }
+}
+
+priv fn lit_floor(look: Look, limit: values.Limit) -> Floor {
+    Floor { part: .Lit, fault: "black", what: "lit", unit: "", measured: look.lit, limit: limit.clone() }
+}
+
+priv fn colour_floor(look: Look, limit: values.Limit) -> Floor {
+    Floor { part: .Colours, fault: "flat", what: "it", unit: " colours", measured: look.colours.to_f64(), limit: limit.clone() }
+}
+
+priv fn wanted(limit: values.Limit) -> str {
+    let words = match limit.direction { .AtLeast => "at least ", .AtMost => "at most ", .Below => "less than ", _ => "within the limit " }
+    "$words${limit.text()}"
+}
+
+pub fn judge(look: Look, rule: values.PictureRule, part: values.PicturePart) -> core.Verdict {
+    let compared: u64 = 0
+    for one in floors(look, rule) {
+        if part != .Whole && part != one.part { continue }
+        if !one.limit.allows(one.measured) { return .Fail("${one.fault} frame (${look.text()}; ${one.what} must be ${wanted(one.limit)}${one.unit})") }
+        compared = (look.size.width * look.size.height).to_u64()
+    }
+    core.Verdict.passed(compared)
+}
+
+pub fn draws_in(list: str) -> u64 {
+    let draws: u64 = 0
+    for line in list.split("\n") {
+        let digits: u64 = 0
+        while digits < line.len() && std.text.is_ascii_digit(line.byte(digits)) { digits += 1 }
+        if digits > 0 && line[digits..line.len()].starts_with(" draw ") { draws += 1 }
+    }
+    draws
+}
+
+pub fn judge_draws(draws: u64, limits: Vec<values.Limit>) -> core.Verdict {
+    for limit in limits {
+        if !limit.allows(draws.to_f64()) { return .Fail("$draws draws, and there must be ${wanted(limit)}") }
+    }
+    core.Verdict.passed(if limits.is_empty() { 0 } else { draws })
+}
+
+pub fn lit_box(picture: view image.Image) -> Option<values.Box> {
+    lit_box_in(picture, values.Box { x: 0, y: 0, width: picture.w.to_i64(), height: picture.h.to_i64() })
+}
+
+pub fn lit_box_in(picture: view image.Image, part: values.Box) -> Option<values.Box> {
+    let p = picture.pixels.view_of()
+    let (left, top, right, bottom) = (part.x + part.width, part.y + part.height, part.x - 1, part.y - 1)
+    for y in part.y..part.y + part.height {
+        for x in part.x..part.x + part.width {
+            let at = 4 * (y * picture.w.to_i64() + x).to_u64()
+            let grey = (p[at].to_u32() * 19595 + p[at + 1].to_u32() * 38470 + p[at + 2].to_u32() * 7471 + 32768) >> 16
+            if grey <= LIT_GREY { continue }
+            left = std.num.min(left, x)
+            top = std.num.min(top, y)
+            right = std.num.max(right, x)
+            bottom = std.num.max(bottom, y)
+        }
+    }
+    if right < left { .None } else { .Some(values.Box { x: left, y: top, width: right - left + 1, height: bottom - top + 1 }) }
+}
+
+pub fn box_text(box: values.Box) -> str { "${box.width}x${box.height} at x=${box.x} y=${box.y}" }
+
+pub fn judge_box(found: Option<values.Box>, expected: values.Box, rule: values.BoxRule) -> core.Verdict {
+    let .Some(got) = found else { return .Fail("the window is black, expected a picture of ${box_text(expected)}") }
+    for (name, distance, limit) in [
+        ("x is $AFTER", got.x - expected.x, rule.offset.clone()),
+        ("y is $AFTER", got.y - expected.y, rule.offset.clone()),
+        ("width is $SMALLER", expected.width - got.width, rule.smaller.clone()),
+        ("height is $SMALLER", expected.height - got.height, rule.smaller.clone()),
+    ] {
+        if distance < 0 || !limit.allows(distance.to_f64()) {
+            return .Fail("picture ${box_text(got)}, expected ${box_text(expected)}: its $name by $distance pixels, allowed are 0 to ${limit.text()}")
+        }
+    }
+    core.Verdict.passed(4)
+}
+
+pub fn is_chosen(picture: view image.Image, control: values.Control) -> bool {
+    let (width, height) = (picture.w.to_i64(), picture.h.to_i64())
+    let b = control.box
+    let (columns, rows) = (PLACES_OF_CONTROLS.width, PLACES_OF_CONTROLS.height)
+    let p = picture.pixels.view_of()
+    let (all, warm): (u64, u64) = (0, 0)
+    for y in b.y * height / rows..(b.y + b.height) * height / rows {
+        for x in b.x * width / columns..(b.x + b.width) * width / columns {
+            let at = 4 * (y * width + x).to_u64()
+            all += 1
+            if p[at].to_i64() - p[at + 2].to_i64() > WARM { warm += 1 }
+        }
+    }
+    all > 0 && warm.to_f64() / all.to_f64() > WARM_SHARE_OF_A_CHOSEN_CONTROL
+}
+
+pub fn has_bars(picture: view image.Image, bars: values.Bars) -> bool {
+    let (width, height) = (picture.w.to_u64(), picture.h.to_u64())
+    let rows = PLACES_OF_CONTROLS.height.to_u64()
+    let p = picture.pixels.view_of()
+    let (all, lit): (u64, u64) = (0, 0)
+    for i in bars.from_line * height / rows * width..bars.to_line * height / rows * width {
+        all += 1
+        if p[4 * i].to_u64() + p[4 * i + 1].to_u64() + p[4 * i + 2].to_u64() > BLACK_BAR { lit += 1 }
+    }
+    all > 0 && bars.lit.allows(lit.to_f64() / all.to_f64())
+}
