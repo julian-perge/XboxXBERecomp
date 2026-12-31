@@ -208,6 +208,20 @@ priv fn pictures() -> Vec<core.compare.Case> {
     ]
 }
 
+/// A form of an option that only the old client takes.
+priv fn no_longer(name: str, words: Vec<str>, frames: u64, new: str) -> core.compare.Case {
+    let line: Vec<str> = ["press", "a"]
+    line.append_cloned(words)
+    core.compare.Case {
+        wanted: [
+            differs(.Exit, "0", "1", OTHER_PARSER),
+            differs(.Stdout, "{\"frames\": $frames, \"matched\": true, \"value\": null}\n", "", OTHER_PARSER),
+            differs(.Stderr, "", "{\"error\": \"$new (Usage: recomp bridge press [OPTIONS] <BUTTONS>)\"}\n", OTHER_PARSER),
+        ],
+        ..alpha(name, [], line)
+    }
+}
+
 priv fn command_lines() -> Vec<core.compare.Case> {
     [
         refused("no_command", [], "the following arguments are required: command", "'recomp bridge' requires a subcommand but one was not provided (Usage: recomp bridge <COMMAND>)"),
@@ -218,6 +232,10 @@ priv fn command_lines() -> Vec<core.compare.Case> {
         refused("wait_without_a_condition", ["wait"], "the following arguments are required: --until", "the following required arguments were not provided: --until <UNTIL> (Usage: recomp bridge wait [OPTIONS] --until <UNTIL>)"),
         refused("frames_that_are_no_number", ["press", "a", "--frames", "ten"], "argument --frames: invalid int value: 'ten'", "invalid value 'ten' for '--frames <FRAMES>': expected a whole number (Usage: recomp bridge press [OPTIONS] <BUTTONS>)"),
         refused("pid_that_is_no_number", ["status", "--pid", "x"], "argument --pid: invalid int value: 'x'", "invalid value 'x' for '--pid <PID>': expected a whole number (Usage: recomp bridge status [OPTIONS])"),
+        core.compare.Case { bridge: .Some([hosted("alpha", [])]), ..refused("frames_over_64_bits", ["press", "a", "--frames", "99999999999999999999"], "alpha pid {pid.alpha}: bad frames 99999999999999999999, 1 to 36000", "invalid value '99999999999999999999' for '--frames <FRAMES>': expected a number from -9223372036854775808 to 9223372036854775807 (Usage: recomp bridge press [OPTIONS] <BUTTONS>)") },
+        alpha("the_last_option_counts", [], ["wait", "--until", "nosuch", "--until", "value:a_frames==0", "--frames", "9", "--frames", "2"]),
+        no_longer("a_short_option", ["--fra", "2"], 2, "unexpected argument '--fra' found"),
+        no_longer("a_number_with_an_underscore", ["--frames", "1_0"], 10, "invalid value '1_0' for '--frames <FRAMES>': expected a whole number"),
         core.compare.Case { wanted: [differs(.Stdout, OLD_BRIDGE_HELP, NEW_BRIDGE_HELP, OTHER_PARSER)], ..asked("bridge_help", [], ["--help"]) },
         core.compare.Case { wanted: [differs(.Stdout, OLD_PRESS_HELP, NEW_PRESS_HELP, OTHER_PARSER)], ..asked("press_help", [], ["press", "--help"]) },
     ]
