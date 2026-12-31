@@ -68,8 +68,15 @@ priv fn Measured.fps(m: Measured, averages: values.Averages, log: [core.log.Line
     average(averages, [one.fps for one in m.whole_intervals(log)])
 }
 
-priv fn Measured.minutes_per_second(m: Measured) -> f64 fails { core.evidence.Absent } {
+priv fn Measured.hud(m: Measured) -> core.record.HudRun fails { core.Problem, core.evidence.Absent } {
     let hud = core.record.needed(m.at.hud, "the HUD clock at ${m.label}")?
+    if hud.not_judged is .Some(why) { fail core.Problem { why: "${m.label}: $why" } }
+    for seconds in [hud.seconds, hud.watched ?? hud.seconds] { let _ = core.clock.since_the_begin("the first look at the HUD clock at ${m.label}", "the last one", seconds)? }
+    hud
+}
+
+priv fn Measured.minutes_per_second(m: Measured) -> f64 fails { core.Problem, core.evidence.Absent } {
+    let hud = m.hud()?
     if hud.seconds > ZERO { hud.minutes / hud.seconds } else { 0.0 }
 }
 
@@ -192,8 +199,9 @@ priv fn compare_answer(mut c: Compared, calls: Vec<core.record.PanelCall>, setti
 priv fn hud_clock_runs(speed: values.Speed, all: Vec<Measured>) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
     let c = Compared {}
     for one in all {
-        let hud = core.record.needed(one.at.hud, "the HUD clock at ${one.label}")?
-        let _ = core.clock.since_the_begin("the first tick of the HUD clock at ${one.label}", "the last one", hud.seconds)?
+        let hud = one.hud()?
+        let watched = hud.watched ?? hud.seconds
+        c.that(watched <= speed.hud_within.count, "${one.label}: the HUD clock was watched for ${fixed(watched, 1)} s, and the check gives up after ${fixed(speed.hud_within.count, 0)} s")
         if hud.fault is .Some(why) { c.that(false, "${one.label}: $why") }
         let ran = "${one.label}: the HUD clock ran ${fixed(hud.minutes, 0)} minutes in ${fixed(hud.seconds, 1)} s"
         c.that(hud.seconds >= speed.hud_runs.count && hud.minutes > ZERO, "$ran, and the check needs ${fixed(speed.hud_runs.count, 0)} s")
@@ -222,7 +230,7 @@ priv fn cap_rate(speed: values.Speed, all: Vec<Measured>, not_measured: Vec<u64>
     r.verdict(limit, "the limit that was set")
 }
 
-priv fn hud_rate(all: Vec<Measured>, limit: values.Limit) -> core.Verdict fails { core.evidence.Absent } {
+priv fn hud_rate(all: Vec<Measured>, limit: values.Limit) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
     if all.is_empty() { return .passed(0) }
     let r = Rates {}
     let first = all[0].minutes_per_second()?
@@ -286,7 +294,8 @@ pub fn table(speed: values.Speed, start: core.record.Start, log: [core.log.Line]
     let out = [HEAD_OF_THE_TABLE.clone()]
     for one in all {
         let fps = if one.fps(speed.averages, log) is .Some(rate) { fixed(rate, 1) } else { NO_NUMBER }
-        let hud = if (try one.minutes_per_second()) is .Ok(rate) { fixed(rate, 4) } else { NO_NUMBER }
+        let per_second: Option<f64> = try one.minutes_per_second()
+        let hud = if per_second is .Some(rate) { fixed(rate, 4) } else { NO_NUMBER }
         let game = if slowest_and_fastest(one.whole_intervals(log)) is .Some((least, most)) { "${fixed(least, 3)} to ${fixed(most, 3)}" } else { NO_NUMBER }
         let sound = if sound_steps(one.at.sound ?? [], speed.averages) is .Some(steps) { fixed(steps, 1) } else { NO_NUMBER }
         out.push("${one.label} | $fps | $hud | $game | $sound")
