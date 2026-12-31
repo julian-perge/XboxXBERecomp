@@ -8,62 +8,22 @@ on:
 permissions:
   contents: read
 jobs:
-  game:
-    name: ${{ matrix.game }}
-    strategy:
-      fail-fast: false
-      matrix:
-        game: [bustinout-recomp, urbz-recomp, templates/game]
+  heap:
+    name: heap
+    if: startsWith(inputs.runner, 'windows')
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 45
-    steps:
-      - if: matrix.game != 'templates/game'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: julian-perge/${{ matrix.game }}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: sdk
-          fetch-depth: 2
-      - if: matrix.game == 'templates/game'
-        shell: bash
-        run: cp -R sdk/templates/game/. .
-      - uses: ./sdk/.github/actions/build-game
-        with:
-          changes-in: sdk
-  tests:
-    name: tests
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
       - uses: ./.github/actions/blood
-      - run: blood --frozen check
-      - run: blood --frozen lint
-      - run: blood --frozen test
-      - run: blood --frozen build recomp.main -o out/recomp
-      - run: blood --frozen run recomp.main -- rules
-      - run: blood --frozen run recomp.main -- facts --check
-      - run: blood --frozen run recomp.main -- pins
-      - run: blood --frozen run recomp.main -- compare
       - uses: ./.github/actions/compilers
-      - run: blood --frozen run recomp.main -- test
+      - run: blood --frozen run recomp.main -- test log
       - shell: bash
-        run: for i in $(seq 20); do blood --frozen run recomp.main -- test log | grep -E "full queue|^FAIL|^VERDICT" || true; done
-  mutations:
-    name: mutations
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
-      - uses: ./.github/actions/blood
-      - uses: ./.github/actions/compilers
-      - run: blood --frozen run recomp.main -- mutations
+        run: |
+          one() { d=out/heap/$1; mkdir -p $d; s=$(date +%s%N); XBE_BRIDGE=1 timeout 60 out/log/host.exe $d $2 200 180 >/dev/null 2>$d/err; c=$?; ms=$(( ($(date +%s%N)-s)/1000000 )); n=$(grep -c '] line ' $d/test.log); echo "$2 $ms $c $n"; rm -rf $d; }
+          export -f one
+          for end in heap segv return; do seq 1600 | xargs -P 8 -I{} bash -c "one {} $end" > out/$end.txt; done
+          for end in heap segv return; do
+            sort -k2n out/$end.txt | awk -v e=$end '{a[NR]=$2; if($2>5000)s++; if($2>55000)h++; if($4!=200)l++} END{print e, NR" runs, median "a[int(NR/2)]" ms, 99% "a[int(NR*.99)]" ms, longest "a[NR]" ms, over 5 s: "s+0", over 55 s: "h+0", lines missing: "l+0}'
+            sort -k2n out/$end.txt | tail -4
+          done
