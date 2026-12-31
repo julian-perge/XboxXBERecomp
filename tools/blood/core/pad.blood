@@ -110,12 +110,16 @@ priv struct Seen { priv log: Vec<core.log.Line>, priv sent: Vec<Sent>, priv repo
 
 priv fn Seen.end_of(s: Seen, i: u64) -> u64 { if i + 1 < s.sent.len() { s.sent[i + 1].line } else { s.log.len() } }
 
-priv fn Seen.arrived_after(s: Seen, i: u64) -> Result<f64, str> fails { core.evidence.Absent } {
+priv fn Seen.arrived_after(s: Seen, i: u64) -> Result<f64, str> fails { core.Problem, core.evidence.Absent } {
     let mine = s.sent[i].state.clone()
     let end = s.end_of(i)
     if !(held(s.reports, end) is .Some(last) && matches(last, mine, s.rule)) { return .Err("${text(mine)} did not reach the report") }
     let sent_at = core.logged.time_of(s.log[s.sent[i].line])?
-    for report in s.reports { if report.line > s.sent[i].line && report.line < end && matches(report, mine, s.rule) { return .Ok(core.record.needed(report.at, "the time of a report of the pad")? - sent_at) } }
+    for report in s.reports {
+        if report.line > s.sent[i].line && report.line < end && matches(report, mine, s.rule) {
+            return .Ok(core.clock.between("the state ${text(mine)}", sent_at, "its report", core.record.needed(report.at, "the time of a report of the pad")?)?)
+        }
+    }
     .Err("${text(mine)} has no report of its own")
 }
 
@@ -149,7 +153,8 @@ priv fn judge_port(log: [core.log.Line], within: values.Limit) -> core.Verdict f
     let (plugged, port) = port_of_the_virtual_pad(log)?
     for report in reports(log)? {
         if report.port != port || report.line < plugged { continue }
-        let time = core.measured.one(core.record.needed(report.at, "the time of a report of the pad")? - core.logged.time_of(log[plugged])?, .Seconds, [within.clone()])
+        let after = core.clock.between("the virtual pad", core.logged.time_of(log[plugged])?, "the first report of port $port", core.record.needed(report.at, "the time of a report of the pad")?)?
+        let time = core.measured.one(after, .Seconds, [within.clone()])
         return time.or("the game read port $port only after ${time.text}")
     }
     .Fail("the game never read port $port")
@@ -197,12 +202,12 @@ priv fn judge_other_pads(log: [core.log.Line]) -> core.Verdict fails { core.Prob
 
 priv fn sent_by_the_check(start: core.record.Start) -> Vec<core.record.PadSent> fails { core.evidence.Absent } { core.record.needed(start.sent, "the states that the check wrote for the virtual pad")? }
 
-priv fn judge_taken(start: core.record.Start, within: values.Limit) -> core.Verdict fails { core.evidence.Absent } {
+priv fn judge_taken(start: core.record.Start, within: values.Limit) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
     let all = sent_by_the_check(start)?
     if all.is_empty() { return .Fail("the check sent no state") }
     let slowest = 0.0
     for one in all {
-        let .Some(after) = one.taken_after else { return .Fail("the game did not take the state ${one.seq} (${name_of(one)})") }
+        let .Some(after) = time_until_taken(one)? else { return .Fail("the game did not take the state ${one.seq} (${name_of(one)})") }
         slowest = std.f64.max(slowest, after)
     }
     let time = core.measured.one(slowest, .Seconds, [within.clone()])
@@ -212,10 +217,16 @@ priv fn judge_taken(start: core.record.Start, within: values.Limit) -> core.Verd
 
 priv fn name_of(one: core.record.PadSent) -> str { if one.buttons.is_empty() { "no button" } else { std.text.join(one.buttons, "+") } }
 
+priv fn time_until_taken(one: core.record.PadSent) -> Option<f64> fails { core.Problem } {
+    let .Some(after) = one.taken_after else { return .None }
+    .Some(core.clock.not_negative("the state ${one.seq} (${name_of(one)})", one.at, "its acknowledgement", after)?)
+}
+
 priv fn look_at(start: core.record.Start, picture: str) -> core.record.Look fails { core.evidence.Absent } { core.record.needed(start.picture(picture)?.looked, "the time of the look at the picture `$picture`")? }
 
-priv fn judge_looked_after(start: core.record.Start, picture: str, from: str, time: values.Limit) -> core.Verdict fails { core.evidence.Absent } {
-    let after = core.measured.one(look_at(start, picture)?.at - look_at(start, from)?.at, .Seconds, [time.clone()])
+priv fn judge_looked_after(start: core.record.Start, picture: str, from: str, time: values.Limit) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let apart = core.clock.between("the look at `$from`", look_at(start, from)?.at, "the look at `$picture`", look_at(start, picture)?.at)?
+    let after = core.measured.one(apart, .Seconds, [time.clone()])
     after.or("the look at `$picture` came ${after.text} after `$from`")
 }
 
@@ -231,7 +242,7 @@ priv fn judge_pressed_after(start: core.record.Start, log: [core.log.Line], butt
     let presses = [one.clone() for one in sent_by_the_check(start)? if one.buttons.len() == 1 && one.buttons[0] == button]
     for one in presses { if one.at < last.at || one.log_line < last.log_line { return .Fail("the check pressed $button before it had looked at ${std.text.join(pictures, " and ")}") } }
     for i in 0..presses.len() {
-        let .Some(after) = presses[i].taken_after else { continue }
+        let .Some(after) = time_until_taken(presses[i])? else { continue }
         let time = core.measured.one(after, .Seconds, [within.clone()])
         if !time.holds() || taken.is_empty() { continue }
         return core.Verdict.passed(1).saw("$button taken after ${time.text}${if i == 0 { "" } else { ", at try ${i + 1}: the game did not take the ones before" }}")

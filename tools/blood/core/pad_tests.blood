@@ -106,6 +106,7 @@ test "each state is taken in time" {
     let taken: fn(Vec<core.record.PadSent>) -> str = { sent => judged(.Taken(limit(5.0, .AtMost)), START, core.record.Start { sent: .Some(sent.clone()), ..core.record.Start.with_nothing("first") }) }
     assert taken([sent_state(1, [], 1.0, .Some(0.1)), sent_state(2, ["a"], 2.0, .Some(5.0))]) == "PASS 2 states taken, the slowest after 5.00 s (at most 5 s)"
     assert taken([sent_state(1, [], 1.0, .Some(5.1))]) == "FAIL the game took a state only after 5.10 s (at most 5 s)" && taken([sent_state(1, [], 1.0, .Some(0.1)), sent_state(2, ["a"], 2.0, .None)]) == "FAIL the game did not take the state 2 (a)"
+    assert taken([sent_state(1, [], 1.0, .Some(-0.5))]) == "absent: the clock runs backwards: the state 1 (no button) at 1.00 s, and its acknowledgement at 0.50 s"
     assert taken([]) == "FAIL the check sent no state"
     assert judged(.Taken(limit(5.0, .AtMost)), START, core.record.Start.with_nothing("first")) == "absent: the states that the check wrote for the virtual pad"
 }
@@ -123,6 +124,7 @@ priv fn with_looks(sent: Vec<core.record.PadSent>) -> core.record.Start {
 test "a look proves how long the check waited for it" {
     let after: fn(f64) -> str = { seconds => judged(.LookedAfter { picture: "after 1 s", from: "title", time: limit(seconds, .AtLeast) }, START, with_looks([])) }
     assert after(8.0) == "PASS 8.00 s (at least 8 s)" && after(8.1) == "FAIL the look at `after 1 s` came 8.00 s (at least 8.10 s) after `title`"
+    assert judged(.LookedAfter { picture: "title", from: "after 1 s", time: limit(8.0, .AtLeast) }, START, with_looks([])) == "absent: the clock runs backwards: the look at `after 1 s` at 18.00 s, and the look at `title` at 10.00 s"
     let without = with_looks([])
     without.pictures[1].looked = .None
     assert judged(.LookedAfter { picture: "after 1 s", from: "title", time: limit(8.0, .AtLeast) }, START, without) == "absent: the time of the look at the picture `after 1 s`"
