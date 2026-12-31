@@ -1,0 +1,37 @@
+namespace recomp.movies
+
+const TAKES_APART_AND_ENCODES: str = "#!/bin/sh\nfor last; do :; done\ncase \"$$*\" in\n    *image2pipe*) cat > \"$$last\" ;;\n    *) for i in 0 1 2; do echo \"picture $$i\" > \"$${last%/*}/0000000$$i.png\"; done ;;\nesac\n"
+const ENLARGES: str = "#!/bin/sh\ncp \"$$2\"/*.png \"$$4\"\n"
+const LOSES_THE_LAST: str = "#!/bin/sh\ncp \"$$2\"/*.png \"$$4\"\nrm -f \"$$4/00000002.png\"\n"
+
+@derive(Eq, Show)
+priv struct Left { why: str, films: Vec<str>, work: Vec<str>, text: str }
+
+priv fn upscaled(net: str) -> Left needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { core.Problem, std.sys.IoError } {
+    let folder = std.r#test.TempDir.with_prefix("films")?
+    let root = folder.path().clone()
+    let left = try {
+        for (name, script) in [("ffmpeg", TAKES_APART_AND_ENCODES), ("realesrgan/realesrgan-ncnn-vulkan", net.clone())] {
+            host.files.write("$root/tools/bin/$name", script)?
+            host.files.set_mode("$root/tools/bin/$name", 0o755)?
+        }
+        let place = host.movies.Place.of(root)
+        let film = core.movies.Movie { name: "intro", width: 2, height: 2, frames: 3, rate: core.movies.Rate { over: 30, under: 1 } }
+        let done = try place.upscale(film, 2)
+        let films = host.files.names(place.out())?
+        Left { why: if done is .Err(problem) { problem.why.replace(root, "") } else { "" }, films: films.clone(), work: host.files.names(place.work())?, text: if films.is_empty() { "" } else { host.files.read_text(place.made(film))? } }
+    }
+    folder.close()?
+    left?
+}
+
+priv fn keeps_only_a_whole_film() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { core.Problem, std.sys.IoError } {
+    upscaled(ENLARGES)? == Left { why: "", films: ["intro.mp4"], work: [], text: "picture 0\npicture 1\npicture 2\n" }
+        && upscaled(LOSES_THE_LAST)? == Left { why: "the upscaler made 0 of 1 frames in /out/upscale_tmp/intro/out_00000002", films: [], work: [], text: "" }
+}
+
+@target(os: "macos")
+test "on macOS, the pictures of a film reach the encoder in their order, and a run that loses one leaves no film" { provide { std.sys.Host, std.tasks.PoolTasks } { assert keeps_only_a_whole_film()? } }
+
+@target(os: "linux")
+test "on Linux, the pictures of a film reach the encoder in their order, and a run that loses one leaves no film" { provide { std.sys.Host, std.tasks.PoolTasks } { assert keeps_only_a_whole_film()? } }

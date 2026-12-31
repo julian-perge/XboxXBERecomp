@@ -1,0 +1,173 @@
+namespace host.movies
+
+const MODEL: str = "realesr-animevideov3"
+/// The net sharpens the block noise of the films into blotches on flat areas. A stronger filter eats weak gradients.
+const FILTER_BEFORE_THE_NET: str = "hqdn3d=1.5:1.5:6:6"
+const THREADS_FOR_READING_THE_NET_AND_WRITING: str = "6:2:6"
+const QUALITY: str = "17"
+const CHUNKS_THAT_WAIT: u64 = 1
+
+pub struct Place { priv root: str }
+
+pub fn Place.of(root: str) -> Place { Place { root: root.clone() } }
+
+priv fn Place.program(p: Place, name: str) -> str { "${p.root}/tools/bin/$name${if std.os.target() is .Windows { ".exe" } else { "" }}" }
+
+priv fn Place.net(p: Place) -> str { p.program("realesrgan/realesrgan-ncnn-vulkan") }
+
+priv fn Place.models(p: Place) -> str { "${p.root}/tools/bin/realesrgan/models" }
+
+priv fn Place.films(p: Place) -> str { "${p.root}/assets/movies" }
+
+pub fn Place.out(p: Place) -> str { "${p.root}/assets/movies_4k" }
+
+pub fn Place.made(p: Place, movie: core.movies.Movie) -> str { "${p.out()}/${movie.name}.mp4" }
+
+pub fn Place.work(p: Place) -> str { "${p.root}/out/upscale_tmp" }
+
+pub fn Place.missing_programs(p: Place) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
+    let wanted: Vec<str> = [p.program("ffmpeg"), p.program("ffprobe"), p.net(), "${p.models()}/$MODEL-x${core.movies.SCALE_OF_THE_NET}.param"]
+    [file.clone() for file in wanted if !host.files.is_file(file)?]
+}
+
+priv fn Place.probed(p: Place, film: str, wanted: str, first: Vec<str> = [], last: Vec<str> = []) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let words: Vec<str> = [p.program("ffprobe"), "-v", "error", "-select_streams", "v:0"]
+    words.append_cloned(first)
+    words.append_move(["-show_entries", "stream=$wanted", "-of", "json"])
+    words.append_cloned(last)
+    words.push(film.clone())
+    host.program.must(words, p.root, [])?
+}
+
+priv fn Place.has_sound(p: Place, film: str) -> bool needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    !host.program.must([p.program("ffprobe"), "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", film.clone()], p.root, [])?.trim().is_empty()
+}
+
+pub fn Place.sources(p: Place, only: Option<str>) -> Vec<core.movies.Movie> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let there = if host.files.is_folder(p.films())? { host.files.names(p.films())? } else { [] }
+    let names = [std.text.strip_suffix(file, ".xmv") ?? "" for file in there if file.ends_with(".xmv")]
+    names.sort()
+    let chosen = [name.clone() for name in names if only.is_none() || only == .Some(name.clone())]
+    if chosen.is_empty() { fail core.Problem { why: if only is .Some(name) { "no source named $name.xmv under ${p.films()}" } else { "no .xmv sources under ${p.films()}" } } }
+    let out: Vec<core.movies.Movie> = []
+    for name in chosen {
+        let film = "${p.films()}/$name.xmv"
+        let answer = p.probed(film, "width,height,r_frame_rate")?
+        let counted = p.probed(film, "nb_read_frames", [], ["-count_frames"])?
+        out.push(core.movies.source(name, answer, core.movies.count_in(counted, "nb_read_frames", "$name.xmv")?)?)
+    }
+    out
+}
+
+pub fn Place.judge(p: Place, movie: core.movies.Movie) -> core.Verdict needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let film = p.made(movie)
+    if !host.files.is_file(film)? { return .Fail("missing") }
+    let answer = p.probed(film, "width,height,profile,pix_fmt,r_frame_rate")?
+    let frames = core.movies.count_in(p.probed(film, "nb_read_packets", ["-count_packets"])?, "nb_read_packets", film)?
+    movie.judge(core.movies.made(answer, film, frames, p.has_sound(film)?)?)
+}
+
+priv fn pictures(folder: str) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
+    let out = [name.clone() for name in host.files.names(folder)? if name.ends_with(".png")]
+    out.sort()
+    out
+}
+
+priv fn Place.take_apart(p: Place, movie: core.movies.Movie, into: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.make_folder(into)?
+    let film = "${p.films()}/${movie.name}.xmv"
+    let _ = host.program.must([
+        p.program("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y", "-i", film, "-an", "-vf", FILTER_BEFORE_THE_NET, "-fps_mode", "passthrough", "-start_number", "0", "$into/%08d.png",
+    ], p.root, [])?
+    let frames = pictures(into)?
+    if frames.len() != movie.frames { fail core.Problem { why: "${movie.name}: extracted ${frames.len()} frames, source has ${movie.frames}" } }
+    frames
+}
+
+priv fn Place.enlarge(p: Place, from: str, to: str) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let _ = host.program.must([
+        p.net(), "-i", from.clone(), "-o", to.clone(), "-n", MODEL, "-s", "${core.movies.SCALE_OF_THE_NET}", "-f", "png", "-m", p.models(), "-g", "0", "-j", THREADS_FOR_READING_THE_NET_AND_WRITING,
+    ], p.root, [])?
+}
+
+priv fn Place.encoder(p: Place, movie: core.movies.Movie, to: str) -> Vec<str> {
+    let rate = "${movie.rate.over}/${movie.rate.under}"
+    [
+        p.program("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y", "-f", "image2pipe", "-framerate", rate.clone(), "-i", "-", "-vf", "scale=${movie.wide()}:${movie.high()}:flags=lanczos", "-an",
+        "-c:v", "libx264", "-profile:v", "high", "-preset", "medium", "-crf", QUALITY, "-pix_fmt", "yuv420p", "-fps_mode", "cfr", "-r", rate, "-movflags", "+faststart", to.clone(),
+    ]
+}
+
+@derive(Eq, Show)
+priv struct Chunk { folder: str, frames: u64 }
+
+@derive(Copy, Eq)
+priv enum Fed { All, UntilTheEncoderEnded }
+
+priv fn feed(mut child: std.sys.IoChild, chunks: std.sync.Channel<Chunk>) -> Fed needs { std.sys.Fs } fails { core.Problem } {
+    loop {
+        let chunk = chunks.recv() catch { std.sync.ChannelClosed { .. } => return .All }
+        let files = pictures(chunk.folder)?
+        if files.len() != chunk.frames { fail core.Problem { why: "the upscaler made ${files.len()} of ${chunk.frames} frames in ${chunk.folder}" } }
+        for file in files {
+            let picture = host.files.read("${chunk.folder}/$file")?
+            child.write_all(picture) catch { std.sys.IoError { .. } => return .UntilTheEncoderEnded }
+        }
+        host.files.remove(chunk.folder)?
+    }
+}
+
+priv fn encode(words: Vec<str>, folder: str, said: str, chunks: std.sync.Channel<Chunk>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let command = host.program.command(host.program.Call { words: words.clone(), folder: folder.clone() })?
+    let to_file = std.sys.Stream.File { path: said.clone() }
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: to_file.clone(), stderr: to_file, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail core.Problem { why: "${words[0]} does not start" } }
+    let fed = try feed(mut child, chunks)
+    child.close_stdin()
+    let ended = std.sys.IoChild.wait(move child) catch { std.sys.IoError { .. } => fail core.Problem { why: "the encoder is lost" } }
+    if fed? != .All || ended != .Code(0) { fail core.Problem { why: "the encoder failed: ${host.files.read_text(said)?.trim()}" } }
+}
+
+/// The encoder takes one chunk while the net works on the next one, so at most three chunks lie on the disk.
+priv fn Place.enlarge_all(p: Place, movie: core.movies.Movie, frames: Vec<str>, work: str, chunk: u64, chunks: std.sync.Channel<Chunk>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let at: u64 = 0
+    while at < frames.len() {
+        let end = std.num.min(at + chunk, frames.len())
+        let first = frames[at].replace(".png", "")
+        let (from, to) = ("$work/in_$first", "$work/out_$first")
+        host.files.make_folder(from)?
+        host.files.make_folder(to)?
+        for name in frames.slice(at, end) { host.files.rename("$work/src/$name", "$from/$name")? }
+        p.enlarge(from, to)?
+        host.files.remove(from)?
+        if chunks.send(Chunk { folder: to, frames: end - at }).is_err() { return }
+        host.release_check.say("    ${movie.name}: $end/${frames.len()} frames")?
+        at = end
+    }
+}
+
+pub fn Place.upscale(p: Place, movie: core.movies.Movie, chunk: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { core.Problem } {
+    let work = "${p.work()}/${movie.name}"
+    host.files.remove(work)?
+    let frames = p.take_apart(movie, "$work/src")?
+    host.files.make_folder(p.out())?
+    let half = "${p.out()}/${movie.name}.part.mp4"
+    let words = p.encoder(movie, half)
+    let vars = std.sys.Env.snapshot()
+    let chunks: std.sync.Channel<Chunk> = std.sync.Channel.new(CHUNKS_THAT_WAIT)
+    let (made, encoded) = scope {
+        let encoder = fork {
+            let done = try { provide { std.sys.Env.Fixed(vars.clone()) } { encode(words, p.root, "$work/encoder.txt", chunks)? } }
+            chunks.close()
+            done
+        }
+        let made = try p.enlarge_all(movie, frames, work, chunk, chunks)
+        chunks.close()
+        (made, encoder.join_ok())
+    }
+    chunks.release()
+    let kept = try { encoded?; made?; host.files.rename(half, p.made(movie))? }
+    host.files.remove(work)?
+    if kept.is_err() && host.files.is_file(half)? { host.files.remove_file(half)? }
+    kept?
+}

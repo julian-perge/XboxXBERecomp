@@ -1,0 +1,53 @@
+namespace recomp.movies
+
+@derive(cli.Command)
+pub enum Command {
+    /// Make each film of assets/movies 6 times as wide and high, without its sound, in assets/movies_4k
+    Upscale(Options)
+}
+
+@derive(cli.Command)
+pub struct Options {
+    /// Only the film with this name, without .xmv
+    @cli.Command(value_name: "NAME")
+    only: Option<str>
+    /// Make a film again that is there already
+    force: bool
+    /// Print the plan and make nothing
+    dry_run: bool
+    /// Judge the films that are there and make nothing
+    verify_only: bool
+    /// How many frames the upscaler takes at a time. It bounds the space on the disk
+    @cli.Command(value_name: "N", default: "300")
+    chunk: u64
+}
+
+const WHERE_THE_PROGRAMS_COME_FROM: str = "ffmpeg and ffprobe go into tools/bin. realesrgan-ncnn-vulkan and its folder models come from the release v0.2.5.0 of Real-ESRGAN and go into tools/bin/realesrgan"
+
+pub fn run(command: Command) -> recomp.Done needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
+    match command { .Upscale(options) => upscale(options)? }
+}
+
+priv fn upscale(options: Options) -> recomp.Done needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
+    if options.chunk == 0 { fail cli.refuse("--chunk needs at least one frame") }
+    let place = host.movies.Place.of(host.sdk.game_folder()?)
+    if !options.verify_only {
+        let missing = place.missing_programs()?
+        if !missing.is_empty() { fail core.Problem { why: "missing: ${std.text.join(missing, ", ")}. $WHERE_THE_PROGRAMS_COME_FROM" } }
+    }
+    let movies = place.sources(options.only)?
+    recomp.say(core.movies.head())?
+    for movie in movies { recomp.say(movie.line())? }
+    if options.dry_run { return .Data }
+    if !options.verify_only {
+        for movie in movies {
+            if host.files.is_file(place.made(movie))? && !options.force { recomp.say("  skip ${movie.name} (it is there, --force makes it again)")?; continue }
+            recomp.say("  upscaling ${movie.name} -> ${movie.wide()}x${movie.high()}")?
+            place.upscale(movie, options.chunk)?
+        }
+        host.files.remove(place.work())?
+    }
+    let criteria = [core.Criterion { id: "movies.${movie.name}" } for movie in movies]
+    let lines = [core.Line { criterion: "movies.${movie.name}", verdict: place.judge(movie)? } for movie in movies]
+    .Judged(core.Report.of(game.GAME.program, criteria, lines))
+}
