@@ -1,0 +1,110 @@
+namespace live.own.built_program
+
+const SHA1: str = "0123456789abcdef0123456789abcdef01234567"
+const FUNCTION_OF_THE_GAME: str = "extern \"C\" __attribute__((visibility(\"default\"), used)) int sub_00012340() { return 1; }\n"
+const FOREIGN_LIBRARY: str = "/opt/homebrew/lib/libmade_up.dylib"
+const LIBRARY: str = "the library with the game code"
+
+priv struct Case {
+    name: str
+    sha1: str = SHA1
+    source: str = ""
+    program_from: str = ""
+    library_from: str = "obj/x86_recomp.0.cpp.o"
+    flags: Vec<str> = []
+    is_executable: bool = true
+    is_package: bool = false
+    too_large_from: u64 = 16000000
+    has_library: bool = true
+    fails: Vec<(str, str)> = []
+}
+
+priv fn cases() -> Vec<Case> {
+    let other = "76543210fedcba9876543210fedcba9876543210"
+    let from_another_xbe = Case { name: "another XBE", sha1: other, fails: [("from_xbe", "it was not built from the XBE with SHA-1 $SHA1")] }
+    let symbol = ("no_sub_symbols", "it holds 1 sub_ symbols of the game's translated code: sub_00012340")
+    match values.System.here() {
+        .Linux => [
+            Case { name: "a good program" },
+            Case { name: "a good package", is_package: true },
+            from_another_xbe,
+            Case { name: "a function of the game", source: FUNCTION_OF_THE_GAME, fails: [symbol.clone()] },
+            Case { name: "a function of the game in a stripped program", source: FUNCTION_OF_THE_GAME, flags: ["-s", "-rdynamic"], fails: [symbol] },
+            Case { name: "a file of the game", program_from: "obj/x86_recomp.0.cpp.o", fails: [("no_game_objects", "it is linked with 1 files of the game's translated code")] },
+            Case { name: "build files of another program", library_from: "obj/other.cpp.o", fails: [("no_game_objects", "the build files name no game code in its library")] },
+            Case { name: "a shared library", flags: ["-shared"], fails: [("elf", "it is not an x86-64 ELF executable: ELF 64-bit LSB shared object")] },
+            Case { name: "a program that nobody may start", is_executable: false, fails: [("elf", "it is not executable")] },
+        ],
+        .Macos => [
+            Case { name: "a good program" },
+            from_another_xbe,
+            Case { name: "a function of the game", source: FUNCTION_OF_THE_GAME, fails: [symbol] },
+            Case { name: "a large program", too_large_from: 1000, fails: [("size", "too large for an executable without the game's code: the limit is 1000")] },
+            Case { name: "a library of Homebrew", flags: ["libmade_up.dylib"], fails: [("no_homebrew", "it loads a library from Homebrew: $FOREIGN_LIBRARY")] },
+            Case { name: "a program for a newer macOS", flags: ["-mmacosx-version-min=13.0"], fails: [("minos", "it is built for macOS 13.0, expected 12")] },
+            Case { name: "a program for an older macOS", flags: ["-mmacosx-version-min=11.0"], fails: [("minos", "it is built for macOS 11.0, expected 12")] },
+            Case { name: "a shared library", flags: ["-dynamiclib"], fails: [("macho", "it is not a Mach-O executable: ")] },
+            Case { name: "a program that nobody may start", is_executable: false, fails: [("executable", "it is not executable")] },
+        ],
+        .Windows => [
+            Case { name: "a good program" },
+            from_another_xbe,
+            Case { name: "a missing DLL", has_library: false, fails: [("library", "the library with the game code is not beside it")] },
+        ],
+    }
+}
+
+priv fn build_files(case: Case) -> str {
+    let flags = std.text.join(case.flags, " ")
+    let for_macos = if std.os.target() is .MacOs { "-mmacosx-version-min=12.0 " } else { "" }
+    """
+    rule compile
+      command = clang++ -fPIC -c $$in -o $$out
+    rule library
+      command = clang++ -shared $$in -o $$out
+    rule program
+      command = clang++ $for_macos$$in $flags -o $$out
+    build obj/x86_recomp.0.cpp.o: compile game.cpp
+    build obj/other.cpp.o: compile game.cpp
+    build obj/main.cpp.o: compile main.cpp
+    build Game.so: library ${case.library_from}
+    build Game: program obj/main.cpp.o ${case.program_from}
+
+    """
+}
+
+priv fn made(place: live.place.Place, case: Case) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = place.new_folder(case.name.replace(" ", "-"))?
+    let program = "$folder/${live.cxx.file_name("Game")}"
+    host.files.write("$folder/main.cpp", "${case.source}extern \"C\" const char made_from[];\nconst char made_from[] = \"${case.sha1}\";\nint main(int count, char**) { return made_from[count]; }\n")?
+    host.files.write("$folder/game.cpp", "int game() { return 1; }\n")?
+    if std.os.target() is .MacOs { host.program.must(["clang++", "-dynamiclib", "-install_name", FOREIGN_LIBRARY, "game.cpp", "-o", "libmade_up.dylib"], folder, [])? }
+    if std.os.target() is .Windows {
+        host.program.must(["clang++", "main.cpp", "-o", "Game.exe"], folder, [])?
+        if case.has_library { host.files.write("$folder/Game.dll", LIBRARY)? }
+        return program
+    }
+    host.files.write("$folder/build.ninja", build_files(case))?
+    host.program.must(["ninja", "Game", "Game.so"], folder, [])?
+    if !case.is_executable { host.program.must(["chmod", "a-x", "Game"], folder, [])? }
+    program
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let stand_ins = live.stand_ins.program(place.sdk)?
+    for case in cases() {
+        let program = made(place, case)?
+        let words: Vec<str> = [stand_ins.clone(), "judge", "--size", "${case.too_large_from}"]
+        if !case.is_package { words.append_move(["--build", host.files.parent(program)]) }
+        words.append_move([program.clone(), SHA1])
+        let judged = place.ended(host.program.Call { words })?
+        let lines = judged.stdout.lines()
+        let failed = [line.clone() for line in lines if line.starts_with("FAIL ")]
+        c.that(judged.stdout.contains("VERDICT ") && failed.len() == case.fails.len(), "${case.name}: ${failed.len()} facts fail, not ${case.fails.len()}: ${std.text.fmt_quoted("${judged.stdout}${judged.stderr}")}")
+        for (id, why) in case.fails {
+            let named = [line.clone() for line in failed if line.starts_with("FAIL Game $id: ") && line.contains(why)]
+            c.that(named.len() == 1, "${case.name}: $id does not fail with `$why`: ${std.text.join(failed, "; ")}")
+        }
+        if case.is_package { c.that(lines.contains("NOT RUN Game no_game_objects: an unpacked package has no build files"), "${case.name}: ${judged.stdout}") }
+    }
+}

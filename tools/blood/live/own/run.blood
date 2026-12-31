@@ -1,0 +1,158 @@
+namespace live.own.run
+
+const SECOND: u64 = 1000000000
+const WAIT_S: u64 = 20
+const SIGHUP: i32 = 1
+const SIGINT: i32 = 2
+const SIGKILL: i32 = 9
+const SIGTERM: i32 = 15
+const EXIT_OF_A_TRAP: u8 = 101
+const LAST_LINE: str = "the last line"
+const ROUNDS: u64 = 20
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let of_windows: Vec<str> = if std.os.target() is .Windows { ["-static", "-luser32"] } else { [] }
+    live.cxx.compile(mut place, "host", of_windows, ["tests/run/host.cpp"])?
+}
+
+priv struct Scene { driver: str, checkout: str, program: str }
+
+priv fn Scene.of(place: live.place.Place, name: str) -> Scene needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = place.new_folder(name)?
+    let program = "$folder/built/${live.cxx.file_name("Game")}"
+    let library = match std.os.target() { .MacOs => "Game.dylib", .Windows => "Game.dll", _ => "Game.so" }
+    host.files.copy(live.cxx.program(place, "host"), program)?
+    host.files.write("$folder/built/$library", "a library")?
+    host.files.write("$folder/checkout/assets/default.xbe", "a made-up XBE")?
+    Scene { driver: live.stand_ins.program(place.sdk)?, checkout: "$folder/checkout", program }
+}
+
+priv fn Scene.words(s: Scene, options: [str], game: [str]) -> Vec<str> {
+    let words: Vec<str> = [s.driver.clone(), "drive"]
+    for word in options { words.push(word.clone()) }
+    words.append_move([s.checkout.clone(), s.program.clone()])
+    for word in game { words.push(word.clone()) }
+    words
+}
+
+priv fn Scene.drive(s: Scene, place: live.place.Place, options: [str], game: [str]) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    place.ended(host.program.Call { words: s.words(options, game), env: [("XBE_NO_DRAW_REUSE", "1"), ("XBE_SKIP_LAUNCHER", "0")], limit_s: 60 })?
+}
+
+priv fn says(mut c: live.checks.Checks, name: str, ended: host.program.Ended, wanted: [str]) {
+    let lines = ended.stdout.lines()
+    for line in wanted { c.that(lines.contains(line), "$name: the driver ended with ${ended.exit} and did not say `$line`: ${std.text.fmt_quoted("${ended.stdout}${ended.stderr}")}") }
+}
+
+priv fn pid_of(said: str) -> u64 fails { core.Problem } {
+    for line in said.lines() {
+        if (try std.text.strip_prefix(line, "started ")) is .Ok(pid) { return std.num.parse_u64(pid) catch { _ => fail core.Problem { why: "the driver says `$line`" } } }
+    }
+    fail core.Problem { why: "the driver started no game: $said" }
+}
+
+priv fn lives(pid: u64) -> bool needs { std.sys.Process } { (try std.sys.Process.kill(pid, 0)).is_ok() }
+
+priv fn ends_soon(pid: u64) -> bool needs { std.sys.Clock, std.sys.Process } {
+    let until = std.sys.Clock.now() + WAIT_S * SECOND
+    while std.sys.Clock.now() < until {
+        if !lives(pid) { return true }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    false
+}
+
+priv linear struct Driver { child: std.sys.IoChild, game: u64 }
+
+priv fn Scene.begin(s: Scene, options: [str]) -> Driver needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let command = host.program.command(host.program.Call { words: s.words(options, ["stays"]) })?
+    let streams = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, streams) catch { std.sys.IoError { .. } => fail core.Problem { why: "the driver does not start" } }
+    let said = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + WAIT_S * SECOND
+    while !std.text.from_utf8_lossy(said).contains("\n") && std.sys.Clock.now() < until {
+        let got = child.read_stdout_within(mut said, SECOND) catch { std.sys.IoError { kind: .TimedOut, .. } => 1, std.sys.IoError { .. } => 0 }
+        if got == 0 { break }
+    }
+    let game = pid_of(std.text.from_utf8_lossy(said)) catch { core.Problem { why } => { child.abort(); fail core.Problem { why: why.clone() } } }
+    Driver { child, game }
+}
+
+priv fn Driver.end(move d: Driver, signal: Option<i32>) -> (Option<std.sys.Exit>, u64) needs { std.sys.Process } {
+    let Driver { child, game } = move d
+    if signal is .Some(number) { std.sys.Process.kill(child.pid().to_u64(), number) catch { std.os.Errno { .. } => {} } }
+    let exit = child.wait_within(WAIT_S * SECOND) ?? .None
+    child.abort()
+    (exit, game)
+}
+
+priv fn shown(exit: Option<std.sys.Exit>) -> str {
+    match exit { .Some(.Code(code)) => "code $code", .Some(.Signal(number)) => "signal $number", .Some(.Unknown) => "an unknown end", .None => "no end" }
+}
+
+priv fn waits_and_stops(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "ends")?
+    let ended = scene.drive(place, [], ["ends", "20"])?
+    says(mut c, "a game that ends with 20", ended, ["waited Waited.Ended { code: 20 }", "stopped Stopped.Gone { code: 20 }", "fault the game exited with code 20"])
+    let ignores = scene.drive(place, ["--text", "ready"], ["ignores"])?
+    says(mut c, "a game that ignores the stop", ignores, ["waited Waited.Found { line: ready }", "stopped Stopped.Killed { after: Seconds { count: 1.0 } }", "fault had to kill it: the game did not end within 1 s after it was asked to"])
+    c.that(!lives(pid_of(ignores.stdout)?), "a game that ignores the stop: it still runs")
+    let stays = scene.drive(place, ["--text", "ready"], ["stays"])?
+    says(mut c, "a game that ends when it is asked", stays, ["stopped Stopped.Closed { code: 0 }", "fault none"])
+    let crashes = scene.drive(place, ["--text", "ready"], ["crashes"])?
+    says(mut c, "a game that crashes", crashes, ["stopped Stopped.Crashed { text: guest trap at 0x00012340 }", "fault the game log reports a crash: guest trap at 0x00012340"])
+    c.that(!lives(pid_of(crashes.stdout)?), "a game that crashes: it still runs")
+    let late = scene.drive(place, ["--text", "a line that never comes", "--limit", "1"], ["stays"])?
+    says(mut c, "a line that never comes", late, ["waited Waited.TimedOut"])
+}
+
+priv fn last_line(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "last-line")?
+    let ended = scene.drive(place, ["--text", LAST_LINE, "--rounds", "$ROUNDS"], ["last-line", "30"])?
+    let found = [line.clone() for line in ended.stdout.lines() if line == "waited Waited.Found { line: $LAST_LINE }"].len()
+    c.that(found == ROUNDS, "the last line of a game that ends is found in $found of $ROUNDS runs: ${std.text.fmt_quoted(ended.stderr)}")
+}
+
+priv fn variables(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "variables")?
+    let ended = scene.drive(place, [], ["variables", "XBE_MUTE", "XBE_BRIDGE", "XBE_CAPTURE_EVERY", "XBE_NO_DRAW_REUSE", "XBE_SKIP_LAUNCHER"])?
+    says(mut c, "the variables of the game", ended, ["log XBE_MUTE=1", "log XBE_BRIDGE=1", "log XBE_CAPTURE_EVERY=60", "log XBE_NO_DRAW_REUSE=(not set)", "log XBE_SKIP_LAUNCHER=1"])
+}
+
+priv fn signals(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "signals")?
+    for (name, number) in [("SIGTERM", SIGTERM), ("SIGHUP", SIGHUP), ("SIGINT", SIGINT)] {
+        let (exit, game) = scene.begin([])?.end(.Some(number))
+        let is_gone = ends_soon(game)
+        if !is_gone { std.sys.Process.kill(game, SIGKILL) catch { std.os.Errno { .. } => {} } }
+        c.that(is_gone, "a driver that gets $name leaves its game")
+        c.that(exit == .Some(.Code((128 + number).to_u8())), "a driver that gets $name ends with ${shown(exit)}, not code ${128 + number}")
+        c.that(!host.files.is_there("${scene.checkout}/out/check/drive/game.pid")?, "a driver that gets $name leaves the pid of its game")
+    }
+}
+
+priv fn a_driver_that_dies(place: live.place.Place, mut c: live.checks.Checks, name: str, options: [str], signal: Option<i32>, wanted: std.sys.Exit) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, name)?
+    let (exit, game) = scene.begin(options)?.end(signal)
+    c.that(exit == .Some(wanted), "$name: the driver ends with ${shown(exit)}, not ${shown(.Some(wanted))}")
+    if std.os.target() is .Windows {
+        c.that(ends_soon(game), "$name: Windows ends a game with its driver, and it still runs")
+    } else {
+        c.that(lives(game), "$name: the game is gone, so this shows nothing")
+        let next = try scene.drive(place, [], ["ends", "0"])
+        std.sys.Process.kill(game, SIGKILL) catch { std.os.Errno { .. } => {} }
+        let next = next?
+        c.that(next.exit == 1 && next.stdout.starts_with("problem a game of an earlier run is left: pid $game (") , "$name: the next start does not name the game $game that is left: ${std.text.fmt_quoted(next.stdout)}")
+        c.that(ends_soon(game), "$name: the game does not end after the test")
+    }
+    says(mut c, "$name: a start after the end of that game", scene.drive(place, [], ["ends", "0"])?, ["waited Waited.Ended { code: 0 }"])
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    waits_and_stops(place, mut c)?
+    last_line(place, mut c)?
+    variables(place, mut c)?
+    if !(std.os.target() is .Windows) { signals(place, mut c)? }
+    a_driver_that_dies(place, mut c, "a killed driver", [], .Some(SIGKILL), .Signal(9))?
+    a_driver_that_dies(place, mut c, "a driver that traps", ["--trap"], .None, .Code(EXIT_OF_A_TRAP))?
+}
