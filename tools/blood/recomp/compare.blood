@@ -35,7 +35,7 @@ priv struct Places {
     sdk: str
 }
 
-pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { cli.Usage, core.Problem } {
+pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
     let tools = recomp.cases.all()
     let names = [tool.name.clone() for tool in tools]
     if options.tool is .Some(name) && !names.contains(name) {
@@ -117,6 +117,7 @@ priv fn inputs(case: core.compare.Case, places: Places) -> Vec<Input> needs { st
         files.insert(file.path.clone(), match file.content {
             .Text(text) => std.bytes.of_str(text),
             .Bytes(bytes) => bytes.clone(),
+            .Old(path) => host.files.read(std.path.join(places.root, path))?,
             .Kept(path) => host.files.read(std.path.join(places.kept ?? "", path))?,
         })
     }
@@ -145,7 +146,7 @@ priv fn digest(case: core.compare.Case, places: Places, files: Vec<Input>) -> st
     std.enc.hex_str(all.finish())
 }
 
-priv fn verdict(tool: core.compare.Tool, case: core.compare.Case, places: Places, record: bool) -> core.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+priv fn verdict(tool: core.compare.Tool, case: core.compare.Case, places: Places, record: bool) -> core.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
     if case.other_system(std.os.target()) is .Some(why) { return .NotRun(why.clone()) }
     if case.needs_game() && places.kept.is_none() { return .NotRun(core.compare.NO_GAME) }
     if case.disk.reason() is .Some(why) && host.files.has_case(places.root)? != (case.disk == .WithCase) { return .NotRun(why) }
@@ -264,16 +265,22 @@ priv fn time(s: Setting) -> core.compare.Time needs { std.sys.Clock, std.sys.Env
     }
 }
 
+/// Runs a side once, beside the made-up site when the case has one.
+priv fn start(case: core.compare.Case, s: Setting) -> host.program.Start needs { std.sys.Env, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+    let call = host.program.Call { words: s.line.clone(), folder: s.start.clone(), env: TERMINAL.to_vec() }
+    if case.site.is_empty() { host.program.start(call)? } else { live.site.start(case.site, call)? }
+}
+
 /// Runs one side in a new copy of the game folder. The last run counts.
-priv fn side(case: core.compare.Case, places: Places, files: Vec<Input>, name: str, words: Vec<str>) -> core.compare.Side needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+priv fn side(case: core.compare.Case, places: Places, files: Vec<Input>, name: str, words: Vec<str>) -> core.compare.Side needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
     let below = "$RUN/$name"
     let s = setting(case, places, files, below, words)?
-    for _ in 1..case.runs { let _ = host.program.run(s.line, s.start, TERMINAL)? }
+    for _ in 1..case.runs { let _ = start(case, s)? }
 
     let before = states(s.game)?
     // The clock of a file system can stand still for 10 ms. A file that is written again needs a new time.
     std.sys.Clock.sleep(std.time.millis(20))
-    let ended = match host.program.run(s.line, s.start, TERMINAL)? {
+    let ended = match start(case, s)? {
         .NotStarted(why) => return .NotStarted(why.clone()),
         .Ended(ended) => ended.clone(),
     }

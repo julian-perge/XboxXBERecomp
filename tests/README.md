@@ -50,6 +50,7 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - `texts` lists the written files that are compared as text, because they name the game folder. Its folder becomes `{game}` in them.
 - A wanted difference with `one_line` names one line of the output, which must stand there exactly once. The rest must be equal.
 - `history` makes the game folder a Git repository, from commits that the case lists.
+- `site` lists the pages of a made-up site. Both sides reach it through the variable `http_proxy`, so a case with an `http` link needs no network.
 - A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
 
 ## The macOS status
@@ -103,6 +104,21 @@ blood run recomp.main -- pins
 - `facts --check` fails when a place says something else, when a place is gone, and when the game lists no place. `--write` puts the values into the places first. With the real XBE in `assets`, it also takes the hashes from the file.
 - `pins` fails when `workspace.blood` or `package.lock` of the game is not the one of its SDK. A game that moves its `sdk` pin copies `sdk/templates/game/workspace.blood` and `sdk/package.lock`. In this repository it compares the workspace of the template with the one in the root, so a new grant goes into both.
 - `pins --copy <game folder>` gives a game the two files of this SDK. The action `build-game` and `recomp status macos` do that with the default branch of each game, because its files can be older than the SDK of the pull request.
+
+## The documents of a game
+
+```
+blood run recomp.main -- docs
+```
+
+It checks `README.md` and each `.md` file below `docs` and `tools` of a game, prints every fault with its file and line, and ends with a line for each rule:
+
+- `docs.links`: a link to a file or a heading of the repository leads to one that is there, also when it is written as `https://github.com/<repo>/blob/master/...`. The README has no relative link, because it goes into a package without the other files. `repo` of `tools/game/values.blood` names the repository.
+- `docs.ascii`: the README has only ASCII characters.
+- `docs.deviations`: `docs/deviations.md` names each function that a `.cpp` or `.h` file below `src/game` replaces. It is `not run` when there is neither such a function nor that file.
+- `docs.external`, only with `--external`: each outside link answers within 20 s, and not with 404 or 410. Another status than 200 is printed as a `NOTE`. It needs the network and `curl`.
+
+The action `build-game` runs it in the Linux job of each pull request of a game, without `--external`. `--root <checkout> --repo <owner>/<name>` checks another checkout.
 
 ## Planted faults
 
