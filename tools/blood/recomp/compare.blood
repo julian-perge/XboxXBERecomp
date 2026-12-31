@@ -39,31 +39,39 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, 
     let lines: Vec<core.Line> = []
     for tool in tools {
         if options.tool is .Some(name) && name != tool.name { continue }
-        let commits = std.path.join(sdk, "out/compare")
-        let places = Places {
-            records: std.path.join(sdk, "tests/compare/${tool.name}"),
-            kept: std.sys.Env.var_non_empty("RECOMP_RECORDS"),
-            sdk: host.checkout.at("XboxXBERecomp", tool.commit, commits)?,
-            commits,
-        }
-        recomp.say("${tool.name}: the old tool runs from commit ${tool.commit}, fetched into ${places.sdk}")?
+        // A tool whose old commit cannot be fetched fails in each of its cases, so the report has every line.
+        let places = try at_commit(tool, sdk)
         for case in tool.cases {
             let want = core.compare.criterion(tool, case)
-            let verdict = verdict(tool, case, places, options.record) catch { core.Problem { why } => .Fail(why.clone()) }
+            let verdict = match places {
+                .Ok(there) => verdict(tool, case, there, options.record) catch { core.Problem { why } => .Fail(why.clone()) },
+                .Err(problem) => core.Verdict.Fail(problem.why.clone()),
+            }
             lines.push(core.Line { criterion: want.id.clone(), verdict })
             criteria.push(want)
         }
         let id = "${tool.name}.records"
-        lines.push(core.Line { criterion: id.clone(), verdict: strays(tool, places)? })
+        let verdict = strays(tool, records(tool, sdk)) catch { core.Problem { why } => .Fail(why.clone()) }
+        lines.push(core.Line { criterion: id.clone(), verdict })
         criteria.push(core.Criterion { id })
     }
     core.Report.of(game.GAME.program, criteria, lines)
 }
 
+priv fn records(tool: core.compare.Tool, sdk: str) -> str { std.path.join(sdk, "tests/compare/${tool.name}") }
+
+/// Fetches the SDK at the commit of the old tool.
+priv fn at_commit(tool: core.compare.Tool, sdk: str) -> Places needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let commits = std.path.join(sdk, "out/compare")
+    let old = host.checkout.at("XboxXBERecomp", tool.commit, commits)?
+    recomp.say("${tool.name}: the old tool runs from commit ${tool.commit}, fetched into $old")?
+    Places { records: records(tool, sdk), kept: std.sys.Env.var_non_empty("RECOMP_RECORDS"), sdk: old, commits }
+}
+
 /// Each record in the repository is the one of a case that needs no game.
-priv fn strays(tool: core.compare.Tool, places: Places) -> core.Verdict needs { std.sys.Fs } fails { core.Problem } {
+priv fn strays(tool: core.compare.Tool, folder: str) -> core.Verdict needs { std.sys.Fs } fails { core.Problem } {
     let known = [ "${case.name}.json" for case in tool.cases if !case.needs_game() ]
-    let there = host.files.below(places.records)?
+    let there = host.files.below(folder)?
     let strays = [name.clone() for name in there if !known.contains(name)]
     if strays.is_empty() { .passed(there.len()) } else { .Fail("no public case has the record ${std.text.join(strays, ", ")}") }
 }
