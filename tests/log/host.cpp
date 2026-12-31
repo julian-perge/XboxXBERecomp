@@ -73,8 +73,17 @@ bool FillStderrPipe() {
 #endif
 }
 
-void WaitUntilWriterHoldsABatch() {
-    while (std::ifstream(logx::Path()).peek() == std::ifstream::traits_type::eof()) std::this_thread::yield();
+bool WriterWroteAByte() {
+#ifdef _WIN32
+    HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+    LARGE_INTEGER size;
+    if (GetFileType(err) == FILE_TYPE_DISK) return GetFileSizeEx(err, &size) && size.QuadPart > 0;
+#endif
+    return std::ifstream(logx::Path()).peek() != std::ifstream::traits_type::eof();
+}
+
+void WaitUntilWriterRuns() {
+    while (!WriterWroteAByte()) std::this_thread::yield();
 }
 
 }  // namespace
@@ -93,11 +102,15 @@ int main(int argc, char** argv) {
     std::signal(SIGSEGV, LogCrash);
     const bool stderr_is_full = end == "full_queue";
     if (stderr_is_full && !FillStderrPipe()) return 3;
+    // On Windows, a process that crashes with the lock of its heap never ends while a new thread still loads its DLLs,
+    // because the loader needs the heap: https://github.com/julian-perge/XboxXBERecomp/pull/227
+    const bool heap_breaks = end == "heap";
+    const bool writer_must_run = stderr_is_full || heap_breaks;
     logx::Init(dir, "test");
     const std::string pad(size_t(width), 'x');
     for (int i = 1; i <= lines; i++) {
         LOGR("line %d %s", i, pad.c_str());
-        if (stderr_is_full && i == 1) WaitUntilWriterHoldsABatch();
+        if (i == 1 && writer_must_run) WaitUntilWriterRuns();
     }
     std::puts("written");
     std::fflush(stdout);
