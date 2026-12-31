@@ -45,7 +45,8 @@ priv fn address(mut server: std.sys.IoChild, mut printed: std.bytes.Bytes) -> st
 }
 
 /// The headers of an answer, sorted, and its body. The header `Server` is left out: Python names its version in it, and
-/// the package `http` sends none.
+/// the package `http` sends none. Python takes the type of a package from a table of the system, which has another name for
+/// .zip on Windows and one for .zst on Linux.
 priv fn shown(answer: str) -> str {
     let two = std.text.split_once(answer, "\n\n") ?? std.text.Pair { before: answer.clone(), after: "" }
     let head = two.before.lines()
@@ -53,7 +54,9 @@ priv fn shown(answer: str) -> str {
     for line in head.slice(1, std.num.max(head.len(), 1)) {
         let name = std.text.ascii_lower_str(line.split(":")[0])
         if name == "server" { continue }
-        headers.push(if name == "date" { "date: {now}" } else { "$name:${line[name.len() + 1..]}" })
+        let value = line[name.len() + 1..].trim()
+        let is_package = name == "content-type" && ["application/zip", "application/x-zip-compressed", "application/zstd", "application/octet-stream"].to_vec().contains(value)
+        headers.push(if name == "date" { "date: {now}" } else if is_package { "content-type: {package}" } else { "$name: $value" })
     }
     headers.sort()
     let body = if two.after.len() > LONGEST { "${two.after.len()} bytes, ${std.enc.hex_str(std.crypto.sha256(two.after))}" } else { two.after.clone() }
@@ -101,7 +104,7 @@ pub fn run(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
         site
     }
     let ended = server.try_wait() ?? .None
-    let _ = server.read_stdout_within(mut printed, 300000000) ?? 0
+    while (server.read_stdout_within(mut printed, 300000000) ?? 0) > 0 {}
     std.sys.IoChild.abort(move server)
     match done {
         .Ok(site) => { stand_ins.say("== log\n${plain(std.text.from_utf8_lossy(printed), site)}")?; 0 }
