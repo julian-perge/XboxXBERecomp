@@ -38,6 +38,8 @@ priv fn build(act: values.BuildAct, setting: Setting, mut running: host.run.Runn
         .LookAtFiles(when) => look_at_files(when, running.stage(), mut start)?,
         .LookAtWindows(when) => look_at_windows(when, mut running, mut start)?,
         .LookAtCompilers(when) => look_at_compilers(when, setting.check, mut running, mut start)?,
+        .WatchCompilers { when, until } => watch_compilers(when, until, mut running, mut start)?,
+        .LookAtLibraries(when) => look_at_libraries(when, mut running, mut start)?,
         .AskToEnd => start.signalled = .Some(running.ask_to_end(values.Seconds { count: core.criteria.deadline(setting.check, .Signal)?.value })?),
         .Kill => running.kill()?,
     }
@@ -93,6 +95,45 @@ priv fn look_at_compilers(when: str, check: values.Check, mut running: host.run.
     start.compilers = .Some(compilers)
 }
 
+priv fn app_of(stage: host.stage.Stage) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let program = host.files.absolute(stage.program())?
+    let parts = std.text.rsplit_once(program, "/Contents/MacOS/") catch { NotFound { .. } => return "" }
+    parts.before.clone()
+}
+
+priv fn programs_started_by(pid: u64) -> Vec<str> needs { host.system.System } fails { core.Problem } {
+    let all = host.system.System.processes()?
+    let family: Vec<u64> = [pid]
+    let i: u64 = 0
+    while i < family.len() {
+        for one in all { if one.parent == family[i] && !family.contains(one.pid) { family.push(one.pid) } }
+        i += 1
+    }
+    if family.len() == 1 { return [] }
+    [files[0].clone() for files in host.system.System.mapped_files(family[1..].to_vec())?]
+}
+
+priv fn watch_compilers(when: str, until: values.LogLine, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let seen = core.record.FilesOfTheApp { when: when.clone(), app: app_of(running.stage())?, looks: 0, files: [] }
+    let wait = Wait.of(until)
+    loop {
+        for program in programs_started_by(running.pid())? { if !seen.files.contains(program) { seen.files.push(program.clone()) } }
+        seen.looks += 1
+        if wait.is_over(mut running)? { break }
+    }
+    let ran = start.ran.clone() ?? []
+    ran.push(seen)
+    start.ran = .Some(ran)
+}
+
+priv fn look_at_libraries(when: str, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    if running.why_it_stopped()? is .Some(why) { fail core.Problem { why } }
+    let mapped = host.system.System.mapped_files([running.pid()])?
+    let loaded = start.loaded.clone() ?? []
+    loaded.push(core.record.FilesOfTheApp { when: when.clone(), app: app_of(running.stage())?, looks: 1, files: if mapped.is_empty() { [] } else { mapped[0].clone() } })
+    start.loaded = .Some(loaded)
+}
+
 pub fn newest_capture(setting: Setting, running: host.run.Running) -> Option<host.captures.Capture> needs { std.sys.Fs } fails { core.Problem } {
     let all = host.captures.finished(running.stage().captures(), setting.run.kept_captures.on(.here()))?
     if all.is_empty() { .None } else { .Some(all[all.len() - 1].clone()) }
@@ -121,19 +162,28 @@ priv fn stands_there(wanted: values.LogLine, log: [core.log.Line]) -> bool fails
 priv fn text(wanted: values.LogLine) -> str { "the log has no line `${wanted.pattern}`${if wanted.after is .Some(before) { " behind the line `$before`" } else { "" }}" }
 
 pub fn wait_for_line(wanted: values.LogLine, mut running: host.run.Running) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let wait = Wait.of(wanted)
+    loop { if wait.is_over(mut running)? { return } }
+}
+
+priv struct Wait { wanted: values.LogLine, within: f64, until: u64 }
+
+priv fn Wait.of(wanted: values.LogLine) -> Wait needs { std.sys.Clock } {
     let within = if wanted.within is .Some(limit) { limit.value } else { 0.0 }
-    let until = std.sys.Clock.now() + (within * 1000000000.0).to_u64()
-    loop {
-        let is_late = std.sys.Clock.now() >= until
-        let stopped = running.why_it_stopped()?
-        let log = running.log()?
-        let is_there = stands_there(wanted, log)?
-        if stopped is .Some(why) { fail core.Problem { why: if is_there { "the log has the line `${wanted.pattern}`, and then $why" } else { "${text(wanted)}: $why" } } }
-        if is_there { return }
-        if core.run.line_with(log, 0, BUILD_FAILED)? is .Some(at) { fail core.Problem { why: "the build of the game code failed: ${log[at].text.trim()}" } }
-        if is_late { fail core.Problem { why: "${text(wanted)} after a wait of ${values.number_text(within)} s" } }
-        let _ = running.wait_for_end(BETWEEN_TWO_LOOKS)?
-    }
+    Wait { wanted: wanted.clone(), within, until: std.sys.Clock.now() + (within * 1000000000.0).to_u64() }
+}
+
+priv fn Wait.is_over(w: Wait, mut running: host.run.Running) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let is_late = std.sys.Clock.now() >= w.until
+    let stopped = running.why_it_stopped()?
+    let log = running.log()?
+    let is_there = stands_there(w.wanted, log)?
+    if stopped is .Some(why) { fail core.Problem { why: if is_there { "the log has the line `${w.wanted.pattern}`, and then $why" } else { "${text(w.wanted)}: $why" } } }
+    if is_there { return true }
+    if core.run.line_with(log, 0, BUILD_FAILED)? is .Some(at) { fail core.Problem { why: "the build of the game code failed: ${log[at].text.trim()}" } }
+    if is_late { fail core.Problem { why: "${text(w.wanted)} after a wait of ${values.number_text(w.within)} s" } }
+    let _ = running.wait_for_end(BETWEEN_TWO_LOOKS)?
+    false
 }
 
 pub fn keep_picture(name: str, file: str, stage: host.stage.Stage, folder: str, mut start: core.record.Start) needs { std.sys.Fs } fails { core.Problem } {

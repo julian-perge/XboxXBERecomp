@@ -18,16 +18,67 @@ test "a step of the release passes with 0 only" {
 
 const FOLDERS: Vec<str> = ["/a", "/b"]
 
-priv fn hidden(a: (bool, Option<u64>), b: (bool, Option<u64>)) -> str {
-    let seen = [core.record.HiddenFolder { path: "/a", is_there: a.0, names_that_the_app_sees: a.1 }, core.record.HiddenFolder { path: "/b", is_there: b.0, names_that_the_app_sees: b.1 }]
-    match try judge_hidden(record_with(.None, .Some(seen.to_vec())), FOLDERS) { .Ok(got) => got.text(), .Err(absent) => "absent: ${absent.field}" }
+priv fn look(path: str, is_there: bool, names: Option<u64>) -> core.record.HiddenFolder {
+    core.record.HiddenFolder { path: path.clone(), is_there, names_that_the_app_sees: names, refusal: if names.is_none() { .Some(REFUSED_BY_THE_SANDBOX) } else { .None } }
+}
+
+priv fn hidden(a:(bool, Option<u64>), b: (bool, Option<u64>)) -> str {
+    match try judge_hidden(record_with(.None, .Some([look("/a", a.0, a.1), look("/b", b.0, b.1)])), FOLDERS) { .Ok(got) => got.text(), .Err(absent) => "absent: ${absent.field}" }
+}
+
+test "only the refusal of a sandbox hides a folder" {
+    let judged: fn(Option<str>) -> str = { refusal =>
+        let one = record_with(.None, .Some([core.record.HiddenFolder { path: "/a", is_there: true, names_that_the_app_sees: .None, refusal: refusal.clone() }]))
+        match try judge_hidden(one, ["/a"]) { .Ok(got) => got.text(), .Err(absent) => "absent: ${absent.field}" }
+    }
+    assert judged(.Some("Operation not permitted")) == "the app cannot read /a"
+    for other in ["Permission denied", "No such file or directory", ""] { assert judged(.Some(other.clone())) == "the look at /a ended with `$other`, and a sandbox that hides it says `Operation not permitted`" }
+    assert judged(.None) == "absent: the error of the look at /a"
+}
+
+const APP: str = "/check/Game.app"
+const CLANG: str = "/check/Game.app/Contents/Resources/compiler/clang"
+const TRANSLATOR: str = "/check/Game.app/Contents/Resources/compiler/xbe_recomp"
+const MOLTENVK: str = "/check/Game.app/Contents/Frameworks/libMoltenVK.dylib"
+
+priv fn seen_of(files: Vec<str>) -> Option<Vec<core.record.FilesOfTheApp>> { .Some([core.record.FilesOfTheApp { when: "then", app: APP, looks: 3, files: files.clone() }]) }
+
+priv fn text_of(got: Result<core.Verdict, core.evidence.Absent>) -> str { match got { .Ok(verdict) => verdict.text(), .Err(absent) => "absent: ${absent.field}" } }
+
+priv fn compiler(files: Vec<str>) -> core.Verdict fails { core.evidence.Absent } { judge_compiler(core.record.Start { ran: seen_of(files), ..core.record.Start.with_nothing("first") }, "then")? }
+
+priv fn renderer(files: Vec<str>) -> core.Verdict fails { core.evidence.Absent } { judge_renderer(core.record.Start { loaded: seen_of(files), ..core.record.Start.with_nothing("first") }, "then")? }
+
+test "each program that the game ran lies in its app, and one is its compiler" {
+    assert compiler(["/bin/bash", TRANSLATOR, CLANG])? == core.Verdict.passed(2).saw("the game ran Contents/Resources/compiler/xbe_recomp, Contents/Resources/compiler/clang of its app in 3 looks")
+    assert compiler([CLANG, "/usr/bin/clang"])? == .Fail("the game ran /usr/bin/clang, which is not in $APP")
+    assert compiler(["/check/Game.app.old/Contents/Resources/compiler/clang"])? is .Fail(_)
+    assert compiler([TRANSLATOR])? == .Fail("the game did not run $CLANG in 3 looks: it ran $TRANSLATOR") && compiler(["/bin/sh"])? == .Fail("the game did not run $CLANG in 3 looks: it ran no program")
+    let nothing = core.record.Start.with_nothing("first")
+    assert text_of(try judge_compiler(nothing, "then")) == "absent: the programs that the game ran"
+    assert text_of(try judge_compiler(core.record.Start { ran: seen_of([CLANG]), ..nothing }, "later")) == "absent: single look at the programs that the game ran later, but 0"
+}
+
+test "a game that lies in no app has no compiler and no renderer of an app" {
+    let in_no_app: Option<Vec<core.record.FilesOfTheApp>> = .Some([core.record.FilesOfTheApp { when: "then", app: "", looks: 1, files: ["/build/clang", "/build/libMoltenVK.dylib"] }])
+    let start = core.record.Start { ran: in_no_app.clone(), loaded: in_no_app, ..core.record.Start.with_nothing("first") }
+    assert judge_compiler(start, "then")? == .Fail("the game that ran lies in no app") && judge_renderer(start, "then")? == .Fail("the game that ran lies in no app")
+}
+
+test "the game loaded MoltenVK, and each Vulkan library lies in its app" {
+    assert renderer(["$APP/Contents/MacOS/Game", MOLTENVK, "/usr/lib/dyld"])? == core.Verdict.passed(1).saw("the game loaded Contents/Frameworks/libMoltenVK.dylib of its app")
+    for other in ["/opt/homebrew/Cellar/molten-vk/1.4.2/lib/libMoltenVK.dylib", "/opt/homebrew/lib/libvulkan.1.dylib", "$APP/Contents/MacOS/libMoltenVK.dylib"] {
+        assert renderer([MOLTENVK, other.clone()])? == .Fail("the game loaded $other, which is not in $APP/Contents/Frameworks")
+    }
+    assert renderer(["$APP/Contents/MacOS/Game", "/usr/lib/dyld"])? == .Fail("the game loaded no Vulkan library among 2 files")
+    assert text_of(try judge_renderer(core.record.Start.with_nothing("first"), "then")) == "absent: the libraries of the game"
 }
 
 test "the app can read none of the folders that exist, and one must exist" {
     assert hidden((true, .None), (true, .None)) == "the app cannot read /a, /b" && hidden((true, .None), (false, .None)) == "the app cannot read /a"
     assert hidden((true, .None), (true, .Some(4))) == "the app can read /b, and it lists 4 names there" && hidden((false, .None), (false, .None)) == "none of the folders to hide exists here: /a, /b"
     assert hidden((true, .Some(0)), (true, .None)) == "the app can read /a, and it lists 0 names there"
-    let one = record_with(.None, .Some([core.record.HiddenFolder { path: "/a", is_there: true, names_that_the_app_sees: .None }]))
+    let one = record_with(.None, .Some([look("/a", true, .None)]))
     assert (try judge_hidden(one, FOLDERS)) == .Err(core.evidence.Absent { field: "single look at the hidden folder /b, but 0" })
     assert (try judge_hidden(record_with(.None, .None), FOLDERS)) == .Err(core.evidence.Absent { field: "the folders that are hidden from the app" })
 }
