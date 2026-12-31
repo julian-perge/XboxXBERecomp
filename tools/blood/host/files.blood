@@ -1,7 +1,9 @@
 /// Files and folders, with a sentence for each failure.
 namespace host.files
 
-priv fn problem(e: std.sys.IoError) -> core.Problem { core.Problem { why: "${e.path}: ${reason(e.kind)}" } }
+const PART: u64 = 1048576
+
+pub fn problem(e: std.sys.IoError) -> core.Problem { core.Problem { why: "${e.path}: ${reason(e.kind)}" } }
 
 priv fn reason(kind: std.sys.IoKind) -> str {
     match kind {
@@ -72,6 +74,47 @@ pub fn below(folder: str) -> Vec<str> needs { std.sys.Fs } fails { core.Problem 
 
 pub fn stat(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { core.Problem } {
     std.sys.Fs.stat(path) catch { e => fail problem(e) }
+}
+
+/// The size of the file that is there when a link is followed. `.None` when there is no such file or folder.
+pub fn size_behind(path: str) -> Option<u64> needs { std.sys.Fs } fails { core.Problem } {
+    try { .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.len) } catch { std.sys.IoError { kind: .NotFound, .. } => .None, e => fail problem(e) }
+}
+
+/// Whether the disk of a folder takes `a` and `A` for two names. It asks the disk with a folder that it removes again.
+pub fn has_case(folder: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    let probe = std.path.join(folder, ".Case-of-the-disk")
+    make_folder(probe)?
+    let same = is_there(std.path.join(folder, ".case-of-the-disk"))?
+    std.sys.Fs.remove(probe) catch { e => fail problem(e) }
+    !same
+}
+
+/// A piece of an open file, read in parts of 1 MiB: `while parts.next(file)? { ... parts.bytes ... }`.
+pub struct Parts { pub bytes: std.bytes.Bytes, at: u64, left: u64 }
+
+pub fn Parts.of(at: u64, size: u64) -> Parts { Parts { bytes: std.bytes.Bytes.new(), at, left: size } }
+
+/// Reads the next part into `bytes`. It gives false after the last one, and at the end of the file.
+pub fn Parts.next(mut p: Parts, file: std.os.Fd) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    p.bytes.clear()
+    if p.left == 0 { return false }
+    let got = std.sys.Fs.read_at(file, p.at, std.num.min(PART, p.left), mut p.bytes)?
+    p.at += got
+    p.left -= got
+    got > 0
+}
+
+/// The SHA-256 of a file of any size.
+pub fn sha256(path: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let sum = std.crypto.Sha256.new()
+    try {
+        let file = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move file)
+        let parts = Parts.of(0, std.sys.MAX_FILE_LEN)
+        while parts.next(file)? { sum.update(parts.bytes) }
+    } catch { std.sys.IoError { kind, .. } => fail problem(std.sys.IoError { kind, path: path.clone() }) }
+    std.enc.hex_str(sum.finish())
 }
 
 /// Removes a folder with all that is in it. A link in it is removed and not followed.

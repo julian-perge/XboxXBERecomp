@@ -42,7 +42,8 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 
 - The output of the old tool must be the record `tests/compare/<tool>/<case>.json`. The new tool must give that record too, except for the differences that the case lists with their old text, new text and reason.
 - `--record` writes the record of a case that has none. A record does not change after that: a changed one fails, because the old tool does not give it.
-- A case with a file from a game needs `RECOMP_RECORDS`, a folder outside the repository that holds the file and the record. It is `not run` when the variable is not set.
+- A case with a file from a game needs `RECOMP_RECORDS`, a folder outside the repository that holds the file and the record. It is `not run` when the variable is not set. A file that is too large to copy stays there, and the words of the case name it as `{records}/<path>`.
+- A case with `disk` needs a disk on which `a` and `A` are one name, or one on which they are two. `compare` asks the disk, and the case is `not run` on the other kind.
 - `--time` runs each side of the cases with `timed: true` 5 times in turn. It fails when the median of the new tool is above the one of the old tool, or when the two did not both run.
 - A tool of a game names it in `game`. Its checkout is that game with the SDK that the commit pins in `sdk`.
 - `history` makes the game folder a Git repository, from commits that the case lists.
