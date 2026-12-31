@@ -1,0 +1,112 @@
+namespace core.first_build
+
+const COMPILING: str = r"^Game code: compiling (\d+) files"
+const BAR_FULL: (u8, u8, u8) = (145, 158, 130)
+const BAR_EMPTY: (u8, u8, u8) = (28, 33, 26)
+const TEXT_LUMA_THOUSANDTHS: u64 = 170000
+
+priv fn only<T: std.Clone>(found: Vec<T>, what: str) -> T fails { core.evidence.Absent } {
+    if found.len() == 1 { return found[0].clone() }
+    fail core.evidence.Absent { field: if found.is_empty() { what.clone() } else { "single $what, but ${found.len()}" } }
+}
+
+pub fn judge_window(start: core.record.Start, when: str) -> core.Verdict fails { core.evidence.Absent } {
+    let seen = only([one.clone() for one in core.record.needed(start.windows, "the windows of the game")? if one.when == when], "look at the windows of the game $when")?
+    if !seen.is_running { return .Fail("the game did not run $when") }
+    if seen.sizes.is_empty() { return .Fail("the system lists no window of the game $when") }
+    core.Verdict.passed(seen.sizes.len()).saw("a window $when: ${std.text.join(["${size.width}x${size.height}" for size in seen.sizes], ", ")}")
+}
+
+priv fn why_not(fact: values.FileFact, seen: core.record.FilesSeen) -> Option<str> {
+    match fact {
+        .HasLibrary => if seen.library_bytes is .Some(bytes) && bytes > 0 { .None } else { .Some("there is no library with the game code") },
+        .NoLibrary => if seen.library_bytes.is_none() { .None } else { .Some("there is a library with the game code") },
+        .HasStamp => if seen.has_stamp { .None } else { .Some("the library has no stamp") },
+        .KeepsObjects => if seen.objects > 0 { .None } else { .Some("no compiled file is kept") },
+        .NoHalfWrittenFile => if seen.half_written.is_empty() { .None } else { .Some("a file is half written: ${std.text.join(seen.half_written, ", ")}") },
+        .NoWorkFolder => if seen.has_work_folder { .Some("there is a folder for the compiled files") } else { .None },
+    }
+}
+
+priv fn shown(fact: values.FileFact, seen: core.record.FilesSeen) -> str {
+    match fact {
+        .HasLibrary => "a library of ${seen.library_bytes ?? 0} bytes", .NoLibrary => "no library", .HasStamp => "its stamp",
+        .KeepsObjects => "${seen.objects} compiled files", .NoHalfWrittenFile => "no half written file", .NoWorkFolder => "no folder for compiled files",
+    }
+}
+
+pub fn judge_files(start: core.record.Start, when: str, facts: Vec<values.FileFact>) -> core.Verdict fails { core.evidence.Absent } {
+    let seen = only([one.clone() for one in core.record.needed(start.files, "the files of the stage")? if one.when == when], "look at the files of the stage $when")?
+    let wrong: Vec<str> = []
+    for fact in facts { if why_not(fact, seen) is .Some(why) { wrong.push(why) } }
+    if !wrong.is_empty() { return .Fail("$when: ${std.text.join(wrong, ", and ")}") }
+    core.Verdict.passed(facts.len()).saw("$when: ${std.text.join([shown(fact, seen) for fact in facts], ", ")}")
+}
+
+pub fn judge_compilers(start: core.record.Start, when: str, within: values.Limit) -> core.Verdict fails { core.evidence.Absent } {
+    let seen = only([one.clone() for one in core.record.needed(start.compilers, "the compilers that still run")? if one.when == when], "look at the compilers $when")?
+    let time = core.measured.one(seen.after, .Seconds, [within.clone()])
+    if seen.count > 0 { return .Fail("$when ${seen.count} compilers still run after ${time.text}") }
+    time.or("$when the compilers ended after ${time.text}")
+}
+
+pub fn judge_signal(start: core.record.Start, within: values.Limit) -> core.Verdict fails { core.evidence.Absent } {
+    let asked = core.record.needed(start.signalled, "the signal that asks the game to end")?
+    let .Some(after) = asked.after else { return .Fail("the game did not end after the signal (${core.measured.wanted(within, .Seconds)})") }
+    let time = core.measured.one(after, .Seconds, [within.clone()])
+    time.or("the game ended ${time.text} after the signal")
+}
+
+pub fn files_to_compile(log: [core.log.Line]) -> Option<u64> fails { core.Problem } {
+    let matcher = core.rules.matcher(COMPILING)?
+    for line in log {
+        if matcher.captures(line.text) is .Some(found) && found.text(line.text, 1) is .Some(count) { return (try std.num.parse_u64(count)).ok() }
+    }
+    .None
+}
+
+pub fn judge_compiled(wanted: values.Compiled, log: [core.log.Line], other: Option<Vec<core.log.Line>>) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let .Some(count) = files_to_compile(log)? else { return .Fail("the log does not say how many files the game compiles") }
+    let before: u64 = match wanted {
+        .Exactly(_) => 0,
+        .FewerThan(start) | .AsManyAs(start) => {
+            let compared: Vec<core.log.Line> = core.record.needed(other, "the log of the start `$start`")?
+            core.record.needed(files_to_compile(compared)?, "the number of files that the start `$start` compiles")?
+        }
+    }
+    let (is_right, rule) = match wanted {
+        .Exactly(files) => (count == files, "exactly $files"),
+        .FewerThan(start) => (count < before, "below the $before of the start `$start`"),
+        .AsManyAs(start) => (count == before, "as many as the $before of the start `$start`"),
+    }
+    let told = "$count files to compile ($rule)"
+    if is_right { core.Verdict.passed(std.num.max(count, 1)).saw(told) } else { .Fail("the game has $told") }
+}
+
+priv fn is_near(pixels: [u8], at: u64, colour: (u8, u8, u8), off: values.Limit) -> bool {
+    for (channel, wanted) in [(pixels[at], colour.0), (pixels[at + 1], colour.1), (pixels[at + 2], colour.2)] {
+        if !off.allows(channel.to_f64() - wanted.to_f64()) { return false }
+    }
+    true
+}
+
+pub fn judge_bar(picture: view image.Image, rule: values.BarRule) -> core.Verdict fails { core.Problem } {
+    core.picture.whole(picture)?
+    let p = picture.pixels.view_of()
+    let count = p.len() / 4
+    let (full, empty, text): (u64, u64, u64) = (0, 0, 0)
+    for i in 0..count {
+        let at = 4 * i
+        if is_near(p, at, BAR_FULL, rule.colour_off) { full += 1 }
+        if is_near(p, at, BAR_EMPTY, rule.colour_off) { empty += 1 }
+        if core.picture.luma_thousandths(p, at) > TEXT_LUMA_THOUSANDTHS { text += 1 }
+    }
+    let all = count.to_f64()
+    let parts = [
+        ("full", core.measured.one(full.to_f64() / all, .Number(3), [rule.full.clone()])), ("empty", core.measured.one(empty.to_f64() / all, .Number(3), [rule.empty.clone()])),
+        ("text", core.measured.one(text.to_f64(), .Count("pixels"), [rule.text_pixels.clone()])),
+    ]
+    let shown = ["$name ${got.text}" for (name, got) in parts]
+    let wrong = ["$name ${got.text}" for (name, got) in parts if !got.holds()]
+    if wrong.is_empty() { core.Verdict.passed(count).saw(std.text.join(shown, ", ")) } else { .Fail("the picture shows no progress bar with its text: ${std.text.join(wrong, ", ")}") }
+}

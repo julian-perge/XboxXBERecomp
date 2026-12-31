@@ -113,6 +113,36 @@ test "what a criterion needs must come from the visit" {
     for (judge, what) in cases { assert faults_of(with_row(row("scene.new", judge))) == ["Linux scene: scene.new needs $what, and nothing in the visit gives it"] }
 }
 
+const DISPLAY: values.Display = values.Display { at_start: [], opens_with: [], panel_picture: "panel", changes: [], saved_as: "display" }
+
+test "the display rows need the rows with their times, and give what their criteria read" {
+    let check = values.Check {
+        mode: .Scene
+        rows: [
+            row("scene.boxes", .Boxes(values.BoxRule { offset: FRAMES, smaller: FRAMES })), row("scene.rows", .PanelRows { wanted: [], never: [], within: TIME }), row("scene.label", .PanelCapLabel("a")),
+            row("scene.saved", .SettingsSaved { when: "display", lines: "a = 1" }), row("scene.picture", .PictureExists("panel")),
+        ]
+        visit: .Some(values.Visit { settings: "", switches: [], acts: [.DisplayRows(DISPLAY)] })
+    }
+    assert faults_of(check) == ["Linux scene: no row limits the time of the panel commands", "Linux scene: no row limits the time of the picture `panel`"]
+    check.visit = .None
+    assert faults_of(check) == [
+        "Linux scene: scene.boxes needs the display rows, and nothing in the visit gives it", "Linux scene: scene.rows needs the display rows, and nothing in the visit gives it",
+        "Linux scene: scene.label needs the display rows, and nothing in the visit gives it", "Linux scene: scene.saved needs the settings saved as `display`, and nothing in the visit gives it",
+        "Linux scene: scene.picture needs the picture `panel`, and nothing in the visit gives it",
+    ]
+    assert [limit.limits.clone() for limit in limits(check)] == ["frames", "frames", "seconds"]
+}
+
+test "each part of a criterion counts as a criterion of its own does" {
+    let other = values.Limit { value: 700.0, ..DRAWS }
+    let parts: Vec<values.Judge> = [.Walk("city"), .All([.Draws { picture: "room", limits: [other] }, .Later("a box")]), .Logged(values.LogLine { pattern: "a", within: .Some(TIME) })]
+    let check = with_row(row("scene.parts", .All(parts)))
+    assert faults_of(check) == ["Linux scene: the limit of 700 draws is not in the list of limits of the game", "Linux scene: scene.parts needs the walk `city`, and nothing in the visit gives it"]
+    assert not_ported(check) == ["scene.parts"]
+    assert deadline(values.Check { rows: [row("scene.quit", .All([.Quit(.Code), .Quit(.Time(TIME))]))], ..scene() }, .Quit)?.value == 10.0
+}
+
 test "the limits of a mode are those of its criteria and of its visit" {
     let texts = [limit.limits.clone() for limit in limits(scene())]
     assert texts == ["draws", "light", "colours", "rate", "frames", "frames", "seconds", "seconds", "seconds", "draws"]

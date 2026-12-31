@@ -22,6 +22,10 @@ pub fn not_ported(check: values.Check) -> Vec<str> {
     [row.id.clone() for row in check.rows if [judge is .Later { .. } for judge in row.parts()].contains(true)]
 }
 
+pub fn not_driven(check: values.Check) -> Vec<str> {
+    [THE_DISPLAY_ROWS.clone() for act in if check.visit is .Some(visit) { visit.acts.clone() } else { [] } if act is .DisplayRows { .. }]
+}
+
 const SYSTEMS: Vec<values.System> = [.Macos, .Windows, .Linux]
 
 pub fn faults(game: values.Game) -> Vec<str> {
@@ -133,7 +137,12 @@ priv fn needs_of(judge: values.Judge) -> Vec<str> {
         .Speed { .. } => [A_MEASUREMENT],
         .Boxes { .. } | .PanelRows { .. } | .PanelCapLabel { .. } => [THE_DISPLAY_ROWS],
         .SettingsSaved { when, .. } => [settings_named(when)],
-        .Host | .Xbe | .BuildExit | .Program { .. } | .StageReady | .BridgeAnswers { .. } | .NoCrash | .StateMarks | .PanelTook { .. } | .Icon | .SettingsLoaded { .. } | .Logged { .. } | .All { .. } | .Later { .. } => [],
+        .ProgressBar { picture, .. } => [picture_named(picture)],
+        .WindowShown(when) => ["the look at the windows $when"],
+        .Files { when, .. } => ["the look at the files $when"],
+        .NoCompilerLeft { when, .. } => ["the look at the compilers $when"],
+        .EndedOnSignal { .. } => ["the signal to end"],
+        .Host | .Xbe | .BuildExit | .Program { .. } | .StageReady | .BridgeAnswers { .. } | .NoCrash | .StateMarks | .PanelTook { .. } | .Icon | .SettingsLoaded { .. } | .Logged { .. } | .NotLogged { .. } | .Compiles { .. } | .All { .. } | .Later { .. } => [],
     }
 }
 
@@ -201,6 +210,9 @@ priv fn limits_of(judge: values.Judge) -> Vec<values.Limit> {
         .Draws { limits, .. } => limits.clone(),
         .Boxes(rule) => [rule.offset.clone(), rule.smaller.clone()],
         .PanelRows { within, .. } => [within.clone()],
+        .ProgressBar { rule, .. } => [rule.full.clone(), rule.empty.clone(), rule.text_pixels.clone(), rule.colour_off.clone()],
+        .NoCompilerLeft { within, .. } => [within.clone()],
+        .EndedOnSignal(within) => [within.clone()],
         .Logged(line) => if line.within is .Some(within) { [within.clone()] } else { [] },
         .LateFrames { limits, borders, .. } => {
             let out = limits_of_borders(borders)
@@ -220,7 +232,7 @@ priv fn limits_of(judge: values.Judge) -> Vec<values.Limit> {
         .Cursor(within) => [within.clone()],
         .Quit(part) => if part is .Time(limit) { [limit.clone()] } else { [] },
         .Speed(part) => limits_of_speed(part),
-        .Host | .Xbe | .BuildExit | .StageReady | .Walk { .. } | .StateAt { .. } | .NoCrash | .PictureExists { .. } | .StateMarks | .Icon | .PanelCapLabel { .. } | .SettingsSaved { .. } | .SettingsLoaded { .. } | .All { .. } | .Later { .. } => [],
+        .Host | .Xbe | .BuildExit | .StageReady | .Walk { .. } | .StateAt { .. } | .NoCrash | .PictureExists { .. } | .StateMarks | .Icon | .PanelCapLabel { .. } | .SettingsSaved { .. } | .SettingsLoaded { .. } | .NotLogged { .. } | .WindowShown { .. } | .Files { .. } | .Compiles { .. } | .All { .. } | .Later { .. } => [],
     }
 }
 
@@ -233,6 +245,7 @@ priv fn limits_of_speed(part: values.SpeedPart) -> Vec<values.Limit> {
         .GameSpeed(limit) => [limit.clone()],
         .SoundRate(limit) => [limit.clone()],
         .TripCamera(limit) => [limit.clone()],
+        .TripCameraAt { limit, .. } => [limit.clone()],
         .TripGap(limit) => [limit.clone()],
         .CameraInterruptions(limit) => [limit.clone()],
         .MenuHoldTime(limit) => [limit.clone()],

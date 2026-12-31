@@ -38,6 +38,17 @@ test "a line without a time, or behind a line that is not there, cannot be judge
     }
 }
 
+test "a line that must not be there, in all of the log or before another line" {
+    let log = core.log.lines(LOG)
+    assert judge_absent("^Game code:", .None, log)? == core.Verdict.passed(8).saw("no line `^Game code:` in 8 lines of the log")
+    assert judge_absent("Apple", .Some("^input: "), log)? == core.Verdict.passed(6).saw("no line `Apple` in 6 lines of the log")
+    assert judge_absent("early", .Some("^input: "), log)? == .Fail("the log has the line `Vulkan device: early` before the line `^input: `")
+    assert judge_absent("Apple", .None, log)? == .Fail("the log has the line `Vulkan device: Apple M2 Pro`")
+    assert judge_absent("Apple", .None, [])? == .Fail("it compared nothing")
+    let missing = try { judge_absent("Apple", .Some("^seq=9"), log)?.text() } catch { core.evidence.Absent { field } => field.clone(), core.Problem { why } => why.clone() }
+    assert missing == "line `^seq=9` in the log, before which it looks for `Apple`"
+}
+
 test "the settings of the start are the whole lines of their block" {
     let log = core.log.lines(LOG)
     assert settings(log) == .Some(["fps_cap = 60", "hdr_peak = 600"])
