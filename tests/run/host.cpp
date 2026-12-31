@@ -10,6 +10,7 @@
 #include <windows.h>
 #else
 #include <csignal>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -56,6 +57,23 @@ static void Stay(bool ignores) {
     Say("ready");
     for (;;) pause();
 }
+
+static int BuildCodeOfApp(const std::string& game) {
+    std::string data = std::getenv("RECOMPLAUNCHER_DATA");
+    char xbe[64] = {};
+    if (FILE* file = std::fopen((game + "/default.xbe").c_str(), "r")) {
+        std::fgets(xbe, sizeof xbe, file);
+        std::fclose(file);
+    }
+    if (std::strcmp(xbe, "an XBE that does not build") == 0) return 1;
+    bool ends = std::strcmp(xbe, "an XBE that builds for ever") != 0;
+    mkdir((data + "/build").c_str(), 0755);
+    FILE* built = std::fopen((data + (ends ? "/build/Game.dylib" : "/build/pid")).c_str(), "w");
+    std::fprintf(built, "%d\n", getpid());
+    std::fclose(built);
+    if (!ends) Stay(false);
+    return 0;
+}
 #endif
 
 int main(int count, char** words) {
@@ -65,6 +83,10 @@ int main(int count, char** words) {
     Say("audio: XBE_MUTE");
 #endif
     std::string act = count > 1 ? words[1] : "";
+#ifndef _WIN32
+    if (act == "--prepare") return BuildCodeOfApp(std::string(words[2]).substr(std::strlen("--game=")));
+    if (act == "killed") std::raise(SIGKILL);
+#endif
     int code = count > 2 ? std::atoi(words[2]) : 0;
     if (act == "ends") {
         Say("ready");
