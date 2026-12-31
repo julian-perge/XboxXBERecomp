@@ -82,9 +82,21 @@ bool PadHeld() {
     return g_pad.held;
 }
 
+// Sleep of Windows rounds up to its clock tick, by default 15.6 ms, so a frame under a millisecond waits without it:
+// https://learn.microsoft.com/windows/win32/api/synchapi/nf-synchapi-sleep
+void WaitOneFrame() {
+    const std::chrono::microseconds frame(g_frame_us.load());
+    if (frame >= std::chrono::milliseconds(1)) {
+        std::this_thread::sleep_for(frame);
+        return;
+    }
+    const auto end = std::chrono::steady_clock::now() + frame;
+    while (std::chrono::steady_clock::now() < end) std::this_thread::yield();
+}
+
 void Frames() {
     while (!g_quit.load()) {
-        std::this_thread::sleep_for(std::chrono::microseconds(g_frame_us.load()));
+        WaitOneFrame();
         if ((g_stop_on_frame.load() && bridge::FrameWanted()) || (g_stop_on_press.load() && PadHeld())) bridge::Stop();
         if (!g_framing.load()) continue;
         if (bridge::FrameWanted()) bridge::DeliverFrame(Picture(), kFrameWidth, kFrameHeight);
