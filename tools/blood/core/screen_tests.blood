@@ -1,0 +1,43 @@
+namespace core.screen
+
+@derive(Copy)
+priv struct Patch { x0: f64, y0: f64, x1: f64, y1: f64, colour: (u8, u8, u8) }
+
+const BLUE: (u8, u8, u8) = (40, 60, 200)
+const WARM: (u8, u8, u8) = (160, 120, 90)
+const DIM: (u8, u8, u8) = (50, 60, 50)
+const PALE: (u8, u8, u8) = (110, 120, 120)
+
+priv fn drawn(back: (u8, u8, u8), patches: Vec<Patch>) -> image.Image {
+    let (width, height): (u64, u64) = (200, 160)
+    let (left, right): (u64, u64) = (20, 180)
+    let pixels: Vec<u8> = []
+    for y in 0..height {
+        for x in 0..width {
+            let colour: (u8, u8, u8) = if x < left || x >= right { (0, 0, 0) } else { back }
+            let (across, down) = ((x.to_f64() - left.to_f64()) / (right - left).to_f64(), y.to_f64() / height.to_f64())
+            for patch in patches { if across >= patch.x0 && across < patch.x1 && down >= patch.y0 && down < patch.y1 { colour = patch.colour } }
+            for channel in [colour.0, colour.1, colour.2, 255] { pixels.push(channel) }
+        }
+    }
+    image.Image { w: width.to_u32(), h: height.to_u32(), pixels: move pixels }
+}
+
+const CENTRE: Patch = Patch { x0: 0.30, y0: 0.30, x1: 0.70, y1: 0.70, colour: BLUE }
+const CLOCK: Patch = Patch { x0: 0.84, y0: 0.0, x1: 0.99, y1: 0.09, colour: BLUE }
+const KEYS: Patch = Patch { x0: 0.30, y0: 0.75, x1: 0.70, y1: 0.95, colour: (250, 250, 250) }
+
+test "each screen of the household game has its word" {
+    let cases: Vec<(str, image.Image)> = [
+        ("dialogue", drawn(DIM, [CLOCK, CENTRE])), ("dialogue", drawn(DIM, [CENTRE])), ("house", drawn(DIM, [CLOCK])), ("intro", drawn(DIM, [])), ("intro", drawn((0, 0, 0), [])),
+        ("name", drawn(WARM, [CENTRE, KEYS])), ("question", drawn(WARM, [CENTRE])), ("cas", drawn(WARM, [])), ("blue", drawn(PALE, [CENTRE])),
+        ("blue", drawn(PALE, [Patch { x0: 0.30, y0: 0.60, x1: 0.70, y1: 0.95, colour: BLUE }])), ("cas", drawn(PALE, [Patch { colour: WARM, ..CENTRE }])),
+        ("intro", drawn(PALE, [Patch { colour: (220, 160, 60), ..CENTRE }])),
+    ]
+    for (wanted, picture) in cases { assert word(picture) == wanted }
+}
+
+test "the bars beside the picture do not move its parts" {
+    let small = Patch { x0: 0.84, y0: 0.0, x1: 0.88, y1: 0.09, colour: BLUE }
+    assert word(drawn(DIM, [small])) == "house"
+}

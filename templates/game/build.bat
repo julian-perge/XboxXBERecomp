@@ -11,4 +11,4 @@ echo   The SDK is not in %~dp0sdk. Run: git submodule update --init
 if not defined CI pause
 exit /b 1
 :done
-exit /b %errorlevel%
+exit /b

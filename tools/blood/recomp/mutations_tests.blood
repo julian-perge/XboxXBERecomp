@@ -75,3 +75,14 @@ test "a test that is too slow in the VM of Blood is run natively, and one that f
     let ended = [r#"{"name": "a.STOP", "refusal": "", "observation": {"stop": "STOP"}}"#.replace("STOP", stop) for stop in ["Complete", "Timeout", "Failure"]]
     assert refused_by_the_vm("{\"refusals\": [], \"choices\": [${std.text.join(ended, ", ")}]}")? == ["a.Timeout"]
 }
+
+test "a test that ended in the VM of Blood keeps that outcome when another one is run natively" {
+    let ended = [r#"{"name": "a.STOP", "refusal": "", "observation": {"stop": "STOP", "detail": "of the VM"}}"#.replace("STOP", stop) for stop in ["Complete", "Failure", "Timeout"]]
+    ended.push(r#"{"name": "a.foreign", "refusal": "host effects require native execution", "observation": null}"#)
+    let json = "{\"refusals\": [], \"choices\": [${std.text.join(ended, ", ")}]}"
+    let native = [core.Outcome { criterion: "a.Timeout", word: "PASS", text: "" }, core.Outcome { criterion: "a.foreign", word: "PASS", text: "" }]
+    let refused: Vec<str> = ["a.Timeout", "a.foreign"]
+    let all: Vec<core.Outcome> = if with_native(json, refused, .Ended(native.to_vec()))? is .Ended(outcomes) { outcomes.clone() } else { [] }
+    assert ["${one.criterion} ${one.word} ${one.text}" for one in all] == ["a.Complete PASS of the VM", "a.Failure FAIL of the VM", "a.Timeout PASS ", "a.foreign PASS "]
+    assert with_native(json, refused, .NoReport("it does not link"))? is .NoReport(_)
+}

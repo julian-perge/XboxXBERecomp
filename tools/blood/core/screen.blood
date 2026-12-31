@@ -1,0 +1,73 @@
+namespace core.screen
+
+const LIT_SUM: u64 = 60
+const LIT_PART: f64 = 0.08
+const SMALLEST_SIDE: u64 = 50
+const DARK: f64 = 100.0
+
+@derive(Copy)
+priv struct Part { left: u64, top: u64, right: u64, bottom: u64 }
+
+@derive(Copy)
+priv struct Colours { red: f64, green: f64, blue: f64, bluish: f64, whitish: f64 }
+
+priv fn sum_at(p: [u8], at: u64) -> u64 { p[at].to_u64() + p[at + 1].to_u64() + p[at + 2].to_u64() }
+
+priv fn first_and_last(parts: Vec<f64>) -> Option<(u64, u64)> {
+    let lit = [i for i in 0..parts.len() if parts[i] > LIT_PART]
+    if lit.len() < SMALLEST_SIDE { .None } else { .Some((lit[0], lit[lit.len() - 1] + 1)) }
+}
+
+priv fn without_bars(picture: view image.Image) -> Option<Part> {
+    let (width, height) = (picture.w.to_u64(), picture.h.to_u64())
+    let p = picture.pixels.view_of()
+    let (columns, rows): (Vec<u64>, Vec<u64>) = (Vec.filled(width, 0), Vec.filled(height, 0))
+    for y in 0..height { for x in 0..width { if sum_at(p, 4 * (y * width + x)) > LIT_SUM { columns[x] += 1; rows[y] += 1 } } }
+    let (left, right) = first_and_last([count.to_f64() / height.to_f64() for count in columns])?
+    let (top, bottom) = first_and_last([count.to_f64() / width.to_f64() for count in rows])?
+    .Some(Part { left, top, right, bottom })
+}
+
+priv fn Part.inner(p: Part, x0: f64, y0: f64, x1: f64, y1: f64) -> Part {
+    let (width, height) = ((p.right - p.left).to_f64(), (p.bottom - p.top).to_f64())
+    Part { left: p.left + (width * x0).to_u64(), top: p.top + (height * y0).to_u64(), right: p.left + (width * x1).to_u64(), bottom: p.top + (height * y1).to_u64() }
+}
+
+priv fn Part.colours(part: Part, picture: view image.Image) -> Colours {
+    let p = picture.pixels.view_of()
+    let width = picture.w.to_u64()
+    let (red, green, blue, bluish, whitish, all): (u64, u64, u64, u64, u64, u64) = (0, 0, 0, 0, 0, 0)
+    for y in part.top..part.bottom {
+        for x in part.left..part.right {
+            let at = 4 * (y * width + x)
+            let (r, g, b) = (p[at].to_u64(), p[at + 1].to_u64(), p[at + 2].to_u64())
+            red += r
+            green += g
+            blue += b
+            if b > 140 && b > r + 40 { bluish += 1 }
+            if std.num.min(r, std.num.min(g, b)) > 180 { whitish += 1 }
+            all += 1
+        }
+    }
+    let count = std.num.max(all, 1).to_f64()
+    Colours { red: red.to_f64() / count, green: green.to_f64() / count, blue: blue.to_f64() / count, bluish: bluish.to_f64() / count, whitish: whitish.to_f64() / count }
+}
+
+pub fn word(picture: view image.Image) -> str {
+    let .Some(whole) = without_bars(picture) else { return "intro" }
+    let centre = whole.inner(0.35, 0.35, 0.65, 0.65).colours(picture)
+    if centre.red > centre.blue + 80.0 && centre.red > 150.0 { return "intro" }
+    let below = whole.inner(0.30, 0.60, 0.70, 0.95).colours(picture)
+    let clock = whole.inner(0.84, 0.0, 0.99, 0.09).colours(picture)
+    let left = whole.inner(0.02, 0.30, 0.20, 0.80).colours(picture)
+    let all = whole.colours(picture)
+    let is_dark = (all.red + all.green + all.blue) / 3.0 < DARK
+    if is_dark && clock.bluish > 0.015 { return if centre.bluish > 0.5 { "dialogue" } else { "house" } }
+    if left.red > left.blue + 25.0 {
+        if centre.bluish > 0.6 { return if below.whitish > 0.04 { "name" } else { "question" } }
+        return "cas"
+    }
+    if centre.bluish > 0.6 { return if is_dark { "dialogue" } else { "blue" } }
+    if centre.red > centre.blue + 25.0 { return "cas" }
+    if below.bluish > 0.5 { "blue" } else { "intro" }
+}

@@ -114,7 +114,8 @@ test "each start of an old run is found by the names of its files" {
         (.Household, ["evidence/household.log", "evidence/household-walk.log", "evidence/household-cursor.log", "stage/run.log", "evidence/build.log"], ["first evidence/household.log evidence/household-walk.log"]),
         (.Household, ["evidence/household-vulkan.log", "evidence/household-walk-vulkan.log", "evidence/household-d3d12.log", "evidence/household-walk-d3d12.log"], ["d3d12 evidence/household-d3d12.log evidence/household-walk-d3d12.log", "vulkan evidence/household-vulkan.log evidence/household-walk-vulkan.log"]),
         (.FirstStart, ["evidence/firststart.log", "evidence/firststart-walk.log", "evidence/firststart-second.log"], ["first evidence/firststart.log evidence/firststart-walk.log", "second evidence/firststart-second.log none"]),
-        (.Ab, ["evidence/ab-pin.log", "evidence/ab-pin-walk.log", "evidence/ab-pin.json"], ["first evidence/ab-pin.log evidence/ab-pin-walk.log"]),
+        (.Ab, ["evidence/ab-pin.log", "evidence/ab-pin-walk.log", "evidence/ab-pin.json", "printed/ab.log"], ["first evidence/ab-pin.log evidence/ab-pin-walk.log"]),
+        (.Package, ["evidence/package/launcher.log", "evidence/package/launcher-walk.log", "evidence/package/launcher-second.log"], ["first evidence/package/launcher.log evidence/package/launcher-walk.log", "second evidence/package/launcher-second.log none"]),
         (.Display, ["evidence/display/display.log", "evidence/display/display-walk.log"], ["first evidence/display/display.log evidence/display/display-walk.log"]),
         (.Household, ["deep/er/household.log", "household.log", "deep/household-walk.log"], ["first household.log deep/household-walk.log"]),
         (.Scene, ["stage/run.log", "stage/cap/a/final.bmp"], ["first stage/run.log none"]),
@@ -175,6 +176,17 @@ test "a folder with display rows gives the window of each picture, the saved set
         let first = record(game_of(acts), .Scene)?.start("first")?
         assert first.saved_settings.is_none() && first.picture("room")?.file == "evidence/room.png" && first.picture("room")?.draw_count.is_none()
     }
+}
+
+test "a run of ab gives its options and the names of its frames" {
+    let kept = "{\"label\": \"pin\", \"seconds\": 5, \"uncapped\": false, \"paused\": true, \"windows\": [{\"code\": \"old\", \"samples\": []}, {\"code\": \"new\", \"samples\": []}, {\"code\": \"old\"}, {\"code\": \"new\"}]}"
+    let files: Vec<(str, str)> = [("evidence/ab-pin.log", OS), ("evidence/ab-pin.json", kept.clone()), ("evidence/ab-pin-walk.png", ""), ("evidence/ab-pin-frame-0.png", ""), ("evidence/ab-pin-frame-4.png", "")]
+    provide { Folder(files.clone()) } {
+        let got = record(game_of([]), .Ab)?
+        assert got.options == ["--seconds", "5", "--windows", "2", "--still"] && [one.name.clone() for one in got.start("first")?.pictures] == ["walk", "frame 0", "frame 4"]
+    }
+    files[1] = ("evidence/ab-pin.json", kept.replace("\"uncapped\": false, \"paused\": true", "\"uncapped\": true"))
+    provide { Folder(files) } { assert record(game_of([]), .Ab)?.options == ["--seconds", "5", "--windows", "2", "--uncapped"] }
 }
 
 test "a picture of a second start belongs to it" {
@@ -262,6 +274,14 @@ test "the clock of the game counts over the hour, and not over a message" {
     assert got.caps[0].hud is .Some(run) && run.minutes == 3.0 && std.text.fmt_f64_fixed(run.seconds, 2) == "4.50" && run.fault.is_none()
     assert got.caps[0].sound == .Some([core.record.Counted { at: 23.1, value: 100.0 }, core.record.Counted { at: 24.1, value: 160.0 }])
     assert got.caps[1].hud is .Some(run) && run.fault == .Some("the HUD clock ran for 0.0 s, and not for 4 s") && got.caps[1].sound.is_none()
+}
+
+test "a call that ends just before the panel command belongs to the limit before it" {
+    let minute: fn(str, str, u64) -> str = { at, words, now => entry(at, "wait --until u16@0x2$words", value(now)) }
+    let text = "$STATUS${minute("11.00", "<60 --frames 1", 7)}${minute("12.00", "!=7 --frames 60", 8)}${minute("29.90", "!=8 --frames 60", 9)}${minute("30.10", "<60 --frames 1", 9)}"
+    let .Some(got) = measured("${panel_at("10.0", "60")}${panel_at("30.0", "30")}[ 40.0] b", text, speed_at([60, 30])) else { assert false; return }
+    assert got.caps[0].hud is .Some(run) && run.minutes == 1.0 && std.text.fmt_f64_fixed(run.seconds, 1) == "17.9"
+    assert got.caps[1].hud is .Some(run) && run.minutes == 0.0
 }
 
 test "a clock that went back in an old run is a fault with both values" {

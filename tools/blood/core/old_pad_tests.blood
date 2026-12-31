@@ -1,0 +1,37 @@
+namespace core.old_pad
+
+priv layer Lists(move draws: Vec<u64>): core.evidence.Evidence {
+    fn names() -> Vec<str> { [] }
+    fn text(file: str) -> str fails { core.evidence.Absent } {
+        for i in 0..draws.len() { if file == "cap/$i/frame.txt" { return std.text.join(["0001 draw a" for _ in 0..draws[i]], "\n") } }
+        fail core.evidence.Absent { field: file.clone() }
+    }
+    fn picture(file: str) -> image.Image fails { core.evidence.Absent } { fail core.evidence.Absent { field: file.clone() } }
+}
+
+priv fn limit(value: f64, direction: values.Direction) -> values.Limit { values.Limit { value, direction, accepted: .NotAccepted, limits: "draws" } }
+
+const MOVIE: values.Limit = limit(6.0, .AtMost)
+const TITLE: values.Limit = limit(30.0, .AtMost)
+const MENU: values.Limit = limit(50.0, .AtLeast)
+const ACTS: Vec<values.Act> = [
+    .Pad(.PressUntilDraws { picture: "title", button: "start", on: .ScriptedPad, limits: [TITLE], none_of: [MOVIE] }), .Stay(values.Seconds { count: 2.0 }), .NewestCapture("later"),
+    .Pad(.PressUntilDraws { picture: "menu", button: "start", on: .VirtualPad, limits: [MENU], none_of: [] }),
+]
+const PRESSED: str = "[ 7.5] input: virtual pad seq=1 buttons=start\n"
+
+priv fn seen(draws: Vec<u64>, log: str) -> Vec<str> {
+    let shots = [core.old_captures.Shot { at: (i + 1).to_f64() * 2.0, folder: "cap/$i" } for i in 0..draws.len()]
+    provide { Lists(draws.clone()) } {
+        ["${one.name} ${one.draw_count ?? 0} ${one.file}${if one.seen_after is .Some(after) { " after ${std.text.fmt_f64_fixed(after, 1)}" } else { "" }}" for one in pictures(ACTS, shots, core.log.lines(log))]
+    }
+}
+
+test "the captures of an old run give the title, a later look and the menu after the press" {
+    assert seen([1, 9, 12, 55, 54], PRESSED) == ["title 9 cap/1/final.bmp after 4.0", "later 12 cap/2/final.bmp", "menu 55 cap/3/final.bmp after 0.5"]
+    assert seen([1, 9, 55, 12, 54], PRESSED) == ["title 9 cap/1/final.bmp after 4.0", "later 55 cap/2/final.bmp", "menu 54 cap/4/final.bmp after 2.5"]
+}
+
+test "an act that found nothing ends the pictures" {
+    assert seen([1, 2, 60], PRESSED).is_empty() && seen([9, 9, 9, 9, 9], PRESSED) == ["title 9 cap/0/final.bmp after 2.0", "later 9 cap/1/final.bmp"]
+}

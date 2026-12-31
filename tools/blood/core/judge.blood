@@ -37,7 +37,16 @@ priv fn lines_of(file: str) -> Vec<core.log.Line> needs { core.evidence.Evidence
 
 priv fn lacks(field: str) -> str { "the record has no ${std.text.strip_prefix(field, "the ") ?? field}" }
 
+priv fn all_in_start(judges: Vec<values.Judge>, one: Seen) -> core.Verdict needs { core.evidence.Evidence } {
+    let parts: Vec<values.Judge> = []
+    for judge in judges { parts.append_move(judge.parts()) }
+    together([part_in_start(judge, one) for judge in parts])
+}
+
 priv fn part_in_start(judge: values.Judge, one: Seen) -> core.Verdict needs { core.evidence.Evidence } {
+    let options = one.input.record.options.clone()
+    if judge is .OnlyWith { option, of } { return if options.contains(option) { all_in_start(of, one) } else { .NotRun(values.Reason.OptionNotGiven { option: option.clone() }.text()) } }
+    if judge is .OnlyWithout { option, of } { return if options.contains(option) { .NotRun(values.Reason.OptionGiven { option: option.clone() }.text()) } else { all_in_start(of, one) } }
     try { row(judge, one.input)?.must_say() } catch {
         core.evidence.Absent { field } => .CouldNotJudge(if one.has_start { lacks(field) } else { lacks("start `${one.name}`") }),
         core.Problem { why } => .CouldNotJudge(why.clone()),
@@ -45,7 +54,7 @@ priv fn part_in_start(judge: values.Judge, one: Seen) -> core.Verdict needs { co
 }
 
 priv fn in_start(row: values.Row, one: Seen) -> core.Verdict needs { core.evidence.Evidence } {
-    core.rates.undisturbed(one.input.start, together([part_in_start(judge, one) for judge in row.parts()]))
+    core.rates.undisturbed(one.input.start, all_in_start([row.judge.clone()], one))
 }
 
 priv fn together(all: Vec<core.Verdict>) -> core.Verdict {
@@ -74,14 +83,14 @@ priv fn core.Verdict.of_start(v: core.Verdict, name: str) -> core.Verdict {
 }
 
 priv fn speed_told(check: values.Check, one: Seen) -> Vec<str> {
-    let mine = values.parts_of([row.clone() for row in check.rows if row.starts.contains(one.name)])
+    let mine = values.leaves_of([row.clone() for row in check.rows if row.starts.contains(one.name)])
     let measures = [judge is .Speed(_) for judge in mine].contains(true)
     if measures && one.input.log is .Some(log) && (try core.rates.speed_of(check)) is .Ok(speed) { core.rates.table(speed, one.input.start, log) } else { [] }
 }
 
 priv fn frames_told(rows: Vec<values.Row>, one: Seen) -> Vec<str> {
     let out: Vec<str> = []
-    for judge in values.parts_of(rows) {
+    for judge in values.leaves_of(rows) {
         let borders = match judge { .LateFrames { borders, .. } => borders.clone(), .LateFramesLogged(borders) => borders.clone(), .LateFramesToldOnly(borders) => borders.clone(), _ => continue }
         let .Some(log) = one.input.log else { return ["late frames: not counted, ${lacks("log of the game")}"] }
         let late = core.frames.late(one.input.start, log, borders) catch { core.evidence.Absent { field } => return ["late frames: not counted, ${lacks(field)}"] }
@@ -127,7 +136,20 @@ pub fn row(judge: values.Judge, input: Input) -> core.Verdict needs { core.evide
         .Waits { limit, borders } => core.frames.judge_waits(input.start, log(input)?, limit, borders)?,
         .StateMarks => core.frames.judge_state_marks(log(input)?),
         .Speed(part) => core.rates.judge(part, core.rates.speed_of(input.check)?, input.start, log(input)?)?,
-        .All(of) => fail core.Problem { why: "a criterion of ${of.len()} parts is judged part by part" },
+        .StageWithoutLibrary => core.visit.judge_stage_to_build(core.record.needed(input.start.stage, "the stage")?)?,
+        .DrawsOutside { picture, limit } => core.picture.judge_draws_outside(core.record.needed(input.start.picture(picture)?.draw_count, "the draws of $picture")?, limit),
+        .HoldsStill { first, then, draws, pixels, bars } => core.ab.judge_still(input.start, (first.clone(), then.clone()), draws, pixels, bars)?,
+        .Stayed(time) => {
+            let stayed = core.measured.one(core.record.needed(input.start.stayed, "the time that the check watched the scene")?, .Seconds, [time.clone()])
+            stayed.or("the check watched the scene for ${stayed.text}")
+        }
+        .SavedGame => if core.record.needed(input.start.has_saved_game, "the look at the saved game")? { core.Verdict.passed(1).saw("a hard disk with a saved game") } else { .Fail("there is no hard disk with a saved game") },
+        .Pad(part) => core.pad.judge(part, input.start, log(input)?)?,
+        .Ab(part) => core.ab.judge(part, input, log(input)?)?,
+        .HiddenFolders(folders) => core.packaged.judge_hidden(input.record, folders)?,
+        .Released(step) => core.packaged.judge_step(input.record, step)?,
+        .LauncherScript(script) => core.packaged.judge_script(script, log(input)?),
+        .All { .. } | .OnlyWith { .. } | .OnlyWithout { .. } => fail core.Problem { why: "a criterion of several parts is judged part by part" },
         .Later(limit) => .CouldNotJudge("no judge is written yet for: $limit"),
     }
 }

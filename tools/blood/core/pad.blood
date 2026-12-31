@@ -1,0 +1,204 @@
+namespace core.pad
+
+const VIRTUAL_PAD: str = r"^input: controller (\d+) plugged in: .*virtual"
+const ANY_PAD: str = r"^input: controller \d+ plugged in: (.*)$"
+const NAME_OF_THE_VIRTUAL_PAD: str = "XBE virtual pad"
+const SENT: str = r"^input: virtual pad seq=(\d+) buttons=(\S*)(.*)$"
+const REPORT: str = r"^xapi: pad port=(\d+) packet=\d+ wButtons=0x([0-9A-Fa-f]{4}) analog=((?:[0-9A-Fa-f]{2} ?){8}) ?lx=(-?\d+) ly=(-?\d+) rx=(-?\d+) ry=(-?\d+)"
+const DIGITAL: [(str, u64); 8] = [("dpup", 0x01), ("dpdown", 0x02), ("dpleft", 0x04), ("dpright", 0x08), ("start", 0x10), ("back", 0x20), ("leftstick", 0x40), ("rightstick", 0x80)]
+const ANALOG: [str; 6] = ["a", "b", "x", "y", "rightshoulder", "leftshoulder"]
+const LEFT_TRIGGER: u64 = 6
+const RIGHT_TRIGGER: u64 = 7
+const PRESSED: u64 = 255
+const FULL: i64 = 32767
+const REPORTED: u64 = 8
+
+pub struct Sent { pub line: u64, pub at: Option<f64>, pub state: values.PadState }
+
+@derive(Eq, Show)
+pub struct Report { pub line: u64, pub at: Option<f64>, pub port: u64, pub buttons: u64, pub analog: Vec<u64>, pub lx: i64, pub ly: i64, pub rx: i64, pub ry: i64 }
+
+priv fn signed(digits: str) -> i64 { std.num.parse_i64(digits) catch { std.Malformed { .. } => 0, std.Overflow { .. } => std.i64.MAX } }
+
+priv fn hex(text: str) -> u64 { std.num.parse_u64_radix(text, 16) catch { std.Malformed { .. } => 0, std.Overflow { .. } => std.u64.MAX } }
+
+priv fn axis(rest: str, name: str) -> i64 {
+    for word in rest.split(" ") { if word.starts_with("$name=") { return signed(word[name.len() + 1..].clone()) } }
+    0
+}
+
+pub fn sent(log: [core.log.Line]) -> Vec<Sent> fails { core.Problem } {
+    let matcher = core.rules.matcher(SENT)?
+    let out: Vec<Sent> = []
+    for i in 0..log.len() {
+        let .Some(found) = matcher.captures(log[i].text) else { continue }
+        let (buttons, rest) = ((found.text(log[i].text, 2) ?? "").clone(), (found.text(log[i].text, 3) ?? "").clone())
+        let state = values.PadState {
+            buttons: [button.clone() for button in buttons.split(",") if !button.is_empty()]
+            lx: axis(rest, "lx"), ly: axis(rest, "ly"), rx: axis(rest, "rx"), ry: axis(rest, "ry"), lt: axis(rest, "lt"), rt: axis(rest, "rt")
+        }
+        out.push(Sent { line: i, at: log[i].at, state })
+    }
+    out
+}
+
+pub fn reports(log: [core.log.Line]) -> Vec<Report> fails { core.Problem } {
+    let matcher = core.rules.matcher(REPORT)?
+    let out: Vec<Report> = []
+    for i in 0..log.len() {
+        let text = log[i].text.clone()
+        let .Some(found) = matcher.captures(text) else { continue }
+        let part = [(found.text(text, group) ?? "").clone() for group in 0..REPORTED]
+        out.push(Report {
+            line: i, at: log[i].at, port: signed(part[1]).to_u64(), buttons: hex(part[2]), analog: [hex(byte) for byte in part[3].split(" ") if !byte.is_empty()]
+            lx: signed(part[4]), ly: signed(part[5]), rx: signed(part[6]), ry: signed(part[7])
+        })
+    }
+    out
+}
+
+priv fn port_of_the_virtual_pad(log: [core.log.Line]) -> (u64, u64) fails { core.Problem, core.evidence.Absent } {
+    let matcher = core.rules.matcher(VIRTUAL_PAD)?
+    for i in 0..log.len() {
+        let .Some(found) = matcher.captures(log[i].text) else { continue }
+        let number = signed((found.text(log[i].text, 1) ?? "").clone())
+        if number > 0 { return (i, (number - 1).to_u64()) }
+    }
+    fail core.evidence.Absent { field: "line of the log with the number of the virtual pad" }
+}
+
+priv fn both_allow(limits: Vec<values.Limit>, number: i64) -> bool {
+    for limit in limits { if !limit.allows(number.to_f64()) { return false } }
+    !limits.is_empty()
+}
+
+priv fn is_stick(guest: i64, sdl: i64, rule: values.PadRule) -> bool {
+    if sdl == 0 { return rule.stick_at_rest.allows(guest.to_f64()) }
+    let along = if sdl > 0 { guest } else { -guest }
+    if std.i64.abs(sdl) >= FULL { rule.stick_full.allows(along.to_f64()) } else { both_allow(rule.stick_half, along) }
+}
+
+priv fn is_trigger(guest: u64, sdl: i64, rule: values.PadRule) -> bool {
+    if sdl == 0 { guest == 0 } else if sdl >= FULL { guest == PRESSED } else { both_allow(rule.trigger_half, guest.to_i64()) }
+}
+
+// The y of a stick grows downward in SDL (https://wiki.libsdl.org/SDL3/SDL_GetGamepadAxis) and upward on the console.
+priv fn upward(sdl: i64) -> i64 { std.num.min(-sdl, FULL) }
+
+pub fn matches(report: Report, state: values.PadState, rule: values.PadRule) -> bool {
+    let buttons: u64 = 0
+    for (name, bit) in DIGITAL { if state.buttons.contains(name) { buttons += bit } }
+    if report.buttons != buttons || report.analog.len() != RIGHT_TRIGGER + 1 { return false }
+    for i in 0..ANALOG.len() { if report.analog[i] != (if state.buttons.contains(ANALOG[i]) { PRESSED } else { 0 }) { return false } }
+    is_trigger(report.analog[LEFT_TRIGGER], state.lt, rule) && is_trigger(report.analog[RIGHT_TRIGGER], state.rt, rule)
+        && is_stick(report.lx, state.lx, rule) && is_stick(report.ly, upward(state.ly), rule) && is_stick(report.rx, state.rx, rule) && is_stick(report.ry, upward(state.ry), rule)
+}
+
+pub fn text(state: values.PadState) -> str {
+    let parts = state.buttons.clone()
+    for (name, value) in [("lx", state.lx), ("ly", state.ly), ("rx", state.rx), ("ry", state.ry), ("lt", state.lt), ("rt", state.rt)] { if value != 0 { parts.push("$name=$value") } }
+    if parts.is_empty() { "neutral" } else { std.text.join(parts, "+") }
+}
+
+priv fn held(reports: Vec<Report>, before: u64) -> Option<Report> {
+    let out: Option<Report> = .None
+    for report in reports { if report.line < before { out = .Some(report.clone()) } }
+    out
+}
+
+priv struct Seen { priv log: Vec<core.log.Line>, priv sent: Vec<Sent>, priv reports: Vec<Report>, priv rule: values.PadRule }
+
+priv fn Seen.end_of(s: Seen, i: u64) -> u64 { if i + 1 < s.sent.len() { s.sent[i + 1].line } else { s.log.len() } }
+
+priv fn Seen.arrived_after(s: Seen, i: u64) -> Result<f64, str> fails { core.evidence.Absent } {
+    let mine = s.sent[i].state.clone()
+    let end = s.end_of(i)
+    if !(held(s.reports, end) is .Some(last) && matches(last, mine, s.rule)) { return .Err("${text(mine)} did not reach the report") }
+    let sent_at = core.logged.time_of(s.log[s.sent[i].line])?
+    for report in s.reports { if report.line > s.sent[i].line && report.line < end && matches(report, mine, s.rule) { return .Ok(core.record.needed(report.at, "the time of a report of the pad")? - sent_at) } }
+    .Err("${text(mine)} has no report of its own")
+}
+
+priv fn judge_states(log: [core.log.Line], states: Vec<values.PadState>, rule: values.PadRule) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let (_, port) = port_of_the_virtual_pad(log)?
+    let s = Seen { log: log.to_vec(), sent: sent(log)?, reports: [one.clone() for one in reports(log)? if one.port == port], rule: rule.clone() }
+    if s.sent.is_empty() { fail core.evidence.Absent { field: "states of the virtual pad in the log" } }
+    if s.reports.is_empty() { return .Fail("the game never reported port $port") }
+    let neutral = values.PadState {}
+    let wrong: Vec<str> = []
+    let slowest = 0.0
+    let from: u64 = 0
+    for wanted in states {
+        let at: Option<u64> = .None
+        for i in from..s.sent.len() { if at.is_none() && s.sent[i].state == wanted { at = .Some(i) } }
+        let .Some(i) = at else { wrong.push("${text(wanted)} was not sent"); continue }
+        from = i + 1
+        let was_neutral = i > 0 && s.sent[i - 1].state == neutral && held(s.reports, s.sent[i].line) is .Some(before) && matches(before, neutral, rule)
+        if !was_neutral { wrong.push("before ${text(wanted)} the pad was not neutral"); continue }
+        match s.arrived_after(i)? { .Ok(after) => { slowest = std.f64.max(slowest, after) }, .Err(why) => wrong.push(why.clone()) }
+    }
+    let time = core.measured.one(slowest, .Seconds, [rule.within.clone()])
+    if !time.holds() { wrong.push("the slowest state took ${time.text}") }
+    if !wrong.is_empty() { return .Fail("${wrong.len()} faults in ${states.len()} states of the pad: ${std.text.join(wrong, "; ")}") }
+    core.Verdict.passed(states.len()).saw("${states.len()} states reached the report, each behind a neutral one, the slowest after ${time.text}")
+}
+
+priv fn judge_port(log: [core.log.Line], within: values.Limit) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let (plugged, port) = port_of_the_virtual_pad(log)?
+    for report in reports(log)? {
+        if report.port != port || report.line < plugged { continue }
+        let time = core.measured.one(core.record.needed(report.at, "the time of a report of the pad")? - core.logged.time_of(log[plugged])?, .Seconds, [within.clone()])
+        return time.or("the game read port $port only after ${time.text}")
+    }
+    .Fail("the game never read port $port")
+}
+
+priv fn judge_opens(start: core.record.Start, log: [core.log.Line], button: str, state: str, from: str, presses: values.Limit) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let mark = start.mark(from)?
+    let calls = core.record.needed(start.calls, "the calls of the bridge")?
+    if [call.words[0] == "press" for call in calls].contains(true) { return .Fail("the bridge pressed a button, so the pad proves nothing") }
+    let count: u64 = 0
+    for one in sent(log)? { if one.line >= mark.log_line && one.state == (values.PadState { buttons: [button.clone()] }) { count += 1 } }
+    let pressed = core.measured.one(count.to_f64(), .Count("presses of $button"), [presses.clone()])
+    let held = [core.frames.waits_for(call, state) && core.frames.answer(call) is .Some(answer) && answer.matched == .Some(true) for call in calls].contains(true)
+    if !held { return .Fail("the state $state did not hold after ${pressed.text}") }
+    if count == 0 { return .Fail("the state $state held, and the virtual pad did not press $button") }
+    pressed.or("the state $state held only after ${pressed.text}")
+}
+
+priv fn judge_other_buttons(start: core.record.Start, log: [core.log.Line], from: str) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let mark = start.mark(from)?
+    let (_, port) = port_of_the_virtual_pad(log)?
+    let mine: u64 = 0
+    for report in reports(log)? {
+        if report.line < mark.log_line { continue }
+        if report.port == port { mine += 1; continue }
+        let analog = [report.analog[i] for i in 0..std.num.min(report.analog.len(), LEFT_TRIGGER)]
+        if report.buttons != 0 || [byte != 0 for byte in analog].contains(true) { return .Fail("another controller pressed a button, so the test proves nothing: ${log[report.line].text.trim()}") }
+    }
+    if mine == 0 { return .Fail("the game reported port $port not once after the mark `$from`") }
+    core.Verdict.passed(mine).saw("$mine reports of port $port, and no button of another port")
+}
+
+priv fn judge_other_pads(log: [core.log.Line]) -> core.Verdict fails { core.Problem } {
+    let matcher = core.rules.matcher(ANY_PAD)?
+    let count: u64 = 0
+    for line in log {
+        let .Some(found) = matcher.captures(line.text) else { continue }
+        let name = (found.text(line.text, 1) ?? "").trim()
+        if !name.starts_with(NAME_OF_THE_VIRTUAL_PAD) { return .Fail("another controller is plugged in: $name") }
+        count += 1
+    }
+    if count == 0 { return .Fail("the log names no controller, not even the virtual pad") }
+    core.Verdict.passed(count).saw("the virtual pad is the only controller")
+}
+
+pub fn judge(part: values.PadPart, start: core.record.Start, log: [core.log.Line]) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    match part {
+        .PortRead(within) => judge_port(log, within)?,
+        .States { states, rule } => judge_states(log, states, rule)?,
+        .Opens { button, state, from, presses } => judge_opens(start, log, button, state, from, presses)?,
+        .NoOtherButton(from) => judge_other_buttons(start, log, from)?,
+        .NoOtherPad => judge_other_pads(log)?,
+    }
+}

@@ -143,6 +143,42 @@ test "each part of a criterion counts as a criterion of its own does" {
     assert deadline(values.Check { rows: [row("scene.quit", .All([.Quit(.Code), .Quit(.Time(TIME))]))], ..scene() }, .Quit)?.value == 10.0
 }
 
+priv fn first_start(second: str) -> values.Check {
+    let look = values.Act.Build { act: .LookAtFiles("after") }
+    values.Check {
+        mode: .FirstStart
+        rows: [
+            row("firststart.files", .Files { when: "after", facts: [] }), values.Row { starts: ["second"], ..row("firststart.fewer", .Compiles(.FewerThan("first"))) },
+            values.Row { starts: ["second"], ..row("firststart.window", .WindowShown("open")) }, row("firststart.signal", .EndedOnSignal(TIME)),
+        ]
+        visit: .Some(values.Visit { settings: "", switches: [], acts: [look, .Build(.AskToEnd)] })
+        later: [values.Visit { settings: "", switches: [], start: second.clone(), code: .OfTheStartBefore, acts: [.Build(.LookAtWindows("open"))] }]
+    }
+}
+
+test "each start gives what its own criteria read" {
+    assert faults_of(first_start("second")) == []
+    let moved = first_start("second")
+    moved.rows[2].starts = ["first"]
+    assert faults_of(moved) == ["Linux firststart: firststart.window needs the look at the windows open, and nothing in the visit gives it"]
+    moved.rows[2] = row("firststart.other", .Compiles(.AsManyAs("third")))
+    assert faults_of(moved) == ["Linux firststart: firststart.other names the start third, and no visit has it"]
+    assert faults_of(first_start("other")) == ["Linux firststart: firststart.fewer names the start second, and no visit has it", "Linux firststart: firststart.window names the start second, and no visit has it"]
+    let twice = first_start("second")
+    twice.later.push(twice.later[0].clone())
+    assert faults_of(twice) == ["Linux firststart: the start second stands twice"]
+    let without = first_start("second")
+    without.rows.pop() catch { NotFound { .. } => { assert false; return } }
+    assert faults_of(without) == ["Linux firststart: no row limits the time of the signal to end"]
+}
+
+test "the acts that nothing drives yet are named, each once" {
+    assert not_driven(scene()) == [] && not_driven(first_start("second")) == ["a second start", "the first build"]
+    let turns = values.Turns { switches: [], seconds: 1, windows: 1 }
+    let check = values.Check { visit: .Some(values.Visit { settings: "", switches: [], acts: [.Turns(turns.clone()), .Stay(second()), .Pad(.Press { button: "a", time: second() }), .DisplayRows(DISPLAY), .Turns(turns)] }), ..scene() }
+    assert not_driven(check) == ["the turns of the old and the new code", "a stay in the scene", "the virtual pad"]
+}
+
 test "a camera that does not say when the pause menu is open is a fault" {
     let number = values.GuestNumber { kind: .U32, base: 0 }
     let camera = values.Camera {
