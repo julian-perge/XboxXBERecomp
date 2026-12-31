@@ -26,27 +26,10 @@ priv fn jobs() -> Vec<Job> {
     out
 }
 
-/// The variables of a prompt of Visual Studio, because the program is built for its C++ library, as the games are.
-priv fn visual_studio() -> Vec<(str, str)> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
-    let programs = std.sys.Env.var("ProgramFiles(x86)") ?? ""
-    let tools = "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
-    let found = host.program.must(["$programs\\Microsoft Visual Studio\\Installer\\vswhere.exe", "-latest", "-products", "*", "-requires", tools, "-property", "installationPath"], ".", [])?
-    let vcvars = "${found.trim()}\\VC\\Auxiliary\\Build\\vcvars64.bat"
-    let command = std.sys.Command.win_shell(std.sys.Env.var("ComSpec") ?? "cmd.exe", "\"$vcvars\" >nul && set")
-    let listed = std.sys.Process.run_status(command) catch { std.sys.IoError { .. } => fail core.Problem { why: "$vcvars does not start" } }
-    if listed.status != .Code(0) { fail core.Problem { why: "$vcvars failed: ${listed.stderr}" } }
-    let out: Vec<(str, str)> = []
-    for line in listed.stdout.replace("\r", "").lines() {
-        let at = line.find("=") ?? 0
-        if at > 0 { out.push((line[..at].clone(), line[at + 1..].clone())) }
-    }
-    out
-}
-
 pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let sources: Vec<str> = ["tests/log/host.cpp", "runtime/core/log.cpp"]
     if std.os.target() is .Windows {
-        live.cxx.compile_with(mut place, "host", ["-DNDEBUG", "--target=x86_64-pc-windows-msvc", "-D_CRT_SECURE_NO_WARNINGS"], sources, visual_studio()?)?
+        live.cxx.compile_with(mut place, "host", ["-DNDEBUG", "--target=x86_64-pc-windows-msvc", "-D_CRT_SECURE_NO_WARNINGS"], sources, .VisualStudio)?
     } else {
         live.cxx.compile(mut place, "host", ["-DNDEBUG", "-pthread"], sources)?
     }

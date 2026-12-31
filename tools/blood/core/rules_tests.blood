@@ -32,3 +32,34 @@ test "each file beside the records needs the command that made it, and so does e
     let bad = fixtures_in("[[fixture]]\nfile = \"assets/a.xbe\"\n[[fixture]]\nfile = \"gone\"\ncommand = \"make gone\"\n")?
     assert fixtures(["assets/a.xbe"], [], bad).wrong == ["tests/compare/FIXTURES.toml names no command for `assets/a.xbe`", "tests/compare/FIXTURES.toml names `gone`, which is not there"]
 }
+
+priv fn change(path: str, old: Option<str>, new: Option<str>) -> Change { Change { path: path.clone(), old: old.clone(), new: new.clone() } }
+
+priv fn fix_with(message: str, more: Vec<Change>) -> Branch {
+    let changes: Vec<Change> = [change("runtime/a.cpp", .Some("int a;\n"), .Some("int a = 1;\n"))]
+    changes.append_cloned(more)
+    Branch { commits_without_merges: [Commit { short_sha: "abc1234", message: message.clone(), changes: changes.clone() }], base_to_head: changes }
+}
+
+test "a reason of 19 letters does not stand in for a test, and one of 20 does" {
+    assert fixes(fix_with("fix: a\n\nFixes #1\n\nUntested: 1234567890123456789", []))?.wrong.len() == 1
+    assert fixes(fix_with("fix: a\n\nFixes #1\n\nUntested: 12345678901234567890", []))?.wrong.is_empty()
+}
+
+test "a check that moved to another test proves no fix, and a new one does" {
+    let moved: Vec<Change> = [change("tests/a/host.cpp", .Some("one();\ntwo();\n"), .Some("one();\n")), change("tests/b/host.cpp", .None, .Some("  two();\n"))]
+    assert fixes(fix_with("fix: a\n\nFixes #1", moved))?.wrong.len() == 1
+    assert fixes(fix_with("fix: a\n\nFixes #1", [change("tests/b/host.cpp", .None, .Some("three();\n"))]))?.wrong.is_empty()
+}
+
+test "a message box in another file than the one that owns it is found" {
+    let box = "void a() { SDL_ShowSimpleMessageBox(0, 0, 0, 0); }\n"
+    let found = calls([Source { path: "runtime/app/message.cpp", text: box.clone() }, Source { path: "runtime/b.cpp", text: "\n$box" }])?
+    assert found.wrong.len() == 1
+    assert found.wrong[0].starts_with("runtime/b.cpp:2: SDL_ShowSimpleMessageBox belongs in runtime/app/message.cpp")
+}
+
+test "a script that only the whole branch adds is found, because a merge commit added it" {
+    let branch = Branch { commits_without_merges: [], base_to_head: [change("tests/odd/run.py", .None, .Some("a\n")), change("tools/old.py", .Some("a\n"), .Some("b\n"))] }
+    assert scripts(branch).wrong == ["the branch adds tests/odd/run.py: write a new tool or test in Blood, in tools/blood"]
+}

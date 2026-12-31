@@ -20,6 +20,9 @@ pub enum Build {
     Cmake
 }
 
+@derive(Copy)
+pub enum Toolchain { OnPath, VisualStudio }
+
 const FLAGS: [str; 7] = ["-std=c++20", "-O1", "-g", "-Wall", "-Wextra", "-I", "runtime"]
 
 /// The path of a program in the build folder.
@@ -29,12 +32,13 @@ pub fn file_name(program: str) -> str { if std.os.target() is .Windows { "$progr
 
 /// Compiles and links the sources to `name`, from the root of the SDK. `more` follows the flags of every program.
 pub fn compile(mut place: live.place.Place, name: str, more: [str], sources: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    compile_with(mut place, name, more, sources, [])?
+    compile_with(mut place, name, more, sources, .OnPath)?
 }
 
-/// The same with other variables for the compiler.
-pub fn compile_with(mut place: live.place.Place, name: str, more: [str], sources: [str], env: Vec<(str, str)>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+/// The same with the C++ library of another toolchain.
+pub fn compile_with(mut place: live.place.Place, name: str, more: [str], sources: [str], toolchain: Toolchain) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     host.files.make_folder(place.out)?
+    let env: Option<Vec<(str, str)>> = .None
     let clang: Vec<str> = ["clang++"]
     for word in FLAGS { clang.push(word.clone()) }
     for word in more { clang.push(word.clone()) }
@@ -47,14 +51,33 @@ pub fn compile_with(mut place: live.place.Place, name: str, more: [str], sources
         compile.append_move(["-c", source.clone(), "-o", std.path.join(place.out, object)])
         link.push(std.path.join(place.out, object))
         let others = [other.clone() for other in sources if other != source]
-        made(mut place, live.built.Product { command: compile, folder: place.out.clone(), names: [object], other_sources: others }, env)?
+        made(mut place, live.built.Product { command: compile, folder: place.out.clone(), names: [object], other_sources: others }, mut env, toolchain)?
     }
-    made(mut place, live.built.Product { command: link, folder: place.out.clone(), names: [file_name(name)] }, env)?
+    made(mut place, live.built.Product { command: link, folder: place.out.clone(), names: [file_name(name)] }, mut env, toolchain)?
 }
 
-priv fn made(mut place: live.place.Place, product: live.built.Product, env: Vec<(str, str)>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+/// The variables of a prompt of Visual Studio, because the program is built for its C++ library, as the games are.
+priv fn visual_studio() -> Vec<(str, str)> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let programs = std.sys.Env.var("ProgramFiles(x86)") ?? ""
+    let tools = "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+    let found = host.program.must(["$programs\\Microsoft Visual Studio\\Installer\\vswhere.exe", "-latest", "-products", "*", "-requires", tools, "-property", "installationPath"], ".", [])?
+    let vcvars = "${found.trim()}\\VC\\Auxiliary\\Build\\vcvars64.bat"
+    let command = std.sys.Command.win_shell(std.sys.Env.var("ComSpec") ?? "cmd.exe", "\"$vcvars\" >nul && set")
+    let listed = std.sys.Process.run_status(command) catch { std.sys.IoError { .. } => fail core.Problem { why: "$vcvars does not start" } }
+    if listed.status != .Code(0) { fail core.Problem { why: "$vcvars failed: ${listed.stderr}" } }
+    let out: Vec<(str, str)> = []
+    for line in listed.stdout.replace("\r", "").lines() {
+        let at = line.find("=") ?? 0
+        if at > 0 { out.push((line[..at].clone(), line[at + 1..].clone())) }
+    }
+    out
+}
+
+priv fn made(mut place: live.place.Place, product: live.built.Product, mut env: Option<Vec<(str, str)>>, toolchain: Toolchain) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     if live.built.take(place, product)? { return }
-    place.must(host.program.Call { words: product.command.clone(), folder: place.sdk.clone(), env: env.clone() })?
+    if env is .None { env = .Some(match toolchain { .OnPath => [], .VisualStudio => visual_studio()? }) }
+    let variables = if env is .Some(known) { known.clone() } else { Vec.new<(str, str)>() }
+    place.must(host.program.Call { words: product.command.clone(), folder: place.sdk.clone(), env: variables })?
     live.built.keep(place, product)?
 }
 
