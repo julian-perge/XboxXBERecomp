@@ -16,6 +16,10 @@
 #include <thread>
 #include <vector>
 
+#ifdef __APPLE__
+#include <fcntl.h>
+#include <sys/syslimits.h>
+#endif
 #include <unistd.h>
 
 #include "bridge/bridge.h"
@@ -291,8 +295,13 @@ void SetPad(const bridge::PadState& pad) {
 }
 
 std::string LogFile() {
+#ifdef __APPLE__
+    char path[PATH_MAX] = {};
+    return fcntl(1, F_GETPATH, path) == 0 ? path : "";
+#else
     std::error_code error;
     return fs::read_symlink("/proc/self/fd/1", error).string();
+#endif
 }
 
 std::string Status() {
