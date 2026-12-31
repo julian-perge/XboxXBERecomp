@@ -133,8 +133,10 @@ test "a build that fails again, or that cannot be judged, withdraws the pass, an
 
 test "check build refuses the variable for another program as a wrong command line, and another mode takes it" {
     provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-twice")?
+        defer std.r#test.TempDir.close_quiet(move temp)
         let said = ""
-        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("MYGAME_BIN", "/another/program")?) } {
+        provide { std.sys.Env.Overlay(home_in(host.files.absolute(temp.path())?)?.set("MYGAME_BIN", "/another/program")?) } {
             let _ = run(built_game(), .Build, with_package(.None)) catch { cli.Usage { message, code, .. } => { said = "$code: $message"; recomp.Done.Data }, core.Problem { .. } | core.run.Interrupted { .. } => recomp.Done.No }
             assert (try refuse_another_program(built_game(), .Speed)).is_ok()
         }
