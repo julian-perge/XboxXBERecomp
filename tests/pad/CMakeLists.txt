@@ -6,6 +6,8 @@ if(NOT SDL3_FOUND)
     include(FetchContent)
     set(SDL_SHARED OFF)
     set(SDL_STATIC ON)
+    # recomp mutations links the installed SDL, because a build of its own takes over a minute.
+    set(SDL_INSTALL ON)
     set(SDL_TEST_LIBRARY OFF)
     # The test needs only the gamepads, and the rest is half of the compile.
     # On Linux, SDL without a window needs SDL_UNIX_CONSOLE_BUILD.

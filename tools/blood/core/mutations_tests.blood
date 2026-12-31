@@ -1,0 +1,80 @@
+namespace core.mutations
+
+const FILE: str = """
+    check = "rules.calls"
+    file = "tools/blood/core/rules.blood"
+    search = "late >= limit"
+    replace = "late > limit"
+    expect = "a.cpp:3"
+    why = "a reason"
+    """
+
+priv fn mutation() -> Mutation fails { core.Problem } { Mutation.parse("border", FILE)? }
+
+priv fn report(lines: Vec<str>) -> Run { outcomes_in("a log\n${std.text.join(lines, "\n")}\nVERDICT whatever\n", "Game") }
+
+priv fn both_pass() -> Run { report(["PASS Game rules.calls: 1 compared", "PASS Game rules.fixes: 1 compared"]) }
+
+priv fn refusal(clean: Run, faulty: Run) -> str fails { core.Problem } {
+    match try mutation()?.caught(clean, faulty) { .Ok(text) => "caught: $text", .Err(e) => e.why.clone() }
+}
+
+test "a failure of the named criterion with the expected text is caught" {
+    assert refusal(both_pass(), report(["FAIL Game rules.calls: runtime/a.cpp:3: MessageBoxW", "PASS Game rules.fixes: 1 compared"]))? == "caught: runtime/a.cpp:3: MessageBoxW"
+}
+
+test "a check that still passes, or fails with another text, has not caught the fault" {
+    assert refusal(both_pass(), both_pass())? == "not caught: rules.calls is still PASS with the fault in tools/blood/core/rules.blood"
+    assert refusal(both_pass(), report(["FAIL Game rules.calls: no file", "PASS Game rules.fixes: 1 compared"]))? == "not caught: rules.calls fails with another text: no file"
+}
+
+test "a failure of another criterion has not caught the fault, with the named one or without it" {
+    let other = "FAIL Game rules.fixes: a.cpp:3"
+    assert refusal(both_pass(), report(["PASS Game rules.calls: 1 compared", other.clone()]))? == "not caught: rules.calls is still PASS with the fault in tools/blood/core/rules.blood"
+    assert refusal(both_pass(), report(["FAIL Game rules.calls: a.cpp:3", other]))?.starts_with("not caught by rules.calls alone: rules.fixes changed too")
+    assert refusal(both_pass(), report(["FAIL Game rules.calls: a.cpp:3"]))? == "not caught, because the report lost the line of rules.fixes"
+}
+
+test "a fault that does not compile, or that ends the program, is not caught" {
+    assert refusal(both_pass(), .DoesNotCompile("a.cpp:3: syntax error"))? == "not caught, because the changed file does not compile: a.cpp:3: syntax error"
+    assert refusal(both_pass(), report(["FAIL Game rules.calls: its build: clang++ a.cpp:3 ended with 1", "PASS Game rules.fixes: 1 compared"]))?.starts_with("not caught, because the changed file does not compile")
+    assert refusal(both_pass(), outcomes_in("FAIL Game rules.calls: a.cpp:3\n", "Game"))?.starts_with("not caught, because the changed program gives no report")
+}
+
+test "a check that fails without the fault proves nothing" {
+    let faulty = report(["FAIL Game rules.calls: a.cpp:3", "PASS Game rules.fixes: 1 compared"])
+    assert refusal(faulty, faulty)? == "it fails without the fault too: rules.calls: a.cpp:3"
+    assert refusal(report(["PASS Game rules.fixes: 1 compared"]), faulty)? == "its check has no criterion `rules.calls`"
+}
+
+priv fn refused(m: Mutation, source: str) -> str { m.planted(source) catch { core.Problem { why } => why.clone() } }
+
+test "the search text stands exactly once" {
+    let m = mutation()?
+    assert m.planted("if late >= limit {}")? == "if late > limit {}"
+    assert refused(m, "if late > limit {}") == "the search text stands 0 times in tools/blood/core/rules.blood, not once"
+    assert refused(m, "late >= limit late >= limit") == "the search text stands 2 times in tools/blood/core/rules.blood, not once"
+}
+
+test "a fault is written only into a file of the copy" {
+    let copied: Vec<str> = ["tools/blood/core/rules.blood"]
+    mutation()?.refuse_file_outside_copy(copied)?
+    for path in ["../real/tools/blood/core/rules.blood", "/tools/blood/core/rules.blood", "tools/../tools/blood/core/rules.blood", "sdk/tools/blood/core/rules.blood"] {
+        let elsewhere = Mutation { file: path.clone(), ..mutation()? }
+        let refused = try elsewhere.refuse_file_outside_copy(copied)
+        assert refused is .Err(_)
+    }
+}
+
+test "a file with a missing, an empty or an unknown key is refused, and so is one that changes nothing" {
+    for (from_text, to_text) in [("why = \"a reason\"", ""), ("a reason", ""), ("why", "reason"), ("late > limit", "late >= limit"), ("rules.calls", "rules"), ("expect = \"a.cpp:3\"", "expect = 3")] {
+        let parsed = try Mutation.parse("border", FILE.replace(from_text, to_text))
+        assert parsed is .Err(_)
+    }
+}
+
+test "a check that needs another system is not run" {
+    let clean = report(["NOT RUN Game rules.calls: needs Windows"])
+    assert mutation()?.not_run_here(clean) == .Some("needs Windows")
+    assert mutation()?.not_run_here(both_pass()) == .None
+}

@@ -10,6 +10,8 @@ pub struct Options {
 
 const NO_COMMITS: str = "the branch has no commit of its own"
 const NO_RUNTIME: str = "this repository has no runtime"
+const TABLE: str = "tools/blood/live/table.blood"
+const NO_TABLE: str = "this repository has no table of tests"
 
 priv fn sources(root: str) -> Vec<core.rules.Source> needs { std.sys.Fs } fails { core.Problem } {
     let folder = std.path.join(root, "runtime")
@@ -20,20 +22,34 @@ priv fn sources(root: str) -> Vec<core.rules.Source> needs { std.sys.Fs } fails 
     ]
 }
 
+priv fn fixtures(root: str) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
+    let tracked = [path.clone() for path in host.history.tracked(root)? if host.files.is_there(std.path.join(root, path))?]
+    let files = [path.clone() for path in tracked if host.files.stat(std.path.join(root, path))?.kind is .File]
+    let of_a_game = [path.clone() for path in files if core.rules.is_of_a_game(host.files.read(std.path.join(root, path))?)]
+    let named = if files.contains(core.rules.FIXTURES) { core.rules.fixtures_in(host.files.read_text(std.path.join(root, core.rules.FIXTURES))?)? } else { [] }
+    core.rules.fixtures(files, of_a_game, named)
+}
+
 pub fn run(options: Options) -> core.Report needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
     let root = host.files.absolute(options.root ?? ".")?
     let branch = host.history.branch(root, options.base)?
     let sources = sources(root)?
     let no_commits: Option<str> = if branch.commits_without_merges.is_empty() { .Some(NO_COMMITS) } else { .None }
     let no_runtime: Option<str> = if host.files.is_there(std.path.join(root, "runtime"))? { .None } else { .Some(NO_RUNTIME) }
+    let is_sdk = host.files.is_there(std.path.join(root, TABLE))?
+    let no_table: Option<str> = if is_sdk { .None } else { .Some(NO_TABLE) }
+    let rows = if is_sdk { [row.name.clone() for row in live.table() if !(row.how is .Script)] } else { Vec.new<str>() }
     let rules: Vec<(str, Option<str>, core.rules.Found)> = [
         ("calls", no_runtime, core.rules.calls(sources)?),
         ("fixes", no_commits.clone(), core.rules.fixes(branch)?),
         ("scripts", no_commits, core.rules.scripts(branch)),
+        ("faults", no_table, core.rules.faults(rows, recomp.mutations.read_all(root)?)),
+        ("fixtures", .None, fixtures(root)?),
     ]
     let criteria: Vec<core.Criterion> = []
     let lines: Vec<core.Line> = []
-    for (id, no_input, found) in rules {
+    for (rule, no_input, found) in rules {
+        let id = "rules.$rule"
         for what in found.wrong { recomp.say(what)? }
         let verdict = if no_input is .Some(why) && found.wrong.is_empty() { core.Verdict.NotRun { why: why.clone() } } else { found.verdict() }
         criteria.push(core.Criterion { id: id.clone(), may_skip: no_input.clone() })

@@ -140,6 +140,53 @@ pub fn fixes(branch: Branch) -> Found fails { core.Problem } {
     Found { wrong, count: branch.commits_without_merges.len() }
 }
 
+pub fn faults(rows: Vec<str>, mutations: Vec<core.mutations.Mutation>) -> Found {
+    let wrong: Vec<str> = []
+    for row in rows {
+        if ![m.checks_row(row) for m in mutations].contains(true) {
+            wrong.push("no file of tests/mutations has `check = \"test.$row\"`: plant a fault that this test must catch")
+        }
+    }
+    Found { wrong, count: rows.len() }
+}
+
+const COMPARE: str = "tests/compare/"
+pub const FIXTURES: str = "tests/compare/FIXTURES.toml"
+const DISC_VOLUME: u64 = 0x10000
+
+pub fn is_of_a_game(file: [u8]) -> bool {
+    let volume = "MICROSOFT*XBOX*MEDIA"
+    let end = DISC_VOLUME + volume.len()
+    std.bytes.starts_with(file, "XBEH") || file.len() >= end && std.bytes.starts_with(file[DISC_VOLUME..end], volume)
+}
+
+pub struct Fixture { pub file: str, pub command: str }
+
+pub fn fixtures_in(text: str) -> Vec<Fixture> fails { core.Problem } {
+    let table = toml.parse(text) catch { toml.Error { line, msg, .. } => fail core.Problem { why: "$FIXTURES:$line: $msg" } }
+    [
+        Fixture { file: entry.get_str("file") ?? "", command: entry.get_str("command") ?? "" }
+        for entry in table.get_array("fixture") ?? []
+    ]
+}
+
+priv fn is_record(path: str) -> bool { path.ends_with(".json") && path.split("/").len() == 4 }
+
+pub fn fixtures(tracked: Vec<str>, of_a_game: Vec<str>, named: Vec<Fixture>) -> Found {
+    let wrong: Vec<str> = []
+    let made = [fixture.file.clone() for fixture in named if !fixture.command.trim().is_empty()]
+    for path in tracked {
+        if made.contains(path) || path == FIXTURES { continue }
+        if of_a_game.contains(path) { wrong.push("$path starts like a file of a game, and $FIXTURES names no command that made it") }
+        else if path.starts_with(COMPARE) && !is_record(path) { wrong.push("$path is no record, and $FIXTURES names no command that made it") }
+    }
+    for fixture in named {
+        if fixture.command.trim().is_empty() { wrong.push("$FIXTURES names no command for `${fixture.file}`") }
+        if !tracked.contains(fixture.file) { wrong.push("$FIXTURES names `${fixture.file}`, which is not there") }
+    }
+    Found { wrong, count: tracked.len() }
+}
+
 const SCRIPTS: Vec<str> = [".py", ".sh", ".bat", ".ps1"]
 
 priv fn new_scripts(changes: Vec<Change>) -> Vec<str> {

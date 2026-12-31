@@ -28,7 +28,7 @@ const ALLOWED_CALLS: str = """
     """
 
 @derive(Copy)
-priv struct Passed { calls: u64, commits: u64 }
+priv struct Size { calls: u64 = 1, commits: u64 = 1, files: u64 }
 
 priv fn write(path: str, text: str) -> core.compare.Step { .Write { path: path.clone(), text: text.clone() } }
 
@@ -68,24 +68,30 @@ priv fn called_rules(name: str, history: Vec<core.compare.Step>, words: Vec<str>
 
 priv fn same_verdict(old: str, new: str) -> Vec<core.compare.Difference> { [differs(.Stdout, old, new, REPORT)] }
 
-priv fn passes(n: Passed) -> Vec<core.compare.Difference> { same_verdict("PASS\n", all_pass(n)) }
+priv fn passes(n: Size) -> Vec<core.compare.Difference> { same_verdict("PASS\n", report(n, "", "")) }
 
-priv fn all_pass(n: Passed) -> str {
-    "PASS MyGame calls: ${n.calls} compared\nPASS MyGame fixes: ${n.commits} compared\nPASS MyGame scripts: ${n.commits} compared\nVERDICT pass: 3 passed, 0 failed, 0 could not be judged, 0 not run\n"
+priv fn report(n: Size, broken: str, why: str) -> str {
+    let out = ""
+    let counts: Vec<(str, u64)> = [("calls", n.calls), ("fixes", n.commits), ("scripts", n.commits), ("faults", 0), ("fixtures", n.files)]
+    for (rule, count) in counts {
+        if rule == broken { out.push("FAIL MyGame rules.$rule: $why\n") }
+        else if rule == "faults" { out.push("NOT RUN MyGame rules.faults: this repository has no table of tests\n") }
+        else { out.push("PASS MyGame rules.$rule: $count compared\n") }
+    }
+    let verdict = if broken.is_empty() { "pass: 4 passed, 0 failed" } else { "fail: 3 passed, 1 failed" }
+    "${out}VERDICT $verdict, 0 could not be judged, 1 not run\n"
 }
 
-const ONE_FAILED: str = "VERDICT fail: 2 passed, 1 failed, 0 could not be judged, 0 not run\n"
-
-priv fn fix_fails(commit: str, commits: u64) -> Vec<core.compare.Difference> {
-    let (old, new) = ("$commit $NO_TEST $OLD_ADVICE\n", "$commit $NO_TEST $NEW_ADVICE")
-    same_verdict("${old}FAIL: 1 broken rules\n", "$new\nPASS MyGame calls: 1 compared\nFAIL MyGame fixes: $new\nPASS MyGame scripts: $commits compared\n$ONE_FAILED")
+priv fn fix_fails(commit: str, n: Size) -> Vec<core.compare.Difference> {
+    let new = "$commit $NO_TEST $NEW_ADVICE"
+    same_verdict("$commit $NO_TEST $OLD_ADVICE\nFAIL: 1 broken rules\n", "$new\n${report(n, "fixes", new)}")
 }
 
-priv fn script_fails(found: Vec<str>, commits: u64) -> Vec<core.compare.Difference> {
+priv fn script_fails(found: Vec<str>, n: Size) -> Vec<core.compare.Difference> {
     let lines = [ "$what: $NEW_SCRIPT" for what in found ]
     let text = std.text.join(lines, "\n")
     let more = if lines.len() == 1 { "" } else { " (and ${lines.len() - 1} more)" }
-    same_verdict("$text\nFAIL: ${lines.len()} broken rules\n", "$text\nPASS MyGame calls: 1 compared\nPASS MyGame fixes: $commits compared\nFAIL MyGame scripts: ${lines[0]}$more\n$ONE_FAILED")
+    same_verdict("$text\nFAIL: ${lines.len()} broken rules\n", "$text\n${report(n, "scripts", "${lines[0]}$more")}")
 }
 
 priv fn calls_fail() -> Vec<core.compare.Difference> {
@@ -97,7 +103,7 @@ priv fn calls_fail() -> Vec<core.compare.Difference> {
         "runtime/b.cpp:6: std::latch: $WAIT",
     ]
     let text = std.text.join(lines, "\n")
-    same_verdict("$text\nFAIL: 5 broken rules\n", "$text\nFAIL MyGame calls: ${lines[0]} (and 4 more)\nPASS MyGame fixes: 1 compared\nPASS MyGame scripts: 1 compared\n$ONE_FAILED")
+    same_verdict("$text\nFAIL: 5 broken rules\n", "$text\n${report(Size { calls: 2, files: 7 }, "calls", "${lines[0]} (and 4 more)")}")
 }
 
 priv fn exit_becomes(old: u64, new: u64, why: str) -> core.compare.Difference { differs(.Exit, "$old", "$new", why) }
@@ -105,30 +111,30 @@ priv fn exit_becomes(old: u64, new: u64, why: str) -> core.compare.Difference { 
 pub fn rules() -> core.compare.Tool {
     let fix = write("runtime/a.cpp", "int a = 1;\n")
     let cases: Vec<core.compare.Case> = [
-        rules_case("no_rule_applies", after_main([[write("README.md", "a\n")], commit("docs: say what a is\n\nFixes #1")]), passes(Passed { calls: 1, commits: 1 })),
-        rules_case("a_fix_without_a_test", after_main([[fix.clone()], commit("fix: start a\n\nCloses #12")]), fix_fails("c5e809f 'fix: start a'", 1)),
-        rules_case("a_fix_with_a_link_in_the_title", after_main([[write("tools/a.txt", "a\n")], commit("Resolved: https://github.com/a/b/issues/7")]), fix_fails("4b128f7 'Resolved: https://github.com/a/b/issues/7'", 1)),
-        rules_case("a_fix_with_a_line_in_a_test", after_main([[fix.clone(), write("tests/a/host.cpp", "int main() {}\nassert(a == 1);\nassert(b == 1);\n")], commit("fix: start a\n\nFixes #12")]), passes(Passed { calls: 1, commits: 1 })),
-        rules_case("a_fix_with_a_test_in_another_commit", after_main([[fix.clone()], commit("fix: start a\n\nFixes #12"), [write("tests/b/host.cpp", "assert(b);\n")], commit("test: b")]), passes(Passed { calls: 1, commits: 2 })),
-        rules_case("a_fix_with_a_document_in_tests", after_main([[fix.clone(), write("tests/README.md", "assert\n")], commit("fix: start a\n\nFixes #12")]), fix_fails("8f2a594 'fix: start a'", 1)),
-        rules_case("a_fix_that_removes_a_known_fault", after_main([[fix.clone(), write("tests/a/known_mismatches.toml", "[[case]]\nname = \"one\"\n")], commit("fix: start a\n\nFixes #12")]), passes(Passed { calls: 1, commits: 1 })),
-        rules_case("untested_with_20_letters", after_main([[fix.clone()], commit("fix: start a\n\nFixes #12\n\nUntested: 12345678901234567890")]), passes(Passed { calls: 1, commits: 1 })),
-        rules_case("untested_with_19_letters", after_main([[fix.clone()], commit("fix: start a\n\nFixes #12\n\nUntested: 1234567890123456789")]), fix_fails("32489a5 'fix: start a'", 1)),
+        rules_case("no_rule_applies", after_main([[write("README.md", "a\n")], commit("docs: say what a is\n\nFixes #1")]), passes(Size { files: 6 })),
+        rules_case("a_fix_without_a_test", after_main([[fix.clone()], commit("fix: start a\n\nCloses #12")]), fix_fails("c5e809f 'fix: start a'", Size { files: 5 })),
+        rules_case("a_fix_with_a_link_in_the_title", after_main([[write("tools/a.txt", "a\n")], commit("Resolved: https://github.com/a/b/issues/7")]), fix_fails("4b128f7 'Resolved: https://github.com/a/b/issues/7'", Size { files: 6 })),
+        rules_case("a_fix_with_a_line_in_a_test", after_main([[fix.clone(), write("tests/a/host.cpp", "int main() {}\nassert(a == 1);\nassert(b == 1);\n")], commit("fix: start a\n\nFixes #12")]), passes(Size { files: 5 })),
+        rules_case("a_fix_with_a_test_in_another_commit", after_main([[fix.clone()], commit("fix: start a\n\nFixes #12"), [write("tests/b/host.cpp", "assert(b);\n")], commit("test: b")]), passes(Size { commits: 2, files: 6 })),
+        rules_case("a_fix_with_a_document_in_tests", after_main([[fix.clone(), write("tests/README.md", "assert\n")], commit("fix: start a\n\nFixes #12")]), fix_fails("8f2a594 'fix: start a'", Size { files: 6 })),
+        rules_case("a_fix_that_removes_a_known_fault", after_main([[fix.clone(), write("tests/a/known_mismatches.toml", "[[case]]\nname = \"one\"\n")], commit("fix: start a\n\nFixes #12")]), passes(Size { files: 5 })),
+        rules_case("untested_with_20_letters", after_main([[fix.clone()], commit("fix: start a\n\nFixes #12\n\nUntested: 12345678901234567890")]), passes(Size { files: 5 })),
+        rules_case("untested_with_19_letters", after_main([[fix.clone()], commit("fix: start a\n\nFixes #12\n\nUntested: 1234567890123456789")]), fix_fails("32489a5 'fix: start a'", Size { files: 5 })),
         core.compare.Case {
-            wanted: [exit_becomes(1, 0, BLOOD_TESTS_COUNT), differs(.Stdout, "785cbef 'fix: start a' $NO_TEST $OLD_ADVICE\nFAIL: 1 broken rules\n", all_pass(Passed { calls: 1, commits: 1 }), BLOOD_TESTS_COUNT)],
+            wanted: [exit_becomes(1, 0, BLOOD_TESTS_COUNT), differs(.Stdout, "785cbef 'fix: start a' $NO_TEST $OLD_ADVICE\nFAIL: 1 broken rules\n", report(Size { files: 6 }, "", ""), BLOOD_TESTS_COUNT)],
             ..rules_case("a_fix_with_a_test_that_starts_programs", after_main([[fix.clone(), write("tools/blood/live/own/a.blood", "namespace live.own.a\n\nc.that(a == 1, \"a\")\n")], commit("fix: start a\n\nFixes #12")]), [])
         },
         core.compare.Case {
-            wanted: [exit_becomes(1, 0, BLOOD_TESTS_COUNT), differs(.Stdout, "e3c9f82 'fix: start a' $NO_TEST $OLD_ADVICE\nFAIL: 1 broken rules\n", all_pass(Passed { calls: 1, commits: 1 }), BLOOD_TESTS_COUNT)],
+            wanted: [exit_becomes(1, 0, BLOOD_TESTS_COUNT), differs(.Stdout, "e3c9f82 'fix: start a' $NO_TEST $OLD_ADVICE\nFAIL: 1 broken rules\n", report(Size { files: 6 }, "", ""), BLOOD_TESTS_COUNT)],
             ..rules_case("a_fix_with_a_unit_test", after_main([[fix.clone(), write("tools/blood/core/a_tests.blood", "namespace core\n\ntest \"b\" { assert false }\n")], commit("fix: start a\n\nFixes #12")]), [])
         },
-        rules_case("a_fix_that_renames_a_test", after_main([[fix.clone(), git(["mv", "tests/a", "tests/b"])], commit("fix: start a\n\nFixes #12")]), fix_fails("bf01483 'fix: start a'", 1)),
+        rules_case("a_fix_that_renames_a_test", after_main([[fix.clone(), git(["mv", "tests/a", "tests/b"])], commit("fix: start a\n\nFixes #12")]), fix_fails("bf01483 'fix: start a'", Size { files: 5 })),
         core.compare.Case {
-            wanted: [exit_becomes(0, 1, MOVED), differs(.Stdout, "PASS\n", "1d3e3fa 'fix: start a' $NO_TEST $NEW_ADVICE\nPASS MyGame calls: 1 compared\nFAIL MyGame fixes: 1d3e3fa 'fix: start a' $NO_TEST $NEW_ADVICE\nPASS MyGame scripts: 1 compared\n$ONE_FAILED", MOVED)],
+            wanted: [exit_becomes(0, 1, MOVED), differs(.Stdout, "PASS\n", "1d3e3fa 'fix: start a' $NO_TEST $NEW_ADVICE\n${report(Size { files: 6 }, "fixes", "1d3e3fa 'fix: start a' $NO_TEST $NEW_ADVICE")}", MOVED)],
             ..rules_case("a_fix_that_moves_a_check_to_another_test", after_main([[fix.clone(), write("tests/a/host.cpp", "int main() {}\n"), write("tests/c/host.cpp", "  assert(a == 1);\n")], commit("fix: start a\n\nFixes #12")]), [])
         },
         core.compare.Case {
-            wanted: [exit_becomes(0, 1, MOVED), differs(.Stdout, "PASS\n", "aabbcb9 'fix: start a' $NO_TEST $NEW_ADVICE\nPASS MyGame calls: 1 compared\nFAIL MyGame fixes: aabbcb9 'fix: start a' $NO_TEST $NEW_ADVICE\nPASS MyGame scripts: 1 compared\n$ONE_FAILED", MOVED)],
+            wanted: [exit_becomes(0, 1, MOVED), differs(.Stdout, "PASS\n", "aabbcb9 'fix: start a' $NO_TEST $NEW_ADVICE\n${report(Size { files: 5 }, "fixes", "aabbcb9 'fix: start a' $NO_TEST $NEW_ADVICE")}", MOVED)],
             ..rules_case("a_fix_that_moves_a_unit_test", after_main([[fix.clone(), git(["rm", "--quiet", "tests/a_tests.blood"]), write("tests/b_tests.blood", "namespace b\n\ntest \"a\" { assert true }\n")], commit("fix: start a\n\nFixes #12")]), [])
         },
         rules_case("forbidden_calls", after_main([[write("runtime/b.cpp", FORBIDDEN_CALLS), write("runtime/gate.h", "extern std::atomic<bool> ready;\n")], commit("feat: b")]), calls_fail()),
@@ -137,17 +143,17 @@ pub fn rules() -> core.compare.Tool {
             write("runtime/app/message.cpp", "void a() { MessageBoxW(0, 0, 0, 0); }\n"),
             write("runtime/core/log.cpp", "void a() { std::_Exit(1); }\n"),
             write("runtime/notes.txt", "MessageBoxW(0, 0, 0, 0)\n"),
-        ], commit("feat: b")]), passes(Passed { calls: 4, commits: 1 })),
+        ], commit("feat: b")]), passes(Size { calls: 4, files: 9 })),
         rules_case("new_scripts", after_main([
             [write("tools/a.py", "a\n"), write("tests/deep/er/b.ps1", "a\n"), write("c.sh", "a\n"), write("tools/d.pyi", "a\n")], commit("feat: a"),
             [write("tools/old.py", "print(2)\n"), git(["mv", "tests/a_tests.blood", "tests/z.bat"])], commit("feat: b"),
-        ]), script_fails(["fb9ef8b adds tests/z.bat", "d497c87 adds tests/deep/er/b.ps1", "d497c87 adds tools/a.py"], 2)),
-        rules_case("a_script_with_another_name", after_main([[git(["mv", "tools/old.py", "tools/new.py"])], commit("feat: a")]), script_fails(["5fbaf35 adds tools/new.py"], 1)),
-        rules_case("a_script_that_is_gone_again", after_main([[write("tools/a.py", "a\n")], commit("feat: a"), [git(["rm", "--quiet", "tools/a.py"])], commit("feat: b")]), script_fails(["70fdfcb adds tools/a.py"], 2)),
-        rules_case("a_script_that_only_a_merge_adds", merged([write("tests/odd/run.py", "a\n")]), script_fails(["the branch adds tests/odd/run.py"], 1)),
-        rules_case("a_script_from_main", merged([]), passes(Passed { calls: 1, commits: 1 })),
-        rules_case("no_commit", after_main([]), same_verdict("PASS\n", "PASS MyGame calls: 1 compared\nNOT RUN MyGame fixes: the branch has no commit of its own\nNOT RUN MyGame scripts: the branch has no commit of its own\nVERDICT pass: 1 passed, 0 failed, 0 could not be judged, 2 not run\n")),
-        called_rules("another_base", after_main([[write("tools/a.py", "a\n")], commit("feat: a"), [write("README.md", "a\n")], commit("docs: a")]), ["--root", "{game}", "--base", "HEAD~1"], passes(Passed { calls: 1, commits: 1 })),
+        ]), script_fails(["fb9ef8b adds tests/z.bat", "d497c87 adds tests/deep/er/b.ps1", "d497c87 adds tools/a.py"], Size { commits: 2, files: 9 })),
+        rules_case("a_script_with_another_name", after_main([[git(["mv", "tools/old.py", "tools/new.py"])], commit("feat: a")]), script_fails(["5fbaf35 adds tools/new.py"], Size { files: 5 })),
+        rules_case("a_script_that_is_gone_again", after_main([[write("tools/a.py", "a\n")], commit("feat: a"), [git(["rm", "--quiet", "tools/a.py"])], commit("feat: b")]), script_fails(["70fdfcb adds tools/a.py"], Size { commits: 2, files: 5 })),
+        rules_case("a_script_that_only_a_merge_adds", merged([write("tests/odd/run.py", "a\n")]), script_fails(["the branch adds tests/odd/run.py"], Size { files: 8 })),
+        rules_case("a_script_from_main", merged([]), passes(Size { files: 7 })),
+        rules_case("no_commit", after_main([]), same_verdict("PASS\n", "PASS MyGame rules.calls: 1 compared\nNOT RUN MyGame rules.fixes: the branch has no commit of its own\nNOT RUN MyGame rules.scripts: the branch has no commit of its own\nNOT RUN MyGame rules.faults: this repository has no table of tests\nPASS MyGame rules.fixtures: 5 compared\nVERDICT pass: 2 passed, 0 failed, 0 could not be judged, 3 not run\n")),
+        called_rules("another_base", after_main([[write("tools/a.py", "a\n")], commit("feat: a"), [write("README.md", "a\n")], commit("docs: a")]), ["--root", "{game}", "--base", "HEAD~1"], passes(Size { files: 7 })),
         called_rules("an_unknown_base", after_main([]), ["--root", "{game}", "--base", "nope"], [differs(.Stderr, "git diff --numstat nope...HEAD -- tests :!*.md: fatal: bad revision 'nope...HEAD'\n", "{game}: no commit nope\n", "a sentence of the new tool, not the one of git")]),
     ]
     core.compare.Tool { name: "rules", commit: RULES_COMMIT, cases }

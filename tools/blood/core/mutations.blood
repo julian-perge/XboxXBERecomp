@@ -1,0 +1,143 @@
+namespace core.mutations
+
+pub enum Check {
+    Command { words: Vec<str>, criterion: str }
+    UnitTest { name: str }
+}
+
+pub struct Mutation {
+    pub name: str
+    pub check: Check
+    pub file: str
+    pub search: str
+    pub replace: str
+    pub expect: str
+    pub why: str
+}
+
+pub const BUILD_FAILED: str = "its build: "
+const KEYS: [str; 6] = ["check", "file", "search", "replace", "expect", "why"]
+
+priv fn after_dot(name: str, check: str) -> (str, str) fails { core.Problem } {
+    let at = check.find(".") catch { NotFound { .. } => fail core.Problem { why: "$name: check `$check` is not <command>.<criterion>" } }
+    (check[..at].clone(), check[at + 1..].clone())
+}
+
+priv fn check_of(name: str, check: str) -> Check fails { core.Problem } {
+    let (command, rest) = after_dot(name, check)?
+    match command {
+        "unit" => .UnitTest(rest),
+        "test" => .Command { words: ["test", rest.clone()], criterion: rest },
+        "compare" => {
+            let (tool, case) = after_dot(name, rest)?
+            .Command { words: ["compare", tool, case], criterion: rest }
+        }
+        _ => .Command { words: [command], criterion: check.clone() },
+    }
+}
+
+pub fn Mutation.parse(name: str, text: str) -> Mutation fails { core.Problem } {
+    let table = toml.parse(text) catch { toml.Error { line, msg, .. } => fail core.Problem { why: "$name:$line: $msg" } }
+    let .Table(entries) = table else { fail core.Problem { why: "$name: it is no table" } }
+    for entry in entries { if !KEYS.to_vec().contains(entry.key) { fail core.Problem { why: "$name: no key `${entry.key}`" } } }
+    let values: Vec<str> = []
+    for key in KEYS {
+        let .Some(value) = table.get_str(key) else { fail core.Problem { why: "$name: `$key` is not there or is no text" } }
+        if value.is_empty() && key != "replace" { fail core.Problem { why: "$name: `$key` is empty" } }
+        values.push(value)
+    }
+    if values[2] == values[3] { fail core.Problem { why: "$name: `replace` is `search`, so it plants no fault" } }
+    Mutation {
+        name: name.clone(), check: check_of(name, values[0])?, file: values[1].clone(), search: values[2].clone(),
+        replace: values[3].clone(), expect: values[4].clone(), why: values[5].clone(),
+    }
+}
+
+pub fn Mutation.refuse_file_outside_copy(m: Mutation, copied: Vec<str>) fails { core.Problem } {
+    if !copied.contains(m.file) { fail core.Problem { why: "`${m.file}` is no tracked file of the workspace, so the fault is not written" } }
+}
+
+pub fn Mutation.planted(m: Mutation, source: str) -> str fails { core.Problem } {
+    let count = source.split(m.search).len() - 1
+    if count != 1 { fail core.Problem { why: "the search text stands $count times in ${m.file}, not once" } }
+    source.replace(m.search, m.replace)
+}
+
+pub struct Outcome { pub criterion: str, pub word: str, pub text: str }
+
+pub enum Run { Ended { outcomes: Vec<Outcome> }, NotPlanted { why: str }, DoesNotCompile { why: str }, NoReport { why: str } }
+
+const WORDS: [str; 4] = ["PASS", "FAIL", "NOT RUN", "COULD NOT JUDGE"]
+
+pub fn outcomes_in(output: str, program: str) -> Run {
+    let outcomes: Vec<Outcome> = []
+    let has_verdict = false
+    for line in output.lines() {
+        if line.starts_with("VERDICT ") { has_verdict = true }
+        for word in WORDS {
+            let head = "$word $program "
+            if !line.starts_with(head) { continue }
+            let colon = line.find_from(": ", head.len()) catch { NotFound { .. } => continue }
+            let criterion = line[head.len()..colon].clone()
+            let text = line[colon + 2..].clone()
+            outcomes.push(Outcome { criterion, word: word.clone(), text })
+        }
+    }
+    if has_verdict { return .Ended(outcomes) }
+    let lines = output.trim().lines()
+    .NoReport(if lines.is_empty() { "it printed nothing" } else { "its last line is `${lines[lines.len() - 1]}`" })
+}
+
+pub fn Mutation.criterion(m: Mutation) -> str {
+    match m.check { .Command { criterion, .. } => criterion.clone(), .UnitTest(name) => name.clone() }
+}
+
+priv fn outcome_of(run: Vec<Outcome>, criterion: str) -> Option<Outcome> {
+    for outcome in run { if outcome.criterion == criterion { return .Some(outcome.clone()) } }
+    .None
+}
+
+pub fn Mutation.not_run_here(m: Mutation, clean: Run) -> Option<str> {
+    let .Ended(outcomes) = clean else { return .None }
+    let .Some(mine) = outcome_of(outcomes, m.criterion()) else { return .None }
+    if mine.word == "NOT RUN" { .Some(mine.text) } else { .None }
+}
+
+priv fn passing(m: Mutation, clean: Run) -> Vec<Outcome> fails { core.Problem } {
+    let outcomes = match clean {
+        .Ended(outcomes) => outcomes.clone(),
+        .DoesNotCompile(why) | .NoReport(why) | .NotPlanted(why) => fail core.Problem { why: "without the fault, its check gives no report: $why" },
+    }
+    for outcome in outcomes {
+        if outcome.word == "FAIL" || outcome.word == "COULD NOT JUDGE" { fail core.Problem { why: "it fails without the fault too: ${outcome.criterion}: ${outcome.text}" } }
+    }
+    if outcome_of(outcomes, m.criterion()) is .None { fail core.Problem { why: "its check has no criterion `${m.criterion()}`" } }
+    outcomes
+}
+
+pub fn Mutation.caught(m: Mutation, clean: Run, faulty: Run) -> str fails { core.Problem } {
+    if faulty is .NotPlanted(why) { fail core.Problem { why: "the fault is not planted: $why" } }
+    let before = passing(m, clean)?
+    let after = match faulty {
+        .Ended(outcomes) => outcomes.clone(),
+        .NotPlanted(why) | .DoesNotCompile(why) => fail core.Problem { why: "not caught, because the changed file does not compile: $why" },
+        .NoReport(why) => fail core.Problem { why: "not caught, because the changed program gives no report: $why" },
+    }
+    let .Some(mine) = outcome_of(after, m.criterion()) else { fail core.Problem { why: "not caught, because the report lost the line of ${m.criterion()}" } }
+    if mine.word != "FAIL" { fail core.Problem { why: "not caught: ${m.criterion()} is still ${mine.word} with the fault in ${m.file}" } }
+    if mine.text.starts_with(BUILD_FAILED) && !m.expect.starts_with(BUILD_FAILED) { fail core.Problem { why: "not caught, because the changed file does not compile: ${mine.text}" } }
+    if !mine.text.contains(m.expect) { fail core.Problem { why: "not caught: ${m.criterion()} fails with another text: ${mine.text}" } }
+    for outcome in after {
+        let was = outcome_of(before, outcome.criterion)
+        let changed = if was is .Some(old) { old.word != outcome.word } else { true }
+        if changed && outcome.criterion != m.criterion() { fail core.Problem { why: "not caught by ${m.criterion()} alone: ${outcome.criterion} changed too: ${outcome.word} ${outcome.text}" } }
+    }
+    for old in before {
+        if outcome_of(after, old.criterion) is .None { fail core.Problem { why: "not caught, because the report lost the line of ${old.criterion}" } }
+    }
+    mine.text
+}
+
+pub fn Mutation.checks_row(m: Mutation, row: str) -> bool {
+    if m.check is .Command { words, criterion } { words[0] == "test" && criterion == row } else { false }
+}

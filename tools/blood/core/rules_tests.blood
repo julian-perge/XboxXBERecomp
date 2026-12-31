@@ -1,0 +1,34 @@
+namespace core.rules
+
+priv fn mutation(check: str) -> core.mutations.Mutation fails { core.Problem } {
+    core.mutations.Mutation.parse("one", "check = \"$check\"\nfile = \"a\"\nsearch = \"b\"\nreplace = \"c\"\nexpect = \"d\"\nwhy = \"e\"\n")?
+}
+
+test "a test without a planted fault breaks the rule" {
+    let found = faults(["files", "stand_in"], [mutation("test.files")?, mutation("compare.stand_in.one")?])
+    assert found.count == 2
+    assert found.wrong == ["no file of tests/mutations has `check = \"test.stand_in\"`: plant a fault that this test must catch"]
+}
+
+test "a table without tests fails the rule" { assert faults([], []).verdict() == .Fail("it compared nothing") }
+
+test "a file of a game is found by its start" {
+    let disc = std.bytes.Bytes.from_vec(Vec.filled(DISC_VOLUME, 0))
+    assert !is_of_a_game(disc)
+    disc.push_str("MICROSOFT*XBOX*MEDIA")
+    assert is_of_a_game(disc)
+    assert is_of_a_game(b"XBEH\x00")
+    assert !is_of_a_game(b"")
+    assert !is_of_a_game(b" XBEH")
+}
+
+test "each file beside the records needs the command that made it, and so does each file like one of a game" {
+    let tracked: Vec<str> = ["README.md", "assets/a.xbe", "tests/compare/disc/one.json", "tests/compare/disc/one.iso", FIXTURES]
+    let two: Vec<str> = ["assets/a.xbe", "tests/compare/disc/one.iso"]
+    assert fixtures(tracked, two, []).wrong.len() == 2
+    assert fixtures(tracked, [], []).wrong == ["tests/compare/disc/one.iso is no record, and tests/compare/FIXTURES.toml names no command that made it"]
+    let named = fixtures_in("[[fixture]]\nfile = \"assets/a.xbe\"\ncommand = \"make a\"\n[[fixture]]\nfile = \"tests/compare/disc/one.iso\"\ncommand = \"make one\"\n")?
+    assert fixtures(tracked, two, named).wrong.is_empty()
+    let bad = fixtures_in("[[fixture]]\nfile = \"assets/a.xbe\"\n[[fixture]]\nfile = \"gone\"\ncommand = \"make gone\"\n")?
+    assert fixtures(["assets/a.xbe"], [], bad).wrong == ["tests/compare/FIXTURES.toml names no command for `assets/a.xbe`", "tests/compare/FIXTURES.toml names `gone`, which is not there"]
+}

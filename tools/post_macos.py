@@ -36,8 +36,10 @@ STEPS = {
     "blood-lint": ["blood", "--frozen", "lint"],
     "blood-test": ["blood", "--frozen", "test"],
     "blood-build": ["blood", "--frozen", "build", "recomp.main", "-o", "out/recomp"],
+    "rules": ["blood", "--frozen", "run", "recomp.main", "--", "rules"],
     "compare": ["blood", "--frozen", "run", "recomp.main", "--", "compare"],
     "tests": ["blood", "--frozen", "run", "recomp.main", "--", "test"],
+    "mutations": ["blood", "--frozen", "run", "recomp.main", "--", "mutations"],
 }
 
 

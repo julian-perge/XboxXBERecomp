@@ -23,9 +23,9 @@ pub enum Build {
 const FLAGS: [str; 7] = ["-std=c++20", "-O1", "-g", "-Wall", "-Wextra", "-I", "runtime"]
 
 /// The path of a program in the build folder.
-pub fn program(place: live.place.Place, name: str) -> str {
-    std.path.join(place.out, if std.os.target() is .Windows { "$name.exe" } else { name.clone() })
-}
+pub fn program(place: live.place.Place, name: str) -> str { std.path.join(place.out, file_name(name)) }
+
+pub fn file_name(program: str) -> str { if std.os.target() is .Windows { "$program.exe" } else { program.clone() } }
 
 /// Compiles and links the sources to `name`, from the root of the SDK. `more` follows the flags of every program.
 pub fn compile(mut place: live.place.Place, name: str, more: [str], sources: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -41,17 +41,27 @@ pub fn compile_with(mut place: live.place.Place, name: str, more: [str], sources
     for word in sources { words.push(word.clone()) }
     words.push("-o")
     words.push(program(place, name))
+    let product = live.built.Product { command: words.clone(), folder: place.out.clone(), names: [file_name(name)] }
+    if live.built.take(place, product)? { return }
     place.must(host.program.Call { words, folder: place.sdk.clone(), env: env.clone() })?
+    live.built.keep(place, product)?
 }
 
 /// Builds targets of tests/<name>/CMakeLists.txt. Without a target it builds all of them.
-pub fn cmake(mut place: live.place.Place, name: str, targets: [str]) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+pub fn cmake(mut place: live.place.Place, name: str, targets: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let configure: Vec<str> = ["cmake", "-S", "tests/$name", "-B", place.out.clone(), "-G", "Ninja", "-DCMAKE_CXX_COMPILER=clang++"]
+    let programs = if targets.is_empty() { Vec.filled(1, "host") } else { targets.to_vec() }
+    let product = live.built.Product { command: configure.clone(), folder: place.out.clone(), names: [file_name(program) for program in programs] }
+    if live.built.take(place, product)? { return }
+    configure.append_cloned(live.built.downloads(place)?)
     place.must(host.program.Call { words: configure, folder: place.sdk.clone() })?
     let build: Vec<str> = ["cmake", "--build", place.out.clone()]
     if !targets.is_empty() { build.push("--target") }
     for target in targets { build.push(target.clone()) }
     place.must(host.program.Call { words: build, folder: place.sdk.clone() })?
+    let install: Vec<str> = ["cmake", "--install", place.out.clone(), "--prefix", std.path.join(place.out, "installed")]
+    place.must(host.program.Call { words: install, folder: place.sdk.clone() })?
+    live.built.keep(place, product)?
 }
 
 pub fn build(host: Host, name: str, mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {

@@ -67,7 +67,6 @@ pub fn table() -> Vec<Test> {
             name: "memory",
             how: .Host(live.cxx.Host { build: .Clang(["tests/memory/host.cpp", "runtime/kernel/memory.cpp"]), address_sanitizer: true }),
         },
-        Test { name: "rules", how: .Script },
         Test { name: "settings", how: .Blood(.Settings) },
         Test { name: "setup", how: .Blood(.Setup) },
         Test { name: "shader_oracle", how: .Script, only_on: .Some(.Windows) },
@@ -115,7 +114,11 @@ pub fn Test.build(t: Test, mut place: live.place.Place) needs { std.sys.Env, std
 pub fn Test.run(t: Test, mut place: live.place.Place) -> core.Verdict needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
     match t.how {
         .Script => judge(place.start(host.program.Call { words: ["uv", "run", "tests/${t.name}/run.py"], folder: place.sdk.clone() })?),
-        .Host(host) => judge(live.cxx.run(host, mut place)?),
+        .Host(host) => {
+            let exit = live.cxx.run(host, mut place)?
+            let failures = [line.clone() for line in place.log.lines() if line.starts_with("FAIL")]
+            if exit != 0 && !failures.is_empty() { .Fail("it ended with $exit: ${failures[0]}") } else { judge(exit) }
+        }
         .Blood(own) => {
             let c = live.checks.Checks.new()
             // A test that cannot go on fails, and keeps the checks that it made before.
