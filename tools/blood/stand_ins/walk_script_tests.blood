@@ -1,0 +1,64 @@
+namespace stand_ins.walk_script
+
+const A_LOST_PRESS_AND_A_SLOW_MENU: str = """
+    0.04 refused *2
+    0.04 yes
+    0.15 no
+    0.38 no
+    0.15 no
+    0.31 yes
+    0.15 no
+    1.01 no
+    0.47 yes
+    0.15 yes
+    """
+
+priv fn calls(name: str, script: str) -> Vec<core.record.Call> fails { core.Problem } {
+    let visit = Visit.of(name)?
+    told(visit.parts, visit.run, answers(script)?).calls.clone()
+}
+
+priv fn judged(name: str, calls: Vec<core.record.Call>) -> core.Verdict fails { core.Problem } {
+    let visit = Visit.of(name)?
+    core.walk_calls.judge(visit.parts, visit.run, calls)
+}
+
+priv fn why(verdict: core.Verdict) -> str { if verdict is .Fail(why) { why.clone() } else { "$verdict" } }
+
+test "a walk makes the calls that its own log holds, to the last one" {
+    for name in ["new-family", "saved-family", "speed", "trip", "room"] {
+        let log = calls(name, A_LOST_PRESS_AND_A_SLOW_MENU)?
+        assert log.len() >= 14
+        assert judged(name, log)? == core.Verdict.passed(log.len())
+    }
+}
+
+test "a walk that misses its state makes the calls of its log until then" {
+    let log = calls("room", "0.04 yes\n0.15 no")?
+    assert log.len() > 100
+    assert judged("room", log)? == core.Verdict.passed(log.len())
+}
+
+test "another walk, a pause that is gone, a call too few and a call too many are differences" {
+    let log = calls("new-family", A_LOST_PRESS_AND_A_SLOW_MENU)?
+    assert why(judged("room", log)?) == "call 5 is `wait --until title --frames 22` after a pause of 0.00 s, and the walk room makes `wait --until title --frames 15` after a pause of 0.00 s"
+
+    let frame = [i for i in 0..log.len() if log[i].words == ["frame"]][0]
+    let without_a_pause = log.clone()
+    for i in frame..log.len() { without_a_pause[i].at -= 0.9 }
+    assert why(judged("new-family", without_a_pause)?) == "call ${frame + 1} is `frame` after a pause of 0.10 s, not `frame` after a pause of 1.00 s"
+
+    let cut = log[..frame - 1].to_vec()
+    assert why(judged("new-family", cut)?).starts_with("call $frame is no call, and the walk new_family makes ")
+
+    let more = log.clone()
+    more.push(core.record.Call { words: ["status"], ..log[0].clone() })
+    assert why(judged("new-family", more)?).ends_with(", and the last walk has ended")
+}
+
+test "a log without calls proves nothing" { assert judged("room", [])? == .Fail("it compared nothing") }
+
+test "a walk that reads captures cannot be followed in a log of calls" {
+    let room = calls("room-alone", "0.04 yes")?
+    assert why(judged("city", room)?) == "the walk pages looks at captures, and a log of calls has none"
+}
