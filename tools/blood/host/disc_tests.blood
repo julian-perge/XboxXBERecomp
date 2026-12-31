@@ -1,0 +1,75 @@
+namespace host.disc
+
+/// A file system in which each file has `before` zeros more at its start. They take no memory.
+layer Shifted(before: u64): std.sys.Fs needs { std.sys.Fs } {
+    fn size(fd: std.os.Fd) -> u64 fails { std.sys.IoError } { std.sys.Fs.size(fd)? + before }
+    fn read_at(fd: std.os.Fd, at: u64, len: u64, mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        if at >= before { return std.sys.Fs.read_at(fd, at - before, len, mut into)? }
+        let zeros = std.num.min(len, before - at)
+        into.resize(into.len() + zeros, 0)
+        zeros
+    }
+    ..
+}
+
+priv fn small() -> Vec<core.disc_write.Item> {
+    [
+        core.disc_write.Item.File { name: "a.txt", bytes: std.bytes.of_str("text") },
+        core.disc_write.Item.Folder { name: "b", items: [core.disc_write.Item.File { name: "c.txt", bytes: std.bytes.of_str("more") }] },
+    ]
+}
+
+/// The paths of all files, and where the partition is.
+priv fn read_all() -> (Vec<str>, u64) needs { std.sys.Fs } fails { core.Problem } {
+    let disc = Disc.open("game.iso")?
+    defer Disc.close(move disc)
+    ([file.path.clone() for file in disc.files()?], disc.volume.base)
+}
+
+test "the partition is found at each known place, also behind the part that is searched" {
+    for base in [0u64, 0xFD90000, 0x18300000, 0x2080000, 0x1FB20000] {
+        provide { std.sys.MemFs, Shifted(base) } {
+            std.sys.Fs.write("game.iso", core.disc_write.build(small(), 0))?
+            assert read_all()? == (["a.txt", "b/c.txt"], base)
+        }
+    }
+}
+
+test "a folder with a table of several sectors gives every file, sorted without case" {
+    provide { std.sys.MemFs } {
+        let names = [ "${if i % 2 == 0 { "File" } else { "file" }}_${1000 + i}" for i in 0..200 ]
+        std.sys.Fs.write("game.iso", core.disc_write.build([core.disc_write.Item.File { name: name.clone(), bytes: [] } for name in names], 0))?
+        let (paths, _) = read_all()?
+        assert paths == names
+    }
+}
+
+test "a folder that is inside itself is refused" {
+    provide { std.sys.MemFs } {
+        let image = std.bytes.Bytes.from_vec(core.disc_write.build(small(), 0))
+        // The root is in sector 33, and the folder b in the next one. Its file c.txt becomes a folder with the table of b.
+        let entry: u64 = 34 * core.disc.SECTOR
+        image.put_u32_le(entry + 4, 34)
+        image.put_u32_le(entry + 8, 2048)
+        image.put_u16_le(entry + 12, 0x510)
+        std.sys.Fs.write("game.iso", image.into_vec())?
+        assert (try read_all()) is .Err(core.Problem { why }) && why == "directory at sector 34 is inside itself"
+    }
+}
+
+test "a damaged image gives files or a sentence" (seed: u64, mut t: std.Tape) {
+    provide { std.sys.MemFs } {
+        let image = std.bytes.Bytes.from_vec(core.disc_write.build(small(), 0))
+        for _ in 0..1 + t.pick(4) {
+            // The root in the descriptor, and both tables.
+            let sector = t.pick(3)
+            let at = (32 + sector) * core.disc.SECTOR + if sector == 0 { 20 + t.pick(8) } else { t.pick(40) }
+            image.copy_from_slice(at, [t.pick(256).to_u8()], 0, 1)
+        }
+        std.sys.Fs.write("game.iso", image.into_vec())?
+        match try read_all() {
+            .Ok((_, base)) => assert base == 0,
+            .Err(problem) => assert !problem.why.is_empty(),
+        }
+    }
+}

@@ -1,0 +1,86 @@
+/// Writes a made-up Xbox disc image, for the tests of the reader.
+namespace core.disc_write
+
+const FIRST_TABLE: u64 = core.disc.DESCRIPTOR + 1
+pub const TIME: u64 = 0x01C3A5B4_12345678
+
+pub enum Item {
+    File { name: str, bytes: Vec<u8> }
+    Folder { name: str, items: Vec<Item> }
+}
+
+priv fn name_of(item: Item) -> str { match item { .File { name, .. } | .Folder { name, .. } => name.clone() } }
+
+priv fn sectors(bytes: u64) -> u64 { (bytes + core.disc.SECTOR - 1) / core.disc.SECTOR }
+
+/// Where an entry stands in its table, and its two links.
+@derive(Copy)
+priv struct Slot { item: u64, at: u64, left: u64, right: u64 }
+
+/// Puts the middle of the items `from..to` into the table and both halves after it. It gives the place of the middle.
+priv fn add_slots(names: Vec<str>, from: u64, to: u64, mut end: u64, mut slots: Vec<Slot>) -> u64 {
+    if from == to { return 0 }
+    let middle = (from + to) / 2
+    let size = (core.disc.ENTRY_HEAD + names[middle].len() + 3) / 4 * 4
+    // An entry does not cross into the next sector.
+    if end / core.disc.SECTOR != (end + size - 1) / core.disc.SECTOR { end = sectors(end) * core.disc.SECTOR }
+    let at = end
+    end += size
+    let slot = slots.len()
+    slots.push(Slot { item: middle, at, left: 0, right: 0 })
+    let left = add_slots(names, from, middle, mut end, mut slots)
+    let right = add_slots(names, middle + 1, to, mut end, mut slots)
+    slots[slot].left = left
+    slots[slot].right = right
+    at
+}
+
+/// Writes the table of a folder and all that is below it. `next` is the first free sector.
+priv fn add_folder(mut image: std.bytes.Bytes, items: Vec<Item>, mut next: u64) -> core.disc.Table {
+    if items.is_empty() { return core.disc.Table { sector: 0, size: 0 } }
+    let sorted = items.clone()
+    std.sort.sort_by_key(mut sorted) { item => name_of(item) }
+    let slots: Vec<Slot> = []
+    let end: u64 = 0
+    let _ = add_slots([name_of(item) for item in sorted], 0, sorted.len(), mut end, mut slots)
+    let table = core.disc.Table { sector: next, size: sectors(end) * core.disc.SECTOR }
+    next += sectors(end)
+    image.resize(next * core.disc.SECTOR, 0xFF)
+    for slot in slots {
+        let at = table.sector * core.disc.SECTOR + slot.at
+        let (there, attributes): (core.disc.Table, u8) = match sorted[slot.item] {
+            .Folder { items: inner, .. } => (add_folder(mut image, inner, mut next), core.disc.FOLDER),
+            .File { bytes, .. } => {
+                let there = core.disc.Table { sector: next, size: bytes.len() }
+                next += sectors(bytes.len())
+                image.push_bytes(bytes)
+                image.resize(next * core.disc.SECTOR, 0)
+                (there, 0x80)
+            }
+        }
+        let name = name_of(sorted[slot.item])
+        image.put_u16_le(at, (slot.left / 4).to_u16())
+        image.put_u16_le(at + 2, (slot.right / 4).to_u16())
+        image.put_u32_le(at + 4, there.sector.to_u32())
+        image.put_u32_le(at + 8, there.size.to_u32())
+        image.put_u16_le(at + 12, attributes.to_u16() + name.len().to_u16() * 256)
+        image.copy_from_slice(at + core.disc.ENTRY_HEAD, name, 0, name.len())
+    }
+    table
+}
+
+/// The image, with `before` bytes of zeros in front of the game partition. Names are ASCII.
+pub fn build(items: Vec<Item>, before: u64) -> Vec<u8> {
+    let image = std.bytes.Bytes.zeroed(FIRST_TABLE * core.disc.SECTOR)
+    let next = FIRST_TABLE
+    let root = add_folder(mut image, items, mut next)
+    let at = core.disc.DESCRIPTOR * core.disc.SECTOR
+    image.copy_from_slice(at, core.disc.MAGIC, 0, core.disc.MAGIC.len())
+    image.put_u32_le(at + 20, root.sector.to_u32())
+    image.put_u32_le(at + 24, root.size.to_u32())
+    image.put_u64_le(at + 28, TIME)
+    image.copy_from_slice(at + core.disc.SECOND_MAGIC, core.disc.MAGIC, 0, core.disc.MAGIC.len())
+    let out = std.bytes.Bytes.zeroed(before)
+    out.push_bytes(image)
+    out.into_vec()
+}

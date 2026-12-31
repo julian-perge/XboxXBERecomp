@@ -78,9 +78,10 @@ The tools move from Python and shell to one [Blood](https://github.com/anomalyco
 ```
 blood run recomp.main -- --help
 blood run recomp.main -- xbe stand-in ..
+blood run recomp.main -- disc extract <image> assets
 ```
 
-The second line writes `assets/<xbe>` of the game folder `..` as a stand-in, so that the game builds without the game. It never replaces a file that it did not write. The executable that comes out plays no other XBE.
+The second line writes `assets/<xbe>` of the game folder `..` as a stand-in, so that the game builds without the game. It never replaces a file that it did not write. The executable that comes out plays no other XBE. The third line writes the files of an Xbox disc image into `assets`. `disc info` and `disc list` show what is in the image.
 
 A command that judges ends with a `VERDICT` line and one of these exit codes: 0 passed, 1 failed, 2 wrong command line, 3 could not be judged, 4 nothing ran.
 
