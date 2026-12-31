@@ -161,7 +161,21 @@ priv fn verdict(tool: core.compare.Tool, case: core.compare.Case, places: Places
             core.Problem { why } => return .Fail(why.clone()),
         })
     } else { .None }
-    core.compare.judge(tool, case, input, stored, old, new)
+    let system = std.os.target()
+    let read_here = if stored is .Some(r) { Option.Some(core.compare.Record { ran: ran_on(system, r.ran), ..r.clone() }) } else { Option<core.compare.Record>.None }
+    let wanted = [core.compare.Difference { old: slashes_on(system, d.old), new: slashes_on(system, d.new), ..d.clone() } for d in case.wanted]
+    core.compare.judge(tool, core.compare.Case { wanted, ..case.clone() }, input, read_here, old, new)
+}
+
+/// On Windows a `\` of a path cannot be told from another one, so there each one counts as `/`, also a doubled one as
+/// in JSON. The record and the wanted differences are read in the same way as the output of the tools.
+priv fn slashes_on(system: std.os.Os, text: str) -> str {
+    if system is .Windows { text.replace("\\\\", "\\").replace("\\", "/") } else { text.clone() }
+}
+
+priv fn ran_on(system: std.os.Os, ran: core.compare.Ran) -> core.compare.Ran {
+    let written = [core.compare.Written { text: slashes_on(system, file.text), ..file.clone() } for file in ran.written]
+    core.compare.Ran { exit: ran.exit, stdout: slashes_on(system, ran.stdout), stderr: slashes_on(system, ran.stderr), written }
 }
 
 @derive(Eq)
@@ -258,9 +272,7 @@ priv fn side(case: core.compare.Case, places: Places, files: Vec<Input>, name: s
 /// A file of `Case.texts` with its text in place of its size and hash.
 priv fn as_text(file: core.compare.Written, case: core.compare.Case, places: Places, below: str, folder: str) -> core.compare.Written needs { std.sys.Fs } fails { core.Problem } {
     if !case.texts.contains(file.path) || file.sha256 == "removed" { return file.clone() }
-    // JSON doubles the `\\` of a path of Windows.
-    let text = host.files.read_text(std.path.join(folder, file.path))?
-    let text = plain_text(if std.os.target() is .Windows { text.replace("\\\\", "\\") } else { text }, places, below)
+    let text = plain_text(host.files.read_text(std.path.join(folder, file.path))?, places, below)
     if text.is_empty() { fail core.Problem { why: "${file.path} is empty" } }
     core.compare.Written { path: file.path.clone(), size: 0, sha256: "", text }
 }
@@ -273,7 +285,7 @@ priv fn ran(ended: host.program.Ended, places: Places, game: str, written: Vec<c
 
 /// The output without what differs between two computers and between the two sides.
 priv fn plain_text(text: str, places: Places, game: str) -> str {
-    let slashes = if std.os.target() is .Windows { text.replace("\\", "/") } else { text.clone() }
+    let slashes = slashes_on(std.os.target(), text)
     slashes.replace("${places.root}/$game", "{game}").replace(places.sdk, "{sdk}").replace(places.root, "{repo}").replace(game, "{game}")
 }
 
