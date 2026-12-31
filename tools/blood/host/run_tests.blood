@@ -1,0 +1,84 @@
+namespace host.run
+
+priv fn per_system<T: std.Clone>(all: T) -> values.PerSystem<T> { values.PerSystem { macos: all.clone(), windows: all.clone(), linux: all.clone() } }
+
+priv fn game(taken_out: values.TakenOut) -> values.Game {
+    let one: values.FrameCount = 1
+    let second = values.Seconds { count: 1.0 }
+    values.Game {
+        program: "Game", title: "Game", repo: "", app: values.App { name: "", identifier: "" }, xbe: values.Xbe { sha1: "", also_accepted: [] }, env_prefix: "GAME_",
+        modes: per_system(Vec.new<str>()), walks_per_round: per_system(Option<values.Limit>.None), limits: [], places: []
+        run: .Some(values.Run {
+            stop: per_system(values.Stop.Terminate { wait: second }), crash_words: per_system("guest trap"), taken_out: per_system(taken_out), shader_cache: per_system(values.ShaderCache.Cold),
+            kept_captures: per_system(values.KeptCaptures.All), log: per_system(values.LogFile.Output { file: "run.log" }), icon_lines: per_system(Vec.new<str>()),
+            pace: values.Pace { connect: second, press: values.Frames { count: one }, gap_after_tap: second, slice_after_press: values.Frames { count: one }, slice_in_wait: values.Frames { count: one }, cuts_last_slice_to_the_limit: true },
+        })
+    }
+}
+
+const CALLER: Vec<(str, str)> = [("HOME", "/home/a"), ("GAME_STEP", "step.txt"), ("GAME_STATES", "states.toml"), ("XBE_NO_DRAW_REUSE", "1"), ("XBE_VK_DEBUG", "1"), ("XBE_MUTE", "0"), ("XBE_SKIP_LAUNCHER", "1")]
+
+priv fn given(taken_out: values.TakenOut, start: Start, name: str) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
+    let stage = host.stage.Stage.of("/checkout", "household")?
+    [value.clone() for (one, value) in environment(game(taken_out), stage, start, CALLER) if one == name]
+}
+
+test "the game gets the variables of the caller, but for the names that its values take out" {
+    provide { std.sys.MemFs } {
+        host.files.make_folder("/checkout/out/check")?
+        let names = values.TakenOut.Names { names: ["GAME_STEP", "XBE_NO_DRAW_REUSE"] }
+        assert given(names, Start {}, "HOME")? == ["/home/a"] && given(names, Start {}, "GAME_STATES")? == ["states.toml"]
+        assert given(names, Start {}, "GAME_STEP")?.is_empty() && given(names, Start {}, "XBE_NO_DRAW_REUSE")?.is_empty()
+        assert given(names, Start {}, "XBE_VK_DEBUG")? == ["1"]
+        let every = values.TakenOut.EveryXbeAnd { names: ["GAME_STEP"] }
+        assert given(every, Start {}, "XBE_VK_DEBUG")?.is_empty() && given(every, Start {}, "GAME_STEP")?.is_empty()
+        assert given(every, Start {}, "GAME_STATES")? == ["states.toml"]
+    }
+}
+
+const LAST_LINE: str = "the last line"
+
+layer WritesBeforeItsEndIsSeen(move log: str): host.system.System needs { host.system.System, std.sys.Fs } {
+    fn exit_code(mut child: std.sys.IoChild) -> Option<u64> fails { core.Problem } {
+        let code = host.system.System.exit_code(mut child)?
+        if code.is_some() { host.files.append(log, "$SOUND_IS_OFF\n$LAST_LINE\n")? }
+        code
+    }
+    ..
+}
+
+test "a line that a game writes just before its end is seen is found" {
+    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let library = match std.os.target() { .MacOs => "Game.dylib", .Windows => "Game.dll", _ => "Game.so" }
+        host.files.write("$root/built/Game", "a program that git reads")?
+        host.files.write("$root/built/$library", "a library")?
+        host.files.make_folder("$root/checkout/assets")?
+        let stage = host.stage.Stage.of("$root/checkout", "household")?
+        stage.fill(host.stage.Contents { program: "$root/built/Game" }, .Cold)?
+        let (waited, stopped) = provide { WritesBeforeItsEndIsSeen("${stage.data()}/run.log") } {
+            let r = start(game(.Names([])), stage, Start { through: ["git", "hash-object"] }) catch { _ => { assert false; return } }
+            let waited: Option<core.run.Waited> = try r.wait(.Text(LAST_LINE), 0, values.Seconds { count: 20.0 })
+            (waited, r.stop())
+        }
+        assert waited == .Some(.Found(LAST_LINE))
+        assert stopped == .Gone(0)
+    }
+}
+
+test "a check sets its own variables once, and the switches of a start win" {
+    provide { std.sys.MemFs } {
+        host.files.make_folder("/checkout/out/check")?
+        let names = values.TakenOut.Names { names: [] }
+        assert given(names, Start {}, "XBE_MUTE")? == ["1"]
+        assert given(names, Start {}, "XBE_CAPTURE_EVERY")? == ["60"]
+        assert given(names, Start {}, "XBE_CAPTURE_DIR")? == ["/checkout/out/check/household/cap"]
+        assert given(names, Start { switches: [("XBE_CAPTURE_EVERY", "1"), ("XBE_BRIDGE", "1")] }, "XBE_CAPTURE_EVERY")? == ["1"]
+        assert given(names, Start { switches: [("XBE_BRIDGE", "1")] }, "XBE_BRIDGE")? == ["1"]
+        assert given(names, Start {}, "XBE_SKIP_LAUNCHER")? == ["1"]
+        assert given(names, Start { skips_launcher: false }, "XBE_SKIP_LAUNCHER")?.is_empty()
+    }
+}
