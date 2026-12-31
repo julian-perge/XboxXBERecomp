@@ -518,6 +518,20 @@ It takes walks of both games through the host of `tests/bridge`, with the start,
 - The walks through the pages, the keyboard and the crowd reach the end of a made-up menu that is one press longer than the walk expects.
 - A walk with an unknown button and a limit in frames do not compile.
 
+## macOS apps
+
+```
+blood run recomp.main -- test mac_app mac_package mac_packed
+```
+
+The three tests run on macOS only and need no game. `mac_app` needs `cmake`, `ninja` and the network for its first build.
+
+- `mac_app` starts the runtime with a stand-in for the window, in an app and outside one. It checks which folders the game writes, which compiler and which Vulkan library it takes, and that an app never falls back to Apple's tools.
+- `mac_package` packs a made-up build with `recomp mac app`. It checks the files, modes, links, `Info.plist` and signatures of the app, and each build that is refused. It also checks that `recomp mac compiler` refuses a wrong download.
+- `mac_packed` runs `check tools` and `check package` on a made-up app with a `release.sh` and a `uv` of its own. The faults are a second PLAY that builds again, an app that writes into itself, a check of the launcher that fails and a release that fails.
+
+`compare mac_app` and `compare mac_compiler` hold both commands to the old tools. The source of LLVM has 150 MB, so no case unpacks it.
+
 ## Speed, camera and rounds
 
 ```

@@ -6,7 +6,13 @@ const PASSED: str = "PASS "
 const FAILED: str = "FAIL "
 const FINISHED: str = "finished with 0 failures"
 
-priv fn name(step: values.ReleaseStep) -> str {
+pub fn steps_before_the_start(mode: values.Mode) -> Vec<values.ReleaseStep> {
+    match mode { .Tools => [.Release, .Unpack], .Package => [.Release, .Unpack, .ReleaseCheck], _ => [] }
+}
+
+pub fn steps_after_the_play(mode: values.Mode) -> Vec<values.ReleaseStep> { if mode is .Package { [.Signature] } else { [] } }
+
+pub fn name(step: values.ReleaseStep) -> str {
     match step { .Release => "./release.sh macos", .Unpack => "the zip", .ReleaseCheck => "the release check of the zip", .Signature => "the signature of the app after the play" }
 }
 
@@ -23,7 +29,7 @@ pub fn judge_hidden(record: core.record.Record, folders: Vec<str>) -> core.Verdi
         let mine = [one.clone() for one in seen if one.path == folder]
         if mine.len() != 1 { fail core.evidence.Absent { field: "single look at the hidden folder $folder, but ${mine.len()}" } }
         if !mine[0].is_there { continue }
-        if mine[0].entries > 0 { return .Fail("the app can read $folder, and it lists ${mine[0].entries} names there") }
+        if mine[0].names_that_the_app_sees is .Some(count) { return .Fail("the app can read $folder, and it lists $count names there") }
         hidden.push(folder.clone())
     }
     if hidden.is_empty() { return .Fail("none of the folders to hide exists here: ${std.text.join(folders, ", ")}") }

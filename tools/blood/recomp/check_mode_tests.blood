@@ -63,11 +63,17 @@ test "a mode that nothing drives starts no game" {
     assert (try refuse_what_nothing_drives(values.Check { mode: .Build, ..pad })).is_ok()
 }
 
-test "the mode that builds judges what it built, and takes no package" {
+test "a mode that builds or packs judges what it made, and takes no package" {
     provide { std.sys.Host } {
-        assert (try program(my_game(), .Build, "/checkout", with_package(.Some("/package")))) == .Err(core.Problem { why: "the mode build judges the program that it builds, so it takes no package" })
+        let modes: Vec<values.Mode> = [.Build, .Tools, .Package]
+        for mode in modes {
+            assert (try program(my_game(), mode, "/checkout", with_package(.Some("/package")))) == .Err(core.Problem { why: "the mode ${mode.name()} judges the program that it builds, so it takes no package" })
+        }
         provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("MYGAME_BIN", "/another/program")?) } {
-            assert program(my_game(), .Build, "/checkout", with_package(.None))? == built_program(my_game(), "/checkout")
+            for mode in modes {
+                assert program(my_game(), mode, "/checkout", with_package(.None))? == built_program(my_game(), "/checkout")
+                assert (try refuse_another_program(my_game(), mode)) is .Err(usage) && usage.message == "MYGAME_BIN names another program, and check ${mode.name()} judges the one that it builds: unset MYGAME_BIN"
+            }
             let other = program(my_game(), .Speed, "/checkout", with_package(.None))?
             assert other == if values.System.here() is .Macos { "/another/program" } else { built_program(my_game(), "/checkout") }
         }

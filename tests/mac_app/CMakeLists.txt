@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(mac_app_test LANGUAGES CXX)
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release)
+endif()
 
 include(FetchContent)
 FetchContent_Declare(tomlplusplus GIT_REPOSITORY https://github.com/marzer/tomlplusplus.git GIT_TAG v3.4.0 GIT_SHALLOW TRUE)
@@ -19,7 +22,7 @@ add_executable(Game host.cpp ${RUNTIME}/app/main_sdl.cpp ${RUNTIME}/app/prepare.
     ${RUNTIME}/app/title_image.cpp
     ${RUNTIME}/core/host.cpp ${RUNTIME}/core/log.cpp ${RUNTIME}/kernel/crypto.cpp ${RUNTIME}/kernel/disc.cpp)
 target_compile_features(Game PRIVATE cxx_std_20)
-target_compile_definitions(Game PRIVATE XBE_VULKAN_LIBRARY="${LOADER}" GAME_SHA1="${GAME_SHA1}")
+target_compile_definitions(Game PRIVATE XBE_VULKAN_LIBRARY="${LOADER}" GAME_SHA1="92b9dce5d1340eb2a6dcf81eaf2042b0ee47940e")
 target_include_directories(Game PRIVATE ${RUNTIME} ${CMAKE_BINARY_DIR})
 target_include_directories(Game SYSTEM PRIVATE ${imgui_SOURCE_DIR} ${sdl3_SOURCE_DIR}/include)
 target_link_libraries(Game PRIVATE tomlplusplus::tomlplusplus)

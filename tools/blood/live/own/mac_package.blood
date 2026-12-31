@@ -1,0 +1,71 @@
+namespace live.own.mac_package
+
+const APP: str = "Contents"
+const PROGRAMS: [str; 4] = ["MacOS/Game 755", "Frameworks/libMoltenVK.dylib 755", "Resources/compiler/clang 755", "Resources/compiler/xbe_recomp 755"]
+const OTHER_FILES: [str; 10] = [
+    "Info.plist 644", "Resources/compiler/Game_host.cpp 644", "Resources/compiler/clang_compile.txt 644", "Resources/compiler/clang_link.txt 644", "Resources/compiler/config/found.toml 644",
+    "Resources/compiler/config/game.toml 644", "Resources/compiler/ld64.lld -> clang", "Resources/compiler/libSystem.tbd 644", "Resources/licenses/MoltenVK-LICENSE.txt 644", "_CodeSignature/CodeResources 644",
+]
+const LIBRARY_OF_HOMEBREW: str = "/opt/homebrew/opt/fake/lib/libfake.dylib"
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { live.stand_ins.build(place.sdk)? }
+
+priv fn packed(place: live.place.Place, name: str, scene: Vec<str>) -> host.program.Ended needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let words: Vec<str> = [live.stand_ins.path(place.sdk), "mac-app", place.new_folder(name.replace(" ", "-"))?, "--program", "Game", "--config", "game.toml", "--config", "found.toml"]
+    words.append_cloned(scene)
+    words.append_move([
+        "--", live.place.recomp()?, "mac", "app", "{folder}/build", "--program", "Game", "--name", "The Game's Name", "--identifier", "io.github.test.game", "--version", "0.1.0-jp.4",
+        "--configs", "{folder}/config", "--compiler", "{folder}/llvm", "--out", "{folder}/out",
+    ])
+    place.ended(host.program.Call { words, folder: place.sdk.clone() })?
+}
+
+priv fn the_app(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let done = packed(place, "app", ["--downloaded", "llvm"])?
+    let (text, lines) = (std.text.fmt_quoted("${done.stdout}${done.stderr}"), done.stdout.lines())
+    c.that(done.exit == 0 && done.stdout.starts_with("{folder}/out/Game.app\nin the folder for the app: Game.app\n"), "the app ended with ${done.exit}: $text")
+    for file in PROGRAMS { c.that([line.starts_with("$APP/$file, the program ") && line.contains("flags=0x2(adhoc)") for line in lines].contains(true), "no signed $file of the build: $text") }
+    for file in OTHER_FILES { c.that([line == "$APP/$file" || line.starts_with("$APP/$file ") for line in lines].contains(true), "no $file: $text") }
+    let texts: Vec<(str, str)> = [
+        ("CFBundleExecutable", "Game"), ("CFBundleIdentifier", "io.github.test.game"), ("CFBundleName", "The Game's Name"), ("CFBundleShortVersionString", "0.1.0-jp.4"), ("CFBundleVersion", "0.1.0.4"),
+        ("LSMinimumSystemVersion", "12.0"),
+    ]
+    for (key, value) in texts { c.that(done.stdout.contains("\t<key>$key</key>\n\t<string>$value</string>\n"), "Info.plist has no $key with $value: $text") }
+    let ends: Vec<str> = ["the signature is valid", "no file has the mark of a download", "starts as {folder}/out/Game.app/Contents/MacOS/Game", "starts as {folder}/out/Game.app/Contents/Resources/compiler/ld64.lld"]
+    for line in ends { c.that(lines.contains(line), "no line `$line`: $text") }
+    for left in ["of_an_older_app.txt", "/work/"] { c.that(!done.stdout.contains(left), "the app holds a file of $left: $text") }
+}
+
+priv fn refused() -> Vec<(str, Vec<str>, str)> {
+    [
+        ("no program", ["--without", "build/Game"], "Game is missing"),
+        ("no clang", ["--without", "llvm"], "llvm is missing"),
+        ("no config", ["--without", "build/compiler/config/found.toml"], "config/found.toml is missing"),
+        ("no recompiler", ["--without", "build/compiler/xbe_recomp"], "xbe_recomp is missing"),
+        ("a file too many", ["--with", "build/compiler/x86_recomp.1.cpp"], "x86_recomp.1.cpp does not belong there"),
+        ("a program for macOS 13", ["--rebuild", "build/Game", "--macos", "13.0"], "Game needs macOS 13.0, expected 12.0 at most"),
+        ("a compiler for macOS 12.3", ["--rebuild", "llvm", "--macos", "12.3"], "clang needs macOS 12.3"),
+        ("a recompiler with a library of Homebrew", ["--rebuild", "build/compiler/xbe_recomp", "--loads", LIBRARY_OF_HOMEBREW], "xbe_recomp loads $LIBRARY_OF_HOMEBREW"),
+        ("another MoltenVK", ["--moltenvk", "1.4.1"], "MoltenVK of Homebrew is 1.4.1"),
+        ("MoltenVK for macOS 27", ["--rebuild", "moltenvk", "--macos", "27.0"], "libMoltenVK.dylib needs macOS 27.0"),
+        ("MoltenVK with a library of Homebrew", ["--rebuild", "moltenvk", "--loads", LIBRARY_OF_HOMEBREW], "libMoltenVK.dylib loads $LIBRARY_OF_HOMEBREW"),
+    ]
+}
+
+priv fn another_source(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let done = place.ended(host.program.Call { words: [live.stand_ins.path(place.sdk), "mac-compiler", place.new_folder("source")?, "--", live.place.recomp()?, "mac", "compiler"], folder: place.sdk.clone() })?
+    let text = std.text.fmt_quoted("${done.stdout}${done.stderr}")
+    c.that(done.exit == 1 && done.stderr.contains(" has the SHA-256 ") && done.stderr.contains(". Deleted it."), "a download that is not the source of LLVM ended with ${done.exit}: $text")
+    c.that(!done.stdout.contains("cmake") && !done.stdout.contains(".tar.xz 6"), "a wrong download was built or kept: $text")
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if c.starts("the app") { the_app(place, mut c)? }
+    for (name, scene, why) in refused() {
+        if !c.starts(name) { continue }
+        let done = packed(place, name, scene)?
+        c.that(done.exit == 1 && done.stderr.starts_with("no app: ") && done.stderr.contains(why), "$name ended with ${done.exit}, and not with `$why`: ${std.text.fmt_quoted("${done.stdout}${done.stderr}")}")
+        c.equal("$name: what is left", done.stdout, "in the folder for the app: nothing\n")
+    }
+    if c.starts("another source of the compiler") { another_source(place, mut c)? }
+}

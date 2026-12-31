@@ -172,6 +172,28 @@ test "each start gives what its own criteria read" {
     assert faults_of(without) == ["Linux firststart: no row limits the time of the signal to end"]
 }
 
+priv fn packed(mode: values.Mode, hides: Vec<str>) -> values.Check {
+    values.Check {
+        mode
+        rows: [row("${mode.name()}.release", .All([.Released(.Release), .Released(.Unpack)])), row("${mode.name()}.hidden", .HiddenFolders(["/a", "/b"]))]
+        visit: .Some(values.Visit { settings: "", switches: [], acts: [], hides: hides.clone() })
+    }
+}
+
+test "a folder that must be hidden stands in the visit" {
+    assert faults_of(packed(.Tools, ["/a", "/b"])) == []
+    assert faults_of(packed(.Tools, ["/a"])) == ["Linux tools: tools.hidden needs the folder /b hidden from the game, and nothing in the visit gives it"]
+}
+
+test "a step of the release belongs to the modes that take it" {
+    let package = packed(.Package, ["/a", "/b"])
+    package.rows.append_move([row("package.check", .Released(.ReleaseCheck)), row("package.signature", .Released(.Signature))])
+    assert faults_of(package) == []
+    let tools = packed(.Tools, ["/a", "/b"])
+    tools.rows.push(row("tools.signature", .Released(.Signature)))
+    assert faults_of(tools) == ["Linux tools: tools.signature needs the exit code of the signature of the app after the play, and nothing in the visit gives it"]
+}
+
 test "the acts that nothing drives yet are named, each once" {
     assert not_driven(scene()) == [] && not_driven(first_start("second")) == ["the first build"]
     let driven = first_start("second")

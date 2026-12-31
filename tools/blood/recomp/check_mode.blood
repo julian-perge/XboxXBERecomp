@@ -40,9 +40,11 @@ priv fn refuse_what_nothing_drives(check: values.Check) fails { cli.Usage } {
     if !missing.is_empty() { fail cli.refuse("the mode ${check.mode.name()} is not in Blood yet: nothing drives ${std.text.join(missing, " and ")}. It judges a kept record with --replay") }
 }
 
+priv fn makes_what_it_judges(mode: values.Mode) -> bool { mode is .Build || mode is .Tools || mode is .Package }
+
 priv fn refuse_another_program(game: values.Game, mode: values.Mode) needs { std.sys.Env } fails { cli.Usage } {
     let other = "${game.env_prefix}BIN"
-    if mode is .Build && std.sys.Env.var_non_empty(other).is_some() { fail cli.refuse("$other names another program, and check build judges the one that it builds: unset $other") }
+    if makes_what_it_judges(mode) && std.sys.Env.var_non_empty(other).is_some() { fail cli.refuse("$other names another program, and check ${mode.name()} judges the one that it builds: unset $other") }
 }
 
 priv fn run_in(checkout: str, game: values.Game, check: values.Check, options: Options) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
@@ -86,7 +88,7 @@ priv fn in_turn(checkout: str, game: values.Game, check: values.Check, options: 
 }
 
 priv fn another_program(game: values.Game, mode: values.Mode, system: values.System) -> Option<str> needs { std.sys.Env } {
-    if mode is .Build || !(system is .Macos) { .None } else { std.sys.Env.var_non_empty("${game.env_prefix}BIN") }
+    if makes_what_it_judges(mode) || !(system is .Macos) { .None } else { std.sys.Env.var_non_empty("${game.env_prefix}BIN") }
 }
 
 priv fn proof_of(made: core.record.Made, another_program: Option<str>) -> core.record.Made {
@@ -131,6 +133,7 @@ priv fn drive(check: values.Check, place: Place) -> core.record.Record needs { h
     match check.mode {
         .Build => recomp.check_build.drive(check, place)?,
         .Household | .Scene | .Speed | .Display => recomp.check_scene.drive(check, place)?,
+        .Tools | .Package => recomp.check_packed.drive(check, place)?,
         _ => fail core.Problem { why: "no part of the port has written the mode ${check.mode.name()} yet" },
     }
 }
@@ -177,9 +180,8 @@ priv fn program_of_package(game: values.Game, checkout: str, package: str) -> st
 }
 
 pub fn program(game: values.Game, mode: values.Mode, checkout: str, options: Options) -> str needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
-    let builds_what_it_judges = mode is .Build
     if options.package is .Some(package) {
-        if builds_what_it_judges { fail core.Problem { why: "the mode ${mode.name()} judges the program that it builds, so it takes no package" } }
+        if makes_what_it_judges(mode) { fail core.Problem { why: "the mode ${mode.name()} judges the program that it builds, so it takes no package" } }
         return program_of_package(game, checkout, package)?
     }
     if another_program(game, mode, .here()) is .Some(path) { return host.files.absolute(path)? }

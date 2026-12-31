@@ -1,0 +1,20 @@
+namespace core.mac_compiler
+
+test "the version of LLVM is the one of the Linux package" {
+    assert version_in("# a text\nset(XBE_LLVM_LINUX_VERSION 23.1.7)\nif(A)\n")? == "23.1.7"
+    assert (try version_in("set(XBE_LLVM_VERSION 23.1.7)\n")) == .Err(core.Problem { why: "cmake/XbeLinuxCompiler.cmake names no version of LLVM" })
+}
+
+test "the name of the program is the one that the old tool gave it, so nobody builds it again" {
+    assert program("23.1.7") == "LLVM-23.1.7-macOS-ARM64-db04c535"
+}
+
+test "the source comes from the release of LLVM, and seven of its folders are unpacked" {
+    assert address("23.1.7") == "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/llvm-project-23.1.7.src.tar.xz"
+    assert folders_in_the_archive("1.2")[0] == "llvm-project-1.2.src/llvm" && folders_in_the_archive("1.2").len() == 7
+}
+
+test "each other tool that could be a part of the program is left out" {
+    let part = "add_llvm_tool(a GENERATE_DRIVER)"
+    assert switched_off([("llvm-objdump", part.clone()), ("dsymutil", part), ("llvm-config", "add_llvm_tool(b)")]) == ["-DLLVM_TOOL_DSYMUTIL_BUILD=OFF", "-DLLVM_TOOL_LLVM_OBJDUMP_BUILD=OFF"]
+}

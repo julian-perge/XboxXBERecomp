@@ -1,0 +1,111 @@
+namespace live.own.mac_packed
+
+const ZIP: str = "Game-v0.0.0-jp.0-macos-arm64.zip"
+const RELEASE: str = """
+    #!/bin/sh
+    set -e
+    [ "$$*" = macos ] || exit 9
+    [ "$$STAND_IN_FAULT" != release-fails ] || exit 3
+    app=out/package/Game.app
+    rm -rf out/package
+    mkdir -p "$$app/Contents/MacOS" "$$app/Contents/Resources"
+    cp out/build/macos-release/Game "$$app/Contents/MacOS/"
+    printf '<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Game</string><key>CFBundleIdentifier</key><string>a.game</string></dict></plist>' > "$$app/Contents/Info.plist"
+    codesign --force --sign - "$$app"
+    [ "$$STAND_IN_FAULT" != writes-no-zip ] || exit 0
+    ditto -c -k --norsrc --noextattr out/package $ZIP
+    echo "wrote $ZIP"
+
+    """
+const UV: str = """
+    #!/bin/sh
+    [ "$$1 $$2 $$3" = "run tools/release/release.py check" ] && [ -f "$$4" ] && [ $$# = 4 ] || exit 9
+    [ "$$STAND_IN_FAULT" != check-fails ] || exit 1
+    echo "checked $${4##*/}"
+
+    """
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    live.cxx.compile(mut place, "host", [], ["tests/mac_packed/host.cpp"])?
+    tools().build(place.sdk)?
+}
+
+priv fn tools() -> live.blood_program.Program { live.blood_program.of_a_game("mac_packed", [("tests/mac_packed/values.blood", "tools/game/values.blood")]) }
+
+priv struct Scene { folder: str, checkout: str, ended: host.program.Ended }
+
+priv fn put_program(path: str, text: str) needs { std.sys.Fs } fails { core.Problem } {
+    host.files.write(path, text)?
+    host.files.set_mode(path, 0o755)?
+}
+
+priv fn checked(place: live.place.Place, mode: str, fault: str) -> Scene needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = place.new_folder("$mode-${if fault.is_empty() { "whole" } else { fault.replace(" ", "-") }}")?
+    let checkout = "$folder/checkout"
+    host.files.copy(live.cxx.program(place, "host"), "${host.ledger.build_folder(checkout)}/Game")?
+    for (file, text) in [("assets/default.xbe", "a made-up XBE"), ("tools/states.toml", ""), ("workspace.blood", ""), ("tools/game/values.blood", ""), (".gitignore", "/out/\n/$ZIP\n")] { host.files.write("$checkout/$file", text)? }
+    put_program("$checkout/release.sh", RELEASE)?
+    put_program("$folder/bin/uv", UV)?
+    host.program.must(["git", "init", "--quiet", "."], checkout, [])?
+    host.program.must(["git", "add", "--all", "."], checkout, [])?
+    host.program.must(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "--quiet", "--message", "a game"], checkout, [])?
+    let env: Vec<(str, str)> = [("HOME", folder.clone()), ("XDG_STATE_HOME", "$folder/state"), ("RECOMP_TURN", ""), ("STAND_IN_FAULT", fault.clone()), ("PATH", "$folder/bin:${std.sys.Env.var("PATH") ?? ""}")]
+    let words: Vec<str> = [tools().path(place.sdk), "check", mode.clone(), "--evidence", "$folder/evidence"]
+    Scene { folder, checkout: checkout.clone(), ended: place.ended(host.program.Call { words, folder: checkout, env, limit_s: 120 })? }
+}
+
+priv fn Scene.shown(s: Scene) -> str { std.text.fmt_quoted("${s.ended.stdout}${s.ended.stderr}") }
+
+priv fn Scene.log(s: Scene, name: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let file = "${s.folder}/evidence/$name"
+    if host.files.is_file(file)? { host.files.read_text(file)? } else { "" }
+}
+
+priv fn Scene.passes(s: Scene, mut c: live.checks.Checks, what: str, rows: u64) {
+    c.that(s.ended.exit == 0 && s.ended.stdout.contains("VERDICT pass: $rows passed, 0 failed, 0 could not be judged"), "$what ended with ${s.ended.exit}, and not with $rows rows that pass: ${s.shown()}")
+}
+
+priv fn Scene.fails(s: Scene, mut c: live.checks.Checks, what: str, line: str) {
+    c.that(s.ended.exit == 1 && s.ended.stdout.contains("FAIL Game $line"), "$what ended with ${s.ended.exit}, and not with `FAIL Game $line`: ${s.shown()}")
+}
+
+priv fn without_the_tools_of_the_mac(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = checked(place, "tools", "")?
+    scene.passes(mut c, "an app without the tools of the Mac", 8)
+    let log = scene.log("run.log")?
+    for folder in ["/Library/Developer", "/usr/local"] { c.that(log.contains("cannot read $folder"), "the app itself can read $folder: ${std.text.fmt_quoted(log)}") }
+    c.that(!host.files.is_there("${scene.checkout}/$ZIP")?, "the zip of the check is left in the checkout")
+}
+
+priv fn from_the_launcher(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = checked(place, "package", "")?
+    scene.passes(mut c, "a package", 12)
+    c.equal("the release check", scene.log("release-check.log")?, "checked $ZIP\n")
+    c.that(scene.log("run.log")?.contains("launcher-script: PASS expect play on"), "the launcher of the first start ran no script")
+    c.that(scene.log("second.log")?.contains("launcher: PLAY"), "the second start has no PLAY in its log")
+}
+
+const FAULTS: [(str, str, str); 6] = [
+    ("package", "builds-again", "package.second_play: "),
+    ("package", "writes-into-the-app", "package.signature: the signature of the app after the play: exit code 1"),
+    ("package", "play on", "package.launcher_script: the launcher says FAIL expect play on"),
+    ("package", "check-fails", "package.release_check: the release check of the zip: exit code 1"),
+    ("tools", "release-fails", "tools.release: ./release.sh macos: exit code 3"),
+    ("tools", "writes-no-zip", ""),
+]
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if c.starts("tools") { without_the_tools_of_the_mac(place, mut c)? }
+    if c.starts("package") { from_the_launcher(place, mut c)? }
+    for (mode, fault, line) in FAULTS {
+        if !c.starts(fault) { continue }
+        let scene = checked(place, mode, fault)?
+        if line.is_empty() {
+            c.that(scene.ended.exit == 1 && scene.shown().contains("./release.sh macos ended with 0 and wrote no $ZIP"), "a release that writes no zip ended with ${scene.ended.exit}: ${scene.shown()}")
+            continue
+        }
+        scene.fails(mut c, fault, line)
+        let starts = fault != "check-fails" && fault != "release-fails"
+        c.that(scene.log("run.log")?.is_empty() != starts, "$fault: the app ${if starts { "did not start" } else { "started after a step that failed" }}: ${scene.shown()}")
+    }
+}

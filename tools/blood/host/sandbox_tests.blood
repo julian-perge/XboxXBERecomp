@@ -1,0 +1,26 @@
+namespace host.sandbox
+
+test "a game without a folder to hide starts without a sandbox" { assert without([])? == [] }
+
+@target(os: "macos")
+test "a rule stands for each folder, and a name that ends the rule is refused" {
+    assert without(["/a", "/b c"])? == ["sandbox-exec", "-p", "(version 1)(allow default)(deny file-read* (subpath \"/a\"))(deny file-read* (subpath \"/b c\"))"]
+    for folder in ["a", "", "/a\")(allow file-read*", "/a\\"] { assert (try without([folder.clone()])) == .Err(core.Problem { why: "`$folder` is no folder that a sandbox can hide" }) }
+}
+
+@target(os: "macos")
+test "the look goes through the sandbox, and an empty folder that can be read is not hidden" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        host.files.write("$root/full/.a", "")?
+        host.files.make_folder("$root/empty")?
+        let folders: Vec<str> = ["$root/full", "$root/empty", "$root/none"]
+        assert [(seen.is_there, seen.names_that_the_app_sees) for seen in look(folders)?] == [(true, .None), (true, .None), (false, .None)]
+        assert seen_without_a_sandbox(folders)? == [.Some(1), .Some(0), .None]
+    }
+}
+
+priv fn seen_without_a_sandbox(folders: Vec<str>) -> Vec<Option<u64>> needs { std.sys.Env, std.sys.Process } fails { core.Problem } { [names_seen([], folder)? for folder in folders] }
