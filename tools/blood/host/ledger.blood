@@ -32,13 +32,17 @@ priv fn is_same_folder(one: str, other: str) -> bool needs { std.sys.Fs } fails 
     one == other || host.files.is_there(one)? && host.files.is_there(other)? && host.files.absolute(one)? == host.files.absolute(other)?
 }
 
-priv fn program_at(checkout: str, program: str) -> core.ledger.Program needs { std.sys.Fs } fails { core.Problem } {
-    let is_in_build_folder = is_same_folder(host.files.parent(program), build_folder(checkout))?
+priv fn note_beside(program: str) -> Option<str> needs { std.sys.Fs } fails { core.Problem } {
     let note = std.path.join(host.files.parent(program), core.ledger.NOTE)
-    if !host.files.is_file(note)? { return core.ledger.Program { is_in_build_folder, note: .None, files: [] } }
+    if host.files.is_file(note)? { .Some(host.files.read_text(note)?) } else { .None }
+}
+
+priv fn program_at(checkout: str, program: str, note: Option<str>) -> core.ledger.Program needs { std.sys.Fs } fails { core.Problem } {
+    let is_in_build_folder = is_same_folder(host.files.parent(program), build_folder(checkout))?
+    let .Some(note) = note else { return core.ledger.Program { is_in_build_folder, note: .None, files: [] } }
     core.ledger.Program {
         is_in_build_folder
-        note: .Some(core.ledger.Note.parse(host.files.read_text(note)?)),
+        note: .Some(core.ledger.Note.parse(note)),
         files: [core.ledger.FileOnDisk { name: host.files.name(path), sha256: if host.files.is_file(path)? { .Some(host.files.sha256(path)?) } else { .None } } for path in [program.clone(), library_of(program)]],
     }
 }
@@ -67,17 +71,22 @@ pub fn made_by_the_build(before: core.record.Made, checkout: str, program: str) 
 }
 
 pub fn made_as_before(before: core.record.Made, checkout: str, program: str) -> core.record.Made needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    if core.ledger.unproven(before).is_some() { before.clone() } else { made_by_the_build(before, checkout, program)? }
+    if core.ledger.unproven(before).is_some() { return before.clone() }
+    let after = made_by_the_build(before, checkout, program)?
+    if after.note_sha256 != before.note_sha256 { return core.record.Made { built: .Some(.Unproven("another build ended during the run: ${core.ledger.NOTE} is not the one from before it")), ..before.clone() } }
+    after
 }
 
 priv fn made_at(at: core.ledger.Checkout, computer: str, checkout: str, program: str) -> core.record.Made needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    let judged = program_at(checkout, program)?
+    let text = note_beside(program)?
+    let judged = program_at(checkout, program, text)?
     let noted: Vec<str> = if judged.note is .Some(note) && note.source is .Some(source) { [source.commit.clone()] } else { [] }
     core.record.Made {
         computer: computer.clone(), commit: at.commit.clone(), sdk: at.sdk.clone(), has_changes: at.has_changes,
         compiler: if judged.note is .Some(note) { note.compiler.clone() } else { "" },
         date: std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%Y-%m-%dT%H:%M:%SZ"),
         built: .Some(core.ledger.built(at, judged, same_but_for_documents(checkout, at.commit, noted)?)),
+        note_sha256: if text is .Some(text) { .Some(std.enc.hex_str(std.crypto.sha256(text))) } else { .None },
     }
 }
 
