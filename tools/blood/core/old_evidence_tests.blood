@@ -469,6 +469,21 @@ test "a table that cannot be read is refused" {
     for (table, want) in cases { assert (try results(table)) is .Err(problem) && problem.why == want }
 }
 
+const SHORT_HEAD: str = "game\tcriterion\tclass\trun\tline\n"
+
+test "a row that ends before a column that is read is refused, and only the last column that nothing reads can be left out" {
+    assert (try results("${SHORT_HEAD}ub\tperf.host\treplay\tr1\n")) is .Err(problem) && problem.why == "line 2 of the table of the old results has 4 columns, and its head has 5"
+    assert results("${SHORT_HEAD}ub\tperf.host\treplay\tr1\tperf.log\n")?.len() == 1
+    assert results("game\tcriterion\tclass\trun\tline\tnote\nub\tperf.host\treplay\tr1\tperf.log\n")?.len() == 1
+}
+
+test "a result that stands twice is refused with both lines, also when only the case of the game differs" {
+    let row = "ub\tspeed.host\treplay\tr1\tspeed.log"
+    for again in ["ub\tspeed.host\treplay\tr1\tFAIL: wrong host", "UB\tspeed.host\ttext\tr2\tPASS: host"] {
+        assert (try results("$SHORT_HEAD$row\nbo\tspeed.host\treplay\tr1\tspeed.log\n$again\n")) is .Err(problem) && problem.why == "the table of the old results has `ub speed.host` twice, in line 2: `$row`, and in line 4: `$again`"
+    }
+}
+
 test "old and new agree, or the row fails, and a row that is not judged never agrees" {
     let passed = Result { game: "bo", id: "a", left: .Files, run: "r1", line: "a.log" }
     let failed = Result { line: "printed/a:1 \"FAIL: zoom\"", ..passed.clone() }
