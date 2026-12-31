@@ -76,6 +76,7 @@ priv fn faults_in(game: values.Game, check: values.Check, mode: str, mut seen: S
     for what in without_a_deadline(check) { out.push("$mode: no row limits the time of $what") }
     for what in stops_by_no_row(check) { out.push("$mode: $what") }
     for what in walks_on(check) { out.push("$mode: $what") }
+    for what in stops_too_early(check) { if !out.contains("$mode: $what") { out.push("$mode: $what") } }
     if (try core.rates.speed_of(check)) is .Ok(speed) && speed.camera is .Some(camera) && camera.menu_is_open.is_empty() { out.push("$mode: the camera does not say when the pause menu is open") }
     if game.run is .Some(run) {
         for row in check.rows { for judge in row.leaves() { if judge is .BridgeAnswers(within) && within.value != run.pace.connect.count { out.push("$mode: ${row.id} allows ${within.text()} s, and a start waits ${values.number_text(run.pace.connect.count)} s") } } }
@@ -334,6 +335,20 @@ priv fn given(check: values.Check, start: str) -> Vec<str> {
 }
 
 pub fn gives_picture(acts: Vec<values.Act>, name: str) -> bool { given_by_acts(acts).contains(picture_named(name)) }
+
+/// A walk that stops at a picture whose bars its row refuses is lost, although the next picture could have been a right one.
+priv fn stops_too_early(check: values.Check) -> Vec<str> {
+    let wanted: Vec<(str, values.Bars)> = []
+    for row in check.rows { for leaf in row.leaves() { if leaf is .NoBars { bars, .. } { wanted.push((row.id.clone(), bars.clone())) } } }
+    let out: Vec<str> = []
+    for walk in walks(check.acts()) {
+        for step in walk.steps {
+            let .StandStill { still, .. } = step else { continue }
+            for (id, bars) in wanted { if still.bars != bars { out.push("the walk ${walk.name} finds a cutscene where less than ${still.bars.lit.text()} of the bars is lit, and $id where less than ${bars.lit.text()} is") } }
+        }
+    }
+    out
+}
 
 /// The visit goes into a counted walk although a row that has all its evidence by then may have failed.
 priv fn walks_on(check: values.Check) -> Vec<str> {

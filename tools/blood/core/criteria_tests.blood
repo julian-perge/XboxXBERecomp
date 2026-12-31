@@ -331,6 +331,23 @@ test "a camera that does not say when the pause menu is open is a fault" {
     assert faults_of(with(values.Camera { menu_is_open: [values.MemoryTest { number, is: .Not(0) }], ..camera })) == []
 }
 
+priv fn bars(value: f64) -> values.Bars { values.Bars { from_line: 30, to_line: 95, lit: values.Limit { value, direction: .Below, accepted: .NotAccepted, limits: "bars" } } }
+
+priv fn faults_of_a_still_city(of_the_walk: f64, of_the_row: f64) -> Vec<str> {
+    let still = values.Still { captures: 5, draws: DRAWS, spread: RATE, bars: bars(of_the_walk) }
+    let check = values.Check {
+        mode: .City
+        rows: [row("city.no_cutscene", .NoBars { picture: "city", bars: bars(of_the_row) })]
+        visit: .Some(values.Visit { settings: "", switches: [], acts: [.Walk(values.Walk { name: "city", steps: [.StandStill { button: .A, still, limit: second() }] }), .NewestCapture("city")] })
+    }
+    faults(game_with([check], [DRAWS, RATE, bars(of_the_walk).lit, bars(of_the_row).lit]))
+}
+
+test "a walk that waits for the end of a cutscene ends by the number of its judge" {
+    assert faults_of_a_still_city(0.5, 0.5) == []
+    assert faults_of_a_still_city(0.05, 0.5) == ["Linux city: the walk city finds a cutscene where less than 0.05 of the bars is lit, and city.no_cutscene where less than 0.5 is"]
+}
+
 test "the limits of a mode are those of its criteria and of its visit" {
     let texts = [limit.limits.clone() for limit in limits(scene())]
     assert texts == ["draws", "light", "colours", "rate", "frames", "frames", "seconds", "seconds", "seconds", "draws"]

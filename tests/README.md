@@ -461,7 +461,7 @@ Run it before you merge a change in `tools/blood/host/sound.blood`.
 blood run recomp.main -- test round
 ```
 
-It runs `recomp round` over two made-up checkouts, with stand-ins for `blood`, `build.bat` and `ninja`: a round that passes, a step with a cold failure, a failed build, an old build that must be cleaned, and a round with a mode that a game does not have.
+It runs `recomp round` over two made-up checkouts, with stand-ins for `blood`, `build.bat` and `ninja`: a round that passes, a step with a cold failure, a failed build, an old build that must be cleaned, a round with a mode that a game does not have, and Ctrl+C in a step that has muted the stand-in for the output device. The stand-in for `blood` ends at once on Ctrl+C, as `blood run` does.
 Run it before you merge a change in `recomp round`. It runs on Windows only and starts no game.
 
 ## Parts of the renderers
