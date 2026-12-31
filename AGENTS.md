@@ -1,5 +1,7 @@
 # Rules for agents in this repository
 
+The skill `xbox-recomp` ([.agents/skills/xbox-recomp/SKILL.md](.agents/skills/xbox-recomp/SKILL.md)) says which document you need to make, check or debug a game on this SDK. Read it before you start such work.
+
 These mistakes happened more than once. Each rule names what stops the mistake. A rule with "Nothing" in the second column is a judgment call, so read it before you write or run something.
 
 | Rule | What enforces it |
@@ -12,14 +14,18 @@ These mistakes happened more than once. Each rule names what stops the mistake. 
 | A limit of a check is the number that the owner accepted. Its record in `tools/game` of the game quotes who accepted it, when and where, or says `.NotAccepted`. | `recomp rules` fails on a changed or removed limit without a new quote that the commit message names. A person decides in the review whether the quote is true. |
 | A criterion leaves a table of checks in `tools/game` of the game only when the owner accepted that. | `recomp rules` fails on a removed or renamed row without a line `Accepted: <place>, <date>: <id>` in the commit message. A person decides in the review whether the line is true. |
 | A test of the table comes with a fault that it catches, in `tests/mutations`. A test that also passes with its bug put back proves nothing. | `recomp rules` fails on a C++ program or a Blood test of the table without such a file, and `recomp mutations` plants each fault. |
-| `tools/windows_round.py` calls only modes that `tools/check_windows.sh` of the game has. | `problems()` in `tools/windows_round.py` stops the round before it builds. `tests/windows_round/run.py` checks that. |
+| `tools/windows_round.py` calls only modes that `<game>/tools/check_windows.sh` of the game has. | `problems()` in `tools/windows_round.py` stops the round before it builds. `tests/windows_round/run.py` checks that. |
+| A document or a skill names only commands, modes, switches and files that are there. A file of a game is `<game>/tools/...`, and one of an older commit is `<commit>:<path>`. A section that starts with `> **History.**` is left out. | `recomp rules` fails on the line. It reads the code of the text and no other words. |
+| No file and no commit holds a private name: a home folder, a computer, an account, or a tool that only the owner has. | `recomp rules` with `RECOMP_PRIVATE_NAMES=<file>`, a list outside the repository with one name for each line. Without the list the rule is `not run`, as on GitHub. |
+| The template stays a game that GitHub can judge. A change of its config, its `src` or the stand-in gives its stand-in another SHA-1, and `tools/game/values.blood` of the template names it. | `recomp facts --check` and `recomp check build` fail, and `facts.xbe` prints the new SHA-1. |
+| A tool sends a signal only through `tools/blood/host/signal.blood`, because a wrong number ends every program of the user. | A unit test fails when another file sends one. |
 | A cause in an issue or a pull request names the run that showed it, or says that it is a guess. A timed run that failed says what else ran on the computer at that time. | Nothing. |
 
 `blood run recomp.main -- rules` runs the checks of this table that search the source and the commits. `blood run recomp.main -- test` runs every test that this computer can run, and then `blood run recomp.main -- mutations` plants the faults.
 
 A merge into `main` needs three results on the head of the pull request:
 
-- `recomp-build/windows` and `recomp-build/linux` come from `.github/workflows/build.yml`. Each covers a build of both games and of `templates/game`, the Blood checks, `recomp rules`, `recomp facts`, `recomp pins`, `recomp test` and `recomp mutations`. In each built game it also runs the tests of the tools, `facts` and `pins` with the values of that game. In a pull request of a game, also one that changes only documents, the Linux job runs `recomp docs`. The Blood checks are `blood --frozen check`, `lint`, `test` and `build recomp.main`, and `recomp compare`, which holds each ported tool to its old one. The games build with a stand-in XBE (`recomp xbe stand-in`), because no game file leaves the owner's computers. A pull request that changes only documents skips the builds.
+- `recomp-build/windows` and `recomp-build/linux` come from `.github/workflows/build.yml`. Each covers a build of both games and of `templates/game`, the Blood checks, `recomp rules`, `recomp facts`, `recomp pins`, `recomp test` and `recomp mutations`. In each built game it also runs the tests of the tools, `facts` and `pins` with the values of that game, and in the template `recomp check build`. In a pull request of a game, also one that changes only documents, the Linux job runs `recomp docs` and `recomp rules`. The Blood checks are `blood --frozen check`, `lint`, `test` and `build recomp.main`, and `recomp compare`, which holds each ported tool to its old one. The games build with a stand-in XBE (`recomp xbe stand-in`), because no game file leaves the owner's computers. A pull request that changes only documents skips the builds.
 - `recomp-build/macos` is a commit status. Push the head, then run `blood run recomp.main -- status macos` on a Mac that has both games and a working `gh` login. It builds them from the real XBE, runs the Blood checks and the tests, and posts the status. GitHub's Macs cannot do this: the stand-in shader test fails on their GPU ([#204](https://github.com/julian-perge/XboxXBERecomp/issues/204)).
 
 A stand-in does not show a fault that only the bytes of a real game trigger in `xbe_recomp`. The macOS status is the one check before a merge that does.
