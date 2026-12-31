@@ -1,0 +1,183 @@
+namespace core.shader
+
+const PIXEL_INPUT_NAMES: [str; 7] = ["v0", "v1", "fog", "t0", "t1", "t2", "t3"]
+const LONGEST_ERROR: u64 = 600
+
+pub struct Findings {
+    pub cases: Vec<Case>
+    pub answers: Vec<Answer>
+    pub mismatches: Vec<Mismatch>
+    pub known: Vec<Known>
+    pub tolerance: f64
+    pub dumps_from: str
+    pub is_narrowed: bool = false
+    pub show: u64 = 2
+}
+
+pub struct Verdict { pub lines: Vec<str>, pub outcome: core.Verdict }
+
+@derive(Copy)
+priv struct Total { states: u64 = 0, compared: u64 = 0, not_finite: u64 = 0 }
+
+priv struct Hit { entry: u64, mismatches: Vec<u64> }
+
+pub fn mismatches_of(answers: [Answer], tolerance: f64) -> Vec<Mismatch> {
+    let out: Vec<Mismatch> = []
+    for i in 0..answers.len() {
+        if answers[i] is .Compared { kind, samples, .. } { for one in compared(i, kind, samples, tolerance).mismatches { out.push(one.clone()) } }
+    }
+    out
+}
+
+priv fn padded(text: str, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_end(mut out, text, width, std.text.Char(' '))
+    out
+}
+
+priv fn numbers(values: [f64]) -> str { std.text.join([general(value) for value in values], " ") }
+
+priv fn Findings.describe(f: Findings, m: Mismatch) -> str {
+    let case = f.cases[m.case].name.clone()
+    let lines: Vec<str> = [
+        "  $case [${m.kind.name()} ${m.sample}] differs in ${std.text.join(m.fields, ", ")}",
+        "    keys: ${std.text.join(m.keys, ", ")}",
+        "    ${m.found_at}",
+        "    state file: ${f.cases[m.case].path}",
+    ]
+    match m.kind {
+        .Pixel => {
+            for i in 0..PIXEL_INPUT_NAMES.len() { lines.push("    ${padded(PIXEL_INPUT_NAMES[i], 4)} ${numbers(m.inputs[i * 4..i * 4 + 4])}") }
+            lines.push("    ours      ${numbers(m.ours)}")
+            lines.push("    reference ${numbers(m.reference)}")
+        }
+        .Vertex => {
+            for i in 0..16 { lines.push("    v${padded("$i", 3)} ${numbers(m.inputs[i * 4..i * 4 + 4])}") }
+            let names = m.kind.fields()
+            for i in 0..names.len() {
+                let mark = if m.fields.contains(names[i]) { "  <-- differs" } else { "" }
+                lines.push("    ${padded(names[i], 7)} ours ${padded(general(m.ours[i]), 14)} reference ${padded(general(m.reference[i]), 14)}$mark")
+            }
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn distinct(texts: Vec<str>) -> u64 {
+    let out: Set<str> = Set.new()
+    for text in texts { let _ = out.insert(text.clone()) }
+    out.len()
+}
+
+priv fn Findings.group(f: Findings, title: str, group: [u64], show: u64, patterns: Vec<str>, mut lines: Vec<str>) {
+    let by_key: Map<str, Vec<str>> = Map.new()
+    for i in group {
+        for key in f.mismatches[i].keys {
+            if !fits_one(key, patterns) { continue }
+            let names = by_key.lookup(key) ?? []
+            names.push(f.cases[f.mismatches[i].case].name.clone())
+            by_key.insert(key.clone(), names)
+        }
+    }
+    let states = distinct([f.cases[f.mismatches[i].case].name.clone() for i in group])
+    lines.push("$title: ${group.len()} samples in $states states, ${by_key.len()} keys")
+    let keys = by_key.keys()
+    keys.sort()
+    for key in keys { lines.push("  $key: ${distinct(by_key.lookup(key) ?? [])} states") }
+    let shown: Map<str, Vec<u64>> = Map.new()
+    for i in group {
+        let m = f.mismatches[i].clone()
+        let seen = shown.lookup(m.keys[0]) ?? []
+        if seen.contains(m.case) || seen.len() >= show { continue }
+        seen.push(m.case)
+        shown.insert(m.keys[0].clone(), seen)
+        lines.push(f.describe(m))
+    }
+}
+
+priv fn Findings.forms(f: Findings) -> str fails { core.Problem } {
+    let every: Vec<str> = []
+    let dumped: Vec<str> = []
+    for i in 0..f.cases.len() {
+        if !(f.answers[i] is .Compared { kind: .Vertex, .. }) { continue }
+        for instruction in f.cases[i].state.program()? {
+            every.push(instruction.ops())
+            if f.cases[i].name.starts_with("dump/") { dumped.push(instruction.ops()) }
+        }
+    }
+    "vertex instruction forms: ${distinct(every)}, ${distinct(dumped)} of them in the dumps"
+}
+
+priv fn Findings.total(f: Findings, kind: Kind) -> Total {
+    let out = Total {}
+    for answer in f.answers {
+        let .Compared { kind: own, samples, .. } = answer else { continue }
+        if own != kind { continue }
+        let part = compared(0, kind, samples, f.tolerance)
+        out.states += 1
+        out.compared += part.count
+        out.not_finite += part.not_finite
+    }
+    out
+}
+
+pub fn Findings.judged(f: Findings) -> Verdict fails { core.Problem } {
+    let dumped = [case.name.clone() for case in f.cases if case.name.starts_with("dump/")].len()
+    let lines: Vec<str> = ["shader oracle: ${f.cases.len()} states (dumped $dumped ${f.dumps_from})", f.forms()?]
+    let hits: Map<i64, Hit> = Map.new()
+    let new: Vec<u64> = []
+    let known_count = 0u64
+    for i in 0..f.mismatches.len() {
+        let m = f.mismatches[i].clone()
+        let entries = [entry_of(f.known, key, f.cases[m.case].name) for key in m.keys]
+        if entries.is_empty() || entries.contains(.None) { new.push(i); continue }
+        known_count += 1
+        let of_issue: Map<i64, u64> = Map.new()
+        for entry in entries { if entry is .Some(at) { of_issue.insert(f.known[at].issue, at) } }
+        for (issue, at) in of_issue.entries() {
+            let hit = hits.lookup(issue) ?? Hit { entry: at, mismatches: [] }
+            hit.mismatches.push(i)
+            hits.insert(issue, hit)
+        }
+    }
+    let (pixels, vertices) = (f.total(.Pixel), f.total(.Vertex))
+    for (name, unit, total) in [("pixel", "pixels", pixels), ("vertex", "vertices", vertices)] {
+        lines.push("$name: ${total.states} states, ${total.compared} $unit compared, ${total.not_finite} not compared (reference not finite)")
+    }
+    let skipped: Vec<str> = []
+    for answer in f.answers { if answer is .Skipped(why) { skipped.push(why.clone()) } }
+    if !skipped.is_empty() { lines.push("skipped: ${skipped.len()} states (${skipped[0]})") }
+    f.known_groups(hits, mut lines)
+    let failed: Vec<str> = []
+    for i in 0..f.answers.len() {
+        let .Failed(why) = f.answers[i] else { continue }
+        failed.push("${f.cases[i].name}: $why")
+        if failed.len() > std.num.max(f.show, 1) { continue }
+        lines.push("  ${f.cases[i].name}: ${why[..why.floor_char_boundary(std.num.min(why.len(), LONGEST_ERROR))]}")
+        lines.push("    state file: ${f.cases[i].path}")
+    }
+    if !new.is_empty() { f.group("NEW mismatches", new, f.show, ["*"], mut lines) }
+    let first = if !new.is_empty() { "${f.cases[f.mismatches[new[0]].case].name}: ${f.mismatches[new[0]].keys[0]}" } else if !failed.is_empty() { failed[0].clone() } else { "" }
+    if !first.is_empty() {
+        let count = "${new.len()} new mismatches and ${failed.len()} states that did not run"
+        lines.push("FAIL: $count")
+        return Verdict { lines, outcome: .Fail("$count, first $first") }
+    }
+    let count = pixels.compared + vertices.compared
+    if count == 0 { lines.push("FAIL: no pixel and no vertex was compared") } else {
+        lines.push("PASS: ${pixels.compared} pixels and ${vertices.compared} vertices, $known_count of them mismatch and all are known")
+    }
+    Verdict { lines, outcome: .passed(count) }
+}
+
+priv fn Findings.known_groups(f: Findings, hits: Map<i64, Hit>, mut lines: Vec<str>) {
+    let issues = hits.keys()
+    issues.sort()
+    for issue in issues {
+        let .Some(hit) = hits.lookup(issue) else { continue }
+        let entry = f.known[hit.entry].clone()
+        f.group(entry.title(), hit.mismatches, if f.is_narrowed { f.show } else { 0 }, entry.keys, mut lines)
+    }
+    if f.is_narrowed { return }
+    for entry in f.known { if !hits.contains(entry.issue) { lines.push("note: ${entry.title()} did not occur: remove its entry if it is fixed") } }
+}

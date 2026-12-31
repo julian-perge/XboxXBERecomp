@@ -1,0 +1,54 @@
+namespace core.shader
+
+const W_FLOOR: f64 = 5.42101e-20
+const W_CEILING: f64 = 1.84467e19
+
+pub struct Mismatch {
+    pub case: u64
+    pub kind: Kind
+    pub sample: u64
+    pub fields: Vec<str>
+    pub inputs: Vec<f64>
+    pub ours: Vec<f64>
+    pub reference: Vec<f64>
+    pub keys: Vec<str> = []
+    pub found_at: str = ""
+}
+
+pub struct Compared { pub mismatches: Vec<Mismatch>, pub count: u64, pub not_finite: u64 }
+
+fn close(ours: f64, reference: f64, absolute: f64, relative: f64) -> bool {
+    if ours.is_nan() || reference.is_nan() { return ours.is_nan() && reference.is_nan() }
+    if ours.is_infinite() || reference.is_infinite() { return ours == reference }
+    (ours - reference).abs() <= absolute + relative * std.f64.max(ours.abs(), reference.abs())
+}
+
+priv fn clamp_unit(value: f64) -> f64 { if value.is_nan() { value } else if value < 0.0 { 0.0 } else if value > 1.0 { 1.0 } else { value } }
+
+priv fn expected_w(w: f64) -> f64 {
+    if w == 0.0 { return 1.0 }
+    std.f64.copysign(std.f64.min(std.f64.max(w.abs(), W_FLOOR), W_CEILING), w)
+}
+
+priv fn all_finite(values: [f64]) -> bool {
+    for value in values { if !value.is_finite() { return false } }
+    true
+}
+
+pub fn compared(case: u64, kind: Kind, samples: [Sample], tolerance: f64) -> Compared {
+    let out = Compared { mismatches: [], count: 0, not_finite: 0 }
+    let names = kind.fields()
+    for i in 0..samples.len() {
+        if !all_finite(samples[i].reference) { out.not_finite += 1; continue }
+        out.count += 1
+        let (ours, reference) = (samples[i].ours.clone(), samples[i].reference.clone())
+        let relative = match kind { .Pixel => 0.0, .Vertex => tolerance }
+        match kind {
+            .Pixel => ours = [clamp_unit(value) for value in ours],
+            .Vertex => reference[3] = expected_w(reference[3]),
+        }
+        let fields = [names[lane].clone() for lane in 0..names.len() if !close(ours[lane], reference[lane], tolerance, relative)]
+        if !fields.is_empty() { out.mismatches.push(Mismatch { case, kind, sample: i, fields, inputs: samples[i].inputs.clone(), ours, reference }) }
+    }
+    out
+}

@@ -1,0 +1,82 @@
+namespace core.shader
+
+/// A state file: named lists of hexadecimal words, and the lines of the vertex inputs.
+@derive(Eq, Show)
+pub struct State {
+    priv fields: Vec<(str, Vec<str>)>
+    priv inputs: Vec<str>
+}
+
+pub fn State.parse(text: str) -> State {
+    let state = State { fields: [], inputs: [] }
+    for line in text.replace("\r\n", "\n").lines() {
+        let at = line.find(" ") ?? line.len()
+        let name = line[..at].clone()
+        if name == "input" { state.inputs.push(line.clone()); continue }
+        if name.is_empty() { continue }
+        state.set(name, std.text.split_whitespace(line[at..]))
+    }
+    state
+}
+
+pub fn State.set(mut s: State, name: str, tokens: Vec<str>) {
+    for i in 0..s.fields.len() {
+        if s.fields[i].0 == name { s.fields[i].1 = tokens.clone(); return }
+    }
+    s.fields.push((name.clone(), tokens.clone()))
+}
+
+pub fn State.with(s: State, name: str, tokens: Vec<str>) -> State {
+    let out = s.clone()
+    out.set(name, tokens)
+    out
+}
+
+pub fn State.tokens(s: State, name: str) -> Vec<str> fails { core.Problem } {
+    for (known, tokens) in s.fields { if known == name { return tokens.clone() } }
+    fail core.Problem { why: "the state has no line $name" }
+}
+
+pub fn State.token(s: State, name: str, at: u64) -> str fails { core.Problem } {
+    let tokens = s.tokens(name)?
+    tokens.get(at) catch { std.NotFound { .. } => fail core.Problem { why: "the line $name of the state has no word $at" } }
+}
+
+pub fn State.word(s: State, name: str, at: u64) -> u32 fails { core.Problem } { word_of(s.token(name, at)?)? }
+
+pub fn State.text(s: State) -> str {
+    let lines = ["$name ${std.text.join(tokens, " ")}" for (name, tokens) in s.fields]
+    lines.append_cloned(s.inputs)
+    "${std.text.join(lines, "\n")}\n"
+}
+
+pub fn State.vertices(s: State) -> u64 fails { core.Problem } {
+    let count = 1u64
+    for line in s.inputs {
+        let tokens = std.text.split_whitespace(line)
+        if tokens.len() < 2 { fail core.Problem { why: "`$line` names no vertex" } }
+        count = std.num.max(count, word_of(tokens[1])?.to_u64() + 1)
+    }
+    count
+}
+
+pub fn State.program(s: State) -> Vec<Instruction> fails { core.Problem } {
+    let words = [word_of(token)? for token in s.tokens("program")?]
+    let out: Vec<Instruction> = []
+    for i in 0..words.len() / 4 {
+        let one = Instruction { words: [words[i * 4], words[i * 4 + 1], words[i * 4 + 2], words[i * 4 + 3]] }
+        out.push(one)
+        if one.is_last() { break }
+    }
+    out
+}
+
+pub fn word_of(token: str) -> u32 fails { core.Problem } {
+    let value = std.num.parse_u64_radix(token, 16) catch { std.Malformed { .. } | std.Overflow { .. } => std.u64.MAX }
+    if value > std.u32.MAX.to_u64() { fail core.Problem { why: "`$token` is no hexadecimal word of 32 bits" } }
+    value.to_u32()
+}
+
+pub fn hex(word: u32) -> str { std.text.fmt_hex_u64_upper(word.to_u64(), 0) }
+
+pub fn hex_words(words: [u32]) -> Vec<str> { [hex(word) for word in words] }

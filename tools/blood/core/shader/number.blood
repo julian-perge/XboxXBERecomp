@@ -1,0 +1,50 @@
+namespace core.shader
+
+const DIGITS: u64 = 7
+const DECIMALS_OF_STD: u64 = 18
+/// Only a binary32 with an exponent in this range can lie exactly between two numbers of 7 digits.
+const TIES: (i64, i64) = (-5, 17)
+
+priv fn is_half(digits: str) -> bool {
+    if !digits.starts_with("5") { return false }
+    for i in 1..digits.len() { if digits.byte(i) != 0x30 { return false } }
+    true
+}
+
+priv fn without_zeros(number: str) -> str {
+    if !number.contains(".") { return number.clone() }
+    let end = number.len()
+    while number.byte(end - 1) == 0x30 { end -= 1 }
+    if number.byte(end - 1) == 0x2E { end -= 1 }
+    number[..end].clone()
+}
+
+priv fn exponent_of(scientific: str) -> i64 {
+    let at = scientific.find("e") ?? scientific.len()
+    let power = scientific[at..].clone()
+    std.num.parse_i64(power.replace("e", "").replace("+", "")) ?? 0
+}
+
+/// The number as Python's format `.7g` writes it: https://docs.python.org/3/library/string.html#format-specification-mini-language
+pub fn general(value: f64) -> str {
+    if value.is_nan() { return "nan" }
+    if value < 0.0 || value == 0.0 && value.to_bits() != 0 { return "-${general(0.0 - value)}" }
+    if value.is_infinite() { return "inf" }
+    if value == 0.0 { return "0" }
+    let exact = std.text.fmt_f64_sci(value, DECIMALS_OF_STD)
+    let power_at = DECIMALS_OF_STD + 2
+    let is_tie = exponent_of(exact) >= TIES.0 && exponent_of(exact) <= TIES.1 && is_half(exact[DIGITS + 1..power_at])
+    let is_down = is_tie && (exact.byte(DIGITS) - 0x30) % 2 == 0
+    let rounded = if is_down { "${exact[..DIGITS + 1]}${exact[power_at..]}" } else { std.text.fmt_f64_sci(value, DIGITS - 1) }
+    let exponent = exponent_of(rounded)
+    let digits = "${rounded[..1]}${rounded[2..DIGITS + 1]}"
+    if exponent < -4 || exponent >= DIGITS.to_i64() {
+        let size = exponent.unsigned_abs()
+        let written = ""
+        std.text.push_u64_pad_start(mut written, size, 2, std.text.Char('0'))
+        return "${without_zeros("${digits[..1]}.${digits[1..]}")}e${if exponent < 0 { "-" } else { "+" }}$written"
+    }
+    if exponent < 0 { return without_zeros("0.${"0".repeat(exponent.unsigned_abs() - 1)}$digits") }
+    let whole = exponent.to_u64() + 1
+    without_zeros("${digits[..whole]}.${digits[whole..]}")
+}

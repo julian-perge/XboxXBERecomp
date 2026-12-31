@@ -1,0 +1,197 @@
+namespace core.shader
+
+const COMBINER_SOURCES: [u32; 12] = [0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13]
+const COMBINER_TARGETS: [u32; 9] = [0, 4, 5, 8, 9, 10, 11, 12, 13]
+const FINAL_SOURCES: [u32; 14] = [0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13, 14, 15]
+const EVERY_MAPPING: [u32; 8] = [0, 1, 2, 3, 4, 5, 6, 7]
+const UNSIGNED_MAPPINGS: [u32; 2] = [0, 1]
+const OUTPUT_MAPPINGS: [u32; 6] = [0x00, 0x08, 0x10, 0x18, 0x20, 0x30]
+const MUX_MSB: u32 = 0x0100
+const UNIQUE_C0: u32 = 0x1000
+const UNIQUE_C1: u32 = 0x10000
+const STAGES: u64 = 8
+
+@derive(Copy)
+priv struct TextureChoice { mode: u32, texture: u32, weight: u64 }
+
+const TEXTURE_CHOICES: [TextureChoice; 5] = [
+    TextureChoice { mode: 0, texture: 0, weight: 3 },
+    TextureChoice { mode: 1, texture: 1, weight: 8 },
+    TextureChoice { mode: 2, texture: 2, weight: 1 },
+    TextureChoice { mode: 3, texture: 3, weight: 1 },
+    TextureChoice { mode: 4, texture: 0, weight: 1 },
+]
+
+const INPUT_REGISTERS: [u32; 9] = [0, 1, 2, 3, 4, 9, 10, 11, 12]
+const OUTPUT_ADDRESSES: [u32; 8] = [0, 3, 4, 5, 9, 10, 11, 12]
+const FOG_ADDRESS: u32 = 5
+const FOG_MASK: u32 = 8
+const VERTEX_CONSTANTS: u64 = 192
+const FUZZ_VERTICES: u64 = 4
+const FLOAT4: str = "2"
+
+pub struct FuzzState { pub name: str, pub text: str }
+
+priv fn line(name: str, words: [u32]) -> str { "$name ${std.text.join(hex_words(words), " ")}" }
+
+priv fn float_word(value: f64) -> u32 { value.to_f32().to_bits() }
+
+priv fn drawn(mut rng: core.pyrandom.PyRandom, from: i64, to: i64) -> u32 { rng.randrange(from, to).to_u32() }
+
+priv fn combiner_input(mut rng: core.pyrandom.PyRandom, sources: [u32], mappings: [u32]) -> u32 {
+    let source = rng.choice(sources)
+    let alpha = rng.choice([0x00u32, 0x10])
+    source | alpha | rng.choice(mappings) << 5
+}
+
+priv fn combiner_inputs(mut rng: core.pyrandom.PyRandom) -> u32 {
+    let out = 0u32
+    for shift in [0u32, 8, 16, 24] { out |= combiner_input(mut rng, COMBINER_SOURCES, EVERY_MAPPING) << shift }
+    out
+}
+
+@derive(Copy)
+priv enum Half { Rgb, Alpha }
+
+priv fn combiner_output(mut rng: core.pyrandom.PyRandom, half: Half, may_mux: bool) -> u32 {
+    let flags = rng.choice(OUTPUT_MAPPINGS)
+    if may_mux { flags |= rng.choice([0u32, 0, 0, 4]) }
+    if half is .Rgb {
+        flags |= rng.choice([0u32, 0, 0, 1, 2, 3])
+        flags |= rng.choice([0u32, 0, 0, 0x40, 0x80, 0xC0])
+    }
+    let total = if flags & 3 != 0 && rng.random() < 0.8 { 0 } else { rng.choice(COMBINER_TARGETS) }
+    let first = rng.choice(COMBINER_TARGETS)
+    first | rng.choice(COMBINER_TARGETS) << 4 | total << 8 | flags << 12
+}
+
+priv fn pixel_state(mut rng: core.pyrandom.PyRandom) -> str {
+    let count = rng.choice([1u32, 1, 2, 2, 3, 4, 6, 8])
+    let control = count
+    for flag in [MUX_MSB, UNIQUE_C0, UNIQUE_C1] { control |= rng.choice([0u32, flag]) }
+    let final_words: [u32; 2] = [0, 0]
+    if rng.random() < 0.6 {
+        for shift in [24u32, 16, 8, 0] { final_words[0] |= combiner_input(mut rng, FINAL_SOURCES, UNSIGNED_MAPPINGS) << shift }
+        for shift in [24u32, 16, 8] { final_words[1] |= combiner_input(mut rng, COMBINER_SOURCES, UNSIGNED_MAPPINGS) << shift }
+        final_words[1] |= rng.choice([0u32, 0x20, 0x40, 0x80, 0xE0])
+    }
+    let weights = [choice.weight for choice in TEXTURE_CHOICES]
+    let modes = 0u32
+    let textures: Vec<u32> = []
+    for stage in 0..4u32 {
+        let choice = TEXTURE_CHOICES[rng.place_by_weight(weights)]
+        modes |= choice.mode << (stage * 5)
+        textures.append_move([choice.texture, 0, 0, 0])
+    }
+    let factors = [float_word(rng.randrange(0, 256).to_f64() / 255.0) for _ in 0..72]
+    let used = count.to_u64()
+    let every_stage_may_mux = control & MUX_MSB != 0
+    let rgb_in = [if i < used { combiner_inputs(mut rng) } else { 0 } for i in 0..STAGES]
+    let a_in = [if i < used { combiner_inputs(mut rng) } else { 0 } for i in 0..STAGES]
+    let rgb_out = [if i < used { combiner_output(mut rng, .Rgb, every_stage_may_mux || i == 0) } else { 0 } for i in 0..STAGES]
+    let a_out = [if i < used { combiner_output(mut rng, .Alpha, every_stage_may_mux || i == 0) } else { 0 } for i in 0..STAGES]
+    let lines: Vec<str> = [
+        "kind pixel",
+        "programmable 1",
+        line("count", [control]),
+        line("rgb_in", rgb_in),
+        line("a_in", a_in),
+        line("rgb_out", rgb_out),
+        line("a_out", a_out),
+        line("final", final_words),
+        line("texture_modes", [modes]),
+        "dot_mapping 0",
+        "input_texture 0",
+        "compare_mode 0",
+        line("textures", textures),
+        line("fixed", Vec.filled(36, 0u32)),
+        line("flags", Vec.filled(6, 0u32)),
+        line("factors", factors),
+        "specular ${if rng.random() < 0.9 { "1" } else { "0" }}",
+    ]
+    "${std.text.join(lines, "\n")}\n"
+}
+
+priv fn written_registers(written: u32) -> Vec<u32> { [register for register in 0..12u32 if (written >> register) & 1 == 1] }
+
+@derive(Copy)
+priv enum Reads { AnyBank, ConstantsOnly }
+
+priv fn operand(mut rng: core.pyrandom.PyRandom, written: u32, reads: Reads) -> Operand {
+    let mux = if written != 0 { rng.choice([MUX_TEMP, MUX_TEMP, MUX_INPUT, MUX_CONSTANT]) } else { rng.choice([MUX_INPUT, MUX_CONSTANT]) }
+    if reads is .ConstantsOnly { mux = MUX_CONSTANT }
+    let register = if mux == MUX_TEMP { rng.choice(written_registers(written)) } else { 0 }
+    let swizzle = if rng.random() < 0.6 { SWIZZLE_XYZW } else { drawn(mut rng, 0, 256) }
+    Operand { mux, register, swizzle, negate: if rng.random() < 0.2 { 1 } else { 0 } }
+}
+
+priv fn instruction(mut rng: core.pyrandom.PyRandom, mut written: u32) -> Instruction {
+    let mac = if rng.random() < 0.8 { drawn(mut rng, 1, 14) } else { 0 }
+    let ilu = if mac == 0 || rng.random() < 0.15 { drawn(mut rng, 1, 8) } else { 0 }
+    let is_pair = mac != 0 && ilu != 0
+    let temp = rng.choice([register for register in 0..12u32 if !(is_pair && register == 1)])
+    let to_output = rng.random() < 0.35 && mac != ARL
+    let fields = Fields { mac, ilu, temp, constant: drawn(mut rng, 16, 176) }
+    fields.vertex_input = rng.choice(INPUT_REGISTERS)
+    fields.a = operand(mut rng, written, .AnyBank)
+    fields.b = operand(mut rng, written, .AnyBank)
+    fields.c = operand(mut rng, written, if ilu != 0 { .ConstantsOnly } else { .AnyBank })
+    if mac != 0 && mac != ARL && !to_output {
+        fields.mac_mask = drawn(mut rng, 1, 16)
+        written |= 1 << temp
+    }
+    if ilu != 0 && (mac == 0 || rng.random() < 0.5) {
+        fields.ilu_mask = drawn(mut rng, 1, 16)
+        written |= 1 << (if mac != 0 { 1 } else { temp })
+    }
+    if to_output {
+        fields.out_address = rng.choice(OUTPUT_ADDRESSES)
+        fields.out_mask = if fields.out_address == FOG_ADDRESS { FOG_MASK } else { drawn(mut rng, 1, 16) }
+        fields.out_from_ilu = if ilu != 0 && (mac == 0 || rng.random() < 0.5) { 1 } else { 0 }
+    }
+    encoded(fields)
+}
+
+priv fn vertex_state(mut rng: core.pyrandom.PyRandom) -> str {
+    let regs = 0u32
+    for register in INPUT_REGISTERS { if register == 0 || rng.random() < 0.6 { regs |= 1 << register } }
+    let constants: Vec<u32> = []
+    for _ in 0..VERTEX_CONSTANTS * 4 {
+        let sign = rng.choice([-1.0f64, 1.0])
+        constants.push(float_word(sign * rng.randrange(1, 17).to_f64() / 8.0))
+    }
+    let one = drawn(mut rng, 16, 176)
+    for lane in 0..4 { constants[one.to_u64() * 4 + lane] = float_word(1.0) }
+    let written = 0u32
+    let program = [instruction(mut rng, mut written) for _ in 0..rng.randrange(3, 14)]
+    let source = if written != 0 { Operand { mux: MUX_TEMP, register: rng.choice(written_registers(written)) } } else { Operand { mux: MUX_INPUT } }
+    program.push(encoded(Fields { mac: MOV, a: source, out_mask: 0xE }))
+    program.push(encoded(Fields { mac: MOV, constant: one, a: Operand { mux: MUX_CONSTANT }, out_mask: 0x1, last: 1 }))
+    let words: Vec<u32> = []
+    for step in program { words.append_move(step.words.to_vec()) }
+    let lines: Vec<str> = ["kind vertex", line("regs", [regs]), "decode 0 0", line("program", words), line("constants", constants)]
+    for vertex in 0..FUZZ_VERTICES {
+        for register in INPUT_REGISTERS {
+            if (regs >> register) & 1 == 0 { continue }
+            let data = std.bytes.Bytes.new()
+            for _ in 0..4 { data.push_u32_le(float_word(rng.randrange(-64, 65).to_f64() / 64.0)) }
+            lines.push("input $vertex ${hex(register)} $FLOAT4 ${std.text.ascii_upper_str(std.enc.hex_str(data))}")
+        }
+    }
+    "${std.text.join(lines, "\n")}\n"
+}
+
+priv fn file_name(kind: str, index: u64) -> str {
+    let number = ""
+    std.text.push_u64_pad_start(mut number, index, 4, std.text.Char('0'))
+    "${kind}_$number"
+}
+
+/// The states of the seed, from one stream of numbers: first the pixel states, then the vertex states.
+pub fn fuzz_states(seed: i64, pixel_count: u64, vertex_count: u64) -> Vec<FuzzState> {
+    let rng = core.pyrandom.PyRandom.new(seed)
+    let out: Vec<FuzzState> = []
+    for i in 0..pixel_count { out.push(FuzzState { name: file_name("pixel", i), text: pixel_state(mut rng) }) }
+    for i in 0..vertex_count { out.push(FuzzState { name: file_name("vertex", i), text: vertex_state(mut rng) }) }
+    out
+}

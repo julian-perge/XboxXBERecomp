@@ -1,0 +1,102 @@
+namespace core.shader
+
+/// The samples that tests/shader_oracle/host.cpp draws for each pixel state.
+pub const PIXEL_SAMPLES: u64 = 48
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Pixel, Vertex }
+
+pub fn Kind.name(k: Kind) -> str { match k { .Pixel => "pixel", .Vertex => "vertex" } }
+
+pub fn Kind.fields(k: Kind) -> Vec<str> {
+    if k is .Pixel { return ["r", "g", "b", "a"] }
+    let out: Vec<str> = []
+    for (register, lanes) in [("oPos", "xyzw"), ("oD0", "rgba"), ("oD1", "rgba"), ("oFog", "x"), ("oT0", "xyzw"), ("oT1", "xyzw"), ("oT2", "xyzw"), ("oT3", "xyzw")] {
+        for i in 0..lanes.len() { out.push("$register.${lanes[i..i + 1]}") }
+    }
+    out
+}
+
+priv fn Kind.inputs(k: Kind) -> u64 { match k { .Pixel => 28, .Vertex => 64 } }
+
+pub struct Case { pub name: str, pub path: str, pub state: State }
+
+pub struct Sample { pub inputs: Vec<f64>, pub ours: Vec<f64>, pub reference: Vec<f64> }
+
+pub enum Answer {
+    Compared { kind: Kind, seed: str, samples: Vec<Sample> }
+    Skipped { why: str }
+    Failed { why: str }
+}
+
+priv struct Reading {
+    kind: Option<Kind> = .None
+    seed: str = ""
+    samples: Vec<Sample> = []
+    skipped: Option<str> = .None
+    failed: Option<str> = .None
+}
+
+priv fn refused(why: str) -> core.Problem { core.Problem { why: "the host $why" } }
+
+priv fn floats(tokens: [str]) -> Vec<f64> fails { core.Problem } { [std.f32.from_bits(word_of(token)?).to_f64() for token in tokens] }
+
+priv fn sample(rest: str, kind: Kind, at: u64, name: str) -> Sample fails { core.Problem } {
+    let tokens = std.text.split_whitespace(rest)
+    let (inputs, outputs) = (kind.inputs(), kind.fields().len())
+    let (ours, reference) = (2 + inputs, 3 + inputs + outputs)
+    if tokens.len() != reference + 1 + outputs || tokens[1] != "in" || tokens[ours] != "ours" || tokens[reference] != "ref" {
+        fail refused("answered $name with a ${kind.name()} that has not $inputs inputs and $outputs values on both sides: `$rest`")
+    }
+    if tokens[0] != "$at" { fail refused("answered $name with ${kind.name()} ${tokens[0]} in the place of $at") }
+    Sample { inputs: floats(tokens[2..ours])?, ours: floats(tokens[ours + 1..reference])?, reference: floats(tokens[reference + 1..])? }
+}
+
+priv fn Reading.answer(r: Reading, case: Case) -> Option<Answer> fails { core.Problem } {
+    if r.failed is .Some(why) { return .Some(.Failed(why.clone())) }
+    if r.skipped is .Some(why) { return .Some(.Skipped(why.clone())) }
+    let .Some(kind) = r.kind else { return .None }
+    let wanted = match kind { .Pixel => PIXEL_SAMPLES, .Vertex => case.state.vertices()? }
+    if r.samples.len() != wanted { fail refused("gave ${r.samples.len()} ${kind.name()} answers for ${case.name}, not $wanted") }
+    .Some(.Compared { kind, seed: r.seed.clone(), samples: r.samples.clone() })
+}
+
+/// The answers of the host to a list of states. `paths` names the states as the host got them.
+pub fn answers(output: str, paths: Vec<str>, cases: Vec<Case>) -> Vec<Answer> fails { core.Problem } requires paths.len() == cases.len() {
+    let places: Map<str, u64> = Map.new()
+    for i in 0..paths.len() { places.insert(paths[i].clone(), i) }
+    let readings = [Reading {} for _ in cases]
+    let is_answered = [false for _ in cases]
+    let current: Option<u64> = .None
+    for line in output.replace("\r\n", "\n").lines() {
+        let at = line.find(" ") ?? line.len()
+        let (head, rest) = (line[..at].clone(), if at < line.len() { line[at + 1..].clone() } else { "" })
+        if head == "state" {
+            let .Some(place) = places.lookup(rest) else { fail refused("answered a state that it did not get: $rest") }
+            if is_answered[place] { fail refused("answered ${cases[place].name} twice") }
+            is_answered[place] = true
+            current = .Some(place)
+            continue
+        }
+        let .Some(i) = current else { fail refused("answered before it named a state: `$line`") }
+        match head {
+            "seed" => readings[i].seed = rest,
+            "skip" => readings[i].skipped = .Some(rest),
+            "error" => readings[i].failed = .Some(rest),
+            "pixel" | "vertex" => {
+                let kind: Kind = if head == "pixel" { .Pixel } else { .Vertex }
+                if readings[i].kind is .Some(other) && other != kind { fail refused("answered ${cases[i].name} with pixels and vertices") }
+                readings[i].kind = .Some(kind)
+                readings[i].samples.push(sample(rest, kind, readings[i].samples.len(), cases[i].name)?)
+            }
+            _ => fail refused("printed a line that is no answer: `$line`"),
+        }
+    }
+    let out: Vec<Answer> = []
+    let missing: Vec<str> = []
+    for i in 0..cases.len() {
+        match readings[i].answer(cases[i])? { .Some(answer) => out.push(answer.clone()), .None => missing.push(cases[i].name.clone()) }
+    }
+    if !missing.is_empty() { fail refused("gave no result for ${missing.len()} states, first ${missing[0]}") }
+    out
+}

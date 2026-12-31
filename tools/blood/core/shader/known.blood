@@ -1,0 +1,76 @@
+namespace core.shader
+
+const LEDGER: str = "known_mismatches.toml"
+
+pub struct Known { pub issue: i64, pub summary: str, pub keys: Vec<str>, pub states: Vec<str> }
+
+priv fn texts(entry: toml.Value, key: str) -> Vec<str> fails { core.Problem } {
+    let .Some(values) = entry.get_array(key) else { return [] }
+    let out: Vec<str> = []
+    for value in values {
+        let .Str(text) = value else { fail core.Problem { why: "$LEDGER: `$key` holds something that is no text" } }
+        out.push(text.clone())
+    }
+    out
+}
+
+pub fn known_of(text: str) -> Vec<Known> fails { core.Problem } {
+    let table = toml.parse(text) catch { toml.Error { line, msg, .. } => fail core.Problem { why: "$LEDGER:$line: $msg" } }
+    let out: Vec<Known> = []
+    for entry in table.get_array("known") ?? [] {
+        let (.Some(issue), .Some(summary)) = (entry.get_int("issue"), entry.get_str("summary")) else { fail core.Problem { why: "$LEDGER: an entry has no issue or no summary" } }
+        let keys = texts(entry, "keys")?
+        if keys.is_empty() { fail core.Problem { why: "$LEDGER: known #$issue has no keys" } }
+        out.push(Known { issue, summary, keys, states: texts(entry, "states")? })
+    }
+    out
+}
+
+pub fn Known.title(k: Known) -> str { "known #${k.issue} (${k.summary})" }
+
+priv fn in_class(byte: u8, class: [u8]) -> bool {
+    let i = 0u64
+    while i < class.len() {
+        let is_range = i + 2 < class.len() && class[i + 1] == 0x2D
+        if is_range && class[i] <= byte && byte <= class[i + 2] || !is_range && class[i] == byte { return true }
+        i += if is_range { 3 } else { 1 }
+    }
+    false
+}
+
+priv fn class_end(pattern: [u8]) -> Option<u64> {
+    let from: u64 = if pattern.len() > 1 && pattern[1] == 0x21 { 3 } else { 2 }
+    for i in from..std.num.max(from, pattern.len()) { if pattern[i] == 0x5D { return .Some(i) } }
+    .None
+}
+
+priv fn fits_bytes(text: [u8], pattern: [u8]) -> bool {
+    if pattern.is_empty() { return text.is_empty() }
+    if pattern[0] == 0x2A {
+        for i in 0..text.len() + 1 { if fits_bytes(text[i..], pattern[1..]) { return true } }
+        return false
+    }
+    if text.is_empty() { return false }
+    if pattern[0] == 0x5B && class_end(pattern) is .Some(end) {
+        let is_not = pattern[1] == 0x21
+        let class = pattern[(if is_not { 2 } else { 1 })..end]
+        return in_class(text[0], class) != is_not && fits_bytes(text[1..], pattern[end + 1..])
+    }
+    (pattern[0] == 0x3F || pattern[0] == text[0]) && fits_bytes(text[1..], pattern[1..])
+}
+
+/// Whether the text fits a pattern with `*`, `?`, `[abc]` and `[!abc]`: https://docs.python.org/3/library/fnmatch.html#fnmatch.fnmatchcase
+pub fn fits(text: str, pattern: str) -> bool { fits_bytes(std.bytes.of_str(text), std.bytes.of_str(pattern)) }
+
+pub fn fits_one(text: str, patterns: [str]) -> bool {
+    for pattern in patterns { if fits(text, pattern) { return true } }
+    false
+}
+
+pub fn entry_of(known: [Known], key: str, state: str) -> Option<u64> {
+    for i in 0..known.len() {
+        if !known[i].states.is_empty() && !fits_one(state, known[i].states) { continue }
+        if fits_one(key, known[i].keys) { return .Some(i) }
+    }
+    .None
+}
