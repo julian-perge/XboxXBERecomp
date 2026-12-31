@@ -1,27 +1,61 @@
 namespace host.macos
 
-pub fn ask_to_end(pid: u64, how: values.Stop) needs { std.sys.Process } fails { core.Problem } { core.unwritten("P12") }
+pub fn ask_to_end(pid: u64, how: values.Stop) needs { std.sys.Process } fails { core.Problem } { host.posix.ask_to_end(pid, how)? }
 
-pub fn exit_code(child: std.sys.IoChild, seen: std.sys.Exit) -> u64 { core.unwritten("P12") }
+pub fn exit_code(_child: std.sys.IoChild, seen: std.sys.Exit) -> u64 { host.posix.exit_code(seen) }
 
-pub fn processes() -> Vec<host.system.Process> needs { std.sys.Env, std.sys.Process } fails { core.Problem } { core.unwritten("P12") }
+pub fn processes() -> Vec<host.system.Process> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let out: Vec<host.system.Process> = []
+    for line in host.posix.printed(["ps", "-axo", "pid=,comm="])?.lines() {
+        let words = std.text.split_once(line.trim(), " ") catch { NotFound { .. } => continue }
+        let pid = std.num.parse_u64(words.before) catch { _ => continue }
+        out.push(host.system.Process { pid, program: words.after.trim() })
+    }
+    out
+}
 
-pub fn load() -> Option<f64> needs { std.sys.Env, std.sys.Process } { core.unwritten("P12") }
+pub fn load() -> Option<f64> needs { std.sys.Env, std.sys.Process } {
+    let text = host.posix.printed(["sysctl", "-n", "vm.loadavg"]) catch { core.Problem { .. } => return .None }
+    for word in text.split(" ") { if (try std.num.parse_f64(word)) is .Ok(number) { return .Some(number) } }
+    .None
+}
 
 pub fn windows(pid: u64) -> host.system.Windows fails { core.Problem } { core.unwritten("P17") }
 
-pub fn keep_awake(pid: u64) needs { std.sys.Env, std.sys.Process } fails { core.Problem } { core.unwritten("P12") }
+pub fn keep_awake(pid: u64) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    host.program.leave(host.program.in_background(host.program.Call { words: ["caffeinate", "-dimsu", "-w", "$pid"] }, "/dev/null")?)
+}
 
-pub fn mute() fails { core.Problem } { core.unwritten("P12") }
+pub fn mute() {}
 
-pub fn put_sound_back() fails { core.Problem } { core.unwritten("P12") }
+pub fn put_sound_back() {}
 
-pub fn link_folder(link: str, to: str) needs { std.sys.Fs } fails { core.Problem } { core.unwritten("P12") }
+pub fn link_folder(link: str, to: str) needs { std.sys.Fs } fails { core.Problem } { host.posix.link_folder(link, to)? }
 
-pub fn is_link(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } { core.unwritten("P12") }
+pub fn is_link(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } { host.posix.is_link(path)? }
 
-pub fn remove_link(path: str) needs { std.sys.Fs } fails { core.Problem } { core.unwritten("P12") }
+pub fn remove_link(path: str) needs { std.sys.Fs } fails { core.Problem } { host.posix.remove_link(path)? }
 
-pub fn clone(from_path: str, to_path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { core.unwritten("P12") }
+pub fn clone(from_path: str, to_path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.make_folder(host.files.parent(to_path))?
+    let cloned = host.program.run(["/bin/cp", "-cR", from_path.clone(), to_path.clone()], ".", [])?
+    if cloned is .Ended(host.program.Ended { exit: 0, .. }) { return }
+    host.files.remove(to_path)?
+    host.posix.copy(from_path, to_path)?
+}
 
-pub fn program(path: str, build_folder: str, xbe: values.Xbe) -> core.record.Program needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { core.unwritten("P12") }
+pub fn program(path: str, _build_folder: str, xbe: values.Xbe) -> core.record.Program needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let symbols = host.posix.printed(["nm", path.clone()])?
+    if symbols.trim().is_empty() { fail core.Problem { why: "$path: nm lists no symbol of it, so nobody can tell what it holds" } }
+    core.record.Program {
+        kind: host.posix.printed(["file", "-b", path.clone()])?.trim()
+        is_executable: host.posix.is_executable(path)?
+        bytes: host.files.stat(path)?.len
+        sha1_texts: core.program.sha1_texts(host.files.read(path)?, xbe)
+        game_symbols: core.program.game_symbols(symbols)?
+        libraries: core.program.libraries(host.posix.printed(["otool", "-L", path.clone()])?)?
+        macos_floor: core.program.macos_floor(host.posix.printed(["otool", "-l", path.clone()])?)
+        beside: []
+        objects: .None
+    }
+}

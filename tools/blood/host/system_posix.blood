@@ -1,0 +1,37 @@
+namespace host.posix
+
+const SIGINT: i32 = 2
+const SIGTERM: i32 = 15
+
+pub fn ask_to_end(pid: u64, how: values.Stop) needs { std.sys.Process } fails { core.Problem } {
+    let signal = match how {
+        .Terminate { .. } => SIGTERM,
+        .Interrupt { .. } => SIGINT,
+        .CloseWindow { .. } => fail core.Problem { why: "this system closes no window for a check" },
+    }
+    std.sys.Process.kill(pid, signal) catch { std.os.Errno { code } => fail core.Problem { why: "the process $pid gets no signal $signal: error $code of the system" } }
+}
+
+pub fn exit_code(seen: std.sys.Exit) -> u64 {
+    match seen { .Code(code) => code.to_u64(), .Signal(number) => 128 + number.to_u64(), .Unknown => 255 }
+}
+
+pub fn link_folder(link: str, to: str) needs { std.sys.Fs } fails { core.Problem } { host.files.link(link, to)? }
+
+pub fn is_link(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } { host.files.is_taken(path)? && host.files.stat(path)?.kind is .Symlink }
+
+pub fn remove_link(path: str) needs { std.sys.Fs } fails { core.Problem } {
+    if !is_link(path)? { fail core.Problem { why: "$path: is no link" } }
+    host.files.remove_file(path)?
+}
+
+pub fn copy(from_path: str, to_path: str) needs { std.sys.Fs } fails { core.Problem } {
+    if host.files.link_target(from_path) is .Some(target) { host.files.link(to_path, target)?; return }
+    if !(host.files.stat(from_path)?.kind is .Dir) { host.files.copy_with_time(from_path, to_path)?; return }
+    host.files.make_folder(to_path)?
+    for name in host.files.names(from_path)? { copy(std.path.join(from_path, name), std.path.join(to_path, name))? }
+}
+
+pub fn printed(words: [str]) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } { host.program.must(words, ".", [("LC_ALL", "C")])? }
+
+pub fn is_executable(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } { host.files.stat(path)?.mode & 0o111 != 0 }
