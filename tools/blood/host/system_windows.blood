@@ -24,6 +24,7 @@ pub shareable extern service Api {
     fn ask(window: u64, message: u32, wide: u64, long: i64, flags: u32, milliseconds: u32, mut answer: u64) -> u64 = "SendMessageTimeoutW"
     fn mouse_at(@ptr mut point: [i32]) -> i32 = "GetCursorPos"
     fn put_mouse(x: i32, y: i32) -> i32 = "SetCursorPos"
+    fn use_mouse(flags: u32, x: u32, y: u32, data: u32, more: u64) = "mouse_event"
     fn cursor(@ptr mut info: [u32]) -> i32 = "GetCursorInfo"
     fn display_behind(window: u64, flags: u32) -> u64 = "MonitorFromWindow"
     fn display_box(display: u64, @ptr mut info: [i32]) -> i32 = "GetMonitorInfoW"
@@ -92,6 +93,8 @@ const BIG_ICON: u64 = 1
 const GIVE_UP_WHEN_IT_HANGS: u32 = 2
 const ANSWER_WITHIN_MS: u32 = 5000
 const CURSOR_IS_SHOWN: u32 = 1
+const CURSOR_IS_SUPPRESSED: u32 = 2
+const MOUSE_MOVES: u32 = 1
 const COPY_WITH_LAYERED_WINDOWS: u32 = 0x40CC0020
 
 /// The numbers of 32 bits in a path, in a mode and in the packet about the colours of a display:
@@ -233,11 +236,21 @@ pub fn mouse() -> (i64, i64) needs { Api } fails { core.Problem } {
     (point[0].to_i64(), point[1].to_i64())
 }
 
-pub fn move_mouse(x: i64, y: i64) needs { Api } fails { core.Problem } { if Api.put_mouse(x.to_i32(), y.to_i32()) == 0 { fail refused("move the mouse") } }
+/// While nobody uses a mouse, Windows suppresses every cursor, and a new place does not end that. An input of a mouse does, also
+/// one without a movement: https://learn.microsoft.com/windows/win32/api/winuser/ns-winuser-cursorinfo
+pub fn move_mouse(x: i64, y: i64) needs { Api } fails { core.Problem } {
+    if Api.put_mouse(x.to_i32(), y.to_i32()) == 0 { fail refused("move the mouse") }
+    if about_the_cursor()?[1] & CURSOR_IS_SUPPRESSED != 0 { Api.use_mouse(MOUSE_MOVES, 0, 0, 0, 0) }
+}
 
-pub fn shows_cursor() -> bool needs { Api } fails { core.Problem } {
+priv fn about_the_cursor() -> Vec<u32> needs { Api } fails { core.Problem } {
     let info: Vec<u32> = [24, 0, 0, 0, 0, 0]
     if Api.cursor(mut info) == 0 { fail refused("say whether it shows the mouse cursor") }
+    info
+}
+
+pub fn shows_cursor() -> bool needs { Api } fails { core.Problem } {
+    let info = about_the_cursor()?
     info[1] & CURSOR_IS_SHOWN != 0 && (info[2] != 0 || info[3] != 0)
 }
 
