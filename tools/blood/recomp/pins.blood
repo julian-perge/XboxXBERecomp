@@ -1,10 +1,36 @@
 namespace recomp.pins
 
+@derive(cli.Command)
+pub struct Options {
+    /// Give this game the workspace and the lock of the SDK in the start folder, and print what was replaced
+    @cli.Command(value_name: "GAME_FOLDER")
+    copy: Option<str>
+}
+
+const NO_VALUES: str = "this game has no Blood values yet"
 const WORKSPACE: str = "workspace.blood"
 const LOCK: str = "package.lock"
 const TEMPLATE: str = "templates/game/workspace.blood"
 
-pub fn run() -> core.Report needs { std.sys.Fs } fails { core.Problem } {
+priv fn copied(folder: str) -> core.Report needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let id = "pins.copy"
+    let sdk = host.sdk.folder()?
+    let has_values = host.files.is_there(std.path.join(folder, "tools/game/values.blood"))?
+    if has_values {
+        for (from_file, file) in [(TEMPLATE, WORKSPACE), (LOCK, LOCK)] {
+            let (wanted, path) = (host.files.read(std.path.join(sdk, from_file))?, std.path.join(folder, file))
+            let there = if host.files.is_there(path)? { host.files.read(path)? } else { [] }
+            if there == wanted { recomp.say("$path is the one of this SDK")?; continue }
+            host.files.write(path, wanted)?
+            recomp.say("$path is replaced by $from_file of this SDK")?
+        }
+    }
+    let verdict = if has_values { core.Verdict.passed(2) } else { core.Verdict.NotRun { why: NO_VALUES } }
+    core.Report.of(folder, [core.Criterion { id: id.clone(), may_skip: .Some(NO_VALUES) }], [core.Line { criterion: id, verdict }])
+}
+
+pub fn run(options: Options) -> core.Report needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    if options.copy is .Some(folder) { return copied(folder)? }
     let (sdk, folder) = (host.sdk.folder()?, host.sdk.game_folder()?)
     let template = host.files.read_text(std.path.join(sdk, TEMPLATE))?
     let is_sdk = folder.starts_with("$sdk/")

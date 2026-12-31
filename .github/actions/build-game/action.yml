@@ -42,6 +42,26 @@ runs:
     - if: steps.changes.outputs.docs_only != 'true' && runner.os != 'Windows'
       shell: bash
       run: bash build.sh || bash build.sh
+    # In a pull request of the SDK the game is another repository, whose lock can lack a package of this SDK.
+    - if: steps.changes.outputs.docs_only != 'true'
+      shell: bash
+      run: |
+        if [ "${{ inputs.changes-in }}" = sdk ]; then
+          code=0
+          (cd sdk && blood --frozen run recomp.main -- pins --copy ..) || code=$?
+          if [ "$code" = 4 ]; then exit 0; fi
+          if [ "$code" != 0 ]; then exit "$code"; fi
+        elif [ ! -f tools/game/values.blood ]; then
+          echo "not run: this game has no Blood values yet"
+          exit 0
+        fi
+        blood --frozen test
+        blood --frozen run recomp.main -- facts --check
+        blood --frozen run recomp.main -- pins
+        if [ "${{ inputs.changes-in }}" = . ]; then
+          git fetch --quiet --depth=2147483647 origin "+refs/heads/*:refs/remotes/origin/*"
+          blood --frozen run recomp.main -- rules
+        fi
     # The starts end before the program runs any code of the XBE.
     - if: steps.changes.outputs.docs_only != 'true'
       shell: bash

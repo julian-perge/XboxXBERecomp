@@ -29,6 +29,12 @@ OWNER = "julian-perge"
 REPO_NAME = "XboxXBERecomp"
 GAMES = ("bustinout-recomp", "urbz-recomp")
 CONTEXT = "recomp-build/macos"
+NOT_RUN = 4
+GAME_STEPS = {
+    "tools-test": ["blood", "--frozen", "test"],
+    "facts": ["blood", "--frozen", "run", "recomp.main", "--", "facts", "--check"],
+    "pins": ["blood", "--frozen", "run", "recomp.main", "--", "pins"],
+}
 # The steps of the job `tests` in .github/workflows/system.yml
 STEPS = {
     "blood-fetch": ["blood", "pkg", "fetch"],
@@ -64,7 +70,35 @@ def link(path: Path, target: Path) -> None:
     path.symlink_to(target, target_is_directory=True)
 
 
-def prepare(game: str, assets: Path) -> Path:
+def check_out_sdk(folder: Path, sha: str) -> None:
+    # Blood refuses a package path through a link.
+    if (folder / ".git").exists():
+        git(folder, "checkout", "--quiet", "--force", "--detach", sha)
+        return
+    if folder.exists():
+        shutil.rmtree(folder)
+    git(REPO, "worktree", "prune")
+    git(REPO, "worktree", "add", "--quiet", "--detach", folder, sha)
+
+
+def game_tools_pass(name: str, folder: Path) -> bool:
+    copy = ["blood", "--frozen", "run", "recomp.main", "--", "pins", "--copy", str(folder)]
+    code = subprocess.run(copy, cwd=REPO, check=False).returncode
+    if code == NOT_RUN:
+        return True
+    return code == 0 and all(
+        passes(f"{name}-{what}", command, folder) for what, command in GAME_STEPS.items()
+    )
+
+
+def prepare_template(sha: str) -> Path:
+    folder = REPO / "out" / "games" / "template"
+    shutil.copytree(REPO / "templates" / "game", folder, dirs_exist_ok=True)
+    check_out_sdk(folder / "sdk", sha)
+    return folder
+
+
+def prepare(game: str, assets: Path, sha: str) -> Path:
     folder = REPO / "out" / "games" / game
     if folder.is_symlink():
         sys.exit(f"{folder} is a link, and this script replaces folders in it. Remove the link.")
@@ -76,7 +110,7 @@ def prepare(game: str, assets: Path) -> Path:
         (folder / "sdk").unlink()
     git(folder, "fetch", "--quiet", "--no-recurse-submodules", "--depth", "1", "origin", "HEAD")
     git(folder, "-c", "submodule.recurse=false", "checkout", "--quiet", "--force", "FETCH_HEAD")
-    link(folder / "sdk", REPO)
+    check_out_sdk(folder / "sdk", sha)
     link(folder / "assets", assets)
     expected = json.loads((folder / ".recomp.json").read_text(encoding="utf-8"))["original"]["sha1"]
     if hashlib.sha1((assets / "default.xbe").read_bytes()).hexdigest() != expected:
@@ -124,10 +158,12 @@ def main() -> int:
     sha = git(REPO, "rev-parse", "HEAD")
     failed = None
     for game in GAMES:
-        folder = prepare(game, (args.games / game / "assets").resolve(strict=True))
-        if not passes(game, ["./build.sh"], folder):
+        folder = prepare(game, (args.games / game / "assets").resolve(strict=True), sha)
+        if not passes(game, ["./build.sh"], folder) or not game_tools_pass(game, folder):
             failed = game
             break
+    if not failed and not game_tools_pass("template", prepare_template(sha)):
+        failed = "template"
     for what, command in STEPS.items():
         if not failed and not passes(what, command, REPO):
             failed = what
