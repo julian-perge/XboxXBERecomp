@@ -4,6 +4,7 @@ const OLD_UPSCALER: str = "tools/upscale_movies.py"
 const MOVIES_COMMIT: str = "53402d8ad07a3f949dfd689b2bfbb7e86a3dada1"
 const FILM_LINES: str = "a line for each film, and the verdict line of every command. A film gets its name after it was judged, because a run that broke left half a film and the next run skipped it"
 const NEW_SENTENCE: str = "a sentence of the new tool"
+const SHORT_FILM: str = "a film that is too short got its name, and the next run skipped it"
 
 priv struct Film { name: str, frames: u64, rate: str, from: str, to: str }
 
@@ -40,7 +41,7 @@ priv fn Film.encoded(f: Film, end: str) -> str {
     "ffmpeg -hide_banner -loglevel error -y -f image2pipe -framerate ${f.rate} -i - -vf scale=${f.to}:flags=lanczos -an -c:v libx264 -profile:v high -preset medium -crf 17 -pix_fmt yuv420p -fps_mode cfr -r ${f.rate} -movflags +faststart {folder}/assets/movies_4k/${f.name}$end"
 }
 
-priv struct Said { old: str, new: str, calls: Vec<str> = [], encoded: Vec<Film> = [], encoder_fails: bool = false }
+priv struct Said { old: str, new: str, calls: Vec<str> = [], encoded: Vec<Film> = [], encoder_fails: bool = false, more_calls_of_the_old_tool: Vec<str> = [] }
 
 const HALF: str = ".part.mp4"
 
@@ -77,7 +78,7 @@ priv fn films(name: str, made: Vec<(str, str)>, scene: Vec<str>, words: Vec<str>
     let new: Vec<str> = ["movies", "upscale"]
     new.append_cloned(words)
     let wanted = more.clone()
-    let (before, after) = (with_calls(said.old, said.calls, said.encoded, ".mp4"), with_calls(said.new, said.calls_of_the_new_tool(), said.encoded, HALF))
+    let (before, after) = (with_calls(said.old, joined_calls([said.calls.clone(), said.more_calls_of_the_old_tool.clone()]), said.encoded, ".mp4"), with_calls(said.new, said.calls_of_the_new_tool(), said.encoded, HALF))
     if before != after { wanted.push(differs(.Stdout, before, after, FILM_LINES)) }
     core.compare.Case { name: name.clone(), input: .Empty, files, through, start_in: .Game, old, new, wanted }
 }
@@ -140,6 +141,14 @@ pub fn movies() -> core.compare.Tool {
                 old: "$HEAD$INTRO_LINE  upscaling intro -> 1920x1344\n    intro: 5/5 frames\n", new: "$HEAD$INTRO_LINE  upscaling intro -> 1920x1344\n    intro: 5/5 frames\n",
                 calls: joined_calls([INTRO.asked(), [INTRO.taken_apart(), INTRO.enlarged(0)]]), encoded: [INTRO], encoder_fails: true,
             }, [differs(.Stderr, "error: intro: encoder failed (7)\nno such codec\n\n", "the encoder failed: no such codec\n", NEW_SENTENCE)]),
+            films("the_encoder_loses_a_picture", [], ["--encoder-loses-one"], ["--only", "intro"], Said {
+                old: "$HEAD$INTRO_LINE  upscaling intro -> 1920x1344\n    intro: 5/5 frames\n\nverification:\n  FAIL intro                    frames 4 != 5\n\n1 output(s) failed verification: intro\n",
+                new: "$HEAD$INTRO_LINE  upscaling intro -> 1920x1344\n    intro: 5/5 frames\n",
+                calls: joined_calls([INTRO.asked(), [INTRO.taken_apart(), INTRO.enlarged(0)]]), encoded: [INTRO], more_calls_of_the_old_tool: INTRO.judged(),
+            }, [
+                differs(.Stderr, "", "the encoder made a wrong film of intro, so it gets no name: frames 4 != 5\n", SHORT_FILM),
+                differs(.Written, "assets/movies_4k/intro.mp4 170 66d9904e74411ecbef0da364cef65dbf1bcf27fdffcb39aab542c6c96334ef25", "", SHORT_FILM),
+            ]),
         ],
     }
 }

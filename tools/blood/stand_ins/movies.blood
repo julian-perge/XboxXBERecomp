@@ -10,6 +10,8 @@ pub struct Options {
     without: Option<str>
     /// The encoder ends with 7 after it took all pictures
     encoder_fails: bool
+    /// The encoder leaves out the last picture and ends with 0
+    encoder_loses_one: bool
     @cli.Command(positional: true, trailing_var_arg: true)
     command: Vec<str>
 }
@@ -20,6 +22,7 @@ const NET: str = "realesrgan-ncnn-vulkan"
 pub const TOOLS: [str; 3] = [FFMPEG, FFPROBE, NET]
 const CALLS: str = "STAND_IN_CALLS"
 const ENCODER_FAILS: str = "STAND_IN_ENCODER_FAILS"
+const ENCODER_LOSES_ONE: str = "STAND_IN_ENCODER_LOSES_ONE"
 const LONGEST_FILM: u64 = 1000000
 
 priv fn variable(name: str) -> str needs { std.sys.Env } { std.sys.Env.var_non_empty(name) ?? "" }
@@ -74,6 +77,7 @@ priv fn encode(words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.S
     let read = std.sys.Stdio.read_all_bytes(LONGEST_FILM) catch { std.sys.IoError { .. } => fail core.Problem { why: "stdin cannot be read" } }
     let pictures = std.text.from_utf8_lossy(read)
     if !variable(ENCODER_FAILS).is_empty() { std.sys.Stdio.eprintln("no such codec"); return 7 }
+    if !variable(ENCODER_LOSES_ONE).is_empty() { let lines = pictures.lines(); pictures = std.text.join(["$line\n" for line in lines.slice(0, lines.len() - 1)], "") }
     let size = after(words, "-vf").replace("scale=", "").split(":")
     host.files.write(words[words.len() - 1], "width=${size[0]}\nheight=${size[1]}\nr_frame_rate=${after(words, "-r")}\nprofile=High\npix_fmt=${after(words, "-pix_fmt")}\nframes=${pictures.lines().len()}\nsound=no\n$pictures")?
     0
@@ -90,7 +94,7 @@ pub fn run(options: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Proc
     }
     host.files.write("$bin/realesrgan/models/realesr-animevideov3-x4.param", "")?
     host.files.write(log, "")?
-    let env: Vec<(str, str)> = [(CALLS, log.clone()), (ENCODER_FAILS, if options.encoder_fails { "yes" } else { "" })]
+    let env: Vec<(str, str)> = [(CALLS, log.clone()), (ENCODER_FAILS, if options.encoder_fails { "yes" } else { "" }), (ENCODER_LOSES_ONE, if options.encoder_loses_one { "yes" } else { "" })]
     let exit = stand_ins.passed_on(host.program.Call { words: options.command.clone(), folder: folder.clone(), env }, { text => plain(text, folder) })?
     let calls = plain(host.files.read_text(log)?, folder).lines()
     calls.sort()
