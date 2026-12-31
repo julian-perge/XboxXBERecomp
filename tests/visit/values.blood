@@ -1,0 +1,134 @@
+namespace game
+
+const ICON: str = "icon: title image 128x128"
+const NO_ICON_PROTOCOL: str = "icon: none, wayland: cannot set icon; required xdg_toplevel_icon_v1 protocol not supported"
+
+const LIT_PART: values.Limit = limit(0.5, .AtLeast, "part of the pixels that are lit")
+const MEAN_LUMA: values.Limit = limit(20.0, .AtLeast, "mean luma")
+const COLOURS: values.Limit = limit(1000.0, .AtLeast, "colours in a picture")
+const HOUSEHOLD_FRAMES: values.Limit = limit(1200.0, .AtLeast, "frames after the message")
+const ROOM_DRAWS: values.Limit = limit(550.0, .AtLeast, "draws of the room")
+const ROOM_DRAWS_BELOW_THE_CITY: values.Limit = limit(700.0, .Below, "draws of the room")
+const CURSOR_S: values.Limit = limit(5.0, .AtMost, "seconds until the mouse cursor changes")
+const QUIT_S: values.Limit = limit(8.0, .AtMost, "seconds until the game ends")
+const ONE_WALK: values.Limit = limit(1.0, .AtMost, "walks in one round")
+const EVERY_PIXEL: values.PictureRule = .EveryPixel { lit: LIT_PART, luma: MEAN_LUMA, colours: COLOURS }
+const SMALL_COPY: values.PictureRule = .SmallCopy { lit: LIT_PART, colours: COLOURS }
+const BORDERS: values.FrameBorders = values.FrameBorders {
+    loading_from: "load"
+    play_from: "no_overlay"
+    closed_at: "closed"
+    end_at: "end"
+    not_judged: limit(60.0, .AtMost, "frames after the start")
+    span: limit(60.0, .AtLeast, "frames that are counted together")
+}
+
+const CHECKS: Vec<values.Check> = [
+    values.Check {
+        mode: .Household
+        rows: [
+            row("household.host", .Host),
+            row("household.xbe_sha1", .Xbe),
+            row("household.program_elf", .Program(.Elf)),
+            row("household.program_from_xbe", .Program(.HoldsSha1)),
+            row("household.program_no_sub_symbols", .Program(.NoGameSymbols)),
+            row("household.program_no_game_objects", .Program(.NoGameObjects)),
+            row("household.prerequisites", .StageReady),
+            row("household.bridge", .BridgeAnswers(s(120.0))),
+            row("household.walk", .Walk("new_family")),
+            row("household.no_crash", .NoCrash),
+            row("household.picture_lit", .Picture { picture: "household", rule: EVERY_PIXEL, part: .Lit }),
+            row("household.picture_luma", .Picture { picture: "household", rule: EVERY_PIXEL, part: .Luma }),
+            row("household.picture_colours", .Picture { picture: "household", rule: EVERY_PIXEL, part: .Colours }),
+            row("household.settled_frames", .RanWithoutButton { walk: "close_message", frames: HOUSEHOLD_FRAMES }),
+            row("household.message_closed", .StateAt { name: "after_the_message", holds: false }),
+            row("household.panel_opens", .PanelTook(s(10.0))),
+            row("household.panel_picture", .PictureExists("panel")),
+            row("household.cursor", .Cursor(CURSOR_S)),
+            row("household.icon", .Icon),
+            row("household.quit_time", .Quit(.Time(QUIT_S))),
+            row("household.quit_code", .Quit(.Code)),
+            row("household.quit_log", .Quit(.Log)),
+            values.Row { id: "household.late_frames", judge: .LateFramesToldOnly(BORDERS), may_skip: .Some(.NoLimitForLateFrames) },
+        ]
+        visit: .Some(values.Visit {
+            settings: "fps_cap = 60\n"
+            switches: [("XBE_BRIDGE", "1"), ("XBE_PERF", "1"), ("SIMSBO_PANEL", "panel.txt"), ("XBE_CAPTURE_PRESENT", "1")]
+            acts: [
+                .PauseCaptures(true),
+                .Walk(game.walks.NEW_FAMILY),
+                .Frame("household"),
+                .Walk(game.walks.CLOSE_MESSAGE),
+                .AskState { name: "after_the_message", state: "live_dialogue" },
+                .PauseCaptures(false),
+                .PanelPicture("panel"),
+                .PauseCaptures(true),
+                .Cursor,
+                .Quit,
+            ]
+        })
+    },
+    values.Check {
+        mode: .Scene
+        rows: [
+            row("scene.host", .Host),
+            row("scene.xbe_sha1", .Xbe),
+            row("scene.program_elf", .Program(.Elf)),
+            row("scene.program_from_xbe", .Program(.HoldsSha1)),
+            row("scene.program_no_sub_symbols", .Program(.NoGameSymbols)),
+            row("scene.program_no_game_objects", .Program(.NoGameObjects)),
+            row("scene.prerequisites", .StageReady),
+            row("scene.bridge", .BridgeAnswers(s(120.0))),
+            row("scene.walk", .Walk("room")),
+            row("scene.no_crash", .NoCrash),
+            row("scene.draws", .Draws { picture: "room", limits: [ROOM_DRAWS, ROOM_DRAWS_BELOW_THE_CITY] }),
+            row("scene.picture_lit", .Picture { picture: "scene", rule: SMALL_COPY, part: .Lit }),
+            row("scene.picture_colours", .Picture { picture: "scene", rule: SMALL_COPY, part: .Colours }),
+            row("scene.panel_opens", .PanelTook(s(10.0))),
+            row("scene.panel_picture", .PictureExists("panel")),
+            row("scene.cursor", .Cursor(CURSOR_S)),
+            row("scene.icon", .Icon),
+            row("scene.quit_time", .Quit(.Time(QUIT_S))),
+            row("scene.quit_code", .Quit(.Code)),
+            row("scene.quit_log", .Quit(.Log)),
+        ]
+        visit: .Some(values.Visit {
+            settings: "fps_cap = 60\n"
+            switches: [("XBE_BRIDGE", "1"), ("URBZ_PANEL", "panel.txt"), ("XBE_CAPTURE_PRESENT", "1")]
+            acts: [
+                .Walk(game.walks.TO_ROOM),
+                .Frame("scene"),
+                .WaitForDraws { picture: "room", limits: [ROOM_DRAWS, ROOM_DRAWS_BELOW_THE_CITY], within: s(10.0) },
+                .PanelPicture("panel"),
+                .Cursor,
+                .Quit,
+            ]
+        })
+    },
+]
+
+pub const GAME: values.Game = values.Game {
+    program: "Game"
+    title: "Game"
+    repo: ""
+    app: values.App { name: "", identifier: "" }
+    xbe: values.Xbe { sha1: "509866399ae1623d7f363994627acf47ea60affc", also_accepted: [] }
+    env_prefix: "GAME_"
+    modes: values.PerSystem { macos: [], windows: [], linux: [] }
+    walks_per_round: values.PerSystem { macos: .None, windows: .None, linux: .Some(ONE_WALK) }
+    limits: []
+    places: []
+    run: .Some(RUN)
+    checks: values.PerSystem { macos: [], windows: [], linux: CHECKS }
+}
+
+const RUN: values.Run = values.Run {
+    icon_lines: values.PerSystem { macos: [ICON], windows: [ICON], linux: [ICON, NO_ICON_PROTOCOL] }
+    ..game.walks.bustinout()
+}
+
+priv fn s(count: f64) -> values.Seconds { values.Seconds { count } }
+
+priv fn limit(value: f64, direction: values.Direction, limits: str) -> values.Limit { values.Limit { value, direction, accepted: .NotAccepted, limits: limits.clone() } }
+
+priv fn row(id: str, judge: values.Judge) -> values.Row { values.Row { id: id.clone(), judge: judge.clone() } }
