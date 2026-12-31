@@ -28,12 +28,17 @@ pub fn drive(check: values.Check, place: recomp.check_mode.Place) -> core.record
 
 pub fn staging(place: recomp.check_mode.Place, visit: values.Visit) -> host.visit.Staging needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
     let launcher_script: Option<str> = if visit.launcher_script.is_empty() { .None } else { .Some("${std.text.join(visit.launcher_script, "\n")}\n") }
-    if visit.code is .OfTheStartBefore { return .GoesOn { changed: visit.changed.clone(), launcher_script } }
-    if !visit.changed.is_empty() { fail core.Problem { why: "the start ${visit.start} changes files of the start before, and its stage is a new one" } }
+    if visit.code is .OfTheStartBefore {
+        return .GoesOn(host.stage.NextStart {
+            changed: visit.changed.clone(), has_changed_program: visit.has_changed_program, has_new_program_time: visit.has_new_program_time, lacks_compiler: visit.lacks_compiler, launcher_script
+        })
+    }
+    if !visit.changed.is_empty() || visit.has_changed_program || visit.has_new_program_time || visit.lacks_compiler { fail core.Problem { why: "the start ${visit.start} changes files of the start before, and its stage is a new one" } }
     let code: host.stage.Code = if visit.code is .Compiler { .Compiler } else if place.is_of_a_package { .OfThePackage } else { .Library }
     let keeps_the_defaults = visit.settings.is_empty() && launcher_script.is_some()
-    let settings = settings(place.game, visit)
-    if place.words.contains(core.ab.UNCAPPED) { settings = uncapped(settings)? }
+    let settings = settings(place.game, visit, place.words)?
+    let turns_it_off_later = [act is .TurnUncapped for act in visit.acts].contains(true)
+    if place.words.contains(core.ab.UNCAPPED) && !turns_it_off_later { settings = uncapped(settings)? }
     .Filled(host.stage.Contents {
         program: place.program.clone(), code, xbe: if visit.has_other_xbe { .Bytes(other_xbe(place.checkout)?) } else { .OfTheOwner }
         settings: if keeps_the_defaults { .None } else { .Some(settings) }, hard_disk: if visit.hard_disk_of is .Some(mode) { .Some(hard_disk_of(place.checkout, mode)?) } else { .None }, launcher_script
@@ -63,7 +68,18 @@ priv fn hard_disk_of(checkout: str, mode: values.Mode) -> str needs { std.sys.Fs
     folder
 }
 
-priv fn settings(game: values.Game, visit: values.Visit) -> str needs { std.sys.Env } { "${visit.settings}${std.sys.Env.var_non_empty("${game.env_prefix}SETTINGS") ?? ""}\n" }
+priv fn renderer_of(visit: values.Visit, words: Vec<str>) -> str fails { core.Problem } {
+    let renderer: Option<values.Renderer> = match visit.renderer {
+        .OfTheSystem => return "",
+        .Always(renderer) => .Some(renderer),
+        .OfTheOption => core.renderer.named(words),
+        .OfTheOptionOr(renderer) => .Some(core.renderer.named(words) ?? renderer),
+    }
+    let .Some(one) = renderer else { fail core.Problem { why: "the start ${visit.start} needs ${values.RENDERER_OPTION}" } }
+    "renderer = \"${one.key()}\"\n"
+}
+
+priv fn settings(game: values.Game, visit: values.Visit, words: Vec<str>) -> str needs { std.sys.Env } fails { core.Problem } { "${renderer_of(visit, words)?}${visit.settings}${std.sys.Env.var_non_empty("${game.env_prefix}SETTINGS") ?? ""}\n" }
 
 pub fn wrong_facts(check: values.Check, build: core.record.Build, xbe: values.Xbe) -> Option<str> {
     for row in check.rows {

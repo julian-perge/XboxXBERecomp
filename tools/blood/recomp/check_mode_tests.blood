@@ -4,7 +4,7 @@ priv fn program_name() -> str { match values.System.here() { .Macos => "MyGame.a
 
 priv fn my_game() -> values.Game { values.Game { program: "MyGame", env_prefix: "MYGAME_", ..game.GAME.clone() } }
 
-priv fn with_package(package: Option<str>) -> Options { Options { replay: .None, again: .None, evidence: .None, package: package.clone() } }
+priv fn with_package(package: Option<str>) -> Options { Options { replay: .None, again: .None, evidence: .None, package: package.clone(), renderer: .None } }
 
 test "a mode judges the program of the build, and with a package the one in it" {
     provide { std.sys.Host } {
@@ -57,10 +57,27 @@ test "a replay judges only a record of its own mode and game" {
 
 test "a mode that nothing drives starts no game" {
     let pad = values.Check { mode: .Pad, rows: [] }
-    assert (try refuse_what_nothing_drives(pad)) is .Err(usage) && usage.code == 2
+    assert (try refuse_what_nothing_drives(pad, .Macos)) is .Err(usage) && usage.code == 2
         && usage.message == "the mode pad is not in Blood yet: nothing drives its starts. It judges a kept record with --replay"
-    assert (try refuse_what_nothing_drives(values.Check { visit: .Some(values.Visit { settings: "", switches: [], acts: [.Quit] }), ..pad.clone() })).is_ok()
-    assert (try refuse_what_nothing_drives(values.Check { mode: .Build, ..pad })).is_ok()
+    assert (try refuse_what_nothing_drives(values.Check { visit: .Some(values.Visit { settings: "", switches: [], acts: [.Quit] }), ..pad.clone() }, .Macos)).is_ok()
+    let of_windows = values.Check { visit: .Some(values.Visit { settings: "", switches: [], acts: [.LookAtIcons] }), ..pad.clone() }
+    assert (try refuse_what_nothing_drives(of_windows, .Windows)).is_ok() && (try refuse_what_nothing_drives(of_windows, .Linux)).is_err()
+    assert (try refuse_what_nothing_drives(values.Check { mode: .Build, ..pad }, .Macos)).is_ok()
+}
+
+priv fn names(renderer: values.RendererOf, rows: Vec<values.Row>, words: Vec<str>) -> str {
+    let check = values.Check { mode: .Ab, rows: rows.clone(), visit: .Some(values.Visit { settings: "", switches: [], acts: [], renderer }) }
+    refuse_a_run_without_its_names(check, words) catch { usage => return usage.message.clone() }
+    "goes on"
+}
+
+test "a run without the names that its judges read starts no game" {
+    let usage: Vec<values.Row> = [values.Row { id: "ab.usage", judge: .NamesItsRun }]
+    assert names(.OfTheSystem, [], []) == "goes on" && names(.Always(.Vulkan), [], ["--renderer", "vulkan"]) == "the mode ab takes no --renderer"
+    assert names(.OfTheOption, [], []) == "the mode ab needs --renderer with one of vulkan, d3d12, d3d11" && names(.OfTheOption, [], ["--renderer", "d3d12"]) == "goes on"
+    assert names(.OfTheOptionOr(.Vulkan), [], []) == "goes on" && names(.OfTheOptionOr(.Vulkan), [], ["--renderer", "metal"]).contains(" needs --renderer with one of ")
+    assert names(.OfTheOption, usage, ["--renderer", "d3d12"]) == "the run has no --label" && names(.OfTheOption, usage,["--renderer", "d3d12", "--label", "a"]) == "goes on"
+    assert names(.OfTheOption, [], ["--renderer", "d3d12", "--label", "a", "--then-uncapped", "a"]) == "the two measurements have the same label `a`"
 }
 
 test "the mode that builds judges what it built, and takes no package" {

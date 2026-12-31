@@ -22,18 +22,20 @@ test "a look at the files counts what the first build left" {
         let start = core.record.Start.with_nothing("first")
         look_at_files("before", stage, mut start)?
         let work = "${stage.folder()}/compiler/work/Game"
-        for name in OBJECTS { host.files.write("$work/$name", "compiled")? }
+        for name in OBJECTS { host.files.write("$work/$name", "compiled")?; host.files.write("$work/x86_recomp/$name", "compiled")? }
         host.files.write("$work/c${host.files.name(OBJECTS[0])}.tmp", "half")?
         host.files.write("${stage.folder()}/Game_built.txt", "a stamp")?
         look_at_files("after", stage, mut start)?
         let half_written: Vec<str> = ["c${host.files.name(OBJECTS[0])}.tmp"]
+        let library_time: Option<i64> = .Some(host.files.stat(stage.library())?.modified.ns)
+        let stamp: Option<str> = .Some(host.files.sha256("${stage.folder()}/Game_built.txt")?)
         assert start.files == .Some([
-            core.record.FilesSeen { when: "before", library_bytes: .Some(9), has_stamp: false, objects: 0, half_written: [], has_work_folder: false },
-            core.record.FilesSeen { when: "after", library_bytes: .Some(9), has_stamp: true, objects: 2, half_written, has_work_folder: true },
+            core.record.FilesSeen { when: "before", library_bytes: .Some(9), has_stamp: false, objects: 0, half_written: [], has_work_folder: false, library_time },
+            core.record.FilesSeen { when: "after", library_bytes: .Some(9), has_stamp: true, objects: 4, half_written, has_work_folder: true, library_time, stamp },
         ])
         host.files.remove_file(stage.library())?
         look_at_files("without", stage, mut start)?
-        assert (start.files ?? [])[2].library_bytes is .None
+        assert (start.files ?? [])[2].library_bytes is .None && (start.files ?? [])[2].library_time is .None
     }
 }
 

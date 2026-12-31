@@ -24,19 +24,19 @@ pub fn not_ported(check: values.Check) -> Vec<str> {
     [row.id.clone() for row in rows if [judge is .Later { .. } for judge in row.leaves()].contains(true)]
 }
 
-pub fn not_driven(check: values.Check) -> Vec<str> {
+/// The starts and the acts of the mode that no check can do on this system.
+pub fn not_driven(check: values.Check, system: values.System) -> Vec<str> {
     let out: Vec<str> = []
+    let on_windows = system is .Windows
     if check.visit.is_none() && !(check.mode is .Build) { out.push("its starts") }
     for act in check.acts() {
         let what = match act {
-            .WaitForBox { .. } => "a wait for a picture that fills the window",
-            .MoveToHdrDisplay => THE_MOVE.clone(),
-            .HdrRows(_) => THE_HDR_ROWS.clone(),
-            .LookAtIcons => THE_ICONS.clone(),
-            .KeepSettings(_) => "a look at settings.toml",
-            .MeasureSeconds { .. } => THE_SECONDS.clone(),
-            .TurnUncapped => "the end of the frame limit",
-            .UncappedTurns(_) => THE_UNCAPPED_TURNS.clone(),
+            .KeepOnTop(_) if !on_windows => "a window above the others",
+            .MoveToHdrDisplay if !on_windows => THE_MOVE.clone(),
+            .HdrRows(_) if !on_windows => THE_HDR_ROWS.clone(),
+            .LookAtIcons if !on_windows => THE_ICONS.clone(),
+            .Build(.Kill) if on_windows => "the end of a game that the check kills",
+            .Build(.LookAtCompilers(when)) if on_windows => compilers_seen(when),
             _ => continue,
         }
         if !out.contains(what) { out.push(what) }
@@ -137,7 +137,7 @@ priv fn timed_by(act: values.Act) -> Vec<Timed> {
         .WaitForBox { picture, .. } => [.Picture(picture.clone())],
         .HdrRows(_) => [.Panel, .HdrLine],
         .TurnUncapped | .UncappedTurns(_) => [.Uncapped],
-        .MoveToHdrDisplay | .LookAtIcons | .KeepSettings(_) | .MeasureSeconds { .. } => [],
+        .KeepOnTop(_) | .MoveToHdrDisplay | .LookAtIcons | .KeepSettings(_) | .MeasureSeconds { .. } => [],
         .Walk(_) | .Frame(_) | .AskState { .. } | .PauseCaptures(_) | .Capture(_) | .WaitForLine(_) | .Stay(_) | .NewestCapture(_) | .KeepPicture { .. } | .Pad(_) | .Build(_) | .Turns(_) | .OpenPauseMenu { .. } => [],
     }
 }
@@ -280,7 +280,7 @@ priv fn given_by_acts(acts: Vec<values.Act>) -> Vec<str> {
             .LookAtIcons => out.push(THE_ICONS.clone()),
             .KeepSettings(when) => out.push(settings_named(when)),
             .MeasureSeconds { picture, .. } => { out.push(THE_SECONDS.clone()); out.push(picture_named(picture)) }
-            .TurnUncapped => {}
+            .KeepOnTop(_) | .TurnUncapped => {}
             .UncappedTurns(_) => out.push(THE_UNCAPPED_TURNS.clone()),
             .HdrRows(hdr) => {
                 out.append_move([THE_HDR_ROWS.clone(), AN_OPEN_PANEL.clone(), picture_named(hdr.before), settings_named(hdr.saved_as)])

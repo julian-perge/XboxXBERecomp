@@ -1,0 +1,46 @@
+namespace host.perf
+
+const UNCAPPED_FILE: str = "uncapped"
+const BETWEEN_TWO_LOOKS: values.Seconds = values.Seconds { count: 0.5 }
+const A_CAPTURE_WITHIN: values.Seconds = values.Seconds { count: 30.0 }
+
+priv fn seconds_since(from: u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - from).to_f64() / 1000000000.0 }
+
+/// `wanted` counts the measured seconds of the whole log.
+priv fn wait_for_the_seconds(wanted: u64, within: f64, mut running: host.run.Running) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let began = std.sys.Clock.now()
+    loop {
+        let is_late = seconds_since(began) > within
+        if running.why_it_stopped()? is .Some(why) { fail core.Problem { why } }
+        let found = core.ab.samples(running.log()?)?.len()
+        if found >= wanted { return }
+        if is_late { fail core.Problem { why: "the log has $found of $wanted measured seconds after ${values.number_text(within)} s" } }
+        let _ = running.wait_for_end(BETWEEN_TWO_LOOKS)?
+    }
+}
+
+/// The visit pauses the captures before this act. The capture behind the last second has its own line in the log, so the
+/// newest folder, which can be older than the measurement, never counts.
+pub fn measure(of_the_table: values.Stretch, picture: str, setting: host.acts.Setting, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let stretch = core.perf.with_options(of_the_table, setting.options)
+    let first_second = core.ab.samples(running.log()?)?.len() + stretch.settle
+    start.measured = .Some(core.record.Measured { first_second, last_press_at: core.frames.end_of(start.calls ?? []) })
+    wait_for_the_seconds(first_second + stretch.seconds, host.ab.longest_turn(stretch.settle + stretch.seconds), mut running)?
+    let .Some(capture) = host.captures.take_now(mut running, A_CAPTURE_WITHIN)? else { fail core.Problem { why: "the game wrote no capture behind the measured seconds" } }
+    host.acts.keep(capture, picture, .None, setting.folder, mut start)?
+}
+
+pub fn turn_uncapped(setting: host.acts.Setting, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let within = core.criteria.deadline(setting.check, .Uncapped)?
+    let from_line = running.log()?.len()
+    let began = std.sys.Clock.now()
+    host.files.write(std.path.join(running.stage().captures(), UNCAPPED_FILE), "")?
+    let waited = running.wait(.Text(core.ab.UNCAPPED_LINE), from_line, values.Seconds { count: within.value })?
+    start.uncapped_after = .Some(seconds_since(began))
+    if !(waited is .Found(_)) { fail core.Problem { why: "the log did not say within ${within.text()} s that the frame limit is off" } }
+}
+
+pub fn uncapped_turns(turns: values.Turns, setting: host.acts.Setting, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    turn_uncapped(setting, mut running, mut start)?
+    host.ab.turns(turns, core.ab.UNCAPPED_FRAMES, setting, mut running, mut start)?
+}

@@ -29,10 +29,20 @@ test "each start of a visit gets the contents that its values name" {
         let launcher = values.Visit { settings: "", switches: [], acts: [], launcher_script: ["wait 800", "pad start"] }
         assert staged("/a", launcher)? is .Filled(contents) && contents.code == .Library && contents.settings.is_none() && contents.launcher_script == .Some("wait 800\npad start\n") && contents.xbe is .OfTheOwner
         let later = values.Visit { code: .OfTheStartBefore, changed: ["Game_host.cpp"], ..launcher.clone() }
-        assert staged("/a", later)? is .GoesOn { changed, launcher_script } && changed == ["Game_host.cpp"] && launcher_script == .Some("wait 800\npad start\n")
+        assert staged("/a", later)? is .GoesOn(next) && next.changed == ["Game_host.cpp"] && next.launcher_script == .Some("wait 800\npad start\n") && !next.has_changed_program && !next.has_new_program_time && !next.lacks_compiler
+        let changed = values.Visit { code: .OfTheStartBefore, has_changed_program: true, has_new_program_time: true, lacks_compiler: true, ..launcher.clone() }
+        assert staged("/a", changed)? is .GoesOn(next) && next.has_changed_program && next.has_new_program_time && next.lacks_compiler
+        assert (try staged("/a", values.Visit { code: .Library, ..changed })).is_err()
         assert (try staged("/a", values.Visit { changed: ["Game_host.cpp"], ..launcher.clone() })).is_err()
         assert (try staged("/a", values.Visit { hard_disk_of: .Some(.Scene), ..launcher })).is_err()
     }
+}
+
+test "a start draws with the renderer of its table, or with the one behind the option" {
+    let named: fn(values.RendererOf, Vec<str>) -> str = { renderer, words => renderer_of(values.Visit { settings: "", switches: [], acts: [], renderer }, words) catch { core.Problem { why } => return why.clone() } }
+    assert named(.OfTheSystem, []) == "" && named(.Always(.Vulkan), ["--renderer", "d3d12"]) == "renderer = \"vulkan\"\n"
+    assert named(.OfTheOption, ["--renderer", "d3d12"]) == "renderer = \"d3d12\"\n" && named(.OfTheOption, []) == "the start first needs --renderer"
+    assert named(.OfTheOptionOr(.Vulkan), []) == "renderer = \"vulkan\"\n" && named(.OfTheOptionOr(.Vulkan), ["--renderer", "d3d11"]) == "renderer = \"d3d11\"\n"
 }
 
 test "a run without a limit of the frame rate changes both settings, and needs them once each" {

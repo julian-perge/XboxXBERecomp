@@ -14,6 +14,9 @@ pub struct Options {
     /// Take the program of this unpacked release package and not the built one
     @cli.Command(value_name: "FOLDER")
     package: Option<str>
+    /// Draw with this renderer: vulkan, d3d12 or d3d11. Only a mode of Windows takes it
+    @cli.Command(value_name: "NAME")
+    renderer: Option<str>
 }
 
 pub struct Place { pub game: values.Game, pub checkout: str, pub program: str, pub made: core.record.Made, pub stage: Option<host.stage.Stage>, pub folder: str, pub round: host.walker.Round, pub is_of_a_package: bool = false, pub words: Vec<str> = [] }
@@ -31,15 +34,31 @@ pub fn run(game: values.Game, mode: values.Mode, options: Options) -> recomp.Don
 
 /// `words` are the options that only this mode has. They go into the record and into the ledger.
 pub fn run_with(game: values.Game, mode: values.Mode, options: Options, words: Vec<str>) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, core.Problem, core.run.Interrupted } {
-    let check = check_of(game, mode)?
+    let table = check_of(game, mode)?
     if options.replay is .Some(folder) { return .Judged(replay(game, mode, folder)?) }
-    refuse_what_nothing_drives(check)?
+    let all = words_of(options, words)
+    let check = table.of_options(all)
+    refuse_what_nothing_drives(check, .here())?
+    refuse_a_run_without_its_names(check, all)?
     refuse_another_program(game, mode)?
     run_in(host.sdk.game_folder()?, game, check, options, words)?
 }
 
-priv fn refuse_what_nothing_drives(check: values.Check) fails { cli.Usage } {
-    let missing = core.criteria.not_driven(check)
+/// The renderer and the labels, which the judges would miss after the run.
+priv fn refuse_a_run_without_its_names(check: values.Check, words: Vec<str>) fails { cli.Usage } {
+    let (takes, needs) = (false, false)
+    for visit in check.visits() {
+        match visit.renderer { .OfTheOption => { takes = true; needs = true }, .OfTheOptionOr(_) => takes = true, .OfTheSystem | .Always(_) => {} }
+    }
+    let is_given = words.contains(values.RENDERER_OPTION)
+    if is_given && !takes { fail cli.refuse("the mode ${check.mode.name()} takes no ${values.RENDERER_OPTION}") }
+    if (is_given || needs) && core.renderer.named(words).is_none() { fail cli.refuse("the mode ${check.mode.name()} needs ${values.RENDERER_OPTION} with one of ${std.text.join([one.key() for one in values.RENDERERS], ", ")}") }
+    for judge in values.leaves_of(check.rows) { if judge is .NamesItsRun && core.renderer.judge_name(words) is .Fail(why) { fail cli.refuse(why) } }
+    if words.contains(core.ab.THEN_UNCAPPED) && core.renderer.judge_labels(words) is .Fail(why) { fail cli.refuse(why) }
+}
+
+priv fn refuse_what_nothing_drives(check: values.Check, system: values.System) fails { cli.Usage } {
+    let missing = core.criteria.not_driven(check, system)
     if !missing.is_empty() { fail cli.refuse("the mode ${check.mode.name()} is not in Blood yet: nothing drives ${std.text.join(missing, " and ")}. It judges a kept record with --replay") }
 }
 
@@ -133,13 +152,14 @@ priv fn judged(game: values.Game, record: core.record.Record, folder: str) -> co
 priv fn drive(check: values.Check, place: Place) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
     match check.mode {
         .Build => recomp.check_build.drive(check, place)?,
-        .Household | .Scene | .Speed | .Display | .Pad | .FirstStart | .Interrupt | .Update | .Ab | .Verify => recomp.check_scene.drive(check, place)?,
+        .Household | .Scene | .City | .Speed | .Display | .Pad | .FirstStart | .Interrupt | .Update | .Launcher | .Perf | .Ab | .Verify => recomp.check_scene.drive(check, place)?,
         _ => fail core.Problem { why: "no part of the port has written the mode ${check.mode.name()} yet" },
     }
 }
 
 priv fn words_of(options: Options, more: Vec<str>) -> Vec<str> {
     let words: Vec<str> = if options.package is .Some(folder) { [core.program.FROM_A_PACKAGE.clone(), folder.clone()] } else { [] }
+    if options.renderer is .Some(name) { words.append_move([values.RENDERER_OPTION.clone(), name.clone()]) }
     words.append_cloned(more)
     words
 }

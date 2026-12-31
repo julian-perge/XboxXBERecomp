@@ -14,7 +14,14 @@ pub struct Contents {
     pub launcher_script: Option<str> = .None
 }
 
-pub struct NextStart { pub changed: Vec<str> = [], pub launcher_script: Option<str> = .None, pub old_logs: Vec<str> = [] }
+pub struct NextStart {
+    pub changed: Vec<str> = []
+    pub has_changed_program: bool = false
+    pub has_new_program_time: bool = false
+    pub lacks_compiler: bool = false
+    pub launcher_script: Option<str> = .None
+    pub old_logs: Vec<str> = []
+}
 
 pub struct Stage {
     priv checkout: str
@@ -38,6 +45,7 @@ pub const LIBRARIES_OF_A_PACKAGE: str = "lib"
 const WORK_OF_AN_EARLIER_START: str = "work"
 const LONGEST_NAME: u64 = 2
 const HARD_DISK: str = "hdd"
+const HARD_DISK_ASIDE: str = "-hdd"
 const CHANGE: str = "\n// changed by the update check\n"
 const NOON_OF_2020_01_01: i64 = 1577880000
 
@@ -146,6 +154,17 @@ pub fn Stage.wipe(s: Stage) needs { host.system.System, std.sys.Fs } fails { cor
     if host.files.is_taken(s.folder)? { fail core.Problem { why: "${s.folder} is still there after it was deleted" } }
 }
 
+/// For a second start that goes on with the saved game of the first one in the same stage.
+pub fn Stage.wipe_all_but_the_hard_disk(s: Stage) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    let aside = "${s.folder}$HARD_DISK_ASIDE"
+    host.files.remove(aside)?
+    s.refuse_games_left()?
+    host.files.rename(s.hard_disk(), aside)?
+    s.wipe()?
+    host.files.make_folder(s.folder)?
+    host.files.rename(aside, s.hard_disk())?
+}
+
 priv fn app_of(program: str) -> Option<str> {
     let at = program.clone()
     loop {
@@ -206,7 +225,8 @@ pub fn Stage.fill(mut s: Stage, given: Contents, cache: values.ShaderCache) need
     let contents = Contents { program: host.files.absolute(given.program)?, ..given.clone() }
     s.refuse_a_link_that_came_later()?
     let old = host.files.names(s.folder)?
-    if !old.is_empty() { fail core.Problem { why: "${s.folder} still holds ${std.text.join(old, ", ")}: a stage is wiped before it is filled" } }
+    let has_its_hard_disk = old == [HARD_DISK] && contents.hard_disk == .Some(s.hard_disk())
+    if !old.is_empty() && !has_its_hard_disk { fail core.Problem { why: "${s.folder} still holds ${std.text.join(old, ", ")}: a stage is wiped before it is filled" } }
     if !host.files.is_file(contents.program)? { fail core.Problem { why: "no built program at ${contents.program}: build the game first" } }
     host.files.make_folder(s.folder)?
     if app_of(contents.program) is .Some(app) {
@@ -232,7 +252,7 @@ pub fn Stage.fill(mut s: Stage, given: Contents, cache: values.ShaderCache) need
         .Bytes(bytes) => host.files.write(std.path.join(s.game_files(), "default.xbe"), bytes)?,
     }
     if contents.settings is .Some(text) { host.files.write(std.path.join(s.data, "settings.toml"), text)? }
-    if contents.hard_disk is .Some(folder) { host.system.System.clone(folder, s.hard_disk())? }
+    if contents.hard_disk is .Some(folder) && !has_its_hard_disk { host.system.System.clone(folder, s.hard_disk())? }
     s.give_launcher_script(contents.launcher_script)?
     host.files.make_folder(s.captures())?
 }
@@ -248,6 +268,11 @@ priv fn Stage.give_launcher_script(mut s: Stage, script: Option<str>) needs { st
 priv fn Stage.change(s: Stage, name: str) needs { std.sys.Fs } fails { core.Problem } {
     let file = "${s.folder}/$COMPILER/$name"
     if !host.files.is_file(file)? { fail core.Problem { why: "no $file, which the next start needs with a change" } }
+    change_file(file)?
+}
+
+/// The old date shows that the game compares what is in the file, and not its time.
+priv fn change_file(file: str) needs { std.sys.Fs } fails { core.Problem } {
     host.files.append(file, CHANGE)?
     host.files.set_modified(file, NOON_OF_2020_01_01)?
 }
@@ -260,6 +285,9 @@ pub fn Stage.go_on(mut s: Stage, next: NextStart) needs { std.sys.Fs } fails { c
     host.files.make_folder(s.captures())?
     for name in host.files.names(s.folder)? { if name.ends_with(".png") { host.files.remove_file(std.path.join(s.folder, name))? } }
     for name in next.changed { s.change(name)? }
+    if next.has_changed_program { change_file(s.program)? }
+    if next.has_new_program_time { std.sys.Fs.set_times(s.program, .Now, .Now) catch { e => fail host.files.problem(e) } }
+    if next.lacks_compiler { host.files.remove("${s.folder}/$COMPILER")? }
     s.give_launcher_script(next.launcher_script)?
     s.builds_code_first = false
 }

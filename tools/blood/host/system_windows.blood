@@ -13,6 +13,27 @@ pub shareable extern service Api {
     fn box_of(window: u64, @ptr mut edges: [i32]) -> i32 = "GetWindowRect"
     fn post(window: u64, message: u32, wide: u64, long: i64) -> i32 = "PostMessageW"
     fn count_real_pixels(context: i64) -> i32 = "SetProcessDpiAwarenessContext"
+    fn place(window: u64, above: i64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn inner_box(window: u64, @ptr mut edges: [i32]) -> i32 = "GetClientRect"
+    fn to_screen(window: u64, @ptr mut point: [i32]) -> i32 = "ClientToScreen"
+    fn ask(window: u64, message: u32, wide: u64, long: i64, flags: u32, milliseconds: u32, mut answer: u64) -> u64 = "SendMessageTimeoutW"
+    fn mouse_at(@ptr mut point: [i32]) -> i32 = "GetCursorPos"
+    fn put_mouse(x: i32, y: i32) -> i32 = "SetCursorPos"
+    fn cursor(@ptr mut info: [u32]) -> i32 = "GetCursorInfo"
+    fn display_behind(window: u64, flags: u32) -> u64 = "MonitorFromWindow"
+    fn display_box(display: u64, @ptr mut info: [i32]) -> i32 = "GetMonitorInfoW"
+    fn count_displays(flags: u32, mut paths: u32, mut modes: u32) -> i32 = "GetDisplayConfigBufferSizes"
+    fn list_displays(flags: u32, mut path_count: u32, @ptr mut paths: [u32], mut mode_count: u32, @ptr mut modes: [u32], topology: u64) -> i32 = "QueryDisplayConfig"
+    fn about_display(@ptr mut packet: [u32]) -> i32 = "DisplayConfigGetDeviceInfo"
+    fn screen(window: u64) -> u64 = "GetDC"
+    fn leave_screen(window: u64, screen: u64) -> i32 = "ReleaseDC"
+    fn canvas(like: u64) -> u64 = "CreateCompatibleDC"
+    fn bitmap(like: u64, width: i32, height: i32) -> u64 = "CreateCompatibleBitmap"
+    fn select(canvas: u64, object: u64) -> u64 = "SelectObject"
+    fn copy_pixels(to: u64, x: i32, y: i32, width: i32, height: i32, from: u64, from_x: i32, from_y: i32, how: u32) -> i32 = "BitBlt"
+    fn read_pixels(canvas: u64, bitmap: u64, first: u32, lines: u32, @ptr mut pixels: [u8], @ptr mut head: [u32], colours: u32) -> i32 = "GetDIBits"
+    fn delete_object(object: u64) -> i32 = "DeleteObject"
+    fn delete_canvas(canvas: u64) -> i32 = "DeleteDC"
 }
 
 const WM_CLOSE: u32 = 0x0010
@@ -39,6 +60,122 @@ pub fn windows(pid: u64) -> host.system.Windows needs { Api } {
         window = Api.next_window(0, window, 0, 0)
     }
     host.system.Windows.Listed { windows: out }
+}
+
+const ABOVE_ALL: i64 = -1
+const NOT_ABOVE_ALL: i64 = -2
+const KEEP_SIZE: u32 = 0x1
+const KEEP_PLACE: u32 = 0x2
+const KEEP_ORDER: u32 = 0x4
+const DO_NOT_ACTIVATE: u32 = 0x10
+const NEAREST_DISPLAY: u32 = 2
+const ONLY_ACTIVE_DISPLAYS: u32 = 2
+const GET_ADVANCED_COLOUR: u32 = 9
+const HDR_IS_ON: u32 = 2
+const WM_GETICON: u32 = 0x7F
+const SMALL_ICON: u64 = 0
+const BIG_ICON: u64 = 1
+const GIVE_UP_WHEN_IT_HANGS: u32 = 2
+const ANSWER_WITHIN_MS: u32 = 5000
+const CURSOR_IS_SHOWN: u32 = 1
+const COPY_WITH_LAYERED_WINDOWS: u32 = 0x40CC0020
+
+/// The numbers of 32 bits in a path, in a mode and in the packet about the colours of a display:
+/// https://learn.microsoft.com/windows/win32/api/wingdi/ns-wingdi-displayconfig_path_info
+const NUMBERS_OF_A_PATH: u64 = 18
+const NUMBERS_OF_A_MODE: u64 = 16
+const NUMBERS_OF_THE_COLOURS: u64 = 8
+
+priv fn refused(what: str) -> core.Problem { core.Problem { why: "Windows does not $what" } }
+
+pub fn keep_on_top(window: u64, on: bool) needs { Api } fails { core.Problem } {
+    if Api.place(window, if on { ABOVE_ALL } else { NOT_ABOVE_ALL }, 0, 0, 0, 0, KEEP_SIZE | KEEP_PLACE | DO_NOT_ACTIVATE) == 0 { fail refused("change the place of the window of the game above the others") }
+}
+
+pub fn move_window(window: u64, x: i64, y: i64) needs { Api } fails { core.Problem } {
+    if Api.place(window, 0, x.to_i32(), y.to_i32(), 0, 0, KEEP_SIZE | KEEP_ORDER | DO_NOT_ACTIVATE) == 0 { fail refused("move the window of the game") }
+}
+
+pub fn display_of(window: u64) -> values.Box needs { Api } fails { core.Problem } {
+    let info: Vec<i32> = Vec.filled(10, 0)
+    info[0] = 40
+    if Api.display_box(Api.display_behind(window, NEAREST_DISPLAY), mut info) == 0 { fail refused("say on which display the window of the game is") }
+    let (left, top) = (info[1].to_i64(), info[2].to_i64())
+    values.Box { x: left, y: top, width: info[3].to_i64() - left, height: info[4].to_i64() - top }
+}
+
+priv fn signed(number: u32) -> i64 { if number >= 0x80000000 { number.to_i64() - 0x100000000 } else { number.to_i64() } }
+
+pub fn hdr_displays() -> Vec<values.Box> needs { Api } fails { core.Problem } {
+    let _ = Api.count_real_pixels(PER_MONITOR_AWARE_V2)
+    let (path_count, mode_count): (u32, u32) = (0, 0)
+    if Api.count_displays(ONLY_ACTIVE_DISPLAYS, mut path_count, mut mode_count) != 0 { fail refused("count its displays") }
+    let paths: Vec<u32> = Vec.filled(path_count.to_u64() * NUMBERS_OF_A_PATH, 0)
+    let modes: Vec<u32> = Vec.filled(mode_count.to_u64() * NUMBERS_OF_A_MODE, 0)
+    if Api.list_displays(ONLY_ACTIVE_DISPLAYS, mut path_count, mut paths, mut mode_count, mut modes, 0) != 0 { fail refused("list its displays") }
+    let out: Vec<values.Box> = []
+    for i in 0..path_count.to_u64() {
+        let path = paths.slice(i * NUMBERS_OF_A_PATH, (i + 1) * NUMBERS_OF_A_PATH)
+        let colours: Vec<u32> = [GET_ADVANCED_COLOUR, (NUMBERS_OF_THE_COLOURS * 4).to_u32(), path[5], path[6], path[7], 0, 0, 0]
+        let source = path[3].to_u64()
+        if Api.about_display(mut colours) != 0 || colours[5] & HDR_IS_ON == 0 || source >= mode_count.to_u64() { continue }
+        let mode = modes.slice(source * NUMBERS_OF_A_MODE, (source + 1) * NUMBERS_OF_A_MODE)
+        out.push(values.Box { x: signed(mode[7]), y: signed(mode[8]), width: mode[4].to_i64(), height: mode[5].to_i64() })
+    }
+    out
+}
+
+/// Where the screen shows the picture of the window, without its frame.
+pub fn inside_of(window: u64) -> values.Box needs { Api } fails { core.Problem } {
+    let (edges, corner): (Vec<i32>, Vec<i32>) = (Vec.filled(4, 0), Vec.filled(2, 0))
+    if Api.inner_box(window, mut edges) == 0 || Api.to_screen(window, mut corner) == 0 { fail refused("say where the picture of the game is") }
+    values.Box { x: corner[0].to_i64(), y: corner[1].to_i64(), width: edges[2].to_i64(), height: edges[3].to_i64() }
+}
+
+pub fn on_screen(part: values.Box) -> image.Image needs { Api } fails { core.Problem } {
+    if part.width <= 0 || part.height <= 0 { fail core.Problem { why: "the window of the game has no picture on the screen" } }
+    let (width, height) = (part.width.to_i32(), part.height.to_i32())
+    let screen = Api.screen(0)
+    defer { let _ = Api.leave_screen(0, screen) }
+    let canvas = Api.canvas(screen)
+    defer { let _ = Api.delete_canvas(canvas) }
+    let bitmap = Api.bitmap(screen, width, height)
+    defer { let _ = Api.delete_object(bitmap) }
+    let before = Api.select(canvas, bitmap)
+    let is_copied = Api.copy_pixels(canvas, 0, 0, width, height, screen, part.x.to_i32(), part.y.to_i32(), COPY_WITH_LAYERED_WINDOWS) != 0
+    let _ = Api.select(canvas, before)
+    let pixels: Vec<u8> = Vec.filled((part.width * part.height * 4).to_u64(), 0)
+    let from_the_top = std.u32.MAX - part.height.to_u32() + 1
+    let head: Vec<u32> = [40, part.width.to_u32(), from_the_top, 1 | 32 << 16, 0, 0, 0, 0, 0, 0]
+    if !is_copied || Api.read_pixels(canvas, bitmap, 0, part.height.to_u32(), mut pixels, mut head, 0) != height { fail refused("give a picture of the screen") }
+    for i in 0..pixels.len() / 4 {
+        let blue = pixels[4 * i]
+        pixels[4 * i] = pixels[4 * i + 2]
+        pixels[4 * i + 2] = blue
+        pixels[4 * i + 3] = 255
+    }
+    image.Image { w: part.width.to_u32(), h: part.height.to_u32(), pixels: move pixels }
+}
+
+priv fn has_icon(window: u64, size: u64) -> bool needs { Api } {
+    let icon: u64 = 0
+    Api.ask(window, WM_GETICON, size, 0, GIVE_UP_WHEN_IT_HANGS, ANSWER_WITHIN_MS, mut icon) != 0 && icon != 0
+}
+
+pub fn icons(window: u64) -> core.record.IconsSeen needs { Api } { core.record.IconsSeen { has_small: has_icon(window, SMALL_ICON), has_big: has_icon(window, BIG_ICON) } }
+
+pub fn mouse() -> (i64, i64) needs { Api } fails { core.Problem } {
+    let point: Vec<i32> = Vec.filled(2, 0)
+    if Api.mouse_at(mut point) == 0 { fail refused("say where the mouse is") }
+    (point[0].to_i64(), point[1].to_i64())
+}
+
+pub fn move_mouse(x: i64, y: i64) needs { Api } fails { core.Problem } { if Api.put_mouse(x.to_i32(), y.to_i32()) == 0 { fail refused("move the mouse") } }
+
+pub fn shows_cursor() -> bool needs { Api } fails { core.Problem } {
+    let info: Vec<u32> = [24, 0, 0, 0, 0, 0]
+    if Api.cursor(mut info) == 0 { fail refused("say whether it shows the mouse cursor") }
+    info[1] & CURSOR_IS_SHOWN != 0 && (info[2] != 0 || info[3] != 0)
 }
 
 pub fn ask_to_end(pid: u64, how: values.Stop) needs { Api } fails { core.Problem } {

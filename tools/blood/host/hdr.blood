@@ -1,0 +1,41 @@
+namespace host.hdr
+
+const UNTIL_THE_PICTURE_FOLLOWS: values.Seconds = values.Seconds { count: 1.0 }
+const FOLDER: str = "display"
+
+priv fn rows_within(check: values.Check) -> values.Seconds fails { core.Problem } {
+    for judge in values.leaves_of(check.rows) { if judge is .PanelRows { within, .. } { return values.Seconds { count: within.value } } }
+    fail core.Problem { why: "the mode ${check.mode.name()} changes the HDR rows, and no row of it judges the rows of the panel" }
+}
+
+priv fn take(name: str, tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    host.desktop.take(name, "$FOLDER/$name.png", tools.folder, mut running, mut start)?
+}
+
+priv fn commands_of(step: values.HdrStep) -> Vec<str> {
+    let out: Vec<str> = ["open"]
+    out.append_cloned(step.commands)
+    out.append_move(["apply", "close"])
+    out
+}
+
+/// False when the game did not follow a step. The steps after it would only repeat that.
+priv fn follows(step: values.HdrStep, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let from_line = if step.commands.is_empty() { 0 } else { running.log()?.len() }
+    if !step.commands.is_empty() && !host.visit.send(commands_of(step), mut tools, mut running, mut start)? { return false }
+    if !(running.wait(.Pattern(step.logged.clone()), from_line, tools.time_for(.HdrLine)?)? is .Found(_)) { return false }
+    let .Some(picture) = step.picture else { return true }
+    let _ = running.wait_for_end(UNTIL_THE_PICTURE_FOLLOWS)?
+    if !host.display.open_the_rows(["open"], rows_within(tools.check)?, mut tools, mut running, mut start)? { return false }
+    let _ = running.wait_for_end(UNTIL_THE_PICTURE_FOLLOWS)?
+    take(picture, tools, mut running, mut start)?
+    host.visit.send(["close"], mut tools, mut running, mut start)?
+}
+
+pub fn rows(hdr: values.Hdr, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let .Some(display) = start.hdr_display else { fail core.Problem { why: "nobody asked Windows for its displays in HDR before the HDR rows" } }
+    take(hdr.before, tools, mut running, mut start)?
+    let goes_on = for step in core.hdr.steps(hdr, display) { if !follows(step, mut tools, mut running, mut start)? { break false } } else { true }
+    if goes_on && host.visit.send(["open", "save", "close"], mut tools, mut running, mut start)? { host.display.keep_the_saved_settings(hdr.saved_as, mut running, mut start)? }
+    running.why_it_stopped()?.is_none()
+}

@@ -21,9 +21,22 @@ priv struct Part { step: values.HdrStep, from_line: u64, to_line: u64 }
 
 priv fn Part.name(p: Part) -> str { if p.step.commands.is_empty() { "the start" } else { std.text.join(p.step.commands, ", ") } }
 
+/// Before that line the row can still say the state of the step before.
+priv fn Part.applied_at(p: Part, log: [core.log.Line]) -> u64 {
+    if !p.step.commands.is_empty() { for i in p.from_line..p.to_line { if log[i].text.trim() == APPLIED { return i } } }
+    p.from_line
+}
+
+/// The panel can log a row between two commands of one step, so only the lines with a command count.
 priv fn is_sent(log: [core.log.Line], at: u64, commands: Vec<str>) -> bool {
-    for i in 0..commands.len() { if at + i >= log.len() || log[at + i].text.trim() != "${core.log.PANEL_COMMAND}${commands[i]}" { return false } }
-    true
+    let next: u64 = 0
+    for line in log[at..] {
+        let command = std.text.strip_prefix(line.text.trim(), core.log.PANEL_COMMAND) catch { NotFound { .. } => { if next == 0 { return false }; continue } }
+        if command != commands[next] { return false }
+        next += 1
+        if next == commands.len() { return true }
+    }
+    false
 }
 
 priv fn parts(steps: Vec<values.HdrStep>, log: [core.log.Line]) -> Vec<Part> fails { core.evidence.Absent } {
@@ -61,7 +74,7 @@ pub fn judge_says(steps: Vec<values.HdrStep>, log: [core.log.Line]) -> core.Verd
     let shown: Vec<str> = []
     for part in parts(steps, log)? {
         if part.step.picture.is_none() { continue }
-        let said = core.display.said(log[part.from_line..part.to_line], ROW)
+        let said = core.display.said(log[part.applied_at(log)..part.to_line], ROW)
         if said.is_empty() { return .Fail("after ${part.name()} the log does not say what the HDR row says") }
         if !core.display.is_whole(said[0], part.step.says)? { return .Fail("after ${part.name()} the HDR row says `${said[0]}`, expected `${part.step.says}`") }
         shown.push("${part.name()}: ${said[0]}")

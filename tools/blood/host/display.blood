@@ -5,6 +5,8 @@ const ROWS_OF_THE_PANEL: str = "overlay: the settings panel draws the rows "
 const UNTIL_THE_SETTINGS_ARE_SAVED: values.Seconds = values.Seconds { count: 0.5 }
 const SETTINGS: str = "settings.toml"
 const FOLDER: str = "display"
+const LIST: str = "frame.txt"
+const A_CAPTURE_WITHIN: values.Seconds = values.Seconds { count: 5.0 }
 
 pub fn rows(display: values.Display, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let rows = Rows.of(tools.check, display)?
@@ -17,8 +19,16 @@ pub fn rows(display: values.Display, mut tools: host.visit.Tools, mut running: h
             if goes_on { rows.measure(step, tools, mut running, mut start)? }
         }
     }
-    if goes_on && host.visit.send(["open", "save", "close"], mut tools, mut running, mut start)? { keep_the_settings(display.saved_as, mut running, mut start)? }
+    if goes_on && host.visit.send(["open", "save", "close"], mut tools, mut running, mut start)? { keep_the_saved_settings(display.saved_as, mut running, mut start)? }
     running.why_it_stopped()?.is_none()
+}
+
+/// Opens the panel and waits until the log names its rows. False when the game did not take the commands.
+pub fn open_the_rows(commands: Vec<str>, within: values.Seconds, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let from_line = running.log()?.len()
+    if !host.visit.send(commands, mut tools, mut running, mut start)? { return false }
+    let _ = running.wait(.Text(ROWS_OF_THE_PANEL), from_line, within)?
+    true
 }
 
 priv struct Rows { rule: values.BoxRule, box_within: values.Seconds, rows_within: values.Seconds }
@@ -36,9 +46,7 @@ priv fn Rows.of(check: values.Check, display: values.Display) -> Rows fails { co
 }
 
 priv fn open_the_panel(display: values.Display, rows: Rows, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
-    let from_line = running.log()?.len()
-    if !host.visit.send(display.opens_with, mut tools, mut running, mut start)? { return false }
-    let _ = running.wait(.Text(ROWS_OF_THE_PANEL), from_line, rows.rows_within)?
+    if !open_the_rows(display.opens_with, rows.rows_within, mut tools, mut running, mut start)? { return false }
     host.visit.keep_the_panel(display.panel_picture, tools, mut running, mut start)?
     true
 }
@@ -46,25 +54,65 @@ priv fn open_the_panel(display: values.Display, rows: Rows, mut tools: host.visi
 priv fn Rows.measure(r: Rows, step: core.display.Step, tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let file = "$FOLDER/${std.text.strip_prefix(step.picture, core.display.BOX_PICTURE) ?? step.picture}.png"
     let seen_after: Option<f64> = .None
+    let window = step.window
     for _ in 0..LOOKS_AT_A_BOX {
         let .Some(presented) = host.visit.next_presented(tools, mut running, r.box_within)? else { break }
+        if step.fills_the_display { window = size_of_the_display(mut running)? }
         host.visit.save_as_png(presented.bmp, std.path.join(tools.folder, file))?
         seen_after = .Some(presented.seen_after)
-        if !r.wants_another_look(step, presented.bmp)? { break }
+        if !(fit(presented.bmp, window, step.aspect_ratio, r.rule)? is .AnotherBox) { break }
     }
     if seen_after.is_none() { return }
-    let shown = core.record.Shown { window: step.window, frame: .None, renderer: start.renderer.clone() ?? "", settings: [values.Setting { key: core.display.SHAPE.clone(), value: step.aspect_ratio.clone() }] }
+    let shown = core.record.Shown { window, frame: .None, renderer: start.renderer.clone() ?? "", settings: [values.Setting { key: core.display.SHAPE.clone(), value: step.aspect_ratio.clone() }] }
     start.pictures.push(core.record.Picture { name: step.picture.clone(), file, taken_as: .Present, draws: .None, draw_count: .None, shown: .Some(shown), seen_after })
 }
 
-priv fn Rows.wants_another_look(r: Rows, step: core.display.Step, bmp: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
-    let picture = image.decode(host.files.read(bmp)?, image.Caps.default()) catch { _ => fail core.Problem { why: "the picture $bmp cannot be read" } }
-    let size = core.picture.size_of(picture)
-    size == step.window && !(core.picture.judge_box(core.picture.lit_box(picture), core.aspect.box_of_setting(step.aspect_ratio, size), r.rule) is .Pass(_))
+priv fn size_of_the_display(mut running: host.run.Running) -> values.Size needs { host.system.System, std.sys.Clock, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let display = host.system.System.display_of(host.desktop.window_of(mut running)?)?
+    values.Size { width: display.width, height: display.height }
 }
 
-priv fn keep_the_settings(when: str, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+@derive(Copy, Eq, Show)
+priv enum Fit { ItsBox, AnotherBox, AnotherSize }
+
+priv fn fit(bmp: str, window: values.Size, aspect_ratio: str, rule: values.BoxRule) -> Fit needs { std.sys.Fs } fails { core.Problem } {
+    let picture = image.decode(host.files.read(bmp)?, image.Caps.default()) catch { _ => fail core.Problem { why: "the picture $bmp cannot be read" } }
+    if core.picture.size_of(picture) != window { return .AnotherSize }
+    if core.picture.judge_box(core.picture.lit_box(picture), core.aspect.box_of_setting(aspect_ratio, window), rule) is .Pass(_) { .ItsBox } else { .AnotherBox }
+}
+
+priv fn aspect_ratio_in(shown: core.record.Shown) -> str {
+    for one in shown.settings { if one.key == core.display.SHAPE { return one.value.clone() } }
+    ""
+}
+
+/// Without a right picture in time, the record gets the last one, and its row says what is wrong with it.
+pub fn wait_for_box(name: str, limits: Vec<values.Limit>, rule: values.BoxRule, tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let within = tools.time_for(.Picture(name.clone()))?.count
+    let began = tools.hands.now()
+    let .Some(shown) = core.old_display.shown_at_start(running.log()?, start.renderer.clone() ?? "") else { fail core.Problem { why: "the log does not say which window the game opens" } }
+    let last: Option<core.record.Picture> = .None
+    while tools.hands.now() - began < within {
+        let .Some(presented) = host.visit.next_presented(tools, mut running, A_CAPTURE_WITHIN)? else {
+            if running.why_it_stopped()?.is_some() { break }
+            continue
+        }
+        let (file, list) = ("$FOLDER/$name.png", "$FOLDER/$name.txt")
+        host.visit.save_as_png(presented.bmp, std.path.join(tools.folder, file))?
+        host.files.copy(std.path.join(host.files.parent(presented.bmp), LIST), std.path.join(tools.folder, list))?
+        let draws = core.picture.draws_in(host.files.read_text(std.path.join(tools.folder, list))?)
+        last = .Some(core.record.Picture { name: name.clone(), file, taken_as: .Present, draws: .Some(list), draw_count: .Some(draws), shown: .Some(shown.clone()), seen_after: .Some(tools.hands.now() - began) })
+        if core.picture.judge_draws(draws, limits) is .Pass(_) && fit(presented.bmp, shown.window, aspect_ratio_in(shown), rule)? is .ItsBox { break }
+    }
+    if last is .Some(picture) { start.pictures.push(picture.clone()) }
+}
+
+pub fn keep_the_saved_settings(when: str, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let _ = running.wait_for_end(UNTIL_THE_SETTINGS_ARE_SAVED)?
+    keep_the_settings(when, running, mut start)?
+}
+
+pub fn keep_the_settings(when: str, running: host.run.Running, mut start: core.record.Start) needs { std.sys.Fs } fails { core.Problem } {
     let saved = start.saved_settings.clone() ?? []
     saved.push(core.record.SavedSettings { when: when.clone(), text: host.files.read_text(std.path.join(running.stage().data(), SETTINGS))? })
     start.saved_settings = .Some(saved)

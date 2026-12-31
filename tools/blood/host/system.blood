@@ -20,6 +20,18 @@ pub service System {
     fn load() -> Option<f64>
     fn os() -> Option<str>
     fn windows(pid: u64) -> Windows fails { core.Problem }
+    /// Shows the window above all others, or lets others cover it again. The window never gets the keyboard by it.
+    fn keep_on_top(window: u64, on: bool) fails { core.Problem }
+    fn move_window(window: u64, x: i64, y: i64) fails { core.Problem }
+    fn display_of(window: u64) -> values.Box fails { core.Problem }
+    fn hdr_displays() -> Vec<values.Box> fails { core.Problem }
+    /// Where the screen shows the picture of the window, without its frame.
+    fn inside_of(window: u64) -> values.Box fails { core.Problem }
+    fn on_screen(part: values.Box) -> image.Image fails { core.Problem }
+    fn icons(window: u64) -> core.record.IconsSeen fails { core.Problem }
+    fn mouse() -> (i64, i64) fails { core.Problem }
+    fn move_mouse(x: i64, y: i64) fails { core.Problem }
+    fn shows_cursor() -> bool fails { core.Problem }
     fn keep_awake(pid: u64) fails { core.Problem }
     fn mute() fails { core.Problem }
     fn put_sound_back() fails { core.Problem }
@@ -29,6 +41,8 @@ pub service System {
     fn clone(from_path: str, to_path: str) fails { core.Problem }
     fn program(path: str, build_folder: str, xbe: values.Xbe) -> core.record.Program fails { core.Problem }
 }
+
+priv fn only_on_windows(what: str) -> core.Problem { core.Problem { why: "a check $what only on Windows" } }
 
 pub layer System.Native: System needs { host.macos.Api, host.windows.Api, std.sys.Env, std.sys.Fs, std.sys.Process } {
     fn ask_to_end(pid: u64, how: values.Stop) fails { core.Problem } {
@@ -54,6 +68,36 @@ pub layer System.Native: System needs { host.macos.Api, host.windows.Api, std.sy
     }
     fn windows(pid: u64) -> Windows fails { core.Problem } {
         match std.os.target() { .MacOs => host.macos.windows(pid), .Linux => host.linux.windows(pid), .Windows | .Wasm => host.windows.windows(pid) }
+    }
+    fn keep_on_top(window: u64, on: bool) fails { core.Problem } {
+        match std.os.target() { .Windows => host.windows.keep_on_top(window, on)?, _ => fail only_on_windows("puts a window above the others") }
+    }
+    fn move_window(window: u64, x: i64, y: i64) fails { core.Problem } {
+        match std.os.target() { .Windows => host.windows.move_window(window, x, y)?, _ => fail only_on_windows("moves a window") }
+    }
+    fn display_of(window: u64) -> values.Box fails { core.Problem } {
+        match std.os.target() { .Windows => host.windows.display_of(window)?, _ => fail only_on_windows("asks for the display of a window") }
+    }
+    fn hdr_displays() -> Vec<values.Box> fails { core.Problem } {
+        match std.os.target() { .Windows => host.windows.hdr_displays()?, _ => fail only_on_windows("lists the displays in HDR") }
+    }
+    fn inside_of(window: u64) -> values.Box fails { core.Problem } {
+        match std.os.target() { .Windows => host.windows.inside_of(window)?, _ => fail only_on_windows("asks where the picture of a window is") }
+    }
+    fn on_screen(part: values.Box) -> image.Image fails { core.Problem } {
+        match std.os.target() { .Windows => host.windows.on_screen(part)?, _ => fail only_on_windows("takes a picture of the screen") }
+    }
+    fn icons(window: u64) -> core.record.IconsSeen fails { core.Problem } {
+        match std.os.target() { .Windows => host.windows.icons(window), _ => fail only_on_windows("asks a window for its icons") }
+    }
+    fn mouse() -> (i64, i64) fails { core.Problem } {
+        match std.os.target() { .Windows => host.windows.mouse()?, _ => fail only_on_windows("asks where the mouse is") }
+    }
+    fn move_mouse(x: i64, y: i64) fails { core.Problem } {
+        match std.os.target() { .Windows => host.windows.move_mouse(x, y)?, _ => fail only_on_windows("moves the mouse") }
+    }
+    fn shows_cursor() -> bool fails { core.Problem } {
+        match std.os.target() { .Windows => host.windows.shows_cursor()?, _ => fail only_on_windows("asks the system for its mouse cursor") }
     }
     fn keep_awake(pid: u64) fails { core.Problem } {
         match std.os.target() { .MacOs => host.macos.keep_awake(pid)?, .Linux => host.linux.keep_awake(pid), .Windows | .Wasm => host.windows.keep_awake(pid) }

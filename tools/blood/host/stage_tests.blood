@@ -149,6 +149,33 @@ test "the next start of a stage keeps its game and its code, and nothing that th
         stage.go_on(NextStart { launcher_script: .Some("expect play on\n") })?
         assert host.files.read_text(stage.launcher_script() ?? "")? == "expect play on\n"
         assert (try stage.go_on(NextStart { changed: ["other.h"] })) == .Err(core.Problem { why: "no $folder/compiler/other.h, which the next start needs with a change" })
+        let program = host.files.read_text(stage.program())?
+        stage.go_on(NextStart { has_changed_program: true })?
+        assert host.files.read_text(stage.program())? == "$program\n// changed by the update check\n" && host.files.stat(stage.program())?.modified.ns == 1577880000000000000
+        stage.go_on(NextStart { has_new_program_time: true })?
+        assert host.files.stat(stage.program())?.modified.ns > 1577880000000000000 && host.files.is_there("$folder/compiler")?
+        stage.go_on(NextStart { lacks_compiler: true })?
+        assert !host.files.is_there("$folder/compiler")? && host.files.is_file("$folder/${library()}")?
+    }
+}
+
+test "a second start in one stage keeps the hard disk of the first one, and nothing else" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let stage = Stage.of("$root/checkout", "household")?
+        stage.fill(built(root)?, .Cold)?
+        let (family, log) = ("${stage.hard_disk()}/E/UDATA/family", "${stage.folder()}/run.log")
+        host.files.write(family, "of the first start")?
+        host.files.write(log, "of the first start")?
+        let second = Contents { hard_disk: .Some(stage.hard_disk()), ..built(root)? }
+        assert (try stage.fill(second, .Cold)).is_err()
+        stage.wipe_all_but_the_hard_disk()?
+        assert host.files.names(stage.folder())? == ["hdd"] && (try stage.fill(built(root)?, .Cold)).is_err()
+        stage.fill(second, .Cold)?
+        assert host.files.read_text(family)? == "of the first start" && !host.files.is_there(log)? && host.files.names("$root/checkout/out/check")? == ["household"]
     }
 }
 

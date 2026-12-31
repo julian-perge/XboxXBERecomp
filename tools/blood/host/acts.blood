@@ -25,7 +25,7 @@ pub fn act(act: values.Act, setting: Setting, mut running: host.run.Running, mut
         .NewestCapture(picture) => if newest_capture(setting, running)? is .Some(newest) { keep(newest, picture, .None, setting.folder, mut start)? },
         .Build(one) => build(one, setting, mut running, mut start)?,
         .Pad(one) => host.pad.act(one, setting, mut running, mut start)?,
-        .Turns(turns) => host.ab.turns(turns, setting, mut running, mut start)?,
+        .Turns(turns) => host.ab.turns(turns, core.ab.FRAMES, setting, mut running, mut start)?,
         .OpenPauseMenu { first, then } => host.ab.open_pause_menu((first.clone(), then.clone()), setting, mut running, mut start)?,
         _ => fail core.Problem { why: "this act needs the bridge" },
     }
@@ -128,12 +128,17 @@ pub fn keep_picture(name: str, file: str, stage: host.stage.Stage, folder: str, 
 pub fn look_at_files(when: str, stage: host.stage.Stage, mut start: core.record.Start) needs { std.sys.Fs } fails { core.Problem } {
     let work = stage.work_folder()
     let has_work_folder = host.files.is_there(work)?
-    let names: Vec<str> = if has_work_folder { host.files.names(work)? } else { [] }
+    let names: Vec<str> = if has_work_folder { host.files.below(work)? } else { [] }
     let object = if std.os.target() is .Windows { ".obj" } else { ".o" }
     let objects: u64 = 0
     for name in names { if name.ends_with(object) { objects += 1 } }
     let half_written = [name.clone() for name in names if name.ends_with(HALF_WRITTEN)]
     let files = start.files.clone() ?? []
-    files.push(core.record.FilesSeen { when: when.clone(), library_bytes: host.files.size_behind(stage.library())?, has_stamp: host.files.is_file(stage.stamp())?, objects, half_written, has_work_folder })
+    let has_stamp = host.files.is_file(stage.stamp())?
+    files.push(core.record.FilesSeen {
+        when: when.clone(), library_bytes: host.files.size_behind(stage.library())?, has_stamp, objects, half_written, has_work_folder
+        library_time: if host.files.is_file(stage.library())? { .Some(host.files.stat(stage.library())?.modified.ns) } else { .None }
+        stamp: if has_stamp { .Some(host.files.sha256(stage.stamp())?) } else { .None }
+    })
     start.files = .Some(files)
 }
