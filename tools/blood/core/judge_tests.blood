@@ -140,6 +140,21 @@ test "a row must hold in each start that it names" {
     assert outcomes(judged([values.Row { judge: play(80.1), ..both }], [start("first"), start("second")])?) == ["PASS household.play: start second: the longest 10.0 ms (below 80.1 ms); start first: the longest 80.0 ms (below 80.1 ms)"]
 }
 
+test "a criterion of several parts passes when each part does, and the worst part is its verdict" {
+    let device = values.Judge.Logged(values.LogLine { pattern: "late frame 3:" })
+    let quit = values.Judge.Quit(.Code)
+    let nothing = values.Judge.Logged(values.LogLine { pattern: "nothing" })
+    let marks = values.Judge.All([values.Judge.StateMarks, device.clone()])
+    let cases: Vec<(Vec<values.Judge>, str)> = [
+        ([marks.clone()], "PASS household.all: no change without a mark in 4 lines of the log; perf: late frame 3: guest 98.0 ms, present 0.5 ms"),
+        ([marks.clone(), quit.clone()], "COULD NOT JUDGE household.all: the record has no quit"),
+        ([quit, marks.clone(), nothing], "FAIL household.all: the log has no line `nothing`"),
+        ([marks, .LateFramesToldOnly(borders())], "FAIL household.all: it must run here: no limit is accepted for the late frames on this system"),
+        ([], "FAIL household.all: it compared nothing"),
+    ]
+    for (parts, wanted) in cases { assert outcomes(judged([criterion("household.all", .All(parts.clone()))], [start("first")])?) == [wanted.clone()] }
+}
+
 test "a pass of a disturbed run is not judged, and a failure stays one" {
     let disturbed = core.record.Start { disturbed: .Some([core.record.Disturbance { at: 7.0, load: .None, programs: ["clang"] }]), ..start("first") }
     let got = outcomes(judged([criterion("household.marks", .StateMarks), criterion("household.play", play(66.7))], [disturbed])?)

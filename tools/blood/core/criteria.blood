@@ -19,7 +19,7 @@ pub fn walks(acts: Vec<values.Act>) -> Vec<values.Walk> {
 }
 
 pub fn not_ported(check: values.Check) -> Vec<str> {
-    [row.id.clone() for row in check.rows if row.judge is .Later { .. }]
+    [row.id.clone() for row in check.rows if [judge is .Later { .. } for judge in row.parts()].contains(true)]
 }
 
 const SYSTEMS: Vec<values.System> = [.Macos, .Windows, .Linux]
@@ -41,7 +41,7 @@ pub fn faults(game: values.Game) -> Vec<str> {
             for limit in limits(check) { if !holds(game.limits, limit) { out.push("$mode: the limit of ${limit.text()} ${limit.limits} is not in the list of limits of the game") } }
             for what in without_a_deadline(check) { out.push("$mode: no row limits the time of $what") }
             if game.run is .Some(run) {
-                for row in check.rows { if row.judge is .BridgeAnswers(within) && within.value != run.pace.connect.count { out.push("$mode: ${row.id} allows ${within.text()} s, and a start waits ${values.number_text(run.pace.connect.count)} s") } }
+                for row in check.rows { for judge in row.parts() { if judge is .BridgeAnswers(within) && within.value != run.pace.connect.count { out.push("$mode: ${row.id} allows ${within.text()} s, and a start waits ${values.number_text(run.pace.connect.count)} s") } } }
             }
             for want in wants(check) { if !given(check).contains(want.what) { out.push("$mode: ${want.id} needs ${want.what}, and nothing in the visit gives it") } }
         }
@@ -55,8 +55,8 @@ pub fn Timed.text(t: Timed) -> str { match t { .Panel => "the panel commands", .
 
 /// The limit by which the row of the check judges the time. The check waits as long, so both use one number.
 pub fn deadline(check: values.Check, of: Timed) -> values.Limit fails { core.Problem } {
-    for row in check.rows {
-        match (row.judge, of) {
+    for judge in values.parts_of(check.rows) {
+        match (judge, of) {
             (.PanelTook(within), .Panel) => return within.clone(),
             (.Cursor(within), .Cursor) => return within.clone(),
             (.Quit(.Time(within)), .Quit) => return within.clone(),
@@ -74,7 +74,8 @@ priv fn timed_by(act: values.Act) -> Vec<Timed> {
         .Cursor => [.Panel, .Cursor],
         .Quit => [.Panel, .Quit],
         .Measure(speed) => if speed.applied is .SettingsFile && !speed.caps.is_empty() { [.Panel] } else { [] },
-        .Walk(_) | .Frame(_) | .AskState { .. } | .PauseCaptures(_) | .Capture(_) | .DisplayRows(_) => [],
+        .DisplayRows(display) => [.Panel, .Picture(display.panel_picture.clone())],
+        .Walk(_) | .Frame(_) | .AskState { .. } | .PauseCaptures(_) | .Capture(_) => [],
     }
 }
 
@@ -95,7 +96,7 @@ priv struct Want { id: str, what: str }
 
 priv fn wants(check: values.Check) -> Vec<Want> {
     let out: Vec<Want> = []
-    for row in check.rows { for what in needs_of(row.judge) { out.push(Want { id: row.id.clone(), what: what.clone() }) } }
+    for row in check.rows { for judge in row.parts() { for what in needs_of(judge) { out.push(Want { id: row.id.clone(), what: what.clone() }) } } }
     out
 }
 
@@ -110,6 +111,9 @@ priv fn state_named(name: str) -> str { "the wait for `$name`" }
 const A_CLOSED_PANEL: str = "the look at the cursor"
 const THE_QUIT: str = "the quit"
 const A_MEASUREMENT: str = "a measurement of the speed"
+const THE_DISPLAY_ROWS: str = "the display rows"
+
+priv fn settings_named(when: str) -> str { "the settings saved as `$when`" }
 
 priv fn needs_of(judge: values.Judge) -> Vec<str> {
     match judge {
@@ -127,7 +131,9 @@ priv fn needs_of(judge: values.Judge) -> Vec<str> {
         .Cursor { .. } => [A_CLOSED_PANEL],
         .Quit { .. } => [THE_QUIT],
         .Speed { .. } => [A_MEASUREMENT],
-        .Host | .Xbe | .BuildExit | .Program { .. } | .StageReady | .BridgeAnswers { .. } | .NoCrash | .Boxes { .. } | .StateMarks | .PanelTook { .. } | .Icon | .Later { .. } => [],
+        .Boxes { .. } | .PanelRows { .. } | .PanelCapLabel { .. } => [THE_DISPLAY_ROWS],
+        .SettingsSaved { when, .. } => [settings_named(when)],
+        .Host | .Xbe | .BuildExit | .Program { .. } | .StageReady | .BridgeAnswers { .. } | .NoCrash | .StateMarks | .PanelTook { .. } | .Icon | .SettingsLoaded { .. } | .Logged { .. } | .All { .. } | .Later { .. } => [],
     }
 }
 
@@ -153,7 +159,8 @@ priv fn given(check: values.Check) -> Vec<str> {
             }
             .Cursor => out.push(A_CLOSED_PANEL.clone()),
             .Quit => out.push(THE_QUIT.clone()),
-            .PauseCaptures(_) | .DisplayRows(_) => {}
+            .DisplayRows(display) => { out.push(THE_DISPLAY_ROWS.clone()); out.push(picture_named(display.panel_picture)); out.push(settings_named(display.saved_as)) }
+            .PauseCaptures(_) => {}
         }
     }
     out
@@ -174,7 +181,7 @@ priv fn given_by(walk: values.Walk) -> Vec<str> {
 
 pub fn limits(check: values.Check) -> Vec<values.Limit> {
     let out: Vec<values.Limit> = []
-    for row in check.rows { out.append_move(limits_of(row.judge)) }
+    for judge in values.parts_of(check.rows) { out.append_move(limits_of(judge)) }
     for act in if check.visit is .Some(visit) { visit.acts.clone() } else { [] } {
         match act {
             .Walk(walk) => out.append_move(limits_of_steps(walk)),
@@ -192,7 +199,9 @@ priv fn limits_of(judge: values.Judge) -> Vec<values.Limit> {
         .Program(fact) => match fact { .Size(limit) => [limit.clone()], .MacosFloor(limit) => [limit.clone()], _ => [] },
         .Picture { rule, .. } => match rule { .EveryPixel { lit, luma, colours } => [lit.clone(), luma.clone(), colours.clone()], .SmallCopy { lit, colours } => [lit.clone(), colours.clone()] },
         .Draws { limits, .. } => limits.clone(),
-        .Boxes { rule, .. } => [rule.offset.clone(), rule.smaller.clone()],
+        .Boxes(rule) => [rule.offset.clone(), rule.smaller.clone()],
+        .PanelRows { within, .. } => [within.clone()],
+        .Logged(line) => if line.within is .Some(within) { [within.clone()] } else { [] },
         .LateFrames { limits, borders, .. } => {
             let out = limits_of_borders(borders)
             for one in [limits.late_in_span.clone(), limits.late.clone(), limits.longest_ms.clone()] { if one is .Some(limit) { out.push(limit.clone()) } }
@@ -211,7 +220,7 @@ priv fn limits_of(judge: values.Judge) -> Vec<values.Limit> {
         .Cursor(within) => [within.clone()],
         .Quit(part) => if part is .Time(limit) { [limit.clone()] } else { [] },
         .Speed(part) => limits_of_speed(part),
-        .Host | .Xbe | .BuildExit | .StageReady | .Walk { .. } | .StateAt { .. } | .NoCrash | .PictureExists { .. } | .StateMarks | .Icon | .Later { .. } => [],
+        .Host | .Xbe | .BuildExit | .StageReady | .Walk { .. } | .StateAt { .. } | .NoCrash | .PictureExists { .. } | .StateMarks | .Icon | .PanelCapLabel { .. } | .SettingsSaved { .. } | .SettingsLoaded { .. } | .All { .. } | .Later { .. } => [],
     }
 }
 
