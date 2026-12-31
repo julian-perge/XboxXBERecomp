@@ -138,7 +138,7 @@ priv fn strays(tool: core.compare.Tool, folder: str) -> core.Verdict needs { std
     if strays.is_empty() { .passed(there.len()) } else { .Fail("no public case has the record ${std.text.join(strays, ", ")}") }
 }
 
-priv struct Input { path: str, bytes: Vec<u8> }
+priv struct Input { path: str, bytes: Vec<u8>, links_to: Option<str> = .None }
 
 /// The files of the game folder before the first run, sorted by path.
 priv fn inputs(case: core.compare.Case, places: Places) -> Vec<Input> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -154,8 +154,10 @@ priv fn inputs(case: core.compare.Case, places: Places) -> Vec<Input> needs { st
         }
         if files.is_empty() { fail core.Problem { why: "$folder has no file, so the case ${case.name} has no input" } }
     }
+    let links: Map<str, str> = Map.new()
     for file in case.files {
         files.insert(file.path.clone(), match file.content {
+            .SymbolicLink(to) => { links.insert(file.path.clone(), to.clone()); [] }
             .Text(text) => std.bytes.of_str(text),
             .Bytes(bytes) => bytes.clone(),
             .Old(path) => host.files.read(std.path.join(places.root, path))?,
@@ -169,7 +171,7 @@ priv fn inputs(case: core.compare.Case, places: Places) -> Vec<Input> needs { st
     }
     let paths = files.keys()
     paths.sort()
-    [Input { path: path.clone(), bytes: files.get(path) ?? [] } for path in paths]
+    [Input { path: path.clone(), bytes: files.get(path) ?? [], links_to: links.lookup(path) } for path in paths]
 }
 
 priv fn digest(case: core.compare.Case, places: Places, files: Vec<Input>) -> str needs { std.sys.Fs } fails { core.Problem } {
@@ -178,6 +180,7 @@ priv fn digest(case: core.compare.Case, places: Places, files: Vec<Input>) -> st
     for file in files {
         let stands_in_history = !case.history.is_empty() && file.path.starts_with(".git/")
         if stands_in_history { continue }
+        if file.links_to is .Some(to) { all.update("${file.path} -> $to\n"); continue }
         all.update("${file.path}\n${file.bytes.len()}\n")
         all.update(file.bytes)
     }
@@ -198,7 +201,7 @@ priv fn verdict(tool: core.compare.Tool, case: core.compare.Case, places: Places
 
     let folder = if case.needs_game() { std.path.join(places.kept ?? "", tool.name) } else { places.records.clone() }
     let path = std.path.join(folder, "${case.name}.json")
-    if record && old is .Ran(ran) && !host.files.is_there(path)? {
+    if record && old is .Ran(ran) && !host.files.is_taken(path)? {
         let text = std.json.format_pretty(std.json.encode(core.compare.Record.of(tool, case, input, ran))) catch { _ => fail core.Problem { why: "$path: the record is no JSON" } }
         host.files.write(path, "$text\n")?
     }
@@ -231,7 +234,7 @@ priv struct State { modified: std.time.Timestamp, sha256: str, size: u64 }
 priv fn states(folder: str) -> Map<str, State> needs { std.sys.Fs } fails { core.Problem } {
     let out: Map<str, State> = Map.new()
     for path in host.files.below(folder)? {
-        let bytes = host.files.read(std.path.join(folder, path))?
+        let bytes = if host.files.link_target(std.path.join(folder, path)) is .Some(to) { std.bytes.of_str(to) } else { host.files.read(std.path.join(folder, path))? }
         let modified = host.files.stat(std.path.join(folder, path))?.modified
         let seen = if path.ends_with(".png") { pixels(bytes) } else { bytes }
         out.insert(path.clone(), State { modified, sha256: std.enc.hex_str(std.crypto.sha256(seen)), size: seen.len() })
@@ -275,7 +278,10 @@ priv fn setting(case: core.compare.Case, places: Places, files: Vec<Input>, belo
     let folder = std.path.join(places.root, below)
     host.files.remove(folder)?
     host.files.make_folder(folder)?
-    for file in files { host.files.write(std.path.join(folder, file.path.replace(SESSIONS, live.bridge_host.sessions("home"))), file.bytes)? }
+    for file in files {
+        let path = std.path.join(folder, file.path.replace(SESSIONS, live.bridge_host.sessions("home")))
+        if file.links_to is .Some(to) { host.files.link(path, to)? } else { host.files.write(path, file.bytes)? }
+    }
     let (start, game) = if case.start_in is .Game { (folder.clone(), ".") } else { (places.root.clone(), below.clone()) }
     if !case.prepare.is_empty() { let _ = host.program.must(filled(own_words(case.prepare)?, places, game), start, TERMINAL)? }
     Setting { game: folder, start, line: filled(through(case, words), places, game) }

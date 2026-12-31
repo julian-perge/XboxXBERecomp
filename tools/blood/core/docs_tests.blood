@@ -6,7 +6,7 @@ priv fn file(path: str, written: str, anchor: str) -> Target { .File { path: pat
 
 test "a link to a file goes to it from the folder of its document" {
     assert target_of("docs/a.md", "b.md#c", REPO) == file("docs/b.md", "b.md", "c")
-    assert target_of("docs/a.md", "../src/b.cpp", REPO) == file("src/b.cpp", "../src/b.cpp", "")
+    assert target_of("docs/a.md", "../src/b.cpp", REPO) == file("docs/../src/b.cpp", "../src/b.cpp", "")
     assert target_of("docs/a.md", "#c", REPO) == file("docs/a.md", "", "c")
     assert target_of("tools/x/a.md", "https://github.com/owner/game/blob/master/docs/b.md#c", REPO) == file("docs/b.md", "docs/b.md", "c")
     assert target_of(README, "https://github.com/owner/game/blob/master/docs/b.md", REPO) == file("docs/b.md", "docs/b.md", "")
@@ -60,10 +60,13 @@ test "a page that is gone and a site without an answer are faults, and another s
 
 test "a link to a missing file or heading is a fault, and one to a heading of another file is none" {
     let docs: Vec<Doc> = [Doc.parse("docs/a.md", "# A\n\n[a](#a) [b](#b) [c](../c.md#c) [d](../c.md#d) [e](gone.md#e) [f](../f.cpp#f)\n")]
-    let found = links(docs, [Doc.parse("c.md", "# C\n")], ["docs/gone.md"], REPO)
+    let real: Map<str, str> = Map.new()
+    real.insert("docs/../c.md", "c.md")
+    real.insert("docs/../f.cpp", "f.cpp")
+    let found = links(docs, [Doc.parse("c.md", "# C\n")], real, REPO)
     assert found.count == 6
     assert found.wrong == ["docs/a.md:3: docs/a.md has no heading #b", "docs/a.md:3: c.md has no heading #d", "docs/a.md:3: gone.md does not exist"]
-    assert linked_files(docs, REPO) == ["docs/a.md", "c.md", "docs/gone.md", "f.cpp"]
+    assert linked_files(docs, REPO) == ["docs/../c.md", "docs/gone.md", "docs/../f.cpp"]
 }
 
 test "each line of the README with a character outside ASCII is a fault" {

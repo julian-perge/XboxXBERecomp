@@ -38,6 +38,34 @@ test "a disk without case is recognized" {
     }
 }
 
+test "a link to nothing is not there, and its name is taken" {
+    provide { std.sys.MemFs } {
+        write("one.txt", "four")?
+        make_folder("folder")?
+        for (name, to) in [("nothing", "gone"), ("around", "around"), ("file", "one.txt"), ("in", "folder")] { link(name, to)? }
+        for name in ["nothing", "around"] { assert is_taken(name)? && !is_there(name)? && !is_file(name)? && size_behind(name)? == .None }
+        for name in ["one.txt", "file"] { assert is_taken(name)? && is_there(name)? && is_file(name)? }
+        for name in ["folder", "in"] { assert is_taken(name)? && is_there(name)? && !is_file(name)? }
+        for name in ["gone", "one.txt/x"] { assert !is_taken(name)? && !is_there(name)? && !is_file(name)? }
+    }
+}
+
+test "a path goes up from the target of a link in it" {
+    provide { std.sys.MemFs } {
+        write("/root/docs/a.md", "")?
+        write("/root/far/b.md", "")?
+        make_folder("/root/far/deep")?
+        link("/root/docs/in", "../far/deep")?
+        link("/root/docs/gone", "../nothing")?
+        let rows: Vec<(str, Option<str>)> = [
+            ("docs/a.md", .Some("/root/docs/a.md")), ("docs/./in/../b.md", .Some("/root/far/b.md")), ("docs/in/../a.md", .None),
+            ("docs/none/../a.md", .Some("/root/docs/a.md")), ("docs/gone", .None), ("docs/gone/x", .None), ("docs/a.md/x", .None),
+            ("docs/a.md/../a.md", .Some("/root/docs/a.md")), ("/docs/a.md", .None), ("docs/in/", .Some("/root/far/deep")),
+        ]
+        for (path, want) in rows { assert real_path("/root", path)? == want }
+    }
+}
+
 test "the size of what is there" {
     provide { std.sys.MemFs } {
         write("one.txt", "four")?

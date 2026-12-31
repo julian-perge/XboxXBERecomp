@@ -29,13 +29,15 @@ priv fn read_all(root: str) -> Vec<core.docs.Doc> needs { std.sys.Fs } fails { c
 priv fn links(root: str, docs: Vec<core.docs.Doc>, repo: str) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
     if repo.is_empty() { fail core.Problem { why: "tools/game/values.blood has no `repo`, so a link to a file of this repository looks like one to another site" } }
     let known = [doc.path.clone() for doc in docs]
-    let missing: Vec<str> = []
+    let real: Map<str, str> = Map.new()
     let others: Vec<core.docs.Doc> = []
     for path in core.docs.linked_files(docs, repo) {
-        if known.contains(path) { continue }
-        if !host.files.is_there(std.path.join(root, path))? { missing.push(path.clone()) } else if path.ends_with(".md") { others.push(read(root, path)?) }
+        let .Some(at) = host.files.real_path(root, path)? else { continue }
+        let file = if at.starts_with("$root/") { at[root.len() + 1..].clone() } else { at }
+        if file.ends_with(".md") && !known.contains(file) { known.push(file.clone()); others.push(read(root, file)?) }
+        real.insert(path.clone(), file)
     }
-    core.docs.links(docs, others, missing, repo)
+    core.docs.links(docs, others, real, repo)
 }
 
 priv fn sources(root: str) -> Vec<core.rules.Source> needs { std.sys.Fs } fails { core.Problem } {
@@ -66,7 +68,7 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Env, std.sys.Fs, std
     let docs = read_all(root)?
     let readme = host.files.read_text(std.path.join(root, core.docs.README))?
     let sources = sources(root)?
-    let has_list = host.files.is_there(std.path.join(root, core.docs.DEVIATIONS))?
+    let has_list = host.files.is_taken(std.path.join(root, core.docs.DEVIATIONS))?
     let listed = if has_list { host.files.read_text(std.path.join(root, core.docs.DEVIATIONS))? } else { "" }
     let deviations = core.docs.deviations(sources, listed)?
     let no_list: Option<str> = if !has_list && deviations.count == 0 { .Some(NOTHING_REPLACED) } else { .None }
