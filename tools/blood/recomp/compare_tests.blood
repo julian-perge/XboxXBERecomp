@@ -1,0 +1,35 @@
+namespace recomp.compare
+
+test "a traceback becomes its last line, and a text without one stays" {
+    let text = "a warning\nTraceback (most recent call last):\n  File \"/somewhere/tool.py\", line 1\nValueError: wrong\n"
+    assert without_frames(text) == "a warning\n{traceback} ValueError: wrong\n"
+    assert without_frames("no trace\n") == "no trace\n"
+}
+
+/// A git without a network.
+layer NoFetch: std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.args.contains("fetch") {
+            return std.sys.Output { status: .Code(128), stdout: "", stderr: "fatal: no network\n" }
+        }
+        std.sys.Process.run_status(cmd)?
+    }
+    ..
+}
+
+test "a commit that cannot be fetched fails each case of its tool, and the report ends with the verdict" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test, NoFetch } {
+        host.files.write("xdk/5849/signatures.toml", "")?
+        let report = run(Options { tool: .Some("stand_in_xbe"), record: false, time: false })?
+        let text = report.text()
+        assert report.exit_code() == 1
+        let cases = recomp.cases.stand_in_xbe().cases
+        assert !cases.is_empty()
+        for case in cases {
+            let line = [line.clone() for line in text.lines() if line.starts_with("FAIL ${game.GAME.program} stand_in_xbe.${case.name}: ")]
+            assert line.len() == 1
+            assert line[0].contains("ended with 128: fatal: no network")
+        }
+        assert text.contains("VERDICT fail: 0 passed, ")
+    }
+}

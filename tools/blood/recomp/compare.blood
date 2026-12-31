@@ -43,45 +43,49 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, 
     let lines: Vec<core.Line> = []
     for tool in tools {
         if options.tool is .Some(name) && name != tool.name { continue }
-        let commits = std.path.join(sdk, "out/compare")
-        let root = match tool.game {
-            .Some(game) => host.checkout.game_at(game, tool.commit, commits)?,
-            .None => host.checkout.at(host.checkout.SDK, tool.commit, commits)?,
-        }
-        let places = Places {
-            records: std.path.join(sdk, "tests/compare/${tool.name}"),
-            kept: std.sys.Env.var_non_empty("RECOMP_RECORDS"),
-            sdk: if tool.game.is_some() { std.path.join(root, "sdk") } else { root.clone() },
-            root,
-            commits,
-        }
-        recomp.say("${tool.name}: the old tool runs from commit ${tool.commit}, fetched into ${places.root}")?
-        if options.time {
-            for case in [case.clone() for case in tool.cases if case.timed] {
-                let want = core.compare.criterion(tool, case)
-                let verdict = timed(case, places) catch { core.Problem { why } => .Fail(why.clone()) }
-                lines.push(core.Line { criterion: want.id.clone(), verdict })
-                criteria.push(want)
-            }
-            continue
-        }
-        for case in tool.cases {
+        // A tool whose old commit cannot be fetched fails in each of its cases, so the report has every line.
+        let places = try at_commit(tool, sdk)
+        for case in [case.clone() for case in tool.cases if !options.time || case.timed] {
             let want = core.compare.criterion(tool, case)
-            let verdict = verdict(tool, case, places, options.record) catch { core.Problem { why } => .Fail(why.clone()) }
+            let verdict = match places {
+                .Ok(there) => try { if options.time { timed(case, there)? } else { verdict(tool, case, there, options.record)? } } catch { core.Problem { why } => .Fail(why.clone()) },
+                .Err(problem) => core.Verdict.Fail(problem.why.clone()),
+            }
             lines.push(core.Line { criterion: want.id.clone(), verdict })
             criteria.push(want)
         }
+        if options.time { continue }
         let id = "${tool.name}.records"
-        lines.push(core.Line { criterion: id.clone(), verdict: strays(tool, places)? })
+        let verdict = strays(tool, records(tool, sdk)) catch { core.Problem { why } => .Fail(why.clone()) }
+        lines.push(core.Line { criterion: id.clone(), verdict })
         criteria.push(core.Criterion { id })
     }
     core.Report.of(game.GAME.program, criteria, lines)
 }
 
+priv fn records(tool: core.compare.Tool, sdk: str) -> str { std.path.join(sdk, "tests/compare/${tool.name}") }
+
+/// Fetches the commit of the old tool.
+priv fn at_commit(tool: core.compare.Tool, sdk: str) -> Places needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let commits = std.path.join(sdk, "out/compare")
+    let root = match tool.game {
+        .Some(game) => host.checkout.game_at(game, tool.commit, commits)?,
+        .None => host.checkout.at(host.checkout.SDK, tool.commit, commits)?,
+    }
+    recomp.say("${tool.name}: the old tool runs from commit ${tool.commit}, fetched into $root")?
+    Places {
+        records: records(tool, sdk),
+        kept: std.sys.Env.var_non_empty("RECOMP_RECORDS"),
+        commits,
+        sdk: if tool.game.is_some() { std.path.join(root, "sdk") } else { root.clone() },
+        root,
+    }
+}
+
 /// Each record in the repository is the one of a case that needs no game.
-priv fn strays(tool: core.compare.Tool, places: Places) -> core.Verdict needs { std.sys.Fs } fails { core.Problem } {
+priv fn strays(tool: core.compare.Tool, folder: str) -> core.Verdict needs { std.sys.Fs } fails { core.Problem } {
     let known = [ "${case.name}.json" for case in tool.cases if !case.needs_game() ]
-    let there = host.files.below(places.records)?
+    let there = host.files.below(folder)?
     let strays = [name.clone() for name in there if !known.contains(name)]
     if strays.is_empty() { .passed(there.len()) } else { .Fail("no public case has the record ${std.text.join(strays, ", ")}") }
 }
@@ -105,6 +109,7 @@ priv fn inputs(case: core.compare.Case, places: Places) -> Vec<Input> needs { st
     for file in case.files {
         files.insert(file.path.clone(), match file.content {
             .Text(text) => std.bytes.of_str(text),
+            .Bytes(bytes) => bytes.clone(),
             .Kept(path) => host.files.read(std.path.join(places.kept ?? "", path))?,
         })
     }
@@ -233,5 +238,12 @@ priv fn side(case: core.compare.Case, places: Places, files: Vec<Input>, name: s
 /// The output without what differs between two computers and between the two sides.
 priv fn plain_text(text: str, places: Places, game: str) -> str {
     let slashes = if std.os.target() is .Windows { text.replace("\\", "/") } else { text.clone() }
-    slashes.replace("${places.root}/$game", "{game}").replace(places.sdk, "{sdk}").replace(places.root, "{repo}").replace(game, "{game}")
+    without_frames(slashes.replace("${places.root}/$game", "{game}").replace(places.sdk, "{sdk}").replace(places.root, "{repo}").replace(game, "{game}"))
+}
+
+/// A traceback of Python as its last line, which names the error. The lines before it name files of the computer.
+priv fn without_frames(text: str) -> str {
+    let start = text.find("Traceback (most recent call last):") catch { NotFound { .. } => return text.clone() }
+    let lines = text.trim().lines()
+    "${text[..start]}{traceback} ${lines[lines.len() - 1]}\n"
 }

@@ -28,18 +28,18 @@ pub fn is_stand_in(file: [u8]) -> bool {
 }
 
 /// The addresses in the names `sub_<address>` and `__imp__sub_<address>` of a source file.
-priv fn named(source: str, names: regex.Matcher, mut code: Map<u64, Vec<u8>>) fails { core.Problem } {
+priv fn named(source: str, names: regex.Matcher, mut code: Map<i64, Vec<u8>>) fails { core.Problem } {
     for found in names.captures_all(source) {
         if found.text(source, 1) is .Some(digits) { code.insert(core.xbe_config.address("0x$digits")?, RET.clone()) }
     }
 }
 
-priv fn code_of(c: core.xbe_config.Config, sources: [str]) -> Map<u64, Vec<u8>> fails { core.Problem } {
-    let code: Map<u64, Vec<u8>> = Map.new()
+priv fn code_of(c: core.xbe_config.Config, sources: [str]) -> Map<i64, Vec<u8>> fails { core.Problem } {
+    let code: Map<i64, Vec<u8>> = Map.new()
     for key in c.keys("functions") { code.insert(core.xbe_config.address(key)?, RET.clone()) }
     for table in ["symbols", "names"] {
         for value in c.values(table) {
-            let at = core.xbe_config.number(value, "an address in [$table]")?
+            let at = core.xbe_config.place(value, "an address in [$table]")?
             if at != 0 { code.insert(at, RET.clone()) }
         }
     }
@@ -60,7 +60,7 @@ priv fn code_of(c: core.xbe_config.Config, sources: [str]) -> Map<u64, Vec<u8>> 
     for table in c.items("switch") {
         code.insert(core.xbe_config.field(table, "at")?, JMP_EAX.clone())
         for target in table.get_array("targets") ?? [] {
-            let at = core.xbe_config.number(target, "a target of [[switch]]")?
+            let at = core.xbe_config.place(target, "a target of [[switch]]")?
             if !code.contains(at) { code.insert(at, RET.clone()) }
         }
     }
@@ -85,28 +85,28 @@ priv fn put_bytes(mut b: std.bytes.Bytes, at: u64, bytes: [u8]) { b.copy_from_sl
 /// `newest` is the build of the XDK for a config that names none.
 pub fn build(c: core.xbe_config.Config, sources: [str], newest: u64) -> Vec<u8> fails { core.Problem } {
     let code = code_of(c, sources)?
-    let lowest = loop (i: u64 = 0, low: u64 = std.u64.MAX) {
-        if i == code.len() { break low }
-        continue(i + 1, std.num.min(low, code.keys_view()[i]))
+    let given = if c.xbe("entry") is .Some(v) { core.xbe_config.place(v, "entry in [xbe]")? } else { 0 }
+    let addresses = code.keys()
+    addresses.sort()
+    let first: i64 = addresses.get(0) ?? (BASE + HEADER).to_i64()
+    let entry = if given != 0 { given } else { first }
+    if !code.contains(entry) { addresses.push(entry) }
+    addresses.sort()
+    let lowest = addresses[0]
+    if lowest < (BASE + HEADER).to_i64() {
+        let hex = std.text.fmt_hex_u64((if lowest < 0 { -lowest } else { lowest }).to_u64(), 0)
+        fail core.Problem { why: "${if lowest < 0 { "-" } else { "" }}0x$hex is below the first section of an XBE." }
     }
-    let given = if c.xbe("entry") is .Some(v) { core.xbe_config.number(v, "entry in [xbe]")? } else { 0 }
-    let entry = if given != 0 { given } else if code.is_empty() { BASE + HEADER } else { lowest }
-    let start = std.num.min(lowest, entry)
-    if start < BASE + HEADER {
-        fail core.Problem { why: "0x${std.text.fmt_hex_u64(start, 0)} is below the first section of an XBE." }
-    }
-    let highest = entry
-    for at in code.keys_view() { highest = std.num.max(highest, at) }
+    let (entry, start, highest) = (entry.to_u64(), lowest.to_u64(), addresses[addresses.len() - 1].to_u64())
     let sample = (highest + 32) / 16 * 16
     let jump = std.bytes.Bytes.from_vec(b"\xe9")
     jump.push_u32_le((sample - entry - 5).to_u32())
-    code.insert(entry, jump.into_vec())
-    code.insert(sample, sample_code(sample)?)
+    code.insert(entry.to_i64(), jump.into_vec())
+    code.insert(sample.to_i64(), sample_code(sample)?)
+    addresses.push(sample.to_i64())
 
-    let text = std.bytes.Bytes.from_vec(Vec.filled(sample + (code.get(sample) ?? []).len() - start, PADDING))
-    let addresses = code.keys()
-    addresses.sort()
-    for at in addresses { if code.get_view(at) is .Some(bytes) { put_bytes(mut text, at - start, bytes.view_of()) } }
+    let text = std.bytes.Bytes.from_vec(Vec.filled(sample + (code.get(sample.to_i64()) ?? []).len() - start, PADDING))
+    for at in addresses { if code.get_view(at) is .Some(bytes) { put_bytes(mut text, at.to_u64() - start, bytes.view_of()) } }
 
     let sections: Vec<toml.Value> = if c.xbe("code_sections") is .Some(.Array(items)) { items.clone() } else { [] }
     let section = core.xbe_write.Section {

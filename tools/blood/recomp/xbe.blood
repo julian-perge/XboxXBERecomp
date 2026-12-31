@@ -51,16 +51,16 @@ priv fn stand_in(game: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Pro
         if path.ends_with(".cpp") || path.ends_with(".h") { sources.push(host.files.read_text(std.path.join(src, path))?) }
     }
     let folder = std.path.normalize(std.path.join(game, "config"))
-    let written: u64 = 0
+    // Every config is read before the first file is written, so a broken one leaves nothing behind.
+    let xbes: Vec<(str, core.xbe_config.Config)> = []
     for name in host.files.names(folder)? {
         if !name.ends_with(".toml") { continue }
         let config = core.xbe_config.Config.new()
         add_config(mut config, std.path.join(folder, name), xdk)?
-        let .Some(xbe) = config.path() else { continue }
-        write(std.path.normalize(std.path.join(game, xbe)), config, sources, newest)?
-        written += 1
+        if config.path() is .Some(xbe) { xbes.push((std.path.normalize(std.path.join(game, xbe)), config)) }
     }
-    if written == 0 { fail core.Problem { why: "No file in $folder has [xbe] path." } }
+    if xbes.is_empty() { fail core.Problem { why: "No file in $folder has [xbe] path." } }
+    for (path, config) in xbes { write(path, config, sources, newest)? }
 }
 
 priv fn write(path: str, config: core.xbe_config.Config, sources: Vec<str>, newest: u64) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
