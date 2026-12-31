@@ -1,0 +1,103 @@
+namespace live.own.turn
+
+const PATIENCE_NS: u64 = 30000000000
+const LONGER_THAN_THE_TEST_MS: u64 = 600000
+
+priv struct Scene { program: str, state: str, log: str }
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { let _ = live.stand_ins.program(place.sdk)? }
+
+priv fn Scene.of(place: live.place.Place, name: str) -> Scene needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let state = place.new_folder(name)?
+    let log = "$state/log.txt"
+    host.files.write(log, "")?
+    Scene { program: live.stand_ins.program(place.sdk)?, state, log }
+}
+
+priv fn Scene.start(s: Scene, words: Vec<str>, owner: str) -> std.sys.IoChild needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let all: Vec<str> = [s.program.clone(), "turn", "--log", s.log.clone()]
+    all.append_cloned(words)
+    let home = live.place.native(s.state)
+    let env: Vec<(str, str)> = [("HOME", home.clone()), ("LOCALAPPDATA", home.clone()), ("XDG_STATE_HOME", home), (host.turn.OWNER, owner.clone())]
+    host.program.in_background(host.program.Call { words: all, env }, "${s.state}/output.txt")?
+}
+
+priv fn Scene.lines(s: Scene) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } { host.files.read_text(s.log)?.lines() }
+
+priv fn Scene.wait_for(s: Scene, line: str) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    let end = std.sys.Clock.now() + PATIENCE_NS
+    while !s.lines()?.contains(line) {
+        if std.sys.Clock.now() > end { fail core.Problem { why: "no line `$line` within 30 s, only ${s.lines()?}" } }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+priv fn ended(move child: std.sys.IoChild) -> bool needs { std.sys.Process } {
+    let seen = child.wait_within(PATIENCE_NS) catch { std.sys.IoError { .. } => .None }
+    child.abort()
+    seen is .Some(.Code(0))
+}
+
+priv fn both_end(move one: std.sys.IoChild, move two: std.sys.IoChild) -> bool needs { std.sys.Process } {
+    let first = ended(move one)
+    let second = ended(move two)
+    first && second
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    two_starts_at_once(place, mut c)?
+    a_round(place, mut c)?
+    a_killed_owner(place, mut c)?
+    a_foreign_id(place, mut c)?
+}
+
+priv fn two_starts_at_once(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let s = Scene.of(place, "two starts")?
+    let one = s.start(["one"], "")?
+    let two = s.start(["two"], "") catch { e => { one.abort(); fail e } }
+    c.that(both_end(move one, move two), "two starts at once: one of them does not end with 0")
+    let lines = s.lines()?
+    let in_turn = lines == ["one begins", "one ends", "two begins", "two ends"] || lines == ["two begins", "two ends", "one begins", "one ends"]
+    c.that(in_turn, "two starts at once do not run in turn: $lines")
+}
+
+priv fn a_round(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let s = Scene.of(place, "a round")?
+    let round = s.start(["round", "--steps", "3"], "")?
+    s.wait_for("round-1 ends") catch { e => { round.abort(); fail e } }
+    let other = s.start(["other"], "") catch { e => { round.abort(); fail e } }
+    c.that(both_end(move round, move other), "a round with three steps: the round or the run beside it does not end with 0")
+    let want: Vec<str> = ["round begins"]
+    for step in 1..=3 { want.append_cloned(["round-$step begins in a borrowed turn", "round-$step ends"]) }
+    want.append_cloned(["round ends", "other begins", "other ends"])
+    c.equal("a run that starts between two steps of a round", std.text.join(s.lines()?, ", "), std.text.join(want, ", "))
+}
+
+priv fn a_killed_owner(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let s = Scene.of(place, "a killed owner")?
+    let owner = s.start(["owner", "--holds", "$LONGER_THAN_THE_TEST_MS"], "")?
+    let id = id_after(s, "owner begins") catch { e => { owner.abort(); fail e } }
+    owner.abort()
+    c.that(ended(s.start(["next"], id)?), "after a killed owner, the next run does not end with 0")
+    c.equal("after a killed owner", std.text.join(s.lines()?, ", "), "owner begins, next begins, next ends")
+}
+
+priv fn id_after(s: Scene, line: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    s.wait_for(line)?
+    for path in host.files.below(s.state)? {
+        if !path.ends_with("turn.json") { continue }
+        let text = host.files.read_text(std.path.join(s.state, path))?
+        let holder = std.json.decode<host.turn.Holder>(text) catch { std.json.Bad { .. } => break }
+        return holder.id.clone()
+    }
+    fail core.Problem { why: "the owner of the turn has no name" }
+}
+
+priv fn a_foreign_id(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let s = Scene.of(place, "a foreign id")?
+    let owner = s.start(["owner", "--holds", "1000"], "")?
+    s.wait_for("owner begins") catch { e => { owner.abort(); fail e } }
+    let other = s.start(["other"], "the id of an older round") catch { e => { owner.abort(); fail e } }
+    c.that(both_end(move owner, move other), "a run with the id of an older round: one of the two does not end with 0")
+    c.equal("a run with the id of an older round", std.text.join(s.lines()?, ", "), "owner begins, owner ends, other begins, other ends")
+}
