@@ -1,0 +1,56 @@
+namespace core.packaged
+
+priv fn record_with(release: Option<Vec<core.record.StepSeen>>, hidden: Option<Vec<core.record.HiddenFolder>>) -> core.record.Record {
+    core.record.Record { version: core.record.VERSION, writer: .Driver, mode: .Package, system: .Macos, game: "Game", options: [], made: .None, build: .None, starts: [], release: release.clone(), hidden: hidden.clone() }
+}
+
+priv fn step(exits: Vec<u64>) -> Result<core.Verdict, core.evidence.Absent> {
+    try judge_step(record_with(.Some([core.record.StepSeen { step: .Signature, exit } for exit in exits]), .None), .Signature)
+}
+
+test "a step of the release passes with 0 only" {
+    assert step([0]) == .Ok(core.Verdict.passed(1).saw("the signature of the app after the play: exit code 0")) && step([3]) == .Ok(.Fail("the signature of the app after the play: exit code 3"))
+    assert step([]) == .Err(core.evidence.Absent { field: "single exit code of the signature of the app after the play, but 0" }) && step([0, 0]).is_err()
+    assert (try judge_step(record_with(.None, .None), .Release)) == .Err(core.evidence.Absent { field: "the steps of the release" })
+    assert (try judge_step(record_with(.Some([core.record.StepSeen { step: .Release, exit: 0 }]), .None), .Unpack)).is_err()
+}
+
+const FOLDERS: Vec<str> = ["/a", "/b"]
+
+priv fn hidden(a: (bool, u64), b: (bool, u64)) -> str {
+    let seen = [core.record.HiddenFolder { path: "/a", is_there: a.0, entries: a.1 }, core.record.HiddenFolder { path: "/b", is_there: b.0, entries: b.1 }]
+    match try judge_hidden(record_with(.None, .Some(seen.to_vec())), FOLDERS) { .Ok(got) => got.text(), .Err(absent) => "absent: ${absent.field}" }
+}
+
+test "the app can read none of the folders that exist, and one must exist" {
+    assert hidden((true, 0), (true, 0)) == "the app cannot read /a, /b" && hidden((true, 0), (false, 0)) == "the app cannot read /a"
+    assert hidden((true, 0), (true, 4)) == "the app can read /b, and it lists 4 names there" && hidden((false, 0), (false, 0)) == "none of the folders to hide exists here: /a, /b"
+    let one = record_with(.None, .Some([core.record.HiddenFolder { path: "/a", is_there: true, entries: 0 }]))
+    assert (try judge_hidden(one, FOLDERS)) == .Err(core.evidence.Absent { field: "single look at the hidden folder /b, but 0" })
+    assert (try judge_hidden(record_with(.None, .None), FOLDERS)) == .Err(core.evidence.Absent { field: "the folders that are hidden from the app" })
+}
+
+const TWO_CHECKS: Vec<str> = ["wait 10", "expect page home", "shot a", "expect play on"]
+const LOG: str = """
+    [ 0.1] launcher-script: 4 commands from a file
+    [ 0.2] launcher-script: expect page home
+    [ 0.2] launcher-script: PASS page is "home"
+    [ 0.3] launcher-script: expect play on
+    [ 0.3] launcher-script: PASS play is "on"
+    [ 0.4] launcher-script: finished with 0 failures
+    """
+
+test "each check of the launcher script passed, in its order, and the script finished" {
+    let script: fn(str) -> str = { log => judge_script(TWO_CHECKS, core.log.lines(log)).text() }
+    assert judge_script(TWO_CHECKS, core.log.lines(LOG)) == core.Verdict.passed(2).saw("each of the 2 checks of the launcher script passed")
+    let cases: Vec<(str, str)> = [
+        (LOG.replace("PASS play is \"on\"", "FAIL play is \"off\", not \"on\""), "the launcher says FAIL play is \"off\", not \"on\""),
+        (LOG.replace("expect play on", "expect play off"), "check 2 of the launcher script is `expect play off`, and not `expect play on`"),
+        (LOG.replace("[ 0.3] launcher-script: expect play on\n", ""), "check 2 of the launcher script is `nothing more`, and not `expect play on`"),
+        ("$LOG\n[ 0.5] launcher-script: expect page build\n", "check 3 of the launcher script is `expect page build`, and not `nothing more`"),
+        (LOG.replace("[ 0.3] launcher-script: PASS play is \"on\"\n", ""), "1 of 2 checks of the launcher script passed"),
+        (LOG.replace("finished with 0", "finished with 1"), "the log does not say that the launcher script finished with 0 failures"),
+    ]
+    for (log, wanted) in cases { assert script(log) == wanted }
+    assert judge_script(["wait 10"], core.log.lines("launcher-script: finished with 0 failures")) == .Fail("it compared nothing")
+}

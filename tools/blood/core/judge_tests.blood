@@ -155,6 +155,32 @@ test "a criterion of several parts passes when each part does, and the worst par
     for (parts, wanted) in cases { assert outcomes(judged([criterion("household.all", .All(parts.clone()))], [start("first")])?) == [wanted.clone()] }
 }
 
+test "a criterion of an option is judged only in a run that had it, or that did not" {
+    let marks = [values.Judge.StateMarks]
+    let rows: Vec<values.Row> = [
+        values.Row { may_skip: .Some(.OptionNotGiven("--still")), ..criterion("household.still", .OnlyWith { option: "--still", of: marks.to_vec() }) },
+        values.Row { may_skip: .Some(.OptionGiven("--still")), ..criterion("household.moving", .OnlyWithout { option: "--still", of: marks.to_vec() }) },
+        values.Row { may_skip: .Some(.OptionNotGiven("--still")), ..criterion("household.nothing", .OnlyWith { option: "--still", of: [.Logged(values.LogLine { pattern: "nothing" })] }) },
+    ]
+    let words: fn(Vec<str>, Vec<values.Row>) -> Vec<str> = { options, rows =>
+        let with = core.record.Record { options: options.clone(), ..record_of([start("first")]) }
+        provide { Files([("first.log", LOG.clone())]) } { let got = record(game_with(rows), with) catch { core.Problem { why } => return [why] }; [one.word.clone() for one in got.report.record().outcomes] }
+    }
+    assert words([], rows) == ["NOT RUN", "PASS", "NOT RUN"] && words(["--still"], rows) == ["PASS", "NOT RUN", "FAIL"]
+}
+
+test "the seconds in the scene, the saved game and the files of another start" {
+    let stays = values.Judge.Stayed { time: limit(20.0, .AtLeast) }
+    let first = core.record.Start { stayed: .Some(20.0), has_saved_game: .Some(true), ..start("first") }
+    assert outcomes(judged([criterion("household.stays", stays), criterion("household.save", .SavedGame)], [first])?) == ["PASS household.stays: 20.00 s (at least 20 s)", "PASS household.save: a hard disk with a saved game"]
+    let short = core.record.Start { stayed: .Some(19.9), has_saved_game: .Some(false), ..start("first") }
+    assert outcomes(judged([criterion("household.stays", stays), criterion("household.save", .SavedGame)], [short])?) == ["FAIL household.stays: the check watched the scene for 19.90 s (at least 20 s)", "FAIL household.save: there is no hard disk with a saved game"]
+    assert outcomes(judged([criterion("household.stays", stays), criterion("household.save", .SavedGame)], [start("first")])?) == [
+        "COULD NOT JUDGE household.stays: the record has no time that the check watched the scene", "COULD NOT JUDGE household.save: the record has no look at the saved game",
+    ]
+    assert outcomes(judged([criterion("household.fewer", .Compiles(.FewerThan("other")))], [start("first")])?) == ["COULD NOT JUDGE household.fewer: the record has no start `other`"]
+}
+
 test "a pass of a disturbed run is not judged, and a failure stays one" {
     let disturbed = core.record.Start { disturbed: .Some([core.record.Disturbance { at: 7.0, load: .None, programs: ["clang"] }]), ..start("first") }
     let got = outcomes(judged([criterion("household.marks", .StateMarks), criterion("household.play", play(66.7))], [disturbed])?)
