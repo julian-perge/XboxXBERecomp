@@ -1,0 +1,43 @@
+namespace core.private
+
+pub const LIST: str = "RECOMP_PRIVATE_NAMES"
+
+pub struct Name { pub line: u64, pub text: str }
+
+pub fn names_in(list: str) -> Vec<Name> fails { core.Problem } {
+    let lines = list.lines()
+    let names = [Name { line: i + 1, text: std.text.lower(lines[i].trim()) } for i in 0..lines.len() if !lines[i].trim().is_empty()]
+    if names.is_empty() { fail core.Problem { why: "the file that $LIST names has no name in it" } }
+    names
+}
+
+priv fn is_part_of_a_word(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte >= 0x80 }
+
+priv fn holds(line: str, name: str) -> bool {
+    let from_byte: u64 = 0
+    loop {
+        let at = line.find_from(name, from_byte) catch { NotFound { .. } => return false }
+        let end = at + name.len()
+        let starts = at == 0 || !is_part_of_a_word(name.byte(0)) || !is_part_of_a_word(line.byte(at - 1))
+        let ends = end == line.len() || !is_part_of_a_word(name.byte(name.len() - 1)) || !is_part_of_a_word(line.byte(end))
+        if starts && ends { return true }
+        from_byte = line.floor_char_boundary(at + 1)
+        if from_byte <= at { from_byte = end }
+    }
+}
+
+/// The finding does not repeat the name, because its output can go into a public log.
+pub fn find(names: Vec<Name>, sources: Vec<core.rules.Source>) -> core.rules.Found {
+    let wrong: Vec<str> = []
+    for source in sources {
+        let lines = std.text.lower("${source.path}\n${source.text}").lines()
+        for i in 0..lines.len() {
+            for name in names {
+                if !holds(lines[i], name.text) { continue }
+                let place = if i == 0 { "the name of ${source.path}" } else { "${source.path}:$i" }
+                wrong.push("$place holds the private name in line ${name.line} of the list")
+            }
+        }
+    }
+    core.rules.Found { wrong, count: sources.len() }
+}

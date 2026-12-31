@@ -1,0 +1,32 @@
+namespace recomp.named
+
+test "a command of a document must be one of recomp, with its options" {
+    for good in ["check build", "check <mode>", "check [build|scene]", "xbe stand-in ..", "test NAME --part K/N", "release check <package>"] { assert why_refused(good.split(" ")) == .None }
+    assert why_refused(["disc", "unpack", "a.iso"]) == .Some("recomp has no command `unpack` there")
+    assert why_refused(["facts", "--chek"]) == .Some("the command has no option `--chek`")
+    assert why_refused(["pins", "now"]) == .Some("the command takes no `now`")
+}
+
+test "a mode of a document must be one of the game" {
+    for good in ["check build", "check all", "check exit-codes a b", "check --list", "check <mode>", "facts household"] { assert why_no_mode(good.split(" "), ["build"]) == .None }
+    assert why_no_mode(["check", "household"], ["build"]) == .Some("the game has no mode `household`")
+}
+
+test "a checkout is searched for commands, switches and files that are not there" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        host.files.write("$root/runtime/a.cpp", "getenv(\"XBE_MUTE\")\n")?
+        host.files.write("$root/README.md", "# A\n\n`XBE_MUTE=1`, `runtime/a.cpp` and `recomp facts --check`\n\n`XBE_GONE=1`, `runtime/gone.cpp` and `recomp facts --gone`\n\n> **History.** Old.\n\n`XBE_OLD=1`\n")?
+        host.files.write("$root/third_party/README.md", "`XBE_THEIRS`\n")?
+        for words in ["git init --quiet .", "git add --all"] { let _ = host.program.must(words.split(" "), root, [])? }
+        let found = find(root)?
+        assert found.wrong == [
+            "README.md:5: no source reads the switch XBE_GONE", "README.md:5: runtime/gone.cpp is not there",
+            "README.md:5: `recomp facts --gone`: the command has no option `--gone`",
+        ]
+        assert found.count == 6
+    }
+}

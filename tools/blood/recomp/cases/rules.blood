@@ -1,6 +1,8 @@
 namespace recomp.cases
 
 const RULES_COMMIT: str = "57c3edee84c81cddb62582ad1c0faa46f7a7a931"
+const NO_NAMES: str = "NOT RUN Game rules.named: this repository has no document with code in it\n"
+const NO_PRIVATE_NAMES: str = "NOT RUN Game rules.private: RECOMP_PRIVATE_NAMES names no file with the private names\n"
 const REPORT: str = "a line for each rule, and the verdict line of every command"
 const BLOOD_TESTS_COUNT: str = "tests are in Blood files outside tests/ now, so a line there proves a fix too"
 const ROW_IS_GONE: str = "a criterion that a commit drops from a table needs an acceptance"
@@ -74,22 +76,24 @@ priv fn passes(n: Size) -> Vec<core.compare.Difference> { same_verdict("PASS\n",
 
 priv fn report(n: Size, broken: str, why: str) -> str {
     let out = ""
-    let counts: Vec<(str, u64)> = [("calls", n.calls), ("fixes", n.commits), ("scripts", n.commits), ("faults", 0), ("callers", 0), ("fixtures", n.files), ("limits", 0)]
+    let counts: Vec<(str, u64)> = [("calls", n.calls), ("fixes", n.commits), ("scripts", n.commits), ("faults", 0), ("callers", 0), ("fixtures", n.files), ("named", 0), ("private", 0), ("limits", 0)]
     for (rule, count) in counts {
         if rule == broken { out.push("FAIL Game rules.$rule: $why\n") }
         else if rule == "faults" { out.push("NOT RUN Game rules.faults: this repository has no table of tests\n") }
         else if rule == "callers" { out.push("NOT RUN Game rules.callers: a rule of the games, and this repository is none\n") }
+        else if rule == "named" { out.push(NO_NAMES) }
+        else if rule == "private" { out.push(NO_PRIVATE_NAMES) }
         else if rule == "limits" { out.push("NOT RUN Game rules.limits: this repository has no limit and no judge of one\n") }
         else { out.push("PASS Game rules.$rule: $count compared\n") }
     }
     let verdict = if broken.is_empty() { "pass: 4 passed, 0 failed" } else { "fail: 3 passed, 1 failed" }
-    "${out}VERDICT $verdict, 0 could not be judged, 3 not run\n"
+    "${out}VERDICT $verdict, 0 could not be judged, 5 not run\n"
 }
 
 priv fn row_is_gone(commit: str) -> str {
     let why = "$commit removes the criterion scene.icon from CHECKS: a line `Accepted: <place>, <date>: <id>` of the message must say where the removal was accepted"
     let lines = report(Size { commits: 2, files: 6 }, "limits", why)
-    "$why\n${lines.replace("fail: 3 passed, 1 failed", "fail: 4 passed, 1 failed").replace("3 not run", "2 not run")}"
+    "$why\n${lines.replace("fail: 3 passed, 1 failed", "fail: 4 passed, 1 failed").replace("5 not run", "4 not run")}"
 }
 
 priv fn fix_fails(commit: str, n: Size) -> Vec<core.compare.Difference> {
@@ -169,7 +173,7 @@ pub fn rules() -> core.compare.Tool {
             ]), [])
         },
         rules_case("a_script_from_main", merged([]), passes(Size { files: 7 })),
-        rules_case("no_commit", after_main([]), same_verdict("PASS\n", "PASS Game rules.calls: 1 compared\nNOT RUN Game rules.fixes: the branch has no commit of its own\nNOT RUN Game rules.scripts: the branch has no commit of its own\nNOT RUN Game rules.faults: this repository has no table of tests\nNOT RUN Game rules.callers: a rule of the games, and this repository is none\nPASS Game rules.fixtures: 5 compared\nNOT RUN Game rules.limits: this repository has no limit and no judge of one\nVERDICT pass: 2 passed, 0 failed, 0 could not be judged, 5 not run\n")),
+        rules_case("no_commit", after_main([]), same_verdict("PASS\n", "PASS Game rules.calls: 1 compared\nNOT RUN Game rules.fixes: the branch has no commit of its own\nNOT RUN Game rules.scripts: the branch has no commit of its own\nNOT RUN Game rules.faults: this repository has no table of tests\nNOT RUN Game rules.callers: a rule of the games, and this repository is none\nPASS Game rules.fixtures: 5 compared\n$NO_NAMES${NO_PRIVATE_NAMES}NOT RUN Game rules.limits: this repository has no limit and no judge of one\nVERDICT pass: 2 passed, 0 failed, 0 could not be judged, 7 not run\n")),
         called_rules("another_base", after_main([[write("tools/a.py", "a\n")], commit("feat: a"), [write("README.md", "a\n")], commit("docs: a")]), ["--root", "{game}", "--base", "HEAD~1"], passes(Size { files: 7 })),
         called_rules("an_unknown_base", after_main([]), ["--root", "{game}", "--base", "nope"], [differs(.Stderr, "git diff --numstat nope...HEAD -- tests :!*.md: fatal: bad revision 'nope...HEAD'\n", "{game}: no commit nope\n", "a sentence of the new tool, not the one of git")]),
     ]

@@ -94,7 +94,7 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - `program_of_the_old_tool` names a program that only the old tool needs, such as `7z`. Without it the case is `not run` with that reason. On GitHub it fails.
 - `walks_bustinout` and `walks_urbz` drive the walk functions of the old drivers and the new walk with the same list of answers and compare the calls to the bridge. The other cases of these tools read the calls of real walks, from `$RECOMP_RECORDS/walks/bustinout/{household,launcher,ab,speed}-walk.log` and `$RECOMP_RECORDS/walks/urbz/{scene,speed}-walk.log`.
 - A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
-- The x86 oracle and the stand-in shader test are no cases, because one run of both sides takes more than a minute. Before the old tests went, both sides gave the same texts and files with the seeds 1 and 7. The old tests are `tests/x86_oracle/run.py` and `tests/stand_in/run.py` in the commit 64442d3.
+- The x86 oracle and the stand-in shader test are no cases, because one run of both sides takes more than a minute. Before the old tests went, both sides gave the same texts and files with the seeds 1 and 7. Git has the old tests as `64442d3:tests/x86_oracle/run.py` and `64442d3:tests/stand_in/run.py`.
 
 - `release_bustinout` and `release_urbz` run in `stand_ins release-scene <game> <options> <command>`. It makes a Git checkout with made-up builds and packages, whose programs have real ELF, PE and Mach-O headers, and puts programs of its own before `cmake`, `ldd`, `ditto`, `podman`, `gh` and a part of `git` and `uv`. The command runs with the umask 022, and `7z` with 4 threads, so the record does not depend on the computer. After the command it prints the names, modes, links and content of each package, and the call of each such program. `--fault` puts one fault into the scene.
 
@@ -141,7 +141,7 @@ blood run recomp.main -- rules
 It searches the source and the commits of the branch for what `AGENTS.md` forbids, and each finding names what to use instead. It needs the history of the branch, so it fails in a shallow clone.
 `--root <checkout>` checks another checkout, and `--base <commit>` names the commit that the branch started from (default: the merge base with `origin/main` or `origin/master`).
 
-A game has only `rules.callers`, `rules.fixtures` and `rules.limits`, because the others are for the source of the SDK.
+A game has only `rules.callers`, `rules.fixtures`, `rules.named`, `rules.private` and `rules.limits`, because the others are for the source of the SDK.
 
 - `rules.calls`: a message box, `std::_Exit` or a wait on an atomic in `runtime`, outside the one file that may have it.
 - `rules.fixes`: a commit that fixes an issue needs a new line in a test of its branch, or a line `Untested: ...`. A test is a file in `tests`, a file in `tools/blood/live/own` or a `*_tests.blood`. A line that only moved to another test does not count.
@@ -156,6 +156,11 @@ file = "tests/compare/<tool>/<name>"
 command = "<the command that made the file>"
 ```
 
+- `rules.named`: each Markdown file outside `third_party` names only what is there. The rule reads the text between backticks and the lines of code blocks. In them it looks for commands of `recomp` with their options, for switches that start with `XBE_`, `RECOMP_`, `RECOMPLAUNCHER_` or the prefix of the game, and for paths below a folder of the repository or of its SDK. A bare file name counts only for a tool, such as `check.blood`. In a game, a mode behind `recomp check` must be one of that game. Three things are left out:
+  - `<game>/tools/a.sh`, or any other path that starts with a placeholder.
+  - `<commit>:tools/a.sh`, a file as Git names it in an older commit.
+  - The text below a quote that starts with `> **History.**`, up to the next heading of the same level. Below the title of a document, that is the whole document.
+- `rules.private`: no tracked file, no file name and no commit of the branch holds a name of the list that `RECOMP_PRIVATE_NAMES` names. The list has one name for each line, in any case of letters, and stays outside the repository. A finding gives the place and the line of the list, and not the name, so that its output can be shown. Without the variable the rule is `not run`.
 - `rules.limits`: a commit that changes or removes a `values.Limit` in `tools/game` needs a new quote in the record, and a line `Accepted: <place>, <date>` in its message that names the quote. A limit is a `pub const` of its own with its acceptance in it. Code that takes a `values.Limit` compares with no bare number but 0 and 1.
 
 ## The values of a game
@@ -168,6 +173,8 @@ blood run recomp.main -- pins
 ```
 
 - `facts --check` fails when a place says something else, when a place is gone, and when the game lists no place. A text in a comment is no place. One that stands more than once needs its number in `times`. `--write` puts the values into the places first. With the real XBE in `assets`, it also takes the hashes from the file.
+- `is_stand_in: true` in the values says that the SHA-1 is the one of the stand-in, as in the template. Then `facts.xbe` makes the stand-in again from `config` and `src`, and compares it and the file in `assets` with the SHA-1. So a changed config fails without a file of a game. When you change the template or `tools/blood/core/stand_in.blood` on purpose, write the SHA-1 of the failure into `templates/game/tools/game/values.blood`. A new folder in `xdk` with a higher build changes it too.
+- `test template` copies the template, and expects both `facts --check` and `check build` to fail after a change of the config. GitHub also runs `check build` on the built template.
 - `pins` fails when `workspace.blood` or `package.lock` of the game is not the one of its SDK. A game that moves its `sdk` pin copies `sdk/templates/game/workspace.blood` and `sdk/package.lock`. In this repository it compares the workspace of the template with the one in the root, so a new grant goes into both.
 - `pins --copy <game folder>` gives a game the two files of this SDK. The action `build-game` and `recomp status macos` do that with the default branch of each game, because its files can be older than the SDK of the pull request.
 
@@ -184,7 +191,7 @@ It checks `README.md` and each `.md` file below `docs` and `tools` of a game, pr
 - `docs.deviations`: `docs/deviations.md` names each function that a `.cpp` or `.h` file below `src/game` replaces. It is `not run` when there is neither such a function nor that file.
 - `docs.external`, only with `--external`: each outside link answers within 20 s, and not with 404 or 410. Another status than 200 is printed as a `NOTE`. It needs the network and `curl`.
 
-The action `build-game` runs it in the Linux job of each pull request of a game, without `--external`. `--root <checkout> --repo <owner>/<name>` checks another checkout.
+The action `build-game` runs it in the Linux job of each pull request of a game, without `--external`. When the pull request changes only documents, the job runs `recomp rules` too. `--root <checkout> --repo <owner>/<name>` checks another checkout.
 
 ## Planted faults
 
@@ -323,7 +330,7 @@ The dumps are game data. They are not in the repo. The default folder is `~/.loc
 To make them:
 
 1. In a worktree of the game repo, apply the capture patch to the SDK and build: `git -C sdk apply <this checkout>/tests/shader_oracle/capture_state.patch`, then `build.bat`. Do not commit the patch there. It makes `CaptureShaders` write a `.state` file beside each shader of a captured frame.
-2. Run the walk of the game with frame captures, with the sound off: `tools/check_windows.sh household vulkan` in bustinout-recomp, `tools/check_windows.sh city vulkan` in urbz-recomp.
+2. Run the walk of the game with frame captures, with the sound off: `<game>/tools/check_windows.sh household vulkan` in bustinout-recomp, `<game>/tools/check_windows.sh city vulkan` in urbz-recomp.
 3. Collect: `blood run recomp.main -- oracle shaders --collect <game worktree>/out/check --game bustinout` (or `--game urbz`). The walk of The Urbz keeps only the newest 12 captured frames, so run this command each few seconds while that walk runs. The walk of Bustin' Out keeps all its frames, so run the command once after it. The command copies each new state once, named by its hash.
 
 On 2026-12-05 the two walks gave 609 states of Bustin' Out and 1841 of The Urbz: 2361 vertex programs and 89 pixel states, all 89 programmable.
@@ -443,7 +450,7 @@ When you fix one, remove the `KnownDifference` of its group in `main` of `test.c
 uv run tests/windows_round/run.py
 ```
 
-It checks that `tools/windows_round.py` stops before its first build when it calls a mode that `tools/check_windows.sh` of a game does not have, or when an `--only` matches no step.
+It checks that `tools/windows_round.py` stops before its first build when it calls a mode that `<game>/tools/check_windows.sh` of a game does not have, or when an `--only` matches no step.
 Run it before you merge a change in `tools/windows_round.py`. It needs `uv`, starts no game and takes less than a second.
 
 ## Parts of the renderers
@@ -461,7 +468,7 @@ What it checks:
 - The list comes back from its file in the same order. A file with one changed byte, a shorter file and no file give an empty list.
 - The pipelines of the last run come first, and a full list drops the ones that were not needed for the longest time.
 
-It does not make a pipeline or a texture. How long a frame takes with them shows only in a game: `tools/check_windows.sh household` of bustinout-recomp counts the late frames in Direct3D 12.
+It does not make a pipeline or a texture. How long a frame takes with them shows only in a game: `<game>/tools/check_windows.sh household` of bustinout-recomp counts the late frames in Direct3D 12.
 
 ## Guest memory
 
