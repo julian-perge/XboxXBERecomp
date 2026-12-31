@@ -8,7 +8,7 @@
   uv run tests/rules/run.py [--root DIR] [--base COMMIT]
 
 --root checks another checkout. --base is the commit that the branch started from, by default the
-merge base with origin/main. The rule about fixes reads the commits after it.
+merge base with origin/main. The rules about fixes and about new scripts read the commits after it.
 """
 
 import argparse
@@ -20,6 +20,7 @@ from typing import NamedTuple
 
 REPO = Path(__file__).resolve().parent.parent.parent
 SOURCE_SUFFIXES = {".cpp", ".h"}
+SCRIPT_SUFFIXES = {".py", ".sh", ".bat", ".ps1"}
 FIX = re.compile(
     r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b.{0,100}?(?:#|/issues/)\d+", re.IGNORECASE
 )
@@ -116,6 +117,19 @@ def fixes_without_a_test(root: Path, base: str) -> list[str]:
     return found
 
 
+def new_scripts(root: Path, base: str) -> list[str]:
+    found = []
+    for commit in git(root, "rev-list", "--no-merges", f"{base}..HEAD").split():
+        options = ["-z", "--no-renames", "--diff-filter=A", "--name-only", "--format="]
+        added = git(root, "show", *options, commit, "--", "tools", "tests")
+        found += [
+            f"{commit[:7]} adds {name}: write a new tool or test in Blood, in tools/blood"
+            for name in added.split("\0")
+            if Path(name).suffix in SCRIPT_SUFFIXES
+        ]
+    return found
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -125,6 +139,7 @@ def main() -> int:
     args = parser.parse_args()
     base = args.base or git(args.root, "merge-base", "origin/main", "HEAD").strip()
     found = banned_calls(args.root) + fixes_without_a_test(args.root, base)
+    found += new_scripts(args.root, base)
     print("\n".join([*found, f"FAIL: {len(found)} broken rules" if found else "PASS"]))
     return 1 if found else 0
 
