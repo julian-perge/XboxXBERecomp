@@ -39,7 +39,7 @@ priv fn grey(light: u8, changed: u64) -> image.Image {
 
 const LIST: str = "0001 draw a\n0002 clear b\n0003 set c\n0004 draw d  \n"
 
-priv fn frame(i: u64) -> core.record.Picture { core.record.Picture { name: "frame $i", file: "$i.png", taken_as: .Capture, draws: .Some("$i.txt"), draw_count: .Some(2000), shown: .None } }
+priv fn frame(i: u64) -> core.record.Picture { core.record.Picture { name: "frame $i", file: "$i.png", taken_as: .Capture, draws: .Some("$i.txt"), draw_count: .Some(2000), shown: .None, captured_at: .Some(13.5 + 10.0 * (i.to_f64() - 1.0)) } }
 
 priv fn input(options: Vec<str>, start: core.record.Start, turns: values.Turns) -> core.judge.Input {
     let check = values.Check { mode: .Ab, rows: [], visit: .Some(values.Visit { settings: "", switches: [], acts: [.Cursor, .Turns(turns.clone())] }) }
@@ -108,6 +108,96 @@ test "no shader is built and no capture taken in a measured second" {
     assert told(.NoCapture, Seen { log: LOG.replace("[ 13.0]", "[ 3.0]") }) == "the clock runs backwards: measured second 1 of turn 1 at 12.00 s, and the next one at 3.00 s"
     let three = OLD.replace("[ 13.0]", "[ 12.5]").replace(second("12.0", "1.50", "2.50", 2000, 0), "${second("12.0", "1.50", "2.50", 2000, 0)}${second("11.5", "1.50", "2.50", 2000, 0)}")
     assert told(.NoCapture, Seen { log: LOG.replace(OLD, three).replace(NEW, NEW.replace("[ 24.0]", "[ 24.5]")), turns: values.Turns { seconds: 3, ..TURNS } }) == "the clock runs backwards: measured second 1 of turn 1 at 12.00 s, and the next one at 11.50 s"
+}
+
+test "the medians are scaled to the wanted draws" {
+    assert told(.ScaledMedians, Seen { options: [WANTED_DRAWS, "1000"] }) == "PASS scaled from 2000 to 1000 draws, old code -> new code: state 0.78 -> 0.35 ms, draw 1.25 -> 1.20 ms"
+    assert told(.ScaledMedians, Seen {}) == "absent: the number behind --draws" && told(.ScaledMedians, Seen { options: [WANTED_DRAWS, "0"] }).starts_with("FAIL ")
+}
+
+const BOTH: str = "$LOG[ 25.0] $UNCAPPED_LINE\n${OLD.replace("[ 1", "[ 3")}${NEW.replace("[ 2", "[ 4").replace("2010", "3000")}"
+const AGAIN: Vec<str> = ["--label", "a", THEN_UNCAPPED, "b"]
+
+priv fn told_uncapped(part: values.AbPart, seen: Seen) -> str {
+    provide { Files([("0.png", grey(100, 0)), ("3.png", grey(100, seen.changed))], [("0.txt", LIST), ("3.txt", seen.last_list.clone())]) } {
+        let got = judge_uncapped(part, input(seen.options, seen.start, seen.turns), core.log.lines(seen.log)) catch { core.evidence.Absent { field } => return "absent: $field", core.Problem { why } => return why.clone() }
+        "${match got { .Pass(_) => "PASS", .Fail(_) => "FAIL", _ => "OPEN" }} ${got.text()}"
+    }
+}
+
+test "the turns without the frame limit are judged apart from the ones before them" {
+    let change = values.AbPart.DrawsHold { least: limit(2000.0, .AtLeast), change: limit(0.005, .AtMost) }
+    assert told(change, Seen { log: BOTH, options: AGAIN }).starts_with("PASS 2000 to 2010 draws in 4 seconds") && told_uncapped(change, Seen { log: BOTH, options: AGAIN }).starts_with("FAIL the scene did not hold: 2000 to 3000 draws")
+    assert told(.Switched, Seen { log: BOTH }) == "FAIL the log names the switches 4 times, and the run has 2 turns"
+    assert told_uncapped(.Switched, Seen { options: AGAIN }) == "FAIL the log does not say `$UNCAPPED_LINE`"
+}
+
+test "the frames and the times without the frame limit are those behind the first turns" {
+    let turns: Vec<core.record.TurnSeen> = [core.record.TurnSeen { logged_after: 0.4 }, core.record.TurnSeen { logged_after: 10.0 }, core.record.TurnSeen { logged_after: 0.5 }, core.record.TurnSeen { logged_after: 10.1 }]
+    let uncapped: fn(u64, u64) -> core.record.Picture = { i, file => core.record.Picture { name: "$UNCAPPED_FRAMES$i", captured_at: .Some(23.5 + 10.0 * i.to_f64()), ..frame(file) } }
+    let start = core.record.Start { pictures: [frame(0), frame(1), uncapped(1, 0), uncapped(2, 3)], turns: .Some(turns), ..START }
+    let early = core.record.Start { pictures: [frame(0), frame(1), core.record.Picture { captured_at: .Some(33.0), ..uncapped(1, 0) }, uncapped(2, 3)], ..start.clone() }
+    let seen = Seen { log: BOTH, options: AGAIN, start }
+    let ten = values.AbPart.SwitchedInTime { within: limit(10.0, .AtMost) }
+    assert told(ten, seen) == "PASS turn 1: 0.40 s, turn 2: 10.00 s (each at most 10 s)" && told_uncapped(ten, seen) == "FAIL the log named the switches too late: turn 2: 10.10 s (at most 10 s)"
+    let still = values.AbPart.StillPixels { limit: limit(0.005, .AtMost) }
+    assert told_uncapped(still, seen) == "PASS frame 1 0.00 %, frame 2 0.50 % (each at most 0.50 %) of the pixels changed" && told_uncapped(still, Seen { changed: 6, ..seen }).starts_with("FAIL the scene moved: frame 2 0.60 %")
+    assert told_uncapped(still, Seen { log: BOTH, options: AGAIN }) == "absent: picture `frame 1`"
+    assert told_uncapped(still, Seen { log: BOTH, options: AGAIN, start: early }) == "FAIL `frame 1` was captured at 33.0 s, before the end of turn 1 at 33.0 s"
+}
+
+priv fn at(number: u64, time: Option<f64>) -> core.record.Start {
+    let pictures: Vec<core.record.Picture> = [frame(0), frame(1), frame(2)]
+    pictures[number].captured_at = time
+    core.record.Start { pictures, ..START }
+}
+
+test "a frame of a turn is captured behind its measured seconds and before the next turn" {
+    let still = values.AbPart.StillPixels { limit: limit(0.005, .AtMost) }
+    for part in [still, values.AbPart.StillDrawLines, .LastFrameDraws(limit(3.0, .AtLeast)), .LastFrame { rule: PICTURE, screen: .None }] {
+        assert told(part, Seen { start: at(1, .Some(13.0)) }) == "FAIL `frame 1` was captured at 13.0 s, before the end of turn 1 at 13.0 s"
+        assert told(part, Seen { start: at(1, .Some(13.1)) }).starts_with("PASS ") && told(part, Seen { start: at(1, .Some(20.0)) }).starts_with("PASS ")
+        assert told(part, Seen { start: at(1, .Some(20.1)) }) == "FAIL `frame 1` was captured at 20.1 s, behind the start of turn 2 at 20.0 s"
+        assert told(part, Seen { start: at(2, .Some(23.0)) }) == "FAIL `frame 2` was captured at 23.0 s, before the end of turn 2 at 23.0 s"
+        assert told(part, Seen { start: at(2, .None) }) == "absent: the time at which `frame 2` was captured"
+    }
+}
+
+test "another renderer than Vulkan does not turn the code that only Vulkan has" {
+    let turns = values.Turns { only_in_vulkan: ["no_draw_reuse"], ..TURNS }
+    let switches: fn(values.Turns, Vec<str>) -> Vec<str> = { turns, options => with_options(turns, options).switches }
+    assert switches(turns, ["--renderer", "d3d12"]) == ["no_state_dirty"] && switches(turns, ["--renderer", "vulkan"]) == TURNS.switches && switches(turns, []) == TURNS.switches
+    assert switches(turns, ["--renderer", "d3d12", "--switch", "no_draw_reuse"]) == ["no_draw_reuse"]
+}
+
+const COMPILES: str = "0 shaders 4 psos"
+
+priv fn waits(part: values.AbPart, log: str, turns: values.Turns) -> bool fails { core.Problem } {
+    let lines = core.log.lines(log)
+    holds_without(core.cold.Compiles.of(lines), part, input([], START, turns), lines)?
+}
+
+test "a measured second in which shaders were compiled may wait for a warm start, and one with another cause may not" {
+    let of_pipelines = LOG.replace("${second("22.0", "0.70", "2.40", 2000, 0)}", second("22.0", "0.70", "2.40", 2000, 4))
+    let of_shaders = of_pipelines.replace(COMPILES, "4 shaders 4 psos")
+    assert of_pipelines.contains(COMPILES) && told(.NoShaderBuilt, Seen { log: of_shaders.clone() }).starts_with("FAIL ")
+    assert waits(.NoShaderBuilt, of_shaders, TURNS)? && !waits(.NoShaderBuilt, of_pipelines, TURNS)? && !waits(.NoShaderBuilt, "", TURNS)?
+    assert !waits(.Switched, of_shaders, TURNS)?
+
+    let turns = values.Turns { windows: 2, ..TURNS }
+    let apart = "$LOG${OLD.replace("[ 1", "[ 3").replace("1.50", "3.80")}${NEW.replace("[ 2", "[ 4")}"
+    let slow_second = second("32.0", "3.80", "2.50", 2000, 0)
+    let steady = values.AbPart.Steady { ms: limit(0.2, .AtMost), share: limit(0.1, .AtMost) }
+    assert apart.contains(slow_second) && told(steady, Seen { log: apart.clone(), turns: turns.clone() }).starts_with("FAIL ")
+    assert waits(steady, apart.replace(slow_second, slow_second.replace("0 shaders 0", "7 shaders 7")), turns)? && !waits(steady, apart, turns)?
+}
+
+test "a run without the line of the frame limit never waits for a warm start" {
+    let lines = core.log.lines(BOTH.replace("0 shaders", "4 shaders"))
+    let compiles = core.cold.Compiles.of(lines)
+    assert uncapped_holds_without(compiles, .NoShaderBuilt, input(AGAIN, START, TURNS), lines)?
+    let without = [core.log.Line { at: line.at, text: line.text.clone() } for line in lines if line.text != UNCAPPED_LINE]
+    assert !uncapped_holds_without(compiles, .NoShaderBuilt, input(AGAIN, START, TURNS), without)?
 }
 
 test "the medians of one code stay together, by the larger of two limits" {

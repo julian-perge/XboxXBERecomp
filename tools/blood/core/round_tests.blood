@@ -1,0 +1,85 @@
+namespace core.round
+
+const OF_BUSTINOUT: Vec<str> = ["build", "household", "launcher", "perf", "ab"]
+const OF_THE_URBZ: Vec<str> = ["build", "city", "display", "launcher", "ab"]
+
+priv fn found(steps: Vec<Step>, bustinout: Vec<str>, only: Vec<str>) -> Vec<str> { problems(steps, [(.BustinOut, bustinout.clone()), (.Urbz, OF_THE_URBZ)], only) }
+
+test "a round has the steps of both games in their order, and the city only when it is asked for" {
+    let keys = [step.key.clone() for step in plan(false, [])]
+    assert keys == [
+        "build", "bustinout build", "bustinout household", "bustinout launcher", "urbz build", "urbz display", "urbz launcher",
+        "bustinout ab vulkan capped", "bustinout ab vulkan uncapped", "bustinout ab d3d12 capped", "bustinout ab d3d12 uncapped", "urbz ab vulkan", "urbz ab d3d12",
+    ]
+    assert [step.key.clone() for step in plan(true, ["urbz city"])] == ["urbz city vulkan", "urbz city d3d12"]
+    let urbz = plan(false, ["urbz ab d3d12"])[0].clone()
+    assert urbz.words == ["ab", "--renderer", "d3d12", "--label", "round-d3d12-capped", "--still", "--draws", "743", "--seconds", "15", "--windows", "2", "--then-uncapped", "round-d3d12-uncapped"]
+    let bustinout = plan(false, ["bustinout ab vulkan uncapped"])[0].clone()
+    assert bustinout.words.slice(3, 8) == ["--label", "round-vulkan-uncapped", "--still", "--draws", "2078"] && bustinout.words[bustinout.words.len() - 1] == "--uncapped"
+}
+
+test "a round of modes that exist has no problem, and one that a game removed is named once" {
+    assert found(plan(true, []), OF_BUSTINOUT, []) == []
+    assert found(plan(true, []), ["build", "launcher", "perf"], []) == ["Bustin' Out has no mode household, it has build, launcher, perf", "Bustin' Out has no mode ab, it has build, launcher, perf"]
+    assert found(plan(false, ["bustinout build"]), [], ["bustinout build"]) == ["Bustin' Out has no mode build, it has none"]
+}
+
+test "an --only that names no step stops the round, also beside one that names some" {
+    let only: Vec<str> = ["build", "bustinout display"]
+    assert found(plan(false, only), OF_BUSTINOUT, only) == ["--only \"bustinout display\" names no step"]
+    assert found([], OF_BUSTINOUT, []) == ["the round has no step"]
+}
+
+priv fn ended(key: str, exit: u64, verdict: str) -> Ran { Ran { key: key.clone(), seconds: 12.0, end: .Ended { exit, verdict: verdict.clone() } } }
+
+const GOOD: str = "VERDICT pass: 3 passed, 0 failed, 0 could not be judged, 0 not run"
+const DECIDED: str = "(cold start d3d12: 77 shaders compiled, longest frame 1096.7 ms; the warm start decided household.frames_play)"
+
+test "a step has the verdict of its second start, and the round names it" {
+    let steps = plan(false, ["build", "bustinout household"])
+    let passed = judge(steps, [ended("build", 0, ""), ended("bustinout household", 0, "$GOOD $DECIDED")])
+    assert passed.exit_code() == 0 && passed.verdict_line() == "VERDICT pass: 2 passed, 0 failed, 0 could not be judged, 0 not run (a second start decided bustinout household)"
+    assert passed.text().contains("PASS round round.bustinout_household: 12 s, $GOOD $DECIDED")
+    let slow = judge(steps, [ended("build", 0, ""), ended("bustinout household", 1, "VERDICT fail: 61 passed, 1 failed, 0 could not be judged, 0 not run $DECIDED")])
+    assert slow.exit_code() == 1 && slow.verdict_line().ends_with(" (a second start decided bustinout household)")
+    let other = judge(steps, [ended("build", 0, ""), ended("bustinout household", 1, "VERDICT fail: 1 passed, 1 failed, 0 could not be judged, 0 not run (77 shaders compiled)")])
+    assert other.exit_code() == 1 && !other.text().contains("second start")
+}
+
+test "a step passes only with a verdict that passes, and a step without a line fails the round" {
+    let steps = plan(false, ["build", "bustinout build"])
+    assert judge(steps, [ended("build", 0, ""), ended("bustinout build", 0, GOOD)]).exit_code() == 0
+    for silent in ["", "VERDICT not run: 0 passed, 0 failed, 0 could not be judged, 1 not run"] { assert judge(steps, [ended("build", 0, ""), ended("bustinout build", 0, silent)]).exit_code() == 1 }
+    assert judge(steps, [ended("build", 0, "")]).exit_code() == 1
+}
+
+test "after a failed build nothing starts, and a measurement does not start without its saved game" {
+    let (measured, launcher) = (plan(false, ["bustinout ab vulkan capped"])[0].clone(), plan(false, ["bustinout launcher"])[0].clone())
+    assert blocked(launcher, [ended("build", 1, "")]) == .Some("the build failed") && blocked(launcher, [ended("build", 0, ""), ended("bustinout household", 1, "")]) == .None
+    assert blocked(measured, [ended("bustinout household", 1, "")]) == .Some("bustinout household, which makes the saved game of this step, failed") && blocked(measured, [ended("bustinout household", 0, "")]) == .None
+    assert blocked(plan(false, ["urbz ab"])[0].clone(), [ended("bustinout household", 1, "")]) == .None
+}
+
+/// The round of 2026-12-28 on the Windows PC, whose report said "7 of 7".
+const OLD: Vec<(str, str)> = [
+    ("01-build-bustinout-try1.txt", "out\\build\\release\\SimsBustinOut.exe\n"),
+    ("03-bustinout-household-try1.txt", "shader cache (0 compiled is a warm one): 84 shaders compiled in this run and 0 read from shadercache/\nshader cache (0 compiled is a warm one): 77 shaders compiled\nFAIL: household in d3d12\n"),
+    ("03-bustinout-household-try2.txt", "shader cache (0 compiled is a warm one): 0 shaders compiled\nPASS: household\n"),
+    ("04-bustinout-launcher-try1.txt", "PASS: wrote launcher-menu.png\n\n"),
+    ("round.md", "# Windows round\n"),
+]
+
+test "a step that an old round ran again is a failure, because its output names no row that failed" {
+    let (steps, ran) = of_an_old_round(OLD)
+    let report = judge(steps, ran)
+    assert report.verdict_line() == "VERDICT fail: 2 passed, 1 failed, 0 could not be judged, 0 not run"
+    assert report.text().contains("FAIL round round.bustinout_household: it ended with 1 after 0 s: FAIL: household in d3d12, 77 shaders compiled; the round ran it again: PASS: household")
+}
+
+test "the summary has each step, and the medians beside the ones at f6f205a" {
+    let steps = plan(false, ["urbz ab vulkan"])
+    let ran: Vec<Ran> = [ended("urbz ab vulkan", 0, GOOD)]
+    let text = summary(steps, ran, [("urbz ab vulkan", "state 0.63 -> 0.39 ms, draw 1.70 -> 1.65 ms")], judge(steps, ran))
+    assert text.contains("| urbz ab vulkan | 12 | 12 s, $GOOD |\n") && text.contains("| urbz ab vulkan | state 0.63 -> 0.39 ms, draw 1.70 -> 1.65 ms | state 0.62 -> 0.40 ms, draw 1.86 -> 1.54 ms |\n")
+    assert !summary(steps, ran, [], judge(steps, ran)).contains("f6f205a") && verdict_in("a\n$GOOD\nVERDICT fail: b\nc\n") == "VERDICT fail: b" && verdict_in("a\n").is_empty()
+}

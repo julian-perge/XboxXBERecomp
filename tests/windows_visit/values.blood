@@ -1,0 +1,228 @@
+namespace game
+
+const VULKAN: str = "vulkan"
+const DIRECT3D_12: str = "d3d12"
+const BOTH_STARTS: Vec<str> = [VULKAN, DIRECT3D_12]
+
+const SOON_S: values.Limit = limit(20.0, .AtMost, "seconds until a line of the log")
+const BRIDGE_S: values.Limit = limit(120.0, .AtMost, "seconds until the bridge answers")
+const INTRO_S: values.Limit = limit(6.0, .AtMost, "seconds until the intro fills the window")
+const PANEL_S: values.Limit = limit(10.0, .AtMost, "seconds until the game takes a panel command")
+const PANEL_PICTURE_S: values.Limit = limit(15.0, .AtMost, "seconds until the picture with the panel is there")
+const PANEL_ROWS_S: values.Limit = limit(5.0, .AtMost, "seconds until the panel draws its rows")
+const PANEL_ONE_COLOUR: values.Limit = limit(0.6, .AtLeast, "part of the middle of the window in one colour")
+const HDR_LINE_S: values.Limit = limit(5.0, .AtMost, "seconds until the log names the new swap chain")
+const CURSOR_S: values.Limit = limit(3.0, .AtMost, "seconds until the mouse cursor changes")
+const QUIT_S: values.Limit = limit(8.0, .AtMost, "seconds until the game ends")
+const UNCAPPED_S: values.Limit = limit(4.0, .AtMost, "seconds until the log says that the frame limit is off")
+const SWITCHED_S: values.Limit = limit(5.0, .AtMost, "seconds until the log names the switches")
+const TITLE_DRAWS: values.Limit = limit(30.0, .AtMost, "draws of the intro")
+const SCENE_DRAWS: values.Limit = limit(550.0, .AtLeast, "draws of the scene")
+const STILL_SHARE: values.Limit = limit(0.02, .AtMost, "of the pixels or draws that change")
+const BOX: values.BoxRule = values.BoxRule { offset: limit(2.0, .AtMost, "pixels by which the picture starts late"), smaller: limit(4.0, .AtMost, "pixels by which the picture is smaller") }
+const EVERY_PIXEL: values.PictureRule = .EveryPixel { lit: limit(0.5, .AtLeast, "part of the pixels that are lit"), luma: limit(20.0, .AtLeast, "mean luma"), colours: limit(1000.0, .AtLeast, "colours in a picture") }
+
+const MUTED: values.Judge = .Logged(values.LogLine { pattern: "XBE_MUTE", within: .Some(SOON_S) })
+const ROWS_OF_THE_PANEL: Vec<str> = ["Aspect ratio", "HDR", "Paper white", "Peak brightness"]
+const SETTINGS: str = "width = 640\nheight = 360\naspect_ratio = \"auto\"\nhdr = \"on\"\nhdr_paper_white = 250\nhdr_peak = 600\nfps_cap = 60\nvsync = true\n"
+
+const DISPLAY: values.Display = values.Display {
+    at_start: [setting("aspect_ratio", "auto"), setting("width", "640"), setting("height", "360")]
+    opens_with: ["open"]
+    panel_picture: "panel"
+    changes: [setting("aspect_ratio", "4:3"), setting("resolution", "480x360"), setting("display_mode", "Borderless"), setting("display_mode", "Windowed")]
+    saved_as: "display"
+}
+const HDR: values.Hdr = values.Hdr { before: "20-scene", on_hdr_display: values.HDR_ON_AN_HDR_DISPLAY, on_sdr_display: values.HDR_ON_AN_SDR_DISPLAY, saved_as: "hdr" }
+
+priv fn setting(key: str, value: str) -> values.Setting { values.Setting { key: key.clone(), value: value.clone() } }
+
+priv fn limit(value: f64, direction: values.Direction, limits: str) -> values.Limit { values.Limit { value, direction, accepted: .NotAccepted, limits: limits.clone() } }
+
+priv fn row(id: str, judge: values.Judge) -> values.Row { values.Row { id: id.clone(), judge: judge.clone() } }
+
+priv fn in_start(start: str, one: values.Row) -> values.Row { values.Row { starts: [start.clone()], ..one.clone() } }
+
+priv fn in_both(one: values.Row) -> values.Row { values.Row { starts: BOTH_STARTS, ..one.clone() } }
+
+priv fn walk(name: str) -> values.Walk {
+    let within = values.Seconds { count: 30.0 }
+    let again = values.Seconds { count: 0.5 }
+    values.Walk { name: name.clone(), counts: true, steps: [.Press { button: .Start, until: "title", again, limit: within }, .Press { button: .Start, until: "main_menu", again, limit: within }] }
+}
+
+const HOUSEHOLD: values.Check = values.Check {
+    mode: .Household
+    rows: [
+        in_both(row("household.host", .Host)),
+        in_both(row("household.prerequisites", .StageReady)),
+        in_both(row("household.bridge", .BridgeAnswers(BRIDGE_S))),
+        in_both(row("household.muted", MUTED)),
+        in_both(row("household.renderer", .DrawsWithItsRenderer)),
+        in_start(VULKAN, row("household.intro", .All([.Box { picture: "00-intro", rule: BOX }, .Draws { picture: "00-intro", limits: [TITLE_DRAWS] }]))),
+        in_start(VULKAN, row("household.intro_in_time", .PictureInTime { picture: "00-intro", within: INTRO_S })),
+        in_start(VULKAN, row("household.walk_new", .Walk("new_family"))),
+        in_start(VULKAN, row("household.panel_picture", .PictureInTime { picture: "panel", within: PANEL_PICTURE_S })),
+        in_start(VULKAN, row("household.boxes", .Boxes(BOX))),
+        in_start(VULKAN, row("household.hdr_row_vulkan", .PanelSays { row: "HDR", says: values.HDR_NEEDS_DIRECT3D })),
+        in_start(VULKAN, row("household.saved", .SettingsSaved { when: "display", lines: "aspect_ratio = '4:3'\nwidth = 480\nheight = 360\n" })),
+        in_both(row("household.panel_rows", .PanelRows { wanted: ROWS_OF_THE_PANEL, never: [], within: PANEL_ROWS_S })),
+        in_both(row("household.panel_commands", .PanelTook(PANEL_S))),
+        in_start(DIRECT3D_12, row("household.saved_game", .SavedGame)),
+        in_start(DIRECT3D_12, row("household.walk_saved", .Walk("saved_family"))),
+        in_start(DIRECT3D_12, values.Row { may_skip: .Some(.NoHdrDisplay), ..row("household.hdr_move", .OnHdrDisplay([.WindowOnHdrDisplay])) }),
+        in_start(DIRECT3D_12, row("household.before_panel", .ShowsPanel { picture: "20-scene", one_colour: PANEL_ONE_COLOUR, is_open: false })),
+        in_start(DIRECT3D_12, row("household.hdr", .All([.HdrLogged(HDR_LINE_S), .HdrRowSays, .HdrPictures(PANEL_ONE_COLOUR)]))),
+        in_start(DIRECT3D_12, row("household.saved_hdr", .SettingsSaved { when: "hdr", lines: "hdr = 'on'\nhdr_paper_white = 300\nhdr_peak = 800\n" })),
+        in_start(DIRECT3D_12, row("household.cursor", .Cursor(CURSOR_S))),
+        in_start(DIRECT3D_12, row("household.window_icons", .WindowIcons)),
+        in_start(DIRECT3D_12, row("household.quit", .All([.Quit(.Time(QUIT_S)), .Quit(.Code), .Quit(.Log)]))),
+        in_both(row("household.no_crash", .NoCrash)),
+    ]
+    visit: .Some(values.Visit {
+        start: VULKAN
+        renderer: .Always(.Vulkan)
+        settings: SETTINGS
+        switches: [("XBE_BRIDGE", "1"), ("URBZ_PANEL", "panel.txt"), ("XBE_CAPTURE_PRESENT", "1")]
+        acts: [
+            .KeepOnTop(true),
+            .WaitForBox { picture: "00-intro", limits: [TITLE_DRAWS], rule: BOX },
+            .MustHold(["household.intro", "household.intro_in_time"]),
+            .Walk(walk("new_family")),
+            .KeepOnTop(false),
+            .DisplayRows(DISPLAY),
+        ]
+    })
+    later: [values.Visit {
+        start: DIRECT3D_12
+        renderer: .Always(.Direct3D12)
+        settings: SETTINGS
+        switches: [("XBE_BRIDGE", "1"), ("URBZ_PANEL", "panel.txt")]
+        hard_disk_of: .Some(.Household)
+        acts: [.PauseCaptures(true), .MoveToHdrDisplay, .MustHold(["household.hdr_move"]), .Walk(walk("saved_family")), .HdrRows(HDR), .Cursor, .LookAtIcons, .Quit]
+    }]
+}
+
+priv fn of_the_city(start: str, renderer: values.Renderer, after_a_failure: values.AfterAFailure) -> values.Visit {
+    values.Visit { start: start.clone(), renderer: .Always(renderer), settings: SETTINGS, switches: [("XBE_BRIDGE", "1")], acts: [.Walk(walk("city")), .Frame("city")], after_a_failure }
+}
+
+const CITY: values.Check = values.Check {
+    mode: .City
+    rows: [in_both(row("city.walk", .Walk("city"))), in_both(row("city.picture", .PictureExists("city"))), in_both(row("city.no_crash", .NoCrash))]
+    visit: .Some(of_the_city(VULKAN, .Vulkan, .StaysOut))
+    later: [of_the_city(DIRECT3D_12, .Direct3D12, .GoesOn)]
+}
+
+const UNCAPPED: values.Judge = .Logged(values.LogLine { pattern: "^perf: from here the frame cap is 0 and vsync is off$" })
+const TURNS: values.Turns = values.Turns { switches: ["no_state_dirty", "no_draw_reuse"], seconds: 15, windows: 2, only_in_vulkan: ["no_draw_reuse"] }
+
+priv fn with_option(option: str, one: values.Row) -> values.Row { values.Row { judge: .OnlyWith { option: option.clone(), of: [one.judge.clone()] }, may_skip: .Some(.OptionNotGiven(option.clone())), ..one.clone() } }
+
+const PERF: values.Check = values.Check {
+    mode: .Perf
+    rows: [
+        row("perf.usage", .NamesItsRun),
+        row("perf.renderer", .DrawsWithItsRenderer),
+        row("perf.saved", .SettingsSaved { when: "walk", lines: "width = 640\n" }),
+        with_option("--uncapped", row("perf.uncapped", .All([UNCAPPED, .UncappedInTime(UNCAPPED_S)]))),
+        row("perf.least_draws", .Perf(.LeastDraws(SCENE_DRAWS))),
+        row("perf.draws_hold", .Perf(.DrawsHold(STILL_SHARE))),
+        with_option("--draws", row("perf.draws_wanted", .Perf(.DrawsWanted(STILL_SHARE)))),
+        row("perf.no_shader_built", .Perf(.NoShaderBuilt)),
+        row("perf.walk_done_first", .Perf(.WalkDoneFirst)),
+        row("perf.no_capture", .Perf(.NoCapture)),
+        row("perf.end_frame", .Perf(.EndFrame { picture: "end", rule: EVERY_PIXEL, least: SCENE_DRAWS, screen: .None })),
+        row("perf.no_crash", .NoCrash),
+    ]
+    visit: .Some(values.Visit {
+        renderer: .OfTheOption
+        settings: SETTINGS
+        switches: [("XBE_BRIDGE", "1"), ("XBE_PERF", "1")]
+        acts: [.Walk(walk("saved_family")), .KeepSettings("walk"), .TurnUncapped, .PauseCaptures(true), .MeasureSeconds { stretch: values.Stretch { settle: 5, seconds: 30 }, picture: "end" }]
+    })
+}
+
+const AB: values.Check = values.Check {
+    mode: .Ab
+    rows: [
+        row("ab.usage", .NamesItsRun),
+        row("ab.renderer", .DrawsWithItsRenderer),
+        row("ab.switches", .All([.Ab(.Switched), .Ab(.SwitchedInTime(SWITCHED_S)), .Ab(.Seconds)])),
+        row("ab.no_capture", .Ab(.NoCapture)),
+        row("ab.last_frame", .All([.Ab(.LastFrame { rule: EVERY_PIXEL, screen: .None }), .Ab(.LastFrameDraws(SCENE_DRAWS))])),
+        row("ab.still", .All([.Ab(.StillPixels(STILL_SHARE)), .Ab(.StillDrawLines)])),
+        with_option("--then-uncapped", row("ab.uncapped", .All([UNCAPPED, .UncappedInTime(UNCAPPED_S), .TwoLabels]))),
+        with_option("--then-uncapped", row("ab.uncapped_switches", .All([.AbUncapped(.Switched), .AbUncapped(.SwitchedInTime(SWITCHED_S)), .AbUncapped(.Seconds), .AbUncapped(.NoCapture)]))),
+        with_option("--then-uncapped", row("ab.uncapped_still", .All([.AbUncapped(.LastFrameDraws(SCENE_DRAWS)), .AbUncapped(.StillPixels(STILL_SHARE)), .AbUncapped(.StillDrawLines)]))),
+        row("ab.no_crash", .NoCrash),
+    ]
+    visit: .Some(values.Visit {
+        renderer: .OfTheOption
+        settings: SETTINGS
+        switches: [("XBE_BRIDGE", "1"), ("XBE_PERF", "1")]
+        acts: [.Walk(walk("saved_family")), .Capture("frame 0"), .Turns(TURNS), .UncappedTurns(TURNS)]
+    })
+}
+
+const COMPILES: values.LogLine = values.LogLine { pattern: r"^Game code: compiling \d+ files", within: .Some(SOON_S) }
+const BUILT: values.LogLine = values.LogLine { pattern: "^Game code: ready", after: .Some("^Game code: compiling "), within: .Some(SOON_S) }
+const DRAWS: values.LogLine = values.LogLine { pattern: "^Vulkan device: ", within: .Some(SOON_S) }
+const BUILDS_NOTHING: values.Judge = .All([.Logged(DRAWS), .NotLogged { pattern: "^Game code: building", before: .None }])
+const AT_THE_END: str = "at the end"
+
+priv fn library(start: str, is: values.LibrarySince) -> values.Judge { .LibrarySince { when: AT_THE_END, start: start.clone(), is } }
+
+const IN_THE_BUILD: str = "while it builds"
+const THE_WINDOW: values.Judge = .WindowOfClass { when: IN_THE_BUILD, ends_in: "GameCode" }
+
+priv fn objects(start: str, is: values.ObjectsSince) -> values.Judge { .ObjectsSince { when: AT_THE_END, start: start.clone(), is: is.clone() } }
+
+priv fn later(start: str) -> values.Visit { values.Visit { start: start.clone(), settings: "", switches: [], code: .OfTheStartBefore, acts: [.WaitForLine(DRAWS), .Build(.LookAtFiles(AT_THE_END))] } }
+
+const BUILDS: Vec<values.Act> = [.Build(.WatchWindows { when: IN_THE_BUILD, until: BUILT }), .WaitForLine(DRAWS), .Build(.LookAtFiles(AT_THE_END))]
+
+const FIRST_START: values.Check = values.Check {
+    mode: .FirstStart
+    rows: [
+        row("firststart.prerequisites", .StageWithoutLibrary),
+        row("firststart.builds", .All([.Logged(COMPILES), .Logged(BUILT), .Logged(DRAWS)])),
+        row("firststart.window", THE_WINDOW),
+        row("firststart.files", .All([.Files { when: AT_THE_END, facts: [.HasLibrary, .HasStamp, .NoHalfWrittenFile] }, .CompiledEach(AT_THE_END)])),
+        in_start("again", row("firststart.again", .All([BUILDS_NOTHING, objects("first", .Same), library("first", .Same)]))),
+        in_start("program", row("firststart.program", .All([.Compiles(.Exactly(0)), .Logged(BUILT), THE_WINDOW, objects("again", .Same), library("again", .NewerWithANewStamp)]))),
+        in_start("header", row("firststart.header", .All([.Compiles(.AsManyAs("first")), .Logged(BUILT), THE_WINDOW, objects("program", .EachNew("first")), library("program", .Newer)]))),
+        in_start("both", row("firststart.both", .All([.Compiles(.AsManyAs("first")), .Logged(BUILT), THE_WINDOW, objects("header", .EachNew("first")), library("header", .NewerWithANewStamp)]))),
+        in_start("new time", row("firststart.new_time", .All([BUILDS_NOTHING, objects("both", .Same), library("both", .Same)]))),
+        in_start("no compiler", row("firststart.no_compiler", .All([BUILDS_NOTHING, library("new time", .Same)]))),
+    ]
+    visit: .Some(values.Visit {
+        settings: "${SETTINGS}renderer = \"vulkan\"\nskip_launcher = true\n"
+        switches: []
+        code: .Compiler
+        acts: BUILDS
+    })
+    later: [
+        later("again"),
+        values.Visit { has_changed_program: true, acts: BUILDS, ..later("program") },
+        values.Visit { changed: ["include/cpu/x86_ops.h"], acts: BUILDS, ..later("header") },
+        values.Visit { has_changed_program: true, changed: ["include/cpu/x86_ops.h"], acts: BUILDS, ..later("both") },
+        values.Visit { has_new_program_time: true, ..later("new time") },
+        values.Visit { lacks_compiler: true, ..later("no compiler") },
+    ]
+}
+
+pub const GAME: values.Game = values.Game {
+    program: "Game"
+    title: "Game"
+    repo: ""
+    app: values.App { name: "", identifier: "" }
+    xbe: values.Xbe { sha1: "509866399ae1623d7f363994627acf47ea60affc", also_accepted: [] }
+    env_prefix: "GAME_"
+    modes: values.PerSystem { macos: [], windows: ["household"], linux: [] }
+    walks_per_round: values.PerSystem { macos: .None, windows: .None, linux: .None }
+    limits: []
+    places: []
+    run: .Some(game.walks.bustinout())
+    checks: values.PerSystem { macos: [], windows: [HOUSEHOLD, CITY, PERF, AB, FIRST_START], linux: [] }
+}

@@ -3,59 +3,94 @@ namespace core.old_evidence
 pub fn record(game: values.Game, mode: values.Mode) -> core.record.Record needs { core.evidence.Evidence } fails { core.Problem } {
     let names = core.evidence.Evidence.names()
     let found = starts_in(names, mode)
-    let system = values.System.here()
     if found.is_empty() && mode != .Build { fail core.Problem { why: "the folder has no log of the mode ${mode.name()}: no ${mode.name()}*.log and no run.log" } }
-    let used: Vec<str> = []
-    for i in 0..found.len() {
-        if i == 0 {
-            let .Some(named) = core.log.system(core.log.lines(read(found[0].log)?)) else { fail core.Problem { why: "${found[0].log} has no line `OS: ...`, so it does not name its system" } }
-            system = named
-        }
-        used.push(found[i].log.clone())
-        for one in [found[i].calls.clone(), found[i].cursor.clone()] { if one is .Some(file) { used.push(file.clone()) } }
-    }
+    if core.old_labels.has_labels(mode) && !found.is_empty() { return record_of_a_label(game, mode, names, found)? }
+    if of_two_systems(mode) is .Some(why) { fail core.Problem { why } }
+    let system = if found.is_empty() { values.System.here() } else { system_in(found[0].log)? }
     let visits = visits_of(game, mode, system)
-    let told = if mode is .Ab { options_of_ab(names) } else { ToldOptions { given: [], not_written_down: [] } }
     core.record.Record {
-        version: core.record.VERSION, writer: .OldTool(used), mode, system, game: game.program.clone(), options: told.given.clone(), made: .None, build: .None,
-        options_nobody_wrote_down: if told.not_written_down.is_empty() { .None } else { .Some(told.not_written_down.clone()) }
-        starts: [start(one, found, names, acts_of(visits, one.name), game.program)? for one in found],
+        version: core.record.VERSION, writer: .OldTool(files_of(found)), mode, system, game: game.program.clone(), options: [], made: .None, build: .None,
+        starts: [start(one, found, of_start(names, one, found), acts_of(visits, one.name), game.program)? for one in found],
     }
 }
 
-@derive(std.Json)
-priv struct KeptWindow { code: str }
-
-@derive(std.Json)
-priv struct KeptAb { seconds: u64, uncapped: bool, paused: Option<bool>, switches: Option<Vec<str>>, windows: Vec<KeptWindow> }
-
-priv struct ToldOptions { given: Vec<str>, not_written_down: Vec<str> }
-
-priv fn options_of_ab(names: Vec<str>) -> ToldOptions needs { core.evidence.Evidence } {
-    let out: Vec<str> = []
-    let says_still = false
-    for path in names {
-        if !file_name(path).starts_with("ab-") || !path.ends_with(".json") { continue }
-        let text = core.evidence.Evidence.text(path) catch { core.evidence.Absent { .. } => continue }
-        let kept = std.json.decode<KeptAb>(text) catch { std.json.Bad { .. } => continue }
-        out.append_move([core.ab.SECONDS.clone(), std.text.show(kept.seconds), core.ab.WINDOWS.clone(), std.text.show(kept.windows.len() / 2)])
-        for name in kept.switches ?? [] { out.append_move([core.ab.SWITCH.clone(), name.clone()]) }
-        if kept.uncapped { out.push(core.ab.UNCAPPED.clone()) }
-        if kept.paused is .Some(is_still) {
-            says_still = true
-            if is_still { out.push(core.ab.STILL.clone()) }
-        }
+priv fn record_of_a_label(game: values.Game, mode: values.Mode, names: Vec<str>, found: Vec<Files>) -> core.record.Record needs { core.evidence.Evidence } fails { core.Problem } {
+    let mine = found[core.old_labels.chosen([one.log.clone() for one in found], finished(names))].clone()
+    mine.name = values.FIRST_START.clone()
+    let system = system_in(mine.log)?
+    let run = core.old_labels.run(names, mode, mine.log)
+    let acts = acts_of(visits_of(game, mode, system), mine.name)
+    let start = start(mine, [mine.clone()], core.old_labels.of_the_run(names, mode, mine.log), acts, game.program)?
+    if run.first_second is .Some(first_second) { start.measured = .Some(core.record.Measured { first_second, last_press_at: last_press(start.calls ?? [], acts) }) }
+    core.record.Record {
+        version: core.record.VERSION, writer: .OldTool(files_of([mine.clone()])), mode, system, game: game.program.clone(), options: run.options, made: .None, build: .None, starts: [start]
+        options_nobody_wrote_down: if run.not_written_down.is_empty() { .None } else { .Some(run.not_written_down) }
     }
-    ToldOptions { given: out, not_written_down: if says_still { [core.ab.WANTED_DRAWS.clone()] } else { [core.ab.WANTED_DRAWS.clone(), core.ab.STILL.clone()] } }
+}
+
+/// The end of the last call of the walk, on the clock of the log. A walk without the bridge has no such call.
+priv fn last_press(calls: Vec<core.record.Call>, acts: Vec<values.Act>) -> Option<f64> {
+    for walk in core.criteria.walks(acts) { if !can_follow(walk) { return .None } }
+    core.frames.end_of(calls)
+}
+
+/// The start of the folder that drew with this renderer, as a run with the option --renderer.
+pub fn record_in(game: values.Game, mode: values.Mode, renderer: values.Renderer) -> core.record.Record needs { core.evidence.Evidence } fails { core.Problem } {
+    let names = core.evidence.Evidence.names()
+    let found = starts_in(names, mode)
+    let mine = [one.clone() for one in found if one.name == renderer.key() || found.len() == 1]
+    if mine.is_empty() { fail core.Problem { why: "the folder has no log of the mode ${mode.name()} in ${renderer.key()}" } }
+    let system = system_in(mine[0].log)?
+    let acts: Vec<values.Act> = if core.criteria.find(game, mode, system) is .Some(check) && check.with_a_named_renderer() is .Some(named) { named.acts() } else { [] }
+    let start = start(mine[0], found, of_start(names, mine[0], found), acts, game.program)?
+    start.name = values.FIRST_START.clone()
+    core.record.Record {
+        version: core.record.VERSION, writer: .OldTool(files_of(mine)), mode, system, game: game.program.clone(), options: [values.RENDERER_OPTION.clone(), renderer.key()], made: .None, build: .None
+        starts: [start]
+    }
+}
+
+/// Why the logs of the folder are no starts of one run: somebody put a log of another computer there.
+pub fn of_two_systems(mode: values.Mode) -> Option<str> needs { core.evidence.Evidence } {
+    let first: Option<(str, values.System)> = .None
+    for one in starts_in(core.evidence.Evidence.names(), mode) {
+        let system = system_in(one.log) catch { core.Problem { .. } => continue }
+        if first is .Some((log, of_the_first)) && of_the_first != system { return .Some("$log is of ${of_the_first.name()}, and ${one.log} is of ${system.name()}: these are no starts of one run") }
+        if first.is_none() { first = .Some((one.log.clone(), system)) }
+    }
+    .None
+}
+
+priv fn system_in(log: str) -> values.System needs { core.evidence.Evidence } fails { core.Problem } {
+    core.log.system(core.log.lines(read(log)?)) ?? fail core.Problem { why: "$log has no line `OS: ...`, so it does not name its system" }
+}
+
+priv fn files_of(found: Vec<Files>) -> Vec<str> {
+    let out: Vec<str> = []
+    for files in found {
+        out.push(files.log.clone())
+        for one in [files.calls.clone(), files.cursor.clone()] { if one is .Some(file) { out.push(file.clone()) } }
+    }
+    out
+}
+
+priv fn stage_of(path: str) -> str {
+    let whole = "/$path"
+    let at = std.text.find(whole, "/$STAGE") catch { NotFound { .. } => return "" }
+    whole[at + 1 + STAGE.len()..].clone().split("/")[0].clone()
+}
+
+priv fn of_start(names: Vec<str>, files: Files, all: Vec<Files>) -> Vec<str> {
+    let others = [one.name.clone() for one in all if one.name != files.name]
+    let is_of_another: fn(str, Vec<str>) -> bool = { stage, others => [stage == other || stage.ends_with("-$other") for other in others].contains(true) }
+    [path.clone() for path in names if !is_of_another(stage_of(path), others)]
 }
 
 priv fn prefix(mode: values.Mode) -> str { if mode is .Package { "launcher" } else { mode.name() } }
 
 priv fn known_name(stem: str) -> str {
     let name = stem.replace("package/", "")
-    if !name.starts_with("ab-") { return name }
-    if (try std.text.find(name, "-frame-")) is .Ok(at) { return "${core.ab.FRAMES}${name[at + "-frame-".len()..]}" }
-    if name.ends_with("-walk") { "walk" } else { name }
+    if name.starts_with("ab-") || name.starts_with("perf-") { core.old_labels.picture_name(name) } else { name }
 }
 
 priv fn read(file: str) -> str needs { core.evidence.Evidence } fails { core.Problem } {
@@ -81,7 +116,9 @@ priv fn file_name(path: str) -> str {
     path[at + 1..].clone()
 }
 
-priv fn is_staged(path: str) -> bool { path.starts_with("stage/") || path.contains("/stage/") }
+const STAGE: str = "stage/"
+
+priv fn is_staged(path: str) -> bool { path.starts_with(STAGE) || path.contains("/$STAGE") }
 
 priv fn file_named(names: Vec<str>, wanted: str) -> Option<str> {
     let all = [path.clone() for path in names if file_name(path) == wanted]
@@ -110,11 +147,13 @@ priv fn starts_in(names: Vec<str>, mode: values.Mode) -> Vec<Files> {
     endings.sort()
     let out: Vec<Files> = []
     for ending in endings {
-        let calls = file_named(names, "$prefix-walk$ending.log")
+        let calls: Option<str> = .None
+        let of_the_renderer = if ending.is_empty() { "" } else { "${ending[1..]}-walk.log" }
+        for name in ["$prefix-walk$ending.log", "$prefix$ending-walk.log", of_the_renderer] { if calls.is_none() && !name.is_empty() { calls = file_named(names, name) } }
         out.push(Files {
             name: if ending.is_empty() || endings.len() == 1 { values.FIRST_START.clone() } else { ending[1..].clone() }
             log: file_named(names, "$prefix$ending.log") ?? ""
-            calls: if calls.is_some() { calls } else { file_named(names, "$prefix$ending-walk.log") }
+            calls
             cursor: file_named(names, "$prefix$ending-cursor.log")
         })
     }
@@ -145,20 +184,55 @@ priv fn start(files: Files, all: Vec<Files>, names: Vec<str>, acts: Vec<values.A
         saved_settings: saved_settings(names, acts, log)
         cursor: cursor(log, of_the_cursor)
         stopped: stopped(log)
+        quit: quit(log)
         speed: speed(log, calls ?? [], acts, names)
+        hdr_display: hdr_display(log)
         calls
         ..core.record.Start.with_nothing(files.name)
     }
 }
 
-const SETTINGS_FILE: str = "stage/settings.toml"
+/// The exit code of the process is in no file.
+priv fn quit(log: [core.log.Line]) -> Option<core.record.Quit> {
+    let asked: Option<f64> = .None
+    let ended: Option<f64> = .None
+    for line in log {
+        if line.text == "${PANEL}quit" { asked = line.at }
+        if asked.is_some() && line.text.starts_with(core.log.EXIT) { ended = line.at }
+    }
+    let from_time = asked?
+    .Some(core.record.Quit { after: ended.map { move at => at - from_time }, code: .None })
+}
+
+const SETTINGS_FILE: str = "settings.toml"
 const SAVE: str = "save"
 
+priv fn saved_as(acts: Vec<values.Act>) -> Option<str> {
+    for act in acts {
+        if act is .DisplayRows(display) { return .Some(display.saved_as.clone()) }
+        if act is .HdrRows(hdr) { return .Some(hdr.saved_as.clone()) }
+    }
+    .None
+}
+
+const PLAYED: str = "launcher: PLAY"
+
 priv fn saved_settings(names: Vec<str>, acts: Vec<values.Act>, log: [core.log.Line]) -> Option<Vec<core.record.SavedSettings>> needs { core.evidence.Evidence } {
-    let display = core.old_display.display_in(acts)?
-    if !names.contains(SETTINGS_FILE) || ![line.text == "$PANEL$SAVE" for line in log].contains(true) { return .None }
-    let text = core.evidence.Evidence.text(SETTINGS_FILE) catch { core.evidence.Absent { .. } => return .None }
-    .Some([core.record.SavedSettings { when: display.saved_as, text }])
+    let kept: Option<(str, str)> = .None
+    for act in acts { if act is .KeepSettings(when) { kept = .Some((when.clone(), PLAYED.clone())) } }
+    let (when, saved_by) = if kept is .Some(found) { found.clone() } else { (saved_as(acts)?, "$PANEL$SAVE") }
+    let file = nearest([path.clone() for path in names if is_staged(path) && file_name(path) == SETTINGS_FILE])?
+    if ![line.text == saved_by for line in log].contains(true) { return .None }
+    let text = core.evidence.Evidence.text(file) catch { core.evidence.Absent { .. } => return .None }
+    .Some([core.record.SavedSettings { when, text }])
+}
+
+const HDR_LINE: str = "d3d12: hdr = "
+
+/// Such a line names the display of the window. The old check moved the window to an HDR display when there was one.
+priv fn hdr_display(log: [core.log.Line]) -> Option<core.record.HdrDisplay> {
+    let said = [line.text.contains("display HDR on") for line in log if line.text.starts_with(HDR_LINE)]
+    if said.is_empty() { .None } else { .Some(core.record.HdrDisplay { is_there: said.contains(true), has_window: said.contains(true) }) }
 }
 
 const GAME_FILES: str = "Path: "
@@ -173,11 +247,15 @@ priv fn stage(log: [core.log.Line], names: Vec<str>, program: str) -> Option<cor
 }
 
 priv fn walks_in_captures(calls: Vec<core.record.Call>, followed: Followed, acts: Vec<values.Act>, names: Vec<str>, log: [core.log.Line]) -> Vec<core.record.WalkEnd> needs { core.evidence.Evidence } {
-    let .Some(ahead) = core.frames.ahead(calls) else { return [] }
     for end in followed.ends { if end.missed.is_some() { return [] } }
-    let last = calls[calls.len() - 1].clone()
+    let after: f64 = 0.0
+    if !calls.is_empty() {
+        let .Some(ahead) = core.frames.ahead(calls) else { return [] }
+        let last = calls[calls.len() - 1].clone()
+        after = last.at + last.took + ahead.at_least
+    }
     let wanted = [walk.clone() for walk in core.criteria.walks(acts) if !can_follow(walk)]
-    core.old_captures.walks(wanted, core.old_captures.shots(finished(names), log), last.at + last.took + ahead.at_least)
+    core.old_captures.walks(wanted, core.old_captures.shots(finished(names), log), after, core.old_captures.lacks_some(finished(names), log, after))
 }
 
 priv fn cursor(log: [core.log.Line], calls: Vec<core.record.Call>) -> Option<Vec<core.record.CursorSeen>> {
@@ -281,13 +359,17 @@ priv fn follow_acts(calls: Vec<core.record.Call>, acts: Vec<values.Act>) -> Foll
 priv fn matched(call: core.record.Call) -> bool { core.frames.answer(call) is .Some(answer) && answer.matched == .Some(true) }
 
 priv fn Follower.current(mut f: Follower) -> Option<core.record.Call> {
-    while f.next < f.calls.len() && (f.calls[f.next].words[0] == "status" || f.calls[f.next].words[0] == "frame") { f.next += 1 }
+    while f.next < f.calls.len() && (f.calls[f.next].words[0] == "status" || f.calls[f.next].words[0] == "frame") { f.reach(f.calls[f.next].at); f.next += 1 }
     f.calls.get_cloned(f.next)
 }
 
-priv fn Follower.take(mut f: Follower, call: core.record.Call) {
-    for name in f.open { f.reached.push(Reached { name: name.clone(), at: call.at }) }
+priv fn Follower.reach(mut f: Follower, at: f64) {
+    for name in f.open { f.reached.push(Reached { name: name.clone(), at }) }
     f.open = []
+}
+
+priv fn Follower.take(mut f: Follower, call: core.record.Call) {
+    f.reach(call.at)
     f.next += 1
 }
 
@@ -325,6 +407,7 @@ priv fn Follower.follow(mut f: Follower, walk: values.Walk) -> Option<core.recor
     for i in 0..walk.steps.len() {
         if f.missed(walk.steps[i]) is .Some(why) { return .Some(core.record.WalkEnd { name: walk.name.clone(), steps: i, missed: .Some(core.record.Missed { step: i, why }) }) }
     }
+    let _ = f.current()
     .Some(core.record.WalkEnd { name: walk.name.clone(), steps: walk.steps.len(), missed: .None })
 }
 
@@ -419,8 +502,8 @@ pub fn renderer(calls: Vec<core.record.Call>, log: [core.log.Line]) -> Option<st
 
 priv fn stopped(log: [core.log.Line]) -> Option<core.run.Stopped> {
     for line in log {
-        if !line.text.starts_with("Exit (") || !line.text.ends_with(")") { continue }
-        let code = std.num.parse_u64(line.text["Exit (".len()..line.text.len() - 1]) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
+        if !line.text.starts_with(core.log.EXIT) || !line.text.ends_with(")") { continue }
+        let code = std.num.parse_u64(line.text[core.log.EXIT.len()..line.text.len() - 1]) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
         return .Some(.Closed(code))
     }
     .None
@@ -474,33 +557,91 @@ priv fn panel(log: [core.log.Line], calls: Vec<core.record.Call>) -> Option<Vec<
 
 priv fn pictures(files: Files, all: Vec<Files>, names: Vec<str>, acts: Vec<values.Act>, log: [core.log.Line]) -> Vec<core.record.Picture> needs { core.evidence.Evidence } {
     let out: Vec<core.record.Picture> = []
+    let shots = core.old_captures.shots(finished(names), log)
     let display = core.old_display.display_in(acts)
     let shown: Vec<(str, core.record.Shown)> = if display is .Some(rows) { core.old_display.shown(log, rows, renderer([], log) ?? "") } else { [] }
+    for act in acts { if act is .WaitForBox { picture, .. } && core.old_display.shown_at_start(log, renderer([], log) ?? "") is .Some(window) { shown.push((picture.clone(), window.clone())) } }
     for path in names {
         if is_staged(path) || !path.ends_with(".png") { continue }
         let stem = path[(if path.starts_with("evidence/") { "evidence/".len() } else { 0 })..path.len() - ".png".len()].clone()
         let owner: Option<str> = if all.len() == 1 { .None } else { owner_of(stem, all) }
-        if (owner ?? values.FIRST_START) != files.name { continue }
+        if owner is .Some(other) && other != files.name { continue }
         let name = if owner is .Some(ending) { stem[..stem.len() - ending.len() - 1].clone() } else { stem }
         let source = source_of(name, acts)
         name = known_name(name)
         if display is .Some(rows) { name = core.old_display.picture_name(name, rows) }
+        name = core.old_display.without_folder(name, acts)
+        if owner.is_none() && files.name != values.FIRST_START && !core.criteria.gives_picture(acts, name) { continue }
         let of_this_picture = [window.clone() for (picture, window) in shown if picture == name]
-        out.push(core.record.Picture { taken_as: source, name, file: path.clone(), draws: .None, draw_count: .None, shown: of_this_picture.get_cloned(0) })
+        let list: Option<str> = if is_from_a_capture(name, acts) { list_of(path, names) } else { .None }
+        out.push(core.record.Picture { taken_as: source, name, file: path.clone(), draws: list, draw_count: draws_of(list), shown: of_this_picture.get_cloned(0), captured_at: time_of(list, shots) })
     }
-    for act in acts {
-        let from_a_capture: Option<str> = match act { .WaitForDraws { picture, .. } => .Some(picture.clone()), .Capture(picture) => .Some(picture.clone()), _ => .None }
-        let .Some(picture) = from_a_capture else { continue }
+    if [act is .Turns(_) for act in acts].contains(true) {
+        let frames = frames_of_the_turns(mut out, shots, log)
+        out.append_move(frames)
+    }
+    for picture in from_a_capture(acts) {
         if [one.name.clone() for one in out].contains(picture) { continue }
         if last_finished_but_one(names, log) is .Some(folder) {
-            let list = "$folder/frame.txt"
-            let text = try core.evidence.Evidence.text(list)
-            let count: Option<u64> = if text is .Ok(lines) { .Some(core.picture.draws_in(lines)) } else { .None }
-            out.push(core.record.Picture { name: picture.clone(), file: "$folder/$FINISHED", taken_as: .Capture, draws: if count.is_some() { .Some(list) } else { .None }, draw_count: count, shown: .None })
+            let count = draws_of(.Some("$folder/$DRAW_LIST"))
+            out.push(core.record.Picture { name: picture.clone(), file: "$folder/$FINISHED", taken_as: .Capture, draws: if count.is_some() { .Some("$folder/$DRAW_LIST") } else { .None }, draw_count: count, shown: .None })
         }
     }
-    out.append_move(core.old_pad.pictures(acts, core.old_captures.shots(finished(names), log), log.to_vec()))
+    out.append_move(core.old_pad.pictures(acts, shots, log.to_vec()))
     out
+}
+
+priv fn time_of(list: Option<str>, shots: Vec<core.old_captures.Shot>) -> Option<f64> {
+    let file = list?
+    for shot in shots { if file == "${shot.folder}/$DRAW_LIST" { return .Some(shot.at) } }
+    .None
+}
+
+priv fn frames_of_the_turns(mut known: Vec<core.record.Picture>, shots: Vec<core.old_captures.Shot>, log: [core.log.Line]) -> Vec<core.record.Picture> needs { core.evidence.Evidence } {
+    let names = [one.name.clone() for one in known]
+    let out: Vec<core.record.Picture> = []
+    for picture in mut known {
+        if picture.captured_at.is_some() { continue }
+        for frame in core.old_labels.frames(core.old_captures.logged(log), log) { if frame.name == picture.name { picture.captured_at = .Some(frame.shot.at) } }
+    }
+    for frame in core.old_labels.frames(shots, log) {
+        if names.contains(frame.name) { continue }
+        let list = "${frame.shot.folder}/$DRAW_LIST"
+        out.push(core.record.Picture { name: frame.name.clone(), file: "${frame.shot.folder}/$FINISHED", taken_as: .Capture, draws: .Some(list.clone()), draw_count: draws_of(.Some(list)), shown: .None, captured_at: .Some(frame.shot.at) })
+    }
+    out
+}
+
+const DRAW_LIST: str = "frame.txt"
+
+priv fn from_a_capture(acts: Vec<values.Act>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..acts.len() {
+        let next = i + 1
+        while next < acts.len() && acts[next] is .TurnUncapped { next += 1 }
+        let stops_there = if acts.get_cloned(next) is .Some(.PauseCaptures(is_paused)) { is_paused } else { false }
+        match acts[i] { .WaitForDraws { picture, .. } => out.push(picture.clone()), .MeasureSeconds { picture, .. } => out.push(picture.clone()), .Capture(picture) => out.push(picture.clone()), .NewestCapture(picture) if stops_there => out.push(picture.clone()), _ => {} }
+    }
+    out
+}
+
+priv fn is_from_a_capture(name: str, acts: Vec<values.Act>) -> bool { from_a_capture(acts).contains(name) }
+
+priv fn draws_of(list: Option<str>) -> Option<u64> needs { core.evidence.Evidence } {
+    let text = core.evidence.Evidence.text(list?) catch { core.evidence.Absent { .. } => return .None }
+    .Some(core.picture.draws_in(text))
+}
+
+/// The old check kept the picture of a capture and not its folder. A kept capture with the same pixels is that one.
+priv fn list_of(file: str, names: Vec<str>) -> Option<str> needs { core.evidence.Evidence } {
+    let folders = finished(names)
+    if folders.is_empty() { return .None }
+    let wanted = core.evidence.Evidence.picture(file) catch { core.evidence.Absent { .. } => return .None }
+    for folder in folders {
+        let picture = core.evidence.Evidence.picture("$folder/$FINISHED") catch { core.evidence.Absent { .. } => continue }
+        if core.picture.is_same(wanted, picture) { return .Some("$folder/$DRAW_LIST") }
+    }
+    .None
 }
 
 priv fn owner_of(stem: str, all: Vec<Files>) -> Option<str> {
@@ -524,6 +665,7 @@ priv fn last_finished_but_one(names: Vec<str>, log: [core.log.Line]) -> Option<s
     let finished = finished(names)
     finished.sort()
     let in_time = [shot.folder.clone() for shot in core.old_captures.shots(finished, log)]
+    if in_time.is_empty() && core.old_captures.lacks_some(finished, log, 0.0) { return .None }
     for folder in finished { if !in_time.contains(folder) { in_time.push(folder.clone()) } }
     if in_time.len() < 2 { .None } else { .Some(in_time[in_time.len() - 2].clone()) }
 }
@@ -606,12 +748,12 @@ priv fn trip(groups: Vec<PanelGroup>, log: [core.log.Line], calls: Vec<core.reco
     let from_shot = "${asked_number(wanted.shot)}>=${wanted.shot_from}"
     let shots: Vec<core.record.ShotsAtCap> = []
     for i in 0..groups.len() {
-        let mine: Vec<Vec<core.record.Counted>> = []
+        let mine: Vec<core.record.NewShot> = []
         for call in window(groups, i, log, calls, ahead).calls {
-            if core.frames.waits_for(call, from_shot) && matched(call) { mine.push([]) }
+            if core.frames.waits_for(call, from_shot) && matched(call) { mine.push(core.record.NewShot { began_with: number_in(call.reply, "value"), reads: [] }) }
             if mine.is_empty() { continue }
             let last = mine.len() - 1
-            if counts([call.clone()], wanted.shot) is .Some(read) { mine[last].append_cloned(read) }
+            if counts([call.clone()], wanted.shot) is .Some(read) { mine[last].reads.append_cloned(read) }
         }
         if !mine.is_empty() { shots.push(core.record.ShotsAtCap { setting: groups[i].setting()?, shots: mine }) }
     }
@@ -666,6 +808,7 @@ pub enum Left { Files, PrintedLine, Nothing }
 @derive(Eq, Show)
 pub struct Result { pub game: str, pub id: str, pub left: Left, pub run: str, pub line: str }
 
+const KEPT_RUNS: str = "old/"
 const LINE_COLUMNS: Vec<str> = ["line", "evidence", "files or quoted line"]
 
 pub fn results(table: str) -> Vec<Result> fails { core.Problem } {
@@ -674,13 +817,21 @@ pub fn results(table: str) -> Vec<Result> fails { core.Problem } {
     let head = lines[0].split("\t")
     let at = [column(head, [name.clone()])? for name in ["game", "criterion", "class", "run"]]
     let line_at = column(head, LINE_COLUMNS)?
+    let last_read = line_at
+    for one in at { last_read = std.num.max(last_read, one) }
     let out: Vec<Result> = []
+    let line_of: Map<str, u64> = Map.new()
     for i in 1..lines.len() {
         if lines[i].is_empty() { continue }
         let cells = lines[i].split("\t")
-        if cells.len() < head.len() - 1 { fail core.Problem { why: "line ${i + 1} of the table of the old results has ${cells.len()} columns, and its head has ${head.len()}" } }
+        if cells.len() < head.len() - 1 || cells.len() <= last_read { fail core.Problem { why: "line ${i + 1} of the table of the old results has ${cells.len()} columns, and its head has ${head.len()}" } }
         let left: Left = match cells[at[2]] { "replay" => .Files, "text" => .PrintedLine, "none" => .Nothing, class => fail core.Problem { why: "line ${i + 1} of the table of the old results has the class `$class`" } }
+        let key = "${std.text.lower(cells[at[0]])} ${cells[at[1]]}"
+        if line_of.lookup(key) is .Some(first) { fail core.Problem { why: "the table of the old results has `$key` twice, in line $first: `${lines[first - 1]}`, and in line ${i + 1}: `${lines[i]}`" } }
+        line_of.insert(key, i + 1)
         out.push(Result { game: cells[at[0]].clone(), id: cells[at[1]].clone(), left, run: cells[at[3]].clone(), line: cells[line_at].clone() })
+        let last = out.len() - 1
+        out[last].run = std.text.strip_prefix(out[last].run, KEPT_RUNS) ?? out[last].run.clone()
     }
     out
 }

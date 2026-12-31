@@ -1,0 +1,109 @@
+/// The window of the game on the screen of Windows: its place, its icons, its picture and the mouse cursor over it.
+namespace host.desktop
+
+const A_WINDOW_WITHIN: values.Seconds = values.Seconds { count: 30.0 }
+const BETWEEN_TWO_LOOKS: values.Seconds = values.Seconds { count: 0.2 }
+const TRIES_TO_LIFT_IT: u64 = 10
+const UNTIL_THE_SCREEN_SHOWS_IT: values.Seconds = values.Seconds { count: 1.0 }
+const UNTIL_THE_CURSOR_FOLLOWS: values.Seconds = values.Seconds { count: 0.1 }
+
+priv fn window_now(running: host.run.Running) -> Option<u64> needs { host.system.System } fails { core.Problem } {
+    let listed: Vec<host.system.Window> = match host.system.System.windows(running.pid())? { .Listed(windows) => windows.clone(), .CannotTell(why) => fail core.Problem { why: why.clone() } }
+    for window in listed { if window.is_on_screen { return .Some(window.id) } }
+    .None
+}
+
+pub fn window_of(mut running: host.run.Running) -> u64 needs { host.system.System, std.sys.Clock, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let until = std.sys.Clock.now() + (A_WINDOW_WITHIN.count * 1000000000.0).to_u64()
+    loop {
+        let is_late = std.sys.Clock.now() >= until
+        if window_now(running)? is .Some(window) { return window }
+        if is_late { fail core.Problem { why: "the game shows no window after ${values.number_text(A_WINDOW_WITHIN.count)} s" } }
+        if running.wait_for_end(BETWEEN_TWO_LOOKS)? is .Ended(code) { fail core.Problem { why: core.run.exited(code) } }
+    }
+}
+
+/// A program that also wants to be above all others can lift its window again, so the check tries more than once.
+priv fn lies_on_top(window: u64, mut running: host.run.Running) -> bool needs { host.system.System, std.sys.Clock, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    for i in 0..TRIES_TO_LIFT_IT {
+        if i > 0 { host.system.System.keep_on_top(window, false)? }
+        host.system.System.keep_on_top(window, true)?
+        let _ = running.wait_for_end(BETWEEN_TWO_LOOKS)?
+        if host.system.System.over(window)?.is_empty() { return true }
+    }
+    false
+}
+
+/// What the check would see on the screen, or measure, belongs to another window. So the visit ends, and nothing of it counts against the game.
+priv fn covered(mut start: core.record.Start) -> core.Problem {
+    start.ended_beside = .Some(true)
+    core.Problem { why: "the window of the game does not come above all others" }
+}
+
+pub fn keep_on_top(on: bool, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let window = window_of(mut running)?
+    if !on { running.may_be_covered(); host.system.System.keep_on_top(window, false)?; return }
+    if !lies_on_top(window, mut running)? && running.is_covered(window, .None)? { fail covered(mut start) }
+    running.must_stay_in_view(window)
+}
+
+pub fn centred(window: values.Box, display: values.Box) -> (i64, i64) {
+    (display.x + std.num.max((display.width - window.width) / 2, 0), display.y + std.num.max((display.height - window.height) / 2, 0))
+}
+
+priv fn box_of(window: u64, running: host.run.Running) -> values.Box needs { host.system.System } fails { core.Problem } {
+    if host.system.System.windows(running.pid())? is .Listed(windows) { for one in windows { if one.id == window { return one.box } } }
+    fail core.Problem { why: "the window of the game is gone" }
+}
+
+/// The record says where the window is after the move, and not where it was sent.
+pub fn move_to_hdr_display(mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let displays = host.system.System.hdr_displays()?
+    let window = window_of(mut running)?
+    if !displays.is_empty() {
+        let (x, y) = centred(box_of(window, running)?, displays[0])
+        host.system.System.move_window(window, x, y)?
+    }
+    start.hdr_display = .Some(core.record.HdrDisplay { is_there: !displays.is_empty(), has_window: displays.contains(host.system.System.display_of(window)?) })
+}
+
+pub fn look_at_icons(mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    start.icons = .Some(host.system.System.icons(window_of(mut running)?)?)
+}
+
+/// The picture of the window as the screen shows it. Under another window there is none, because it would show that one.
+pub fn take(name: str, file: str, folder: str, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let window = window_of(mut running)?
+    let _ = lies_on_top(window, mut running)?
+    defer host.system.System.keep_on_top(window, false) ?? ()
+    let _ = running.wait_for_end(UNTIL_THE_SCREEN_SHOWS_IT)?
+    if running.is_covered(window, .Some(name.clone()))? { return }
+    let picture = host.system.System.on_screen(host.system.System.inside_of(window)?)?
+    if running.is_covered(window, .Some(name.clone()))? { return }
+    host.files.write(std.path.join(folder, file), image.png_encode(picture) catch { _ => fail core.Problem { why: "the picture $name cannot be written" } })?
+    start.pictures.push(core.record.Picture { name: name.clone(), file: file.clone(), taken_as: .Window, draws: .None, draw_count: .None, shown: .None })
+}
+
+/// The mouse over the middle of the window. Windows asks a window for its cursor only when the mouse moves.
+@derive(Copy)
+pub struct Mouse { priv window: u64, priv middle: (i64, i64), priv before: (i64, i64) }
+
+pub fn Mouse.over(mut running: host.run.Running, mut start: core.record.Start) -> Mouse needs { host.system.System, std.sys.Clock, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let window = window_of(mut running)?
+    if !lies_on_top(window, mut running)? && running.is_covered(window, .None)? { fail covered(mut start) }
+    let inside = host.system.System.inside_of(window)?
+    Mouse { window, middle: (inside.x + inside.width / 2, inside.y + inside.height / 2), before: host.system.System.mouse()? }
+}
+
+pub fn Mouse.shows_cursor(m: Mouse, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let is_there = host.system.System.mouse()? == m.middle
+    host.system.System.move_mouse(if is_there { m.middle.0 + 1 } else { m.middle.0 }, m.middle.1)?
+    let _ = running.wait_for_end(UNTIL_THE_CURSOR_FOLLOWS)?
+    if running.is_covered(m.window, .None)? { fail covered(mut start) }
+    host.system.System.shows_cursor()?
+}
+
+pub fn Mouse.leave(m: Mouse) needs { host.system.System } fails { core.Problem } {
+    host.system.System.keep_on_top(m.window, false) ?? ()
+    host.system.System.move_mouse(m.before.0, m.before.1)?
+}

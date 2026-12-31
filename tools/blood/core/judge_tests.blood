@@ -11,10 +11,10 @@ layer Files(move files: Vec<(str, str)>): core.evidence.Evidence {
     }
 }
 
-const LOG: str = """
+pub const LOG: str = """
     [ 0.1] render thread: XBE_STATE_VERIFY compares each state
     [ 0.2] perf: late frame 3: guest 98.0 ms, present 0.5 ms
-    [ 20.0] perf: per frame 9 draws (9 raw) | 34 shaders 39 psos this second, 0 stand-in draws 0 waits
+    [ 39.5] perf: per frame 9 draws (9 raw) | 34 shaders 39 psos this second, 0 stand-in draws 0 waits
     [ 40.0] perf: late frame 2200: guest 79.5 ms, present 0.5 ms
     """
 
@@ -24,7 +24,7 @@ priv fn borders() -> values.FrameBorders {
     values.FrameBorders { loading_from: "load", play_from: "no_overlay", closed_at: "closed", end_at: "end", not_judged: limit(60.0, .AtMost), span: limit(60.0, .AtLeast) }
 }
 
-priv fn play(longest_ms: f64) -> values.Judge {
+pub fn play(longest_ms: f64) -> values.Judge {
     .LateFrames { part: .Play, limits: values.FrameLimits { late_in_span: .None, late: .None, longest_ms: .Some(limit(longest_ms, .Below)), warn_from_ms: 0.0 }, borders: borders() }
 }
 
@@ -37,7 +37,7 @@ pub fn run() -> values.Run {
         stop: values.PerSystem { macos: .Terminate(second), windows: .Terminate(second), linux: .Terminate(second) }
         crash_words: values.PerSystem { macos: "a", windows: "a", linux: "a" }
         taken_out: values.PerSystem { macos: .Names([]), windows: .Names([]), linux: .Names([]) }
-        shader_cache: values.PerSystem { macos: .Cold, windows: .Cold, linux: .Cold }
+        shader_cache: values.PerSystem { macos: .OfTheBuild, windows: .OfTheBuild, linux: .OfTheBuild }
         kept_captures: values.PerSystem { macos: .All, windows: .All, linux: .All }
         log: values.PerSystem { macos: .Output("run.log"), windows: .Output("run.log"), linux: .Output("run.log") }
         icon_lines: values.PerSystem { macos: [], windows: [], linux: [] }
@@ -55,11 +55,12 @@ priv fn game_with(rows: Vec<values.Row>) -> values.Game {
 
 priv fn call(at: f64, words: str, reply: str) -> core.record.Call { core.record.Call { at, took: 0.0, words: words.split(" "), reply: reply.clone(), is_answer: true } }
 
-priv fn start(name: str) -> core.record.Start {
+pub fn start(name: str) -> core.record.Start {
     core.record.Start {
         log: .Some("$name.log")
         calls: .Some([call(0.0, "status", "{\"uptime_s\": 0.0}"), call(30.0, "wait --until no_overlay --frames 600", "{\"frames\": 2, \"matched\": true}")])
         marks: .Some([core.record.Mark { name: "load", log_line: 2, at: 1.0 }, core.record.Mark { name: "closed", log_line: 4, at: 41.0 }, core.record.Mark { name: "end", log_line: 4, at: 42.0 }])
+        stopped: .Some(.Closed(0))
         ..core.record.Start.with_nothing(name)
     }
 }
@@ -86,6 +87,195 @@ test "each criterion has its line, and the late frames are told" {
         "late frames, menus: 0", "late frames, loading screen: 0", "late frames, play: 1, the longest frame 2200 80.0 ms",
         "shader cache (0 compiled is a warm one): 34 shaders compiled",
     ]
+}
+
+test "a failed verdict says how many shaders the failed start compiled" {
+    let failed = judged([criterion("household.play", play(66.7)), criterion("household.marks", .StateMarks)], [start("first")])?
+    assert failed.report.verdict_line() == "VERDICT fail: 1 passed, 1 failed, 0 could not be judged, 0 not run (34 shaders compiled)"
+    assert [one.start.clone() for one in core.cold.cold(failed.starts)] == ["first"]
+    let passed = judged([criterion("household.play", play(90.0)), criterion("household.marks", .StateMarks)], [start("first")])?
+    assert passed.report.verdict_line() == "VERDICT pass: 2 passed, 0 failed, 0 could not be judged, 0 not run" && core.cold.cold(passed.starts).is_empty()
+}
+
+const WARM: str = "warm.log"
+const SLOW_AND_WARM: str = "slow-and-warm.log"
+const UNMARKED_CHANGE: str = "unmarked.log"
+const NEW_DRIVER: str = "new-driver.log"
+
+const AS_COLD: str = "as-cold.log"
+const LESS_COLD: str = "less-cold.log"
+const UNCOUNTED: str = "uncounted.log"
+const EARLY_COMPILE: str = "early-compile.log"
+const WITH_WAITS: str = "with-waits.log"
+const WITHOUT_WAITS: str = "without-waits.log"
+const WAITS_WITHOUT_A_COMPILE: str = "waits-without-a-compile.log"
+
+/// The game that `judged` judges, with the logs of a second start beside the cold one.
+priv fn in_game(game: values.Game, starts: Vec<core.record.Start>) -> Judged fails { core.Problem } {
+    let warm = LOG.replace("34 shaders", "0 shaders")
+    let logs: Vec<(str, str)> = [
+        ("first.log", LOG.clone()), (WARM.clone(), warm.replace("79.5", "9.5")), (SLOW_AND_WARM.clone(), warm.clone()), (UNMARKED_CHANGE.clone(), "$LOG\n[ 41.0] a state changed with no mark\n"),
+        (NEW_DRIVER.clone(), "$warm\n[ 41.0] vulkan: shader cache in shadercache/ for dxc 1.9, pipeline.bin not read: made by another device or driver\n"),
+        (AS_COLD.clone(), LOG.replace("79.5", "9.5")), (LESS_COLD.clone(), LOG.replace("79.5", "9.5").replace("34 shaders", "33 shaders")), (UNCOUNTED.clone(), LOG.replace("79.5", "9.5").replace(" 34 shaders 39 psos this second,", "")),
+        (EARLY_COMPILE.clone(), LOG.replace("[ 39.5]", "[ 1.0]")), (WITH_WAITS.clone(), LOG.replace(" 0 waits", " 5 waits")), (WITHOUT_WAITS.clone(), LOG.replace(", 0 stand-in draws 0 waits", "")),
+        (WAITS_WITHOUT_A_COMPILE.clone(), warm.replace(" 0 waits", " 5 waits").replace("[ 0.2] perf: late frame 3: guest 98.0 ms, present 0.5 ms", "[ 5.0] perf: per frame 9 draws (9 raw) | 34 shaders 39 psos this second, 0 stand-in draws 0 waits")),
+    ]
+    provide { Files(logs) } { record(game, record_of(starts))? }
+}
+
+priv fn with_log(log: str) -> core.record.Start { core.record.Start { log: .Some(log.clone()), ..start("first") } }
+
+priv fn play_and_marks() -> Vec<values.Row> { [criterion("household.play", play(66.7)), criterion("household.marks", .StateMarks)] }
+
+test "a row that only a compile fails waits for a warm start, and any other failure ends the mode" {
+    let game = game_with(play_and_marks())
+    assert in_game(game, [start("first")])?.waits_for_a_warm_start == ["household.play"] && in_game(game, [with_log(NEW_DRIVER)])?.waits_for_a_warm_start == ["household.play"]
+    for log in [WARM, SLOW_AND_WARM, UNMARKED_CHANGE] { assert in_game(game, [with_log(log)])?.waits_for_a_warm_start.is_empty() }
+    let with_a_gap = play_and_marks()
+    with_a_gap.push(criterion("household.exit", .BuildExit))
+    assert in_game(game_with(with_a_gap), [start("first")])?.waits_for_a_warm_start.is_empty()
+    let crashed = core.record.Start { stopped: .Some(.Crashed("guest trap")), ..start("first") }
+    assert in_game(game, [crashed])?.waits_for_a_warm_start.is_empty()
+}
+
+test "a game that starts cold by its values gets no second start, because that one would be as cold" {
+    let game = game_with(play_and_marks())
+    let run = run()
+    run.shader_cache = values.PerSystem { macos: .Cold, windows: .Cold, linux: .Cold }
+    game.run = .Some(run)
+    assert in_game(game, [start("first")])?.waits_for_a_warm_start.is_empty()
+}
+
+test "a row of several parts waits for a warm start only when its other parts hold" {
+    let of_both: fn(str) -> values.Row = { pattern => criterion("household.both", .All([play(66.7), .Logged(values.LogLine { pattern: pattern.clone() })])) }
+    assert in_game(game_with([of_both("late frame")]), [start("first")])?.waits_for_a_warm_start == ["household.both"]
+    assert in_game(game_with([of_both("no such line")]), [start("first")])?.waits_for_a_warm_start.is_empty()
+    let in_each = values.Row { starts: ["first", "second"], ..criterion("household.each", .All([.InStart { start: "first", of: [play(66.7)] }, .InStart { start: "second", of: [.StateMarks] }])) }
+    assert in_game(game_with([in_each]), [start("first"), core.record.Start { log: .Some(WARM), ..start("second") }])?.waits_for_a_warm_start == ["household.each"]
+}
+
+priv fn after(second: str) -> core.Report fails { core.Problem } {
+    let game = game_with(play_and_marks())
+    after_a_second_start(in_game(game, [start("first")])?, in_game(game, [with_log(second)])?)
+}
+
+test "the warm start decides the row that waited, and a failure of the second start is never hidden" {
+    let passed = after(WARM)?
+    assert passed.text() == """
+        PASS Game household.play: the second start: the longest 10.0 ms (below 66.7 ms)
+        PASS Game household.marks: no change without a mark in 4 lines of the log
+        VERDICT pass: 2 passed, 0 failed, 0 could not be judged, 0 not run (cold start 34 shaders compiled, longest frame 98.5 ms; the warm start decided household.play)
+
+        """
+    let slow = after(SLOW_AND_WARM)?
+    assert slow.exit_code() == 1 && slow.text().contains("FAIL Game household.play: the second start: frames on time: play: the longest 80.0 ms")
+    let with_another = after(UNMARKED_CHANGE)?
+    assert with_another.exit_code() == 1 && with_another.text().contains("FAIL Game household.marks: the second start: 1 log lines name a change")
+    assert after("gone.log")?.exit_code() == 3
+}
+
+test "a second start decides only when it is warmer, and its log says so" {
+    let as_cold = after(AS_COLD)?
+    assert as_cold.exit_code() == 1 && as_cold.text().contains("FAIL Game household.play: the second start is not warmer, so the shader cache does not work: 34 shaders compiled, and in the first start 34 shaders compiled")
+    assert after(LESS_COLD)?.exit_code() == 0 && after(LESS_COLD)?.verdict_line().ends_with("; the second start, 33 shaders compiled, decided household.play)")
+    let uncounted = after(UNCOUNTED)?
+    assert uncounted.exit_code() == 3 && uncounted.text().contains("COULD NOT JUDGE Game household.play: the log of the second start first does not count its shaders")
+    assert as_cold.verdict_line().ends_with("; the second start, 34 shaders compiled, does not count for household.play)")
+}
+
+/// The visit of this log, from its second line to its end.
+priv fn in_log(log: str) -> Judged fails { core.Problem } {
+    let end = core.log.lines(log).len()
+    let marks: Vec<core.record.Mark> = [core.record.Mark { name: "load", log_line: 1, at: 1.0 }, core.record.Mark { name: "closed", log_line: end, at: 51.0 }, core.record.Mark { name: "end", log_line: end, at: 52.0 }]
+    provide { Files([("first.log", log.clone())]) } { record(game_with(play_and_marks()), record_of([core.record.Start { marks: .Some(marks), ..start("first") }]))? }
+}
+
+priv fn with_line(log: str, line: str) -> str { log.replace("[ 39.5]", "[ 38.0] vulkan: $line\n[ 39.5]") }
+
+test "after lost pipelines the second start is warmer only when no start compiled a shader and its log says that it read them" {
+    let (lost, back, off) = ("shader cache in shadercache/ for dxc 1.9, pipeline.bin not read: made by another device or driver", "shader cache in shadercache/ for dxc 1.9, pipeline.bin of 4096 bytes read", "shader cache off (XBE_NO_SHADER_CACHE)")
+    let without_shaders = LOG.replace("34 shaders", "0 shaders")
+    let (fast, fast_with_34) = (without_shaders.replace("79.5", "9.5"), LOG.replace("79.5", "9.5"))
+    let cases: Vec<(str, str, u8, str)> = [
+        (without_shaders.clone(), with_line(fast, back), 0, "PASS Game household.play: the second start: "),
+        (without_shaders.clone(), with_line(without_shaders, back), 1, "FAIL Game household.play: the second start: frames on time"),
+        (without_shaders.clone(), with_line(fast, off), 3, "COULD NOT JUDGE Game household.play: the log of the second start first does not say that it read its pipelines"),
+        (without_shaders.clone(), fast.clone(), 3, "COULD NOT JUDGE Game household.play: the log of the second start first does not say that it read its pipelines"),
+        (without_shaders.clone(), with_line(fast, lost), 1, "FAIL Game household.play: the second start is not warmer"),
+        (LOG.clone(), with_line(fast_with_34, back), 1, "FAIL Game household.play: the second start is not warmer"),
+    ]
+    for (first, second, exit, line) in cases {
+        let got = after_a_second_start(in_log(with_line(first, lost))?, in_log(second)?)
+        assert got.exit_code() == exit && got.text().contains(line)
+    }
+}
+
+test "a count of shaders that comes late does not excuse a frame that was over long before it" {
+    let slow = "[ 35.0] perf: late frame 2199: guest 79.5 ms, present 0.5 ms\n"
+    let before = "[ 34.5] perf: per frame 9 draws (9 raw) | 0 shaders 0 psos this second, 0 stand-in draws 0 waits\n"
+    for earlier in [slow.clone(), "$before$slow"] {
+        let got = in_log(LOG.replace("[ 39.5] perf:", "$earlier[ 39.5] perf:"))?
+        assert got.report.exit_code() == 1 && got.waits_for_a_warm_start.is_empty()
+    }
+    assert in_log(LOG)?.waits_for_a_warm_start == ["household.play"]
+}
+
+priv fn with_ninja(one: core.record.Start) -> core.record.Start { core.record.Start { disturbed: .Some([core.record.Disturbance { at: 32.0, load: .None, programs: ["ninja"] }]), ..one.clone() } }
+
+priv fn that_crashed(one: core.record.Start) -> core.record.Start { core.record.Start { stopped: .Some(.Crashed("guest trap")), ..one.clone() } }
+
+test "a second start decides only when each of its starts came, ended well and ran alone" {
+    let marks = values.Row { starts: ["companion"], ..criterion("household.marks", .StateMarks) }
+    let game = game_with([criterion("household.play", play(66.7)), marks])
+    let of_no_row = core.record.Start { name: "of no row", ..with_log(WARM) }
+    let companion = core.record.Start { name: "companion", ..with_log(WARM) }
+    let first = in_game(game, [start("first"), companion.clone(), of_no_row.clone()])?
+    assert first.waits_for_a_warm_start == ["household.play"]
+    let whole = with_log(WARM)
+    let cases: Vec<(Vec<core.record.Start>, u8, str)> = [
+        ([whole.clone(), companion.clone(), of_no_row.clone()], 0, "PASS Game household.play: "),
+        ([whole.clone(), of_no_row.clone()], 3, "COULD NOT JUDGE Game household.marks: "),
+        ([whole.clone(), companion.clone()], 3, "COULD NOT JUDGE Game household.play: the second start has no whole start of no row"),
+        ([whole.clone(), with_ninja(companion), of_no_row.clone()], 3, "COULD NOT JUDGE Game household.marks: the second start: a compiler or a game ran beside the measurement: ninja at 32 s"),
+        ([with_ninja(whole), companion.clone(), of_no_row.clone()], 3, "COULD NOT JUDGE Game household.play: "),
+        ([that_crashed(whole), companion.clone(), of_no_row.clone()], 1, "FAIL Game household.play: in the second start, first: the game log reports a crash: guest trap"),
+        ([whole.clone(), companion.clone(), that_crashed(of_no_row)], 1, "FAIL Game household.play: in the second start, of no row: "),
+        ([], 3, "COULD NOT JUDGE Game household.play: "),
+    ]
+    for (starts, exit, line) in cases {
+        let got = after_a_second_start(first, in_game(game, starts)?)
+        assert got.exit_code() == exit && got.text().contains(line)
+    }
+
+    let first_with_a_crash = in_game(game, [start("first"), companion.clone(), that_crashed(of_no_row)])?
+    let with_a_crash: Vec<Vec<core.record.Start>> = [[whole.clone(), companion.clone(), that_crashed(of_no_row)], [whole.clone(), companion.clone(), of_no_row.clone(), that_crashed(core.record.Start { name: "a new one", ..whole.clone() })]]
+    for starts in with_a_crash {
+        let got = after_a_second_start(first_with_a_crash, in_game(game, starts)?)
+        assert got.exit_code() == 1 && got.text().contains("FAIL Game household.play: in the second start, ")
+    }
+}
+
+priv fn waits_with(row: values.Row, one: core.record.Start) -> bool fails { core.Problem } { in_game(game_with([row.clone()]), [one.clone()])?.waits_for_a_warm_start == [row.id.clone()] }
+
+test "a late frame waits only when shaders were compiled in its second or in the one before it" {
+    assert waits_with(criterion("household.play", play(66.7)), start("first"))? && !waits_with(criterion("household.play", play(66.7)), with_log(EARLY_COMPILE))?
+    assert first_to_fail([criterion("household.play", play(66.7))], [with_log(EARLY_COMPILE)])?.starts_with("household.play does not hold in the start first: ")
+}
+
+test "a wait for a pipeline waits for a warm start, and a log that counts no waits does not" {
+    let waits = criterion("household.waits", .Waits { limit: limit(0.0, .AtMost), borders: borders() })
+    assert waits_with(waits, with_log(WITH_WAITS))?
+    for log in [WITHOUT_WAITS, WAITS_WITHOUT_A_COMPILE] {
+        let got = in_game(game_with([waits.clone()]), [with_log(log)])?
+        assert got.report.exit_code() == 1 && got.waits_for_a_warm_start.is_empty()
+    }
+}
+
+test "a picture that came late waits only when shaders were compiled before it, and a hold of the menu never does" {
+    let in_time = criterion("household.panel", .PictureInTime { picture: "panel", within: limit(2.0, .AtMost) })
+    let at: fn(Option<f64>) -> core.record.Start = { captured_at => core.record.Start { pictures: [core.record.Picture { name: "panel", file: "panel.png", taken_as: .Window, draws: .None, draw_count: .None, shown: .None, seen_after: .Some(2.5), captured_at }], ..start("first") } }
+    assert waits_with(in_time, at(.Some(41.0)))? && !waits_with(in_time, at(.Some(60.0)))? && !waits_with(in_time, at(.None))? && !waits_with(in_time, start("first"))?
+    assert !values.Judge.Speed(.MenuHoldTime(limit(1.0, .AtMost))).is_slowed_by_a_compile()
 }
 
 test "a build passes with 0 only, and one that did not run is not judged" {
@@ -174,6 +364,42 @@ test "a criterion of an option is judged only in a run that had it, or that did 
         provide { Files([("first.log", LOG.clone())]) } { let got = record(game_with(rows), with) catch { core.Problem { why } => return [why] }; [one.word.clone() for one in got.report.record().outcomes] }
     }
     assert words([], rows) == ["NOT RUN", "PASS", "NOT RUN"] && words(["--still"], rows) == ["PASS", "NOT RUN", "FAIL"]
+    let both: Vec<values.Row> = [values.Row { may_skip: .Some(.OptionNotGiven("--still --draws")), ..criterion("household.both", .OnlyWith { option: "--still --draws", of: marks.to_vec() }) }]
+    assert words(["--still"], both) == ["NOT RUN"] && words(["--draws", "9"], both) == ["NOT RUN"] && words(["--draws", "9", "--still"], both) == ["PASS"]
+}
+
+priv fn parts(first: values.Judge, second: values.Judge) -> values.Row {
+    values.Row { starts: ["first", "second"], ..criterion("household.both", .All([.InStart { start: "first", of: [first.clone()] }, .InStart { start: "second", of: [second.clone()] }])) }
+}
+
+test "a part of one start is judged in that start only" {
+    let nothing = values.Judge.Logged(values.LogLine { pattern: "nothing" })
+    let starts: Vec<core.record.Start> = [start("first"), start("second")]
+    assert outcomes(judged([parts(.StateMarks, .StateMarks)], starts)?)[0].starts_with("PASS household.both: start first: ")
+    assert outcomes(judged([parts(nothing, .StateMarks)], starts)?) == ["FAIL household.both: start first: the log has no line `nothing`"] && outcomes(judged([parts(.StateMarks, nothing)], starts)?) == ["FAIL household.both: start second: the log has no line `nothing`"]
+    assert outcomes(judged([values.Row { starts: ["second"], ..criterion("household.one", .InStart { start: "first", of: [.StateMarks] }) }], starts)?) == ["FAIL household.one: it compared nothing"]
+}
+
+test "a row of an HDR display is not run on another one, and a row of an SDR display not on an HDR one" {
+    let rows: Vec<values.Row> = [
+        values.Row { may_skip: .Some(.NoHdrDisplay), ..criterion("household.hdr", .OnHdrDisplay([.WindowOnHdrDisplay])) }, values.Row { may_skip: .Some(.HasHdrDisplay), ..criterion("household.sdr", .OnSdrDisplay([.StateMarks])) },
+    ]
+    let on: fn(bool, bool) -> core.record.Start = { is_there, has_window => core.record.Start { hdr_display: .Some(core.record.HdrDisplay { is_there, has_window }), ..start("first") } }
+    let hdr = outcomes(judged(rows, [on(true, true)])?)
+    assert hdr[0].starts_with("PASS household.hdr: ") && hdr[1] == "NOT RUN household.sdr: a display of this computer runs in HDR"
+    assert outcomes(judged(rows, [on(true, false)])?)[0].starts_with("FAIL household.hdr: ")
+    let sdr = outcomes(judged(rows, [on(false, false)])?)
+    assert sdr[0] == "NOT RUN household.hdr: no display of this computer runs in HDR" && sdr[1].starts_with("PASS household.sdr: ")
+    assert outcomes(judged(rows, [start("first")])?) == ["COULD NOT JUDGE household.hdr: the record has no look at the displays", "COULD NOT JUDGE household.sdr: the record has no look at the displays"]
+}
+
+test "the window has both icons, and the frame limit goes off in time" {
+    let rows: Vec<values.Row> = [criterion("household.icons", .WindowIcons), criterion("household.uncapped", .UncappedInTime(limit(10.0, .AtMost)))]
+    let seen: fn(bool, bool, f64) -> core.record.Start = { has_small, has_big, after => core.record.Start { icons: .Some(core.record.IconsSeen { has_small, has_big }), uncapped_after: .Some(after), ..start("first") } }
+    assert outcomes(judged(rows, [seen(true, true, 10.0)])?) == ["PASS household.icons: a small and a big icon", "PASS household.uncapped: 10.00 s (at most 10 s)"]
+    assert outcomes(judged(rows, [seen(true, false, 10.1)])?) == ["FAIL household.icons: the window has no big icon", "FAIL household.uncapped: the frame limit was off after 10.10 s (at most 10 s)"]
+    assert outcomes(judged(rows, [seen(false, true, 0.0)])?)[0] == "FAIL household.icons: the window has no small icon"
+    assert outcomes(judged(rows, [start("first")])?) == ["COULD NOT JUDGE household.icons: the record has no look at the icons of the window", "COULD NOT JUDGE household.uncapped: the record has no time until the frame limit was off"]
 }
 
 test "a criterion of an option that the old record does not name is not judged" {
@@ -245,6 +471,59 @@ test "a visit that ended because of another program is not judged, and no row th
     let got = outcomes(judged([criterion("household.marks", .StateMarks), criterion("household.press", .Logged(values.LogLine { pattern: "a press" })), criterion("household.play", play(66.7)), criterion("household.label", .PanelCapLabel("Display"))], [ended])?)
     for i in [0u64, 1, 3] { assert got[i].ends_with(": a compiler or a game ran beside the measurement: clang at 7 s (pid 12)") && got[i].starts_with("COULD NOT JUDGE ") }
     assert got[2].starts_with("FAIL household.play: ")
+}
+
+priv fn cover(at: f64, picture: Option<str>) -> core.record.Covered { core.record.Covered { at, by: ["a terminal"], picture: picture.clone() } }
+
+test "the frame times of a covered window are not judged, whatever they say" {
+    let covered = core.record.Start { covered: .Some([cover(12.0, .None)]), ..start("first") }
+    let rows: Vec<values.Row> = [criterion("household.play", play(66.7)), criterion("household.easy", play(90.0)), criterion("household.waits", .Waits { limit: limit(0.0, .AtMost), borders: borders() }), criterion("household.logged", .LateFramesLogged(borders())), criterion("household.marks", .StateMarks)]
+    let got = outcomes(judged(rows, [covered])?)
+    for i in 0..4 { assert got[i].starts_with("COULD NOT JUDGE ") && got[i].ends_with(": the window of the game was not above all others: a terminal lay over it at 12 s") }
+    assert got[4].starts_with("PASS household.marks: ")
+}
+
+test "a picture that would show another window is not judged and says why, and the frame times are" {
+    let covered = core.record.Start { covered: .Some([cover(12.0, .Some("before"))]), ..start("first") }
+    let got = outcomes(judged([criterion("household.before", .PictureExists("before")), criterion("household.play", play(66.7))], [covered])?)
+    assert got[0] == "COULD NOT JUDGE household.before: the record has no picture `before`: the window of the game was not above all others: a terminal lay over it"
+    assert got[1].starts_with("FAIL household.play: ")
+}
+
+/// The visit asks for two panel commands more than the one that it sent before it ended under another window.
+priv fn after_one_command(answered_after: Option<f64>) -> str fails { core.Problem } {
+    let one = core.record.Start { ended_beside: .Some(true), covered: .Some([cover(3.0, .None)]), panel: .Some([core.record.PanelCall { at: 1.0, commands: ["open"], answered_after }]), ..start("first") }
+    let game = game_with([criterion("household.panel", .PanelTook(limit(5.0, .AtMost)))])
+    game.checks.linux[0].visit = .Some(values.Visit { settings: "", switches: [], acts: [.PanelPicture("panel"), .Cursor] })
+    outcomes(provide { Files([("first.log", LOG)]) } { record(game, record_of([one]))? })[0].clone()
+}
+
+test "a visit that ended under another window fails for no panel command that it did not send" {
+    assert after_one_command(.Some(0.1))? == "COULD NOT JUDGE household.panel: the window of the game was not above all others: a terminal lay over it at 3 s"
+    assert after_one_command(.None)?.starts_with("FAIL household.panel: ")
+}
+
+test "a visit that ended before it opened the panel fails for nothing that the panel would say" {
+    let says: Vec<values.Row> = [criterion("household.row", .PanelSays { row: "HDR", says: ".+" })]
+    let without = core.record.Start { ended_beside: .Some(true), covered: .Some([cover(3.0, .None)]), ..start("first") }
+    let with = core.record.Start { panel: .Some([core.record.PanelCall { at: 1.0, commands: ["open"], answered_after: .Some(0.1) }]), ..without.clone() }
+    assert outcomes(judged(says, [without])?)[0] == "COULD NOT JUDGE household.row: the window of the game was not above all others: a terminal lay over it at 3 s"
+    assert outcomes(judged(says, [with])?)[0].starts_with("FAIL household.row: ")
+}
+
+const QUICK: str = "quick.log"
+
+priv fn first_to_fail(rows: Vec<values.Row>, starts: Vec<core.record.Start>) -> str fails { core.Problem } {
+    provide { Files([("first.log", LOG.clone()), (QUICK.clone(), LOG.replace("79.5", "9.5")), (SLOW_AND_WARM.clone(), LOG.replace("34 shaders", "0 shaders")), (EARLY_COMPILE.clone(), LOG.replace("[ 39.5]", "[ 1.0]"))]) } { first_that_fails(game_with(rows), record_of(starts))? ?? "none" }
+}
+
+test "the first row of a start that does not hold is named, and one that does not run is none" {
+    let rows: Vec<values.Row> = [criterion("household.marks", .StateMarks), values.Row { may_skip: .Some(.OptionNotGiven("--uncapped")), ..criterion("household.capped", .OnlyWith { option: "--uncapped", of: [.StateMarks] }) }, criterion("household.play", play(66.7)), values.Row { starts: ["second"], ..criterion("household.later", .PictureExists("later")) }]
+    let quick = core.record.Start { log: .Some(QUICK), ..start("first") }
+    let slow = core.record.Start { log: .Some(SLOW_AND_WARM), ..start("first") }
+    assert first_to_fail(rows, [slow])?.starts_with("household.play does not hold in the start first: ") && first_to_fail(rows, [start("first")])? == "none"
+    assert first_to_fail(rows, [quick.clone()])? == "none" && first_to_fail(rows, [])? == "none"
+    assert first_to_fail(rows, [quick, start("second")])?.starts_with("household.later does not hold in the start second: ")
 }
 
 test "a row that names no start compared nothing" {

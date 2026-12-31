@@ -2,7 +2,7 @@ namespace host.acts
 
 const OBJECTS: Vec<str> = if std.os.target() is .Windows { ["a.obj", "b.obj"] } else { ["a.o", "b.o"] }
 
-priv fn filled(root: str) -> host.stage.Stage needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+priv fn filled(root: str) -> host.stage.Stage needs { host.system.System, std.sys.Env, std.sys.Fs } fails { core.Problem } {
     let library = match std.os.target() { .MacOs => "Game.dylib", .Windows => "Game.dll", _ => "Game.so" }
     let program = "$root/built/${if std.os.target() is .Windows { "Game.exe" } else { "Game" }}"
     host.files.write(program, "a program")?
@@ -22,18 +22,57 @@ test "a look at the files counts what the first build left" {
         let start = core.record.Start.with_nothing("first")
         look_at_files("before", stage, mut start)?
         let work = "${stage.folder()}/compiler/work/Game"
-        for name in OBJECTS { host.files.write("$work/$name", "compiled")? }
+        for name in OBJECTS { host.files.write("$work/$name", "compiled")?; host.files.write("$work/x86_recomp/$name", "compiled")? }
+        for name in ["x86_recomp.0.cpp", "x86_recomp/x86_func_mapping.cpp", "x86_recomp_shared.h", "Game_host.cpp"] { host.files.write("$work/$name", "a source")? }
         host.files.write("$work/c${host.files.name(OBJECTS[0])}.tmp", "half")?
         host.files.write("${stage.folder()}/Game_built.txt", "a stamp")?
         look_at_files("after", stage, mut start)?
         let half_written: Vec<str> = ["c${host.files.name(OBJECTS[0])}.tmp"]
-        assert start.files == .Some([
-            core.record.FilesSeen { when: "before", library_bytes: .Some(9), has_stamp: false, objects: 0, half_written: [], has_work_folder: false },
-            core.record.FilesSeen { when: "after", library_bytes: .Some(9), has_stamp: true, objects: 2, half_written, has_work_folder: true },
+        let library_time: Option<i64> = .Some(host.files.stat(stage.library())?.modified.ns)
+        let stamp: Option<str> = .Some(host.files.sha256("${stage.folder()}/Game_built.txt")?)
+        let compiled: Vec<core.record.ObjectSeen> = [core.record.ObjectSeen { name: name.clone(), time: host.files.stat("$work/$name")?.modified.ns } for name in host.files.below(work)? if [name.ends_with(object) for object in OBJECTS].contains(true)]
+        assert compiled.len() == 4 && start.files == .Some([
+            core.record.FilesSeen { when: "before", library_bytes: .Some(9), has_stamp: false, objects: 0, half_written: [], has_work_folder: false, library_time, compiled: .Some([]), sources: .Some(0) },
+            core.record.FilesSeen { when: "after", library_bytes: .Some(9), has_stamp: true, objects: 4, half_written, has_work_folder: true, library_time, stamp, compiled: .Some(compiled), sources: .Some(2) },
         ])
         host.files.remove_file(stage.library())?
         look_at_files("without", stage, mut start)?
-        assert (start.files ?? [])[2].library_bytes is .None
+        assert (start.files ?? [])[2].library_bytes is .None && (start.files ?? [])[2].library_time is .None
+    }
+}
+
+const OPENS_AFTER_NS: u64 = 700000000
+
+const BUILT: str = "the game code is built"
+
+/// The window of the game, and later the one of its build. The log says that the build is done as soon as both were there.
+layer OpensASecondWindow(from_ns: u64, move log: str): host.system.System needs { host.system.System, std.sys.Clock, std.sys.Fs } {
+    fn processes() -> Vec<host.system.Process> fails { core.Problem } { [] }
+    fn exit_code(mut child: std.sys.IoChild) -> Option<u64> fails { core.Problem } { .None }
+    fn windows(pid: u64) -> host.system.Windows fails { core.Problem } {
+        let window: fn(u64, str) -> host.system.Window = { id, class => host.system.Window { id, box: values.Box { x: 0, y: 0, width: 10, height: 20 }, is_on_screen: true, class: class.clone() } }
+        if std.sys.Clock.now() < from_ns + OPENS_AFTER_NS { return .Listed([window(1, "the game")]) }
+        host.files.append(log, "$BUILT\n")?
+        .Listed([window(2, "the build"), window(1, "the game")])
+    }
+    ..
+}
+
+test "each window that opens until the line comes is noted once" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let stage = filled(host.files.absolute(path)?)?
+        let start = core.record.Start.with_nothing("first")
+        let within = values.Limit { value: 10.0, direction: .AtMost, accepted: .NotAccepted, limits: "seconds" }
+        provide { OpensASecondWindow(std.sys.Clock.now(), "${stage.data()}/run.log") } {
+            let r = host.run.start(host.run.game(.Names([])), stage, host.run.Start { through: ["git", "hash-object"], may_build_its_code: true })?
+            let watched: Option<()> = try watch_windows("in the build", values.LogLine { pattern: BUILT, within: .Some(within) }, mut r, mut start)
+            let _ = r.stop()
+            assert watched.is_some()
+        }
+        assert [seen.sizes.len() for seen in start.windows ?? []] == [2]
     }
 }
 

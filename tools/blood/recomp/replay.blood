@@ -5,15 +5,22 @@ const RUNS: str = "old"
 const NAMES_IN_THE_TABLE: [(str, str); 2] = [("bustinout-recomp", "bo"), ("urbz-recomp", "ub")]
 const NO_KEPT_RUNS: str = "no runs of the old checks are kept for this game"
 const NO_RUN_OF_THE_CAMERA: str = "check camera measures a game that runs already, and the old one kept no log"
-const NOT_ON_WINDOWS: str = "no judge of Windows is compared with its kept runs yet"
+/// Each kept run with a named renderer drew with this one.
+const KEPT_WITH_A_NAME: values.Renderer = .Direct3D11
 const ONLY_PRINTED_LINES: str = "of the old runs of this mode only the printed lines are kept, and no file that a judge can read"
+const NEVER_KEPT: str = "the old check of this mode, tools/check_first_start_windows.py, left no run"
 const COPY: str = "out/compare/of-a-kept-run"
 
-/// The kept runs of these rows are older than the rule of the row. The judge must fail them with this text.
-const RUNS_OLDER_THAN_THE_RULE: [(str, str); 3] = [
-    ("household.icon", "it has no icon line"),
-    ("scene.icon", "it has no icon line"),
-    ("update.header_all_files", "the log has no line `^Game code: ready` behind the line `^Game code: compiling `"),
+priv struct WantedFailure { id: str, text: str, because: str }
+
+const OLDER_THAN_THE_RULE: str = "the run is older than the rule"
+
+/// The judge must fail the kept runs of these rows with this text.
+const WANTED_FAILURES: [WantedFailure; 4] = [
+    WantedFailure { id: "household.icon", text: "it has no icon line", because: OLDER_THAN_THE_RULE },
+    WantedFailure { id: "scene.icon", text: "it has no icon line", because: OLDER_THAN_THE_RULE },
+    WantedFailure { id: "perf.end_frame", text: "before the end of the measured seconds", because: "the old check took a frame from before the measurement" },
+    WantedFailure { id: "update.header_all_files", text: "the log has no line `^Game code: ready` behind the line `^Game code: compiling `", because: OLDER_THAN_THE_RULE },
 ]
 
 @derive(Eq, Show)
@@ -29,8 +36,8 @@ pub enum Compared {
 pub struct Row { pub id: str, pub compared: Compared, pub says: str }
 
 pub fn Row.of(old: core.old_evidence.Result, run: str, new: core.Verdict) -> Row {
-    let compared: Compared = if wanted_failure(old.id) is .Some(text) {
-        if new is .Fail(why) && why.contains(text) { .FailsAsWanted(why.clone()) } else { .Differs("it must fail with `$text`, because the kept run is older than the rule. When a newer run is kept, remove it from the list of older runs") }
+    let compared: Compared = if wanted_failure(old.id) is .Some(wanted) {
+        if new is .Fail(why) && why.contains(wanted.text) { .FailsAsWanted("${wanted.because}: $why") } else { .Differs("it must fail with `${wanted.text}`, because ${wanted.because}. When a newer run is kept, remove it from the list of wanted failures") }
     } else {
         match core.old_evidence.agree(old, new) {
             .Pass(_) => if old.left is .Files && old.run == run { .Agrees } else { .AgreesWithALineOfAnotherRun },
@@ -42,8 +49,8 @@ pub fn Row.of(old: core.old_evidence.Result, run: str, new: core.Verdict) -> Row
     Row { id: old.id.clone(), compared, says: new.text() }
 }
 
-priv fn wanted_failure(id: str) -> Option<str> {
-    for (row, text) in RUNS_OLDER_THAN_THE_RULE { if row == id { return .Some(text.clone()) } }
+priv fn wanted_failure(id: str) -> Option<WantedFailure> {
+    for one in WANTED_FAILURES { if one.id == id { return .Some(one.clone()) } }
     .None
 }
 
@@ -52,7 +59,7 @@ pub fn Row.text(r: Row) -> str {
         .Agrees => "agree: ${r.says}",
         .AgreesWithALineOfAnotherRun => "agree, but the old line is of another run: ${r.says}",
         .Differs(why) => "disagree: $why",
-        .FailsAsWanted(why) => "fails, and that is wanted, because the run is older than the rule: $why",
+        .FailsAsWanted(why) => "fails, and that is wanted, because $why",
         .Open(why) => "could not judge: $why",
         .NotRun(why) => if r.says == why { "not run: $why" } else { "not run: $why. The new judge says: ${r.says}" },
     }
@@ -78,9 +85,7 @@ priv fn name_in_the_table(repo: str) -> Option<str> {
 
 priv fn repo() -> str { host.files.name(game.GAME.repo) }
 
-priv fn table_of(system: values.System) -> Option<str> {
-    match system { .Linux => .Some("$RUNS/CRITERIA-linux.tsv"), .Macos => .Some("$RUNS/CRITERIA-macos.tsv"), .Windows => .None }
-}
+priv fn table_of(system: values.System) -> str { match system { .Linux => "$RUNS/CRITERIA-linux.tsv", .Macos => "$RUNS/CRITERIA-macos.tsv", .Windows => "$RUNS/CRITERIA-windows.tsv" } }
 
 priv fn checks() -> Vec<values.Check> { if name_in_the_table(repo()).is_none() { [] } else { game.GAME.checks.on(.here()) } }
 
@@ -90,14 +95,13 @@ pub struct Judged { pub criterion: core.Criterion, pub verdict: core.Verdict }
 
 pub fn run(kept: Option<str>, sdk: str, mode: Option<str>) -> Vec<Judged> needs { host.system.System, std.sys.Fs, std.sys.Stdio } {
     if checks().is_empty() { return [not_run("kept_runs", NO_KEPT_RUNS)] }
-    let table = table_of(.here())
-    let skipped: Option<str> = if table.is_none() { .Some(NOT_ON_WINDOWS) } else if kept.is_none() { .Some(core.compare.NO_GAME) } else { .None }
+    let skipped: Option<str> = if kept.is_none() { .Some(core.compare.NO_GAME) } else { .None }
     let out: Vec<Judged> = []
     for check in checks() {
         if mode is .Some(name) && name != check.mode.name() { continue }
         if skipped is .Some(why) { out.push(not_run(check.mode.name(), why)); continue }
-        if check.mode is .Camera { out.push(not_run(check.mode.name(), NO_RUN_OF_THE_CAMERA)); continue }
-        let old = old_results(check.mode, kept ?? "", table ?? "") catch {
+        if without_a_run(check.mode, .here()) is .Some(why) { out.push(not_run(check.mode.name(), why)); continue }
+        let old = old_results(check.mode, kept ?? "", table_of(.here())) catch {
             core.Problem { why } => { out.push(Judged { criterion: core.Criterion { id: "$TOOL.${check.mode.name()}" }, verdict: .Fail(why.clone()) }); continue }
         }
         if !old.is_empty() && ![one.left is .Files for one in old].contains(true) { out.push(not_run(check.mode.name(), ONLY_PRINTED_LINES)); continue }
@@ -105,6 +109,10 @@ pub fn run(kept: Option<str>, sdk: str, mode: Option<str>) -> Vec<Judged> needs 
         out.push(Judged { criterion: core.Criterion { id: "$TOOL.${check.mode.name()}" }, verdict })
     }
     out
+}
+
+priv fn without_a_run(mode: values.Mode, system: values.System) -> Option<str> {
+    if mode is .Camera { .Some(NO_RUN_OF_THE_CAMERA) } else if mode is .FirstStart && system is .Windows { .Some(NEVER_KEPT) } else { .None }
 }
 
 priv fn not_run(name: str, why: str) -> Judged { Judged { criterion: core.Criterion { id: "$TOOL.$name", may_skip: .Some(why.clone()) }, verdict: .NotRun(why.clone()) } }
@@ -118,13 +126,26 @@ priv fn old_results(mode: values.Mode, kept: str, table: str) -> Vec<core.old_ev
 }
 
 priv fn rows(check: values.Check, old: Vec<core.old_evidence.Result>, kept: str, sdk: str) -> Vec<Row> needs { host.system.System, std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let out = rows_of(check, .None, [one.clone() for one in old if !is_named(one.id)], kept, sdk)?
+    let of_a_name = [one.clone() for one in old if is_named(one.id) && one.left is .Files]
+    if !of_a_name.is_empty() && check.with_a_named_renderer() is .Some(named) {
+        let of_the_name = values.Check { rows: [row.clone() for row in named.rows if is_named(row.id)], ..named.clone() }
+        out.append_move(rows_of(of_the_name, .Some(KEPT_WITH_A_NAME), [one.clone() for one in old if is_named(one.id)], kept, sdk)?)
+    }
+    for row in out { recomp.say(row.text())? }
+    out
+}
+
+priv fn is_named(id: str) -> bool { id.contains(".named_") }
+
+priv fn rows_of(check: values.Check, renderer: Option<values.Renderer>, old: Vec<core.old_evidence.Result>, kept: str, sdk: str) -> Vec<Row> needs { host.system.System, std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
     let runs: Vec<str> = []
     for one in old { if one.left is .Files && !runs.contains(one.run) && has_a_run(kept, one.run, check.mode)? { runs.push(one.run.clone()) } }
     if runs.is_empty() { fail core.Problem { why: "no run of the mode ${check.mode.name()} is kept with its files" } }
     let seen: Vec<Seen> = []
     for run in runs {
-        recomp.say("$TOOL: ${check.mode.name()} is judged again from $run")?
-        seen.push(Seen { run: run.clone(), outcomes: outcomes(check.mode, kept, run, program_folder(old, run), sdk)? })
+        recomp.say("$TOOL: ${check.mode.name()}${if renderer is .Some(one) { " in ${one.key()}" } else { "" }} is judged again from $run")?
+        seen.push(Seen { run: run.clone(), outcomes: outcomes(check.mode, renderer, kept, run, program_folder(old, run), options_of(check, old, run), sdk)? })
     }
     let out: Vec<Row> = []
     for row in check.rows {
@@ -132,8 +153,27 @@ priv fn rows(check: values.Check, old: Vec<core.old_evidence.Result>, kept: str,
         let from = seen_of(seen, was.run)
         out.push(Row.of(was, from.run, verdict_in(from.outcomes, row.id)))
     }
-    for row in out { recomp.say(row.text())? }
     out
+}
+
+/// A row that is judged only with an option has an old result only when the run had the option.
+pub fn options_of(check: values.Check, old: Vec<core.old_evidence.Result>, run: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for row in check.rows {
+        let .Some(.OptionNotGiven(option)) = row.may_skip else { continue }
+        let was = of_row(old, row.id)
+        if !(was.left is .Files) || was.run != run { continue }
+        for word in option.split(" ") { if !out.contains(word) { out.push(word.clone()) } }
+    }
+    out
+}
+
+/// The old check of one mode walked the same way as another one, whose files are kept: `UB/display/...` for `city`.
+pub fn mode_of(run: str, mode: values.Mode) -> values.Mode {
+    let parts = run.split("/")
+    if parts.len() < 2 { return mode }
+    for check in checks() { if check.mode.name() == parts[1] { return check.mode } }
+    mode
 }
 
 priv fn of_row(old: Vec<core.old_evidence.Result>, id: str) -> core.old_evidence.Result {
@@ -161,7 +201,10 @@ priv fn has_a_run(kept: str, run: str, mode: values.Mode) -> bool needs { std.sy
     if !host.files.is_there(folder)? { return false }
     if mode is .Build { return host.files.is_there(std.path.join(folder, PROGRAM))? }
     let root = folder.clone()
-    provide { host.evidence.Folder(move root) } { (try core.old_evidence.record(game.GAME, mode)).is_ok() }
+    provide { host.evidence.Folder(move root) } {
+        if core.old_evidence.of_two_systems(mode_of(run, mode)) is .Some(why) { fail core.Problem { why: "$run: $why" } }
+        (try core.old_evidence.record(game.GAME, mode_of(run, mode))).is_ok()
+    }
 }
 
 const PROGRAM: str = "program"
@@ -176,15 +219,25 @@ pub fn program_folder(old: Vec<core.old_evidence.Result>, run: str) -> Option<st
     .None
 }
 
-priv fn outcomes(mode: values.Mode, kept: str, run: str, program: Option<str>, sdk: str) -> Vec<core.Outcome> needs { host.system.System, std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+priv fn outcomes(mode: values.Mode, renderer: Option<values.Renderer>, kept: str, run: str, program: Option<str>, options: Vec<str>, sdk: str) -> Vec<core.Outcome> needs { host.system.System, std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
     let xbe = std.path.join(kept, "${repo()}/default.xbe")
     let xbe_sha1: Option<str> = if host.files.is_there(xbe)? { .Some(std.enc.hex_str(std.crypto.sha1(host.files.read(xbe)?))) } else { .None }
     let seen: Option<core.record.Program> = if program is .Some(below) { .Some(program_in(folder_of(kept, below), std.path.join(sdk, COPY))?) } else { .None }
     let build = core.record.Build { exit: .None, xbe_sha1, program: seen }
     let root = folder_of(kept, run)
-    let judged = provide { host.evidence.Folder(move root) } { core.judge.record(game.GAME, core.record.Record { build: .Some(build), ..core.old_evidence.record(game.GAME, mode)? })? }
+    let judged = provide { host.evidence.Folder(move root) } {
+        let record = if renderer is .Some(one) { core.old_evidence.record_in(game.GAME, mode, one)? } else { core.old_evidence.record(game.GAME, mode_of(run, mode))? }
+        if of_another_system(run, record.system, .here()) is .Some(why) { fail core.Problem { why } }
+        for option in options { if !record.options.contains(option) { record.options.push(option.clone()) } }
+        core.judge.record(game.GAME, core.record.Record { mode, build: .Some(build), ..record })?
+    }
     for line in judged.told { recomp.say("  $line")? }
     judged.report.record().outcomes
+}
+
+/// The rows of a table are those of one system, so a run of another one proves nothing about them.
+priv fn of_another_system(run: str, of_the_run: values.System, of_the_table: values.System) -> Option<str> {
+    if of_the_run == of_the_table { .None } else { .Some("the log of $run is of ${of_the_run.name()}, and ${table_of(of_the_table)} has the results of ${of_the_table.name()}") }
 }
 
 priv fn program_in(folder: str, copy: str) -> core.record.Program needs { host.system.System, std.sys.Fs } fails { core.Problem } {

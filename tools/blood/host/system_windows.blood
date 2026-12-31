@@ -7,13 +7,39 @@ pub shareable extern service Api {
     fn list_processes(@ptr mut pids: [u32], bytes: u32, mut needed: u32) -> i32 = "K32EnumProcesses"
     fn path_of(process: u64, flags: u32, @ptr mut path: [u16], mut length: u32) -> i32 = "QueryFullProcessImageNameW"
     fn times_of(process: u64, mut created: u64, mut ended: u64, mut in_system: u64, mut in_program: u64) -> i32 = "GetProcessTimes"
+    fn about_process(process: u64, what: u32, @ptr mut answer: [u64], bytes: u32, mut used: u32) -> i32 = "NtQueryInformationProcess"
     fn stay_awake(state: u32) -> u32 = "SetThreadExecutionState"
     fn next_window(parent: u64, behind: u64, class_name: u64, title: u64) -> u64 = "FindWindowExW"
     fn owner_of(window: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId"
     fn is_visible(window: u64) -> i32 = "IsWindowVisible"
+    fn class_of(window: u64, @ptr mut name: [u16], most: i32) -> i32 = "GetClassNameW"
+    fn is_minimized(window: u64) -> i32 = "IsIconic"
+    fn about_window(window: u64, what: u32, @ptr mut answer: [i32], bytes: u32) -> i32 = "DwmGetWindowAttribute"
     fn box_of(window: u64, @ptr mut edges: [i32]) -> i32 = "GetWindowRect"
     fn post(window: u64, message: u32, wide: u64, long: i64) -> i32 = "PostMessageW"
     fn count_real_pixels(context: i64) -> i32 = "SetProcessDpiAwarenessContext"
+    fn place(window: u64, above: i64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn inner_box(window: u64, @ptr mut edges: [i32]) -> i32 = "GetClientRect"
+    fn to_screen(window: u64, @ptr mut point: [i32]) -> i32 = "ClientToScreen"
+    fn ask(window: u64, message: u32, wide: u64, long: i64, flags: u32, milliseconds: u32, mut answer: u64) -> u64 = "SendMessageTimeoutW"
+    fn mouse_at(@ptr mut point: [i32]) -> i32 = "GetCursorPos"
+    fn put_mouse(x: i32, y: i32) -> i32 = "SetCursorPos"
+    fn use_mouse(flags: u32, x: u32, y: u32, data: u32, more: u64) = "mouse_event"
+    fn cursor(@ptr mut info: [u32]) -> i32 = "GetCursorInfo"
+    fn display_behind(window: u64, flags: u32) -> u64 = "MonitorFromWindow"
+    fn display_box(display: u64, @ptr mut info: [i32]) -> i32 = "GetMonitorInfoW"
+    fn count_displays(flags: u32, mut paths: u32, mut modes: u32) -> i32 = "GetDisplayConfigBufferSizes"
+    fn list_displays(flags: u32, mut path_count: u32, @ptr mut paths: [u32], mut mode_count: u32, @ptr mut modes: [u32], topology: u64) -> i32 = "QueryDisplayConfig"
+    fn about_display(@ptr mut packet: [u32]) -> i32 = "DisplayConfigGetDeviceInfo"
+    fn screen(window: u64) -> u64 = "GetDC"
+    fn leave_screen(window: u64, screen: u64) -> i32 = "ReleaseDC"
+    fn canvas(like: u64) -> u64 = "CreateCompatibleDC"
+    fn bitmap(like: u64, width: i32, height: i32) -> u64 = "CreateCompatibleBitmap"
+    fn select(canvas: u64, object: u64) -> u64 = "SelectObject"
+    fn copy_pixels(to: u64, x: i32, y: i32, width: i32, height: i32, from: u64, from_x: i32, from_y: i32, how: u32) -> i32 = "BitBlt"
+    fn read_pixels(canvas: u64, bitmap: u64, first: u32, lines: u32, @ptr mut pixels: [u8], @ptr mut head: [u32], colours: u32) -> i32 = "GetDIBits"
+    fn delete_object(object: u64) -> i32 = "DeleteObject"
+    fn delete_canvas(canvas: u64) -> i32 = "DeleteDC"
 }
 
 const WM_CLOSE: u32 = 0x0010
@@ -34,12 +60,199 @@ pub fn windows(pid: u64) -> host.system.Windows needs { Api } {
             let edges: Vec<i32> = Vec.filled(4, 0)
             if Api.box_of(window, mut edges) != 0 {
                 let (left, top) = (edges[0].to_i64(), edges[1].to_i64())
-                out.push(host.system.Window { id: window, box: values.Box { x: left, y: top, width: edges[2].to_i64() - left, height: edges[3].to_i64() - top }, is_on_screen: true })
+                out.push(host.system.Window { id: window, box: values.Box { x: left, y: top, width: edges[2].to_i64() - left, height: edges[3].to_i64() - top }, is_on_screen: true, class: class_of(window) })
             }
         }
         window = Api.next_window(0, window, 0, 0)
     }
     host.system.Windows.Listed { windows: out }
+}
+
+const LONGEST_CLASS: u64 = 256
+
+priv fn class_of(window: u64) -> str needs { Api } {
+    let name: Vec<u16> = Vec.filled(LONGEST_CLASS, 0)
+    let length = Api.class_of(window, mut name, LONGEST_CLASS.to_i32())
+    if length <= 0 { return "" }
+    std.sys.utf16_to_utf8(name.slice(0, length.to_u64())) ?? ""
+}
+
+const ABOVE_ALL: i64 = -1
+const NOT_ABOVE_ALL: i64 = -2
+const KEEP_SIZE: u32 = 0x1
+const KEEP_PLACE: u32 = 0x2
+const KEEP_ORDER: u32 = 0x4
+const DO_NOT_ACTIVATE: u32 = 0x10
+const NEAREST_DISPLAY: u32 = 2
+const ONLY_ACTIVE_DISPLAYS: u32 = 2
+const GET_ADVANCED_COLOUR: u32 = 9
+const HDR_IS_ON: u32 = 2
+const WM_GETICON: u32 = 0x7F
+const SMALL_ICON: u64 = 0
+const BIG_ICON: u64 = 1
+const GIVE_UP_WHEN_IT_HANGS: u32 = 2
+const ANSWER_WITHIN_MS: u32 = 5000
+const CURSOR_IS_SHOWN: u32 = 1
+const CURSOR_IS_SUPPRESSED: u32 = 2
+const MOUSE_MOVES: u32 = 1
+const COPY_WITH_LAYERED_WINDOWS: u32 = 0x40CC0020
+
+/// The numbers of 32 bits in a path, in a mode and in the packet about the colours of a display:
+/// https://learn.microsoft.com/windows/win32/api/wingdi/ns-wingdi-displayconfig_path_info
+const NUMBERS_OF_A_PATH: u64 = 18
+const NUMBERS_OF_A_MODE: u64 = 16
+const NUMBERS_OF_THE_COLOURS: u64 = 8
+
+priv fn refused(what: str) -> core.Problem { core.Problem { why: "Windows does not $what" } }
+
+priv fn put(window: u64, above: i64) needs { Api } fails { core.Problem } {
+    if Api.place(window, above, 0, 0, 0, 0, KEEP_SIZE | KEEP_PLACE | DO_NOT_ACTIVATE) == 0 { fail refused("change the place of the window of the game above the others") }
+}
+
+/// The first call only makes the window one of those above all others, below the ones that are there. The second one lifts it over them.
+pub fn keep_on_top(window: u64, on: bool) needs { Api } fails { core.Problem } {
+    if !on { put(window, NOT_ABOVE_ALL)?; return }
+    put(window, ABOVE_ALL)?
+    put(window, ABOVE_ALL)?
+}
+
+/// The two questions of https://learn.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute
+const SHOWN_FRAME: u32 = 9
+const IS_CLOAKED: u32 = 14
+
+priv fn owner_of(window: u64) -> u32 needs { Api } {
+    let pid: u32 = 0
+    let _ = Api.owner_of(window, mut pid)
+    pid
+}
+
+/// A cloaked window counts as visible for Windows, and the screen does not show it.
+priv fn is_shown(window: u64) -> bool needs { Api } {
+    let cloaked: Vec<i32> = [0]
+    let is_known = Api.about_window(window, IS_CLOAKED, mut cloaked, 4) == 0
+    Api.is_visible(window) != 0 && Api.is_minimized(window) == 0 && !(is_known && cloaked[0] != 0)
+}
+
+priv fn shown_box(window: u64) -> values.Box needs { Api } {
+    let edges: Vec<i32> = Vec.filled(4, 0)
+    if Api.about_window(window, SHOWN_FRAME, mut edges, 16) != 0 { let _ = Api.box_of(window, mut edges) }
+    let (left, top) = (edges[0].to_i64(), edges[1].to_i64())
+    values.Box { x: left, y: top, width: edges[2].to_i64() - left, height: edges[3].to_i64() - top }
+}
+
+pub fn meet(a: values.Box, b: values.Box) -> bool {
+    let share_a_column = std.num.max(a.x, b.x) < std.num.min(a.x + a.width, b.x + b.width)
+    share_a_column && std.num.max(a.y, b.y) < std.num.min(a.y + a.height, b.y + b.height)
+}
+
+/// Windows lists its windows from the front to the back.
+pub fn over(window: u64) -> Vec<str> needs { Api } fails { core.Problem } {
+    let (inside, owner) = (inside_of(window)?, owner_of(window))
+    let out: Vec<str> = []
+    let other = Api.next_window(0, 0, 0, 0)
+    while other != 0 && other != window {
+        if owner_of(other) != owner && is_shown(other) && meet(shown_box(other), inside) { out.push(class_of(other)) }
+        other = Api.next_window(0, other, 0, 0)
+    }
+    if other != window { fail refused("list the window of the game") }
+    out
+}
+
+pub fn move_window(window: u64, x: i64, y: i64) needs { Api } fails { core.Problem } {
+    if Api.place(window, 0, x.to_i32(), y.to_i32(), 0, 0, KEEP_SIZE | KEEP_ORDER | DO_NOT_ACTIVATE) == 0 { fail refused("move the window of the game") }
+}
+
+pub fn display_of(window: u64) -> values.Box needs { Api } fails { core.Problem } {
+    let info: Vec<i32> = Vec.filled(10, 0)
+    info[0] = 40
+    if Api.display_box(Api.display_behind(window, NEAREST_DISPLAY), mut info) == 0 { fail refused("say on which display the window of the game is") }
+    let (left, top) = (info[1].to_i64(), info[2].to_i64())
+    values.Box { x: left, y: top, width: info[3].to_i64() - left, height: info[4].to_i64() - top }
+}
+
+priv fn signed(number: u32) -> i64 { if number >= 0x80000000 { number.to_i64() - 0x100000000 } else { number.to_i64() } }
+
+pub fn hdr_displays() -> Vec<values.Box> needs { Api } fails { core.Problem } {
+    let _ = Api.count_real_pixels(PER_MONITOR_AWARE_V2)
+    let (path_count, mode_count): (u32, u32) = (0, 0)
+    if Api.count_displays(ONLY_ACTIVE_DISPLAYS, mut path_count, mut mode_count) != 0 { fail refused("count its displays") }
+    let paths: Vec<u32> = Vec.filled(path_count.to_u64() * NUMBERS_OF_A_PATH, 0)
+    let modes: Vec<u32> = Vec.filled(mode_count.to_u64() * NUMBERS_OF_A_MODE, 0)
+    if Api.list_displays(ONLY_ACTIVE_DISPLAYS, mut path_count, mut paths, mut mode_count, mut modes, 0) != 0 { fail refused("list its displays") }
+    let out: Vec<values.Box> = []
+    for i in 0..path_count.to_u64() {
+        let path = paths.slice(i * NUMBERS_OF_A_PATH, (i + 1) * NUMBERS_OF_A_PATH)
+        let colours: Vec<u32> = [GET_ADVANCED_COLOUR, (NUMBERS_OF_THE_COLOURS * 4).to_u32(), path[5], path[6], path[7], 0, 0, 0]
+        let source = path[3].to_u64()
+        if Api.about_display(mut colours) != 0 || colours[5] & HDR_IS_ON == 0 || source >= mode_count.to_u64() { continue }
+        let mode = modes.slice(source * NUMBERS_OF_A_MODE, (source + 1) * NUMBERS_OF_A_MODE)
+        out.push(values.Box { x: signed(mode[7]), y: signed(mode[8]), width: mode[4].to_i64(), height: mode[5].to_i64() })
+    }
+    out
+}
+
+/// Where the screen shows the picture of the window, without its frame.
+pub fn inside_of(window: u64) -> values.Box needs { Api } fails { core.Problem } {
+    let (edges, corner): (Vec<i32>, Vec<i32>) = (Vec.filled(4, 0), Vec.filled(2, 0))
+    if Api.inner_box(window, mut edges) == 0 || Api.to_screen(window, mut corner) == 0 { fail refused("say where the picture of the game is") }
+    values.Box { x: corner[0].to_i64(), y: corner[1].to_i64(), width: edges[2].to_i64(), height: edges[3].to_i64() }
+}
+
+pub fn on_screen(part: values.Box) -> image.Image needs { Api } fails { core.Problem } {
+    if part.width <= 0 || part.height <= 0 { fail core.Problem { why: "the window of the game has no picture on the screen" } }
+    let (width, height) = (part.width.to_i32(), part.height.to_i32())
+    let screen = Api.screen(0)
+    defer { let _ = Api.leave_screen(0, screen) }
+    let canvas = Api.canvas(screen)
+    defer { let _ = Api.delete_canvas(canvas) }
+    let bitmap = Api.bitmap(screen, width, height)
+    defer { let _ = Api.delete_object(bitmap) }
+    let before = Api.select(canvas, bitmap)
+    let is_copied = Api.copy_pixels(canvas, 0, 0, width, height, screen, part.x.to_i32(), part.y.to_i32(), COPY_WITH_LAYERED_WINDOWS) != 0
+    let _ = Api.select(canvas, before)
+    let pixels: Vec<u8> = Vec.filled((part.width * part.height * 4).to_u64(), 0)
+    let from_the_top = std.u32.MAX - part.height.to_u32() + 1
+    let head: Vec<u32> = [40, part.width.to_u32(), from_the_top, 1 | 32 << 16, 0, 0, 0, 0, 0, 0]
+    if !is_copied || Api.read_pixels(canvas, bitmap, 0, part.height.to_u32(), mut pixels, mut head, 0) != height { fail refused("give a picture of the screen") }
+    for i in 0..pixels.len() / 4 {
+        let blue = pixels[4 * i]
+        pixels[4 * i] = pixels[4 * i + 2]
+        pixels[4 * i + 2] = blue
+        pixels[4 * i + 3] = 255
+    }
+    image.Image { w: part.width.to_u32(), h: part.height.to_u32(), pixels: move pixels }
+}
+
+priv fn has_icon(window: u64, size: u64) -> bool needs { Api } {
+    let icon: u64 = 0
+    Api.ask(window, WM_GETICON, size, 0, GIVE_UP_WHEN_IT_HANGS, ANSWER_WITHIN_MS, mut icon) != 0 && icon != 0
+}
+
+pub fn icons(window: u64) -> core.record.IconsSeen needs { Api } { core.record.IconsSeen { has_small: has_icon(window, SMALL_ICON), has_big: has_icon(window, BIG_ICON) } }
+
+pub fn mouse() -> (i64, i64) needs { Api } fails { core.Problem } {
+    let point: Vec<i32> = Vec.filled(2, 0)
+    if Api.mouse_at(mut point) == 0 { fail refused("say where the mouse is") }
+    (point[0].to_i64(), point[1].to_i64())
+}
+
+/// While nobody uses a mouse, Windows suppresses every cursor, and a new place does not end that. An input that moves a mouse
+/// does: https://learn.microsoft.com/windows/win32/api/winuser/ns-winuser-cursorinfo
+pub fn move_mouse(x: i64, y: i64) needs { Api } fails { core.Problem } {
+    let is_suppressed = about_the_cursor()?[1] & CURSOR_IS_SUPPRESSED != 0
+    if Api.put_mouse(x.to_i32() - if is_suppressed { 1 } else { 0 }, y.to_i32()) == 0 { fail refused("move the mouse") }
+    if is_suppressed { Api.use_mouse(MOUSE_MOVES, 1, 0, 0, 0) }
+}
+
+priv fn about_the_cursor() -> Vec<u32> needs { Api } fails { core.Problem } {
+    let info: Vec<u32> = [24, 0, 0, 0, 0, 0]
+    if Api.cursor(mut info) == 0 { fail refused("say whether it shows the mouse cursor") }
+    info
+}
+
+pub fn shows_cursor() -> bool needs { Api } fails { core.Problem } {
+    let info = about_the_cursor()?
+    info[1] & CURSOR_IS_SHOWN != 0 && (info[2] != 0 || info[3] != 0)
 }
 
 pub fn ask_to_end(pid: u64, how: values.Stop) needs { Api } fails { core.Problem } {
@@ -69,18 +282,98 @@ priv fn pids() -> Vec<u32> needs { Api } fails { core.Problem } {
     }
 }
 
-priv fn program_of(pid: u32) -> str needs { Api } {
-    let process = Api.open_process(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
-    if process == 0 { return "" }
+/// The numbers of 64 bits in the answers, and the two questions that a program of the same user answers without more rights:
+/// https://ntdoc.m417z.com/processinfoclass
+const PROCESS_BASIC_INFORMATION: u32 = 0
+const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60
+const NUMBERS_OF_THE_BASICS: u64 = 6
+const PARENT_IN_THE_BASICS: u64 = 5
+const NUMBERS_BEFORE_THE_LINE: u64 = 2
+const NUMBERS_WITH_THE_LONGEST_LINE: u64 = 8196
+
+/// `made` counts since 1601, and is 0 when Windows does not say it.
+pub struct Seen { pub pid: u64, pub program: str, pub parent: u64, pub made: u64 }
+
+priv fn program_of(process: u64) -> str needs { Api } {
     let path: Vec<u16> = Vec.filled(LONGEST_PATH, 0)
     let length = LONGEST_PATH.to_u32()
-    let is_known = Api.path_of(process, 0, mut path, mut length) != 0
-    let _ = Api.close_handle(process)
-    if is_known { (std.sys.utf16_to_utf8(path.slice(0, length.to_u64())) ?? "").replace("\\", "/") } else { "" }
+    if Api.path_of(process, 0, mut path, mut length) == 0 { return "" }
+    (std.sys.utf16_to_utf8(path.slice(0, length.to_u64())) ?? "").replace("\\", "/")
 }
 
-pub fn processes() -> Vec<host.system.Process> needs { Api } fails { core.Problem } {
-    [host.system.Process { pid: pid.to_u64(), program: program_of(pid) } for pid in pids()? if pid != 0]
+priv fn parent_of(process: u64) -> u64 needs { Api } {
+    let basics: Vec<u64> = Vec.filled(NUMBERS_OF_THE_BASICS, 0)
+    let used: u32 = 0
+    if Api.about_process(process, PROCESS_BASIC_INFORMATION, mut basics, (NUMBERS_OF_THE_BASICS * 8).to_u32(), mut used) < 0 { return 0 }
+    basics[PARENT_IN_THE_BASICS]
+}
+
+priv fn seen(pid: u32) -> Seen needs { Api } {
+    let process = Api.open_process(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+    if process == 0 { return Seen { pid: pid.to_u64(), program: "", parent: 0, made: 0 } }
+    defer { let _ = Api.close_handle(process) }
+    let (made, ended, in_system, in_program): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let _ = Api.times_of(process, mut made, mut ended, mut in_system, mut in_program)
+    Seen { pid: pid.to_u64(), program: program_of(process), parent: parent_of(process), made }
+}
+
+/// Windows keeps the pid of a parent that has ended, and gives it to a new program. A program that is younger is no parent.
+pub fn with_parents(all: Vec<Seen>) -> Vec<host.system.Process> {
+    let made: Map<u64, u64> = Map.new()
+    for one in all { made.insert(one.pid, one.made) }
+    [host.system.Process { pid: one.pid, program: one.program.clone(), parent: if (made.lookup(one.parent) ?? std.u64.MAX) <= one.made { one.parent } else { 0 } } for one in all]
+}
+
+pub fn processes() -> Vec<host.system.Process> needs { Api } fails { core.Problem } { with_parents([seen(pid) for pid in pids()? if pid != 0]) }
+
+const SPACE: u8 = 32
+const TAB: u8 = 9
+const QUOTE: u8 = 34
+const BACKSLASH: u8 = 92
+
+/// Splits a line as the C library of Microsoft does: https://learn.microsoft.com/cpp/c-language/parsing-c-command-line-arguments
+pub fn words_in(line: str) -> Vec<str> {
+    let bytes = std.bytes.of_str(line)
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < bytes.len() {
+        if !out.is_empty() && (bytes[i] == SPACE || bytes[i] == TAB) { i += 1; continue }
+        let word = std.bytes.Bytes.new()
+        let (is_name, is_quoted) = (out.is_empty(), false)
+        while i < bytes.len() && (is_quoted || bytes[i] != SPACE && bytes[i] != TAB) {
+            let slashes: u64 = 0
+            while !is_name && i + slashes < bytes.len() && bytes[i + slashes] == BACKSLASH { slashes += 1 }
+            let before_a_quote = i + slashes < bytes.len() && bytes[i + slashes] == QUOTE
+            if slashes > 0 {
+                for _ in 0..(if before_a_quote { slashes / 2 } else { slashes }) { word.push_byte(BACKSLASH) }
+                i += slashes
+                if before_a_quote && slashes % 2 == 1 { word.push_byte(QUOTE); i += 1 }
+                continue
+            }
+            if !before_a_quote { word.push_byte(bytes[i]); i += 1; continue }
+            if !is_name && is_quoted && i + 1 < bytes.len() && bytes[i + 1] == QUOTE { word.push_byte(QUOTE); i += 2; continue }
+            is_quoted = !is_quoted
+            i += 1
+        }
+        out.push(word.to_str() ?? "")
+    }
+    out
+}
+
+priv fn line_of(process: u64) -> str needs { Api } {
+    let answer: Vec<u64> = Vec.filled(NUMBERS_WITH_THE_LONGEST_LINE, 0)
+    let used: u32 = 0
+    if Api.about_process(process, PROCESS_COMMAND_LINE_INFORMATION, mut answer, (NUMBERS_WITH_THE_LONGEST_LINE * 8).to_u32(), mut used) < 0 { return "" }
+    let units: Vec<u16> = []
+    for i in 0..(answer[0] & 0xFFFF) / 2 { units.push(((answer[NUMBERS_BEFORE_THE_LINE + i / 4] >> (i % 4 * 16)) & 0xFFFF).to_u16()) }
+    std.sys.utf16_to_utf8(units) ?? ""
+}
+
+pub fn words_of(pid: u64) -> Vec<str> needs { Api } {
+    let process = Api.open_process(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid.to_u32())
+    if process == 0 { return [] }
+    defer { let _ = Api.close_handle(process) }
+    words_in(line_of(process))
 }
 
 pub fn kill(_pid: u64) fails { core.Problem } { fail core.Problem { why: "no check on Windows kills a game yet" } }
@@ -92,10 +385,6 @@ pub fn load() -> Option<f64> { .None }
 pub fn os() -> Option<str> needs { std.sys.Env } { std.sys.Env.var_non_empty("OS") }
 
 pub fn keep_awake(_pid: u64) needs { Api } { let _ = Api.stay_awake(ES_CONTINUOUS_SYSTEM_DISPLAY) }
-
-pub fn mute() {}
-
-pub fn put_sound_back() {}
 
 pub fn link_folder(link: str, to: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     host.files.make_folder(host.files.parent(link))?

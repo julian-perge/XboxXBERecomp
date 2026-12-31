@@ -17,6 +17,20 @@ pub struct Record {
     pub release: Option<Vec<StepSeen>> = .None
     pub hidden: Option<Vec<HiddenFolder>> = .None
     pub options_nobody_wrote_down: Option<Vec<str>> = .None
+    /// The run of the check that wrote the record. The record of its second start has the same.
+    pub run: Option<str> = .None
+}
+
+/// Why this is not the second start of the run that wrote `first`. Records from before 2027 name no run: there the second
+/// one must be of the same build and later.
+pub fn Record.why_no_second_start_of(r: Record, first: Record) -> Option<str> {
+    if r.mode != first.mode || r.game != first.game || r.system != first.system || r.options != first.options { return .Some("it has another game, mode, system or other options") }
+    let (.Some(made), .Some(before)) = (r.made.clone(), first.made.clone()) else { return .Some("a record does not say which build it judged") }
+    if made.commit != before.commit || made.sdk != before.sdk || made.has_changes != before.has_changes || made.computer != before.computer { return .Some("it is of another commit or computer") }
+    if made.note_sha256 != before.note_sha256 || std.json.encode(r.build) != std.json.encode(first.build) { return .Some("it is of another program") }
+    if r.run != first.run { return .Some("it is of another run") }
+    if r.run.is_none() && made.date <= before.date { return .Some("it is not later than the first start") }
+    .None
 }
 
 @derive(Eq, Show, std.Json)
@@ -43,6 +57,8 @@ pub struct Build {
     pub xbe_sha1: Option<str>
     pub program: Option<Program>
     pub ran_on: Option<str> = .None
+    /// The files in the launcher folder of the checkout, as paths below it.
+    pub launcher_files: Option<Vec<str>> = .None
 }
 
 @derive(std.Json)
@@ -87,12 +103,29 @@ pub struct Start {
     pub stayed: Option<f64> = .None
     pub has_saved_game: Option<bool> = .None
     pub turns: Option<Vec<TurnSeen>> = .None
+    pub hdr_display: Option<HdrDisplay> = .None
+    pub icons: Option<IconsSeen> = .None
+    pub measured: Option<Measured> = .None
+    pub uncapped_after: Option<f64> = .None
     pub ran: Option<Vec<FilesOfTheApp>> = .None
     pub loaded: Option<Vec<FilesOfTheApp>> = .None
     pub sent: Option<Vec<PadSent>> = .None
     pub ended_at: Option<str> = .None
-    /// The visit ended because of what ran beside it, so that it takes no counted walk for nothing.
+    /// The visit ended because of what ran beside it or lay over its window, so that it takes no counted walk for nothing.
     pub ended_beside: Option<bool> = .None
+    pub covered: Option<Vec<Covered>> = .None
+}
+
+/// Other windows lay over the window of the game while it had to be above all others. `by` has their classes. With a
+/// `picture`, the check wanted a picture of the screen then and took none, because it would show those windows.
+@derive(Eq, Show, std.Json)
+pub struct Covered { pub at: f64, pub by: Vec<str>, pub picture: Option<str> = .None }
+
+pub fn Covered.text(c: Covered) -> str { "the window of the game was not above all others: ${std.text.join(c.by, ", ")} lay over it" }
+
+pub fn Start.was_covered(s: Start) -> Option<str> {
+    for one in s.covered ?? [] { if one.picture.is_none() { return .Some("${one.text()} at ${std.text.fmt_f64_fixed(one.at, 0)} s") } }
+    .None
 }
 
 @derive(Eq, Show, std.Json)
@@ -105,6 +138,17 @@ pub struct PadSent { pub seq: u64, pub buttons: Vec<str>, pub at: f64, pub log_l
 @derive(Copy, Eq, Show, std.Json)
 pub struct Look { pub at: f64, pub log_line: u64 }
 
+/// `first_second` counts the seconds that the log of the game measures, from 0. The last press of the walk is a time of that log.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Measured { pub first_second: u64, pub last_press_at: Option<f64> }
+
+/// `has_window`: the window of the game was on the display that Windows runs in HDR.
+@derive(Copy, Eq, Show, std.Json)
+pub struct HdrDisplay { pub is_there: bool, pub has_window: bool }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct IconsSeen { pub has_small: bool, pub has_big: bool }
+
 @derive(Copy, Eq, Show, std.Json)
 pub struct TurnSeen { pub logged_after: f64 }
 
@@ -115,10 +159,28 @@ pub struct HiddenFolder { pub path: str, pub is_there: bool, pub names_that_the_
 pub struct StepSeen { pub step: values.ReleaseStep, pub exit: u64 }
 
 @derive(Eq, Show, std.Json)
-pub struct WindowsSeen { pub when: str, pub is_running: bool, pub sizes: Vec<values.Size> }
+pub struct WindowsSeen { pub when: str, pub is_running: bool, pub sizes: Vec<values.Size>, pub classes: Option<Vec<str>> = .None }
+
+/// `time` counts nanoseconds since 1970.
+@derive(Eq, Show, std.Json)
+pub struct ObjectSeen { pub name: str, pub time: i64 }
 
 @derive(Eq, Show, std.Json)
-pub struct FilesSeen { pub when: str, pub library_bytes: Option<u64>, pub has_stamp: bool, pub objects: u64, pub half_written: Vec<str>, pub has_work_folder: bool }
+pub struct FilesSeen {
+    pub when: str
+    pub library_bytes: Option<u64>
+    pub has_stamp: bool
+    pub objects: u64
+    pub half_written: Vec<str>
+    pub has_work_folder: bool
+    /// Nanoseconds since 1970.
+    pub library_time: Option<i64> = .None
+    /// The SHA-256 of the file of the stamp.
+    pub stamp: Option<str> = .None
+    pub compiled: Option<Vec<ObjectSeen>> = .None
+    /// The sources that the translator of the game code wrote.
+    pub sources: Option<u64> = .None
+}
 
 @derive(Eq, Show, std.Json)
 pub struct CompilersSeen { pub when: str, pub after: f64, pub count: u64, pub looks: u64 }
@@ -150,6 +212,8 @@ pub struct Picture {
     pub draw_count: Option<u64>
     pub shown: Option<Shown>
     pub seen_after: Option<f64> = .None
+    /// The time at which the log of the game names the capture.
+    pub captured_at: Option<f64> = .None
     pub looked: Option<Look> = .None
 }
 
@@ -198,7 +262,10 @@ pub struct Counted { pub at: f64, pub value: f64 }
 pub struct Trip { pub shots: Vec<ShotsAtCap>, pub arrived: bool, pub distance: Option<f64>, pub part_left: Option<f64> }
 
 @derive(std.Json)
-pub struct ShotsAtCap { pub setting: u64, pub shots: Vec<Vec<Counted>> }
+pub struct ShotsAtCap { pub setting: u64, pub shots: Vec<NewShot> }
+
+@derive(std.Json)
+pub struct NewShot { pub began_with: Option<f64>, pub reads: Vec<Counted> }
 
 @derive(std.Json)
 pub struct Camera { pub measured: Vec<CameraAtCap>, pub interruptions: Option<u64>, pub fault: Option<str> }
@@ -227,7 +294,10 @@ priv fn only<T: std.Clone>(found: Vec<T>, what: str) -> T fails { core.evidence.
 
 pub fn Record.start(r: Record, name: str) -> Start fails { core.evidence.Absent } { only([one.clone() for one in r.starts if one.name == name], "start `$name`")? }
 
-pub fn Start.picture(s: Start, name: str) -> Picture fails { core.evidence.Absent } { only([one.clone() for one in s.pictures if one.name == name], "picture `$name`")? }
+pub fn Start.picture(s: Start, name: str) -> Picture fails { core.evidence.Absent } {
+    for one in s.covered ?? [] { if one.picture is .Some(wanted) && wanted == name { fail core.evidence.Absent { field: "picture `$name`: ${one.text()}" } } }
+    only([one.clone() for one in s.pictures if one.name == name], "picture `$name`")?
+}
 
 pub fn Start.mark(s: Start, name: str) -> Mark fails { core.evidence.Absent } {
     only([one.clone() for one in needed(s.marks, "marks of a walk")? if one.name == name], "mark `$name`")?

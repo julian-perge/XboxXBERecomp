@@ -13,7 +13,7 @@ pub struct Tools {
 
 pub struct Driven { pub start: core.record.Start, pub ended_early: Option<str>, pub did_all_acts: bool }
 
-pub enum Staging { Filled { contents: host.stage.Contents }, GoesOn { changed: Vec<str>, launcher_script: Option<str> } }
+pub enum Staging { Filled { contents: host.stage.Contents }, GoesOn { next: host.stage.NextStart } }
 
 pub const LOG: str = "run.log"
 const SAVED_GAMES: str = "E/UDATA"
@@ -34,15 +34,17 @@ priv fn states(game: values.Game) -> str needs { std.sys.Env, std.sys.Fs } fails
 
 priv fn has_a_save(hard_disk: str) -> bool needs { std.sys.Fs } fails { core.Problem } { host.files.is_folder(std.path.join(hard_disk, SAVED_GAMES))? }
 
-priv fn set_up(mut stage: host.stage.Stage, staging: Staging, run: values.Run) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+priv fn set_up(mut stage: host.stage.Stage, staging: Staging, run: values.Run) needs { host.system.System, std.sys.Env, std.sys.Fs } fails { core.Problem } {
     match staging {
         .Filled(contents) => {
-            stage.wipe()?
+            let keeps_its_own = contents.hard_disk == .Some(stage.hard_disk())
+            if keeps_its_own { stage.wipe_all_but_the_hard_disk()? } else { stage.wipe()? }
             stage.fill(contents, run.shader_cache.on(.here()))?
+            if keeps_its_own { stage.keep_the_hard_disk()? }
         }
-        .GoesOn { changed, launcher_script } => {
+        .GoesOn(next) => {
             let log = match run.log.on(.here()) { .Output(file) => file.clone(), .Written(file) => file.clone() }
-            stage.go_on(host.stage.NextStart { changed: changed.clone(), launcher_script: launcher_script.clone(), old_logs: [log, host.run.PREPARED.clone()] })?
+            stage.go_on(host.stage.NextStart { old_logs: [log, host.run.PREPARED.clone()], ..next.clone() })?
         }
     }
 }
@@ -75,7 +77,10 @@ pub fn drive(game: values.Game, check: values.Check, visit: values.Visit, stagin
         start.ended_beside = .Some(true)
         return Driven { start, ended_early: .Some("the game did not start: $why"), did_all_acts: false }
     }
-    let running = host.run.start(game, stage, host.run.Start { switches: visit.switches.clone(), through: host.sandbox.without(visit.hides)?, skips_launcher: !visit.settings.contains(SETTING_OF_THE_LAUNCHER), kind: host.turn.kind(check.mode), builds_the_code: check.builds_the_code() })?
+    let running = host.run.start(game, stage, host.run.Start {
+        switches: visit.switches.clone(), through: host.sandbox.without(visit.hides)?, skips_launcher: !visit.settings.contains(SETTING_OF_THE_LAUNCHER)
+        may_build_its_code: !(visit.code is .Library), kind: host.turn.kind(check.mode), builds_the_code: check.builds_the_code()
+    })?
     let did_all_acts = false
     let ended: Option<core.run.Broken> = try {
         did_all_acts = visit_it(setting, states, round, mut running, mut start)?
@@ -89,6 +94,7 @@ pub fn drive(game: values.Game, check: values.Check, visit: values.Visit, stagin
     if ended is .Some(.Interrupted(signal)) { fail core.run.Interrupted { signal } }
     start.stopped = .Some(how_it_ended(last.stopped, if start.signalled.is_some() { start.signalled } else { start.quit }))
     start.disturbed = last.disturbed.clone()
+    if !last.covered.is_empty() { start.covered = .Some(last.covered.clone()) }
     if stage.builds_code_first() {
         keep_log(std.path.join(stage.data(), host.run.PREPARED), std.path.join(folder, host.run.PREPARED), stage)?
         start.prepared = .Some(host.run.PREPARED)
@@ -134,6 +140,11 @@ pub fn act(act: values.Act, mut tools: Tools, mut running: host.run.Running, mut
         .Walk(walk) => walk_or_note_why_not(walk, tools, mut running, mut start)?,
         .Measure(speed) => host.measure.speed(speed, mut tools, mut running, mut start)?,
         .DisplayRows(display) => host.display.rows(display, mut tools, mut running, mut start)?,
+        .HdrRows(hdr) => host.hdr.rows(hdr, mut tools, mut running, mut start)?,
+        .WaitForBox { .. } | .KeepOnTop(_) | .MoveToHdrDisplay | .LookAtIcons | .KeepSettings(_) | .MeasureSeconds { .. } | .TurnUncapped | .UncappedTurns(_) => {
+            of_windows(act, tools, mut running, mut start)?
+            running.why_it_stopped()?.is_none()
+        }
         .Pad(.PressUntil { button, until, times }) => host.pad.press_until(button, until, times, tools.setting, tools.hands, mut running, mut start)?,
         .WaitForLine { .. } | .KeepPicture { .. } | .Stay { .. } | .MustHold { .. } | .NewestCapture { .. } | .Pad { .. } | .Build { .. } | .Turns { .. } | .OpenPauseMenu { .. } => {
             host.acts.act(act, tools.setting, mut running, mut start)?
@@ -143,6 +154,22 @@ pub fn act(act: values.Act, mut tools: Tools, mut running: host.run.Running, mut
             small(act, mut tools, mut running, mut start)?
             act is .Quit || running.why_it_stopped()?.is_none()
         }
+    }
+}
+
+/// The acts that only the checks of Windows have so far.
+priv fn of_windows(act: values.Act, tools: Tools, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let options = tools.setting.options.clone()
+    match act {
+        .WaitForBox { picture, limits, rule } => host.display.wait_for_box(picture, limits, rule, tools, mut running, mut start)?,
+        .KeepOnTop(on) => host.desktop.keep_on_top(on, mut running, mut start)?,
+        .MoveToHdrDisplay => host.desktop.move_to_hdr_display(mut running, mut start)?,
+        .LookAtIcons => host.desktop.look_at_icons(mut running, mut start)?,
+        .KeepSettings(when) => host.display.keep_the_settings(when, running, mut start)?,
+        .MeasureSeconds { stretch, picture } => host.perf.measure(stretch, picture, tools.setting, mut running, mut start)?,
+        .TurnUncapped => if options.contains(core.ab.UNCAPPED) { host.perf.turn_uncapped(tools.setting, mut running, mut start)? },
+        .UncappedTurns(turns) => if options.contains(core.ab.THEN_UNCAPPED) { host.perf.uncapped_turns(turns, tools.setting, mut running, mut start)? },
+        _ => {}
     }
 }
 
@@ -170,7 +197,7 @@ priv fn small(act: values.Act, mut tools: Tools, mut running: host.run.Running, 
         .PanelPicture(picture) => panel_picture(picture, mut tools, mut running, mut start)?,
         .Cursor => cursor(mut tools, mut running, mut start)?,
         .Quit => quit(mut tools, mut running, mut start)?,
-        .Walk { .. } | .Measure { .. } | .DisplayRows { .. } | .WaitForLine { .. } | .Stay { .. } | .MustHold { .. } | .NewestCapture { .. } | .KeepPicture { .. } | .Pad { .. } | .Build { .. } | .Turns { .. } | .OpenPauseMenu { .. } => {}
+        _ => {}
     }
 }
 
@@ -233,10 +260,10 @@ priv fn panel_picture(name: str, mut tools: Tools, mut running: host.run.Running
 pub fn keep_the_panel(name: str, tools: Tools, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let .Some(presented) = next_presented(tools, mut running, tools.time_for(.Picture(name.clone()))?)? else { return }
     save_as_png(presented.bmp, std.path.join(tools.folder, "$name.png"))?
-    start.pictures.push(core.record.Picture { name: name.clone(), file: "$name.png", taken_as: .Present, draws: .None, draw_count: .None, shown: .None, seen_after: .Some(presented.seen_after) })
+    start.pictures.push(core.record.Picture { name: name.clone(), file: "$name.png", taken_as: .Present, draws: .None, draw_count: .None, shown: .None, seen_after: .Some(presented.seen_after), captured_at: presented.at })
 }
 
-pub struct Presented { pub bmp: str, pub seen_after: f64 }
+pub struct Presented { pub bmp: str, pub seen_after: f64, pub at: Option<f64> }
 
 pub fn next_presented(tools: Tools, mut running: host.run.Running, within: values.Seconds) -> Option<Presented> needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let folder = running.stage().captures()
@@ -249,7 +276,7 @@ pub fn next_presented(tools: Tools, mut running: host.run.Running, within: value
         let seen_after = tools.hands.now() - began
         if new.len() >= CAPTURES_WITH_THE_PANEL {
             let bmp = std.path.join(new[1].folder, PRESENTED)
-            if host.files.is_file(bmp)? { return .Some(Presented { bmp, seen_after }) }
+            if host.files.is_file(bmp)? { return .Some(Presented { bmp, seen_after, at: new[1].logged_at(running.log()?) }) }
         }
         if is_late || running.wait_for_end(BETWEEN_TWO_CAPTURES)? is .Ended(_) { return .None }
     }
@@ -257,15 +284,29 @@ pub fn next_presented(tools: Tools, mut running: host.run.Running, within: value
 
 priv fn cursor_in(calls: Vec<core.record.Call>) -> Option<bool> { (try std.json.Cursor.new(calls[calls.len() - 1].reply).opt_bool("cursor")).ok()? }
 
+/// The bridge of a game on Windows does not know the cursor, so the check asks the system there.
 priv fn cursor(mut tools: Tools, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    if !(std.os.target() is .Windows) { cursor_after_each_command(.None, mut tools, mut running, mut start)?; return }
+    let mouse = host.desktop.Mouse.over(mut running, mut start)?
+    let seen: Result<(), core.run.Broken> = try { .Ok(cursor_after_each_command(.Some(mouse), mut tools, mut running, mut start)?) } catch {
+        core.Problem { why } => .Err(.Problem(why)),
+        core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
+    }
+    mouse.leave()?
+    match seen { .Ok(_) => {}, .Err(broken) => broken.raise()? }
+}
+
+priv fn cursor_after_each_command(on_screen: Option<host.desktop.Mouse>, mut tools: Tools, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let seen: Vec<core.record.CursorSeen> = []
     let within = tools.time_for(.Cursor)?.count
     for (command, want) in CURSOR {
         if !send([command.clone()], mut tools, mut running, mut start)? { break }
         let since = tools.hands.now()
         loop {
-            if !(tools.hands.ask(.Status, mut running, mut start)? is .Answer(_)) { start.cursor = .Some(seen); return }
-            let shown = cursor_in(start.calls ?? [])
+            let shown: Option<bool> = if on_screen is .Some(mouse) { .Some(mouse.shows_cursor(mut running, mut start)?) } else {
+                if !(tools.hands.ask(.Status, mut running, mut start)? is .Answer(_)) { start.cursor = .Some(seen); return }
+                cursor_in(start.calls ?? [])
+            }
             let after = tools.hands.now() - since
             if shown == .Some(want) || after >= within {
                 seen.push(core.record.CursorSeen { command: command.clone(), shown, after })

@@ -9,7 +9,10 @@ const A_CAPTURE_BEFORE: f64 = 1.5
 pub const TURNS_OF_A_WINDOW: u64 = 2
 pub const STILL: str = "--still"
 pub const UNCAPPED: str = "--uncapped"
+pub const THEN_UNCAPPED: str = "--then-uncapped"
+pub const UNCAPPED_LINE: str = "perf: from here the frame cap is 0 and vsync is off"
 pub const FRAMES: str = "frame "
+pub const UNCAPPED_FRAMES: str = "uncapped frame "
 pub const WANTED_DRAWS: str = "--draws"
 pub const SECONDS: str = "--seconds"
 pub const WINDOWS: str = "--windows"
@@ -78,7 +81,9 @@ pub fn asked_in_a_replay(record: core.record.Record, check: values.Check, asked:
 
 pub fn with_options(turns: values.Turns, options: Vec<str>) -> values.Turns {
     let named = [options[i + 1].clone() for i in 0..options.len() if options[i] == SWITCH && i + 1 < options.len()]
-    values.Turns { switches: if named.is_empty() { turns.switches.clone() } else { named }, seconds: option_number(options, SECONDS) ?? turns.seconds, windows: option_number(options, WINDOWS) ?? turns.windows }
+    let is_another = if core.renderer.named(options) is .Some(renderer) { renderer != .Vulkan } else { false }
+    let of_the_table = [name.clone() for name in turns.switches if !is_another || !turns.only_in_vulkan.contains(name)]
+    values.Turns { switches: if named.is_empty() { of_the_table } else { named }, seconds: option_number(options, SECONDS) ?? turns.seconds, windows: option_number(options, WINDOWS) ?? turns.windows, only_in_vulkan: turns.only_in_vulkan.clone() }
 }
 
 priv fn turns_of(check: values.Check, options: Vec<str>) -> values.Turns fails { core.Problem } {
@@ -184,20 +189,73 @@ priv fn steady(r: Run, ms: values.Limit, part: values.Limit) -> core.Verdict {
     if wrong.is_empty() { core.Verdict.passed(shown.len()).saw(std.text.join(shown, "; ")) } else { .Fail("the machine was not quiet: ${std.text.join(wrong, "; ")}") }
 }
 
-priv fn no_capture(r: Run) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+pub fn captures(log: [core.log.Line]) -> Vec<f64> fails { core.evidence.Absent } {
     let taken: Vec<f64> = []
-    for line in r.log { if line.text.contains(CAPTURED) { taken.push(core.logged.time_of(line)?) } }
+    for line in log { if line.text.contains(CAPTURED) { taken.push(core.logged.time_of(line)?) } }
+    taken
+}
+
+/// `seconds` names the measured seconds in the sentence about a clock that runs backwards.
+pub fn capture_among(taken: Vec<f64>, measured: Vec<Sample>, seconds: str) -> Option<f64> fails { core.Problem, core.evidence.Absent } {
+    let times: Vec<f64> = []
+    for one in measured { times.push(core.record.needed(one.at, "the time of a measured second")?) }
+    for k in 1..times.len() { let _ = core.clock.between("measured second $k$seconds", times[k - 1], "the next one", times[k])? }
+    let (from, to) = (times[0] - A_CAPTURE_BEFORE, times[times.len() - 1])
+    for at in taken { if at >= from && at <= to { return .Some(at) } }
+    .None
+}
+
+priv fn no_capture(r: Run) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let taken = captures(r.log)?
     for i in 0..r.seen.len() {
-        let times: Vec<f64> = []
-        for one in r.seen[i].samples { times.push(core.record.needed(one.at, "the time of a measured second")?) }
-        for k in 1..times.len() { let _ = core.clock.between("measured second $k of turn ${i + 1}", times[k - 1], "the next one", times[k])? }
-        let (from, to) = (times[0] - A_CAPTURE_BEFORE, times[times.len() - 1])
-        for at in taken { if at >= from && at <= to { return .Fail("the game took a capture at ${std.text.fmt_f64_fixed(at, 1)} s, in the measured seconds of turn ${i + 1}") } }
+        if capture_among(taken, r.seen[i].samples, " of turn ${i + 1}")? is .Some(at) { return .Fail("the game took a capture at ${std.text.fmt_f64_fixed(at, 1)} s, in the measured seconds of turn ${i + 1}") }
     }
     core.Verdict.passed(r.every().len()).saw("${taken.len()} captures, and none in the ${r.every().len()} measured seconds")
 }
 
+pub fn judge_shaders(measured: Vec<Sample>) -> core.Verdict {
+    let made: u64 = 0
+    for one in measured { made += one.made }
+    if made == 0 { core.Verdict.passed(measured.len()).saw("no shader and no pipeline built in ${measured.len()} measured seconds") } else { .Fail("the game built $made shaders or pipelines in the measured seconds") }
+}
+
+priv fn scaled_medians(r: Run, options: Vec<str>) -> core.Verdict fails { core.evidence.Absent } {
+    let wanted = core.perf.wanted_draws(options)?
+    let middle = core.rates.median([one.draws.to_f64() for one in r.every()])
+    if wanted == 0 || r.draws().0 == 0 { return .Fail("there are no draws to scale the medians to") }
+    let shown: Vec<str> = []
+    for (column, is_state) in [("state", true), ("draw", false)] {
+        let of_the_codes: Vec<str> = []
+        for is_old in [true, false] {
+            let all: Vec<f64> = []
+            for turn in r.seen { if turn.is_old == is_old { for one in turn.samples { all.push(if is_state { one.state } else { one.draw }) } } }
+            of_the_codes.push(std.text.fmt_f64_fixed(core.rates.median(all) * wanted.to_f64() / middle, 2))
+        }
+        shown.push("$column ${std.text.join(of_the_codes, " -> ")} ms")
+    }
+    core.Verdict.passed(shown.len()).saw("scaled from ${values.number_text(middle)} to $wanted draws, old code -> new code: ${std.text.join(shown, ", ")}")
+}
+
 priv fn frames(input: core.judge.Input, turns: u64) -> Vec<core.record.Picture> fails { core.evidence.Absent } { [input.start.picture("$FRAMES$i")? for i in 0..=turns] }
+
+priv fn reads_frames(part: values.AbPart) -> bool {
+    match part { .LastFrame { .. } | .LastFrameDraws(_) | .StillPixels(_) | .StillDrawLines => true, _ => false }
+}
+
+priv fn frame_of_another_turn(r: Run, all: Vec<core.record.Picture>) -> Option<str> fails { core.evidence.Absent } {
+    for i in 0..r.seen.len() {
+        let picture = all[i + 1].clone()
+        let measured = r.seen[i].samples.clone()
+        let at = core.record.needed(picture.captured_at, "the time at which `${picture.name}` was captured")?
+        let end = core.record.needed(measured[measured.len() - 1].at, "the time of a measured second")?
+        let shown = "`${picture.name}` was captured at ${std.text.fmt_f64_fixed(at, 1)} s"
+        if at <= end { return .Some("$shown, before the end of turn ${i + 1} at ${std.text.fmt_f64_fixed(end, 1)} s") }
+        if i + 1 == r.seen.len() { continue }
+        let next = core.record.needed(r.log[r.seen[i + 1].line].at, "the time of turn ${i + 2}")?
+        if at > next { return .Some("$shown, behind the start of turn ${i + 2} at ${std.text.fmt_f64_fixed(next, 1)} s") }
+    }
+    .None
+}
 
 priv fn pixels(picture: core.record.Picture) -> image.Image needs { core.evidence.Evidence } fails { core.evidence.Absent } { core.evidence.Evidence.picture(picture.file)? }
 
@@ -248,7 +306,70 @@ priv fn still_lines(all: Vec<core.record.Picture>) -> core.Verdict needs { core.
     core.Verdict.passed(first.len()).saw("the same ${first.len()} draw lines in ${all.len()} frames")
 }
 
+priv fn is_in(one: Sample, compiles: core.cold.Compiles) -> bool { one.at is .Some(at) && compiles.during(at, at) }
+
+pub fn builds_nothing_without(compiles: core.cold.Compiles, measured: Vec<Sample>) -> bool {
+    for one in measured { if one.made > 0 && !is_in(one, compiles) { return false } }
+    !measured.is_empty()
+}
+
+/// Whether the row holds without the measured seconds in which the game compiled shaders.
+pub fn holds_without(compiles: core.cold.Compiles, part: values.AbPart, input: core.judge.Input, log: Vec<core.log.Line>) -> bool fails { core.Problem } {
+    let end = if input.record.options.contains(THEN_UNCAPPED) { uncapped_line(log) ?? log.len() } else { log.len() }
+    turns_hold_without(compiles, part, input, log[..end].to_vec())?
+}
+
+pub fn uncapped_holds_without(compiles: core.cold.Compiles, part: values.AbPart, input: core.judge.Input, log: Vec<core.log.Line>) -> bool fails { core.Problem } {
+    let .Some(from_line) = uncapped_line(log) else { return false }
+    turns_hold_without(compiles, part, input, log[from_line..].to_vec())?
+}
+
+priv fn turns_hold_without(compiles: core.cold.Compiles, part: values.AbPart, input: core.judge.Input, log: Vec<core.log.Line>) -> bool fails { core.Problem } {
+    let .Ok(r) = run(input, log)? else { return false }
+    if r.short().is_some() { return false }
+    match part {
+        .NoShaderBuilt => builds_nothing_without(compiles, r.every()),
+        .Steady { ms, share } => {
+            let rest: Vec<Turn> = []
+            for turn in r.seen {
+                let samples = [one for one in turn.samples if !is_in(one, compiles)]
+                if !samples.is_empty() { rest.push(Turn { line: turn.line, is_old: turn.is_old, samples }) }
+            }
+            let codes = [turn.is_old for turn in rest]
+            !(codes.contains(true) && codes.contains(false)) || steady(Run { turns: r.turns.clone(), seen: rest, log: r.log.clone() }, ms, share) is .Pass(_)
+        }
+        _ => false,
+    }
+}
+
+/// The turns of the act `Turns`. A run with --then-uncapped has more turns behind them.
 pub fn judge(part: values.AbPart, input: core.judge.Input, log: Vec<core.log.Line>) -> core.Verdict needs { core.evidence.Evidence } fails { core.Problem, core.evidence.Absent } {
+    if !input.record.options.contains(THEN_UNCAPPED) { return judge_turns(part, input, log)? }
+    let count = TURNS_OF_A_WINDOW * turns_of(input.check, input.record.options)?.windows
+    let start = core.record.Start { turns: if input.start.turns is .Some(all) { .Some(all.slice(0, std.num.min(count, all.len()))) } else { .None }, ..input.start.clone() }
+    let end = uncapped_line(log) ?? log.len()
+    judge_turns(part, core.judge.Input { start, ..input.clone() }, log[..end].to_vec())?
+}
+
+priv fn uncapped_line(log: [core.log.Line]) -> Option<u64> {
+    for i in 0..log.len() { if log[i].text.trim() == UNCAPPED_LINE { return .Some(i) } }
+    .None
+}
+
+/// The turns of the act `UncappedTurns`, whose frames are compared with the frame before the first turn of all.
+pub fn judge_uncapped(part: values.AbPart, input: core.judge.Input, log: Vec<core.log.Line>) -> core.Verdict needs { core.evidence.Evidence } fails { core.Problem, core.evidence.Absent } {
+    let .Some(from_line) = uncapped_line(log) else { return .Fail("the log does not say `$UNCAPPED_LINE`") }
+    let count = TURNS_OF_A_WINDOW * turns_of(input.check, input.record.options)?.windows
+    let pictures: Vec<core.record.Picture> = []
+    for picture in input.start.pictures {
+        if picture.name == "${FRAMES}0" { pictures.push(picture.clone()) }
+        if (try std.text.strip_prefix(picture.name, UNCAPPED_FRAMES)) is .Ok(number) { pictures.push(core.record.Picture { name: "$FRAMES$number", ..picture.clone() }) }
+    }
+    let start = core.record.Start { pictures, turns: if input.start.turns is .Some(all) { .Some(all.slice(std.num.min(count, all.len()), all.len())) } else { .None }, ..input.start.clone() }
+    judge_turns(part, core.judge.Input { start, ..input.clone() }, log[from_line..].to_vec())?
+}
+
+priv fn judge_turns(part: values.AbPart, input: core.judge.Input, log: Vec<core.log.Line>) -> core.Verdict needs { core.evidence.Evidence } fails { core.Problem, core.evidence.Absent } {
     if part is .SwitchedInTime(within) {
         let turns = core.record.needed(input.start.turns, "the turns")?
         let wanted = TURNS_OF_A_WINDOW * turns_of(input.check, input.record.options)?.windows
@@ -261,17 +382,15 @@ pub fn judge(part: values.AbPart, input: core.judge.Input, log: Vec<core.log.Lin
     let r = match run(input, log)? { .Ok(r) => r, .Err(why) => return if part is .Switched { .Fail(why) } else { .CouldNotJudge(why) } }
     if part is .Switched { return core.Verdict.passed(r.seen.len()).saw("${r.seen.len()} turns, old and new code by turns: ${std.text.join(r.turns.switches, ", ")}") }
     if r.short() is .Some(why) { return if part is .Seconds { .Fail(why) } else { .CouldNotJudge(why) } }
+    if reads_frames(part) && frame_of_another_turn(r, frames(input, r.seen.len())?)? is .Some(why) { return .Fail(why) }
     match part {
         .Switched | .SwitchedInTime(_) => .passed(0),
         .Seconds => core.Verdict.passed(r.every().len()).saw("${r.seen.len()} turns of ${r.turns.seconds} s"),
         .DrawsHold { least, change } => draws_hold(r, least, change),
         .DrawsWanted(off) => draws_wanted(r, input, off)?,
-        .NoShaderBuilt => {
-            let made: u64 = 0
-            for one in r.every() { made += one.made }
-            if made == 0 { core.Verdict.passed(r.every().len()).saw("no shader and no pipeline built in ${r.every().len()} measured seconds") } else { .Fail("the game built $made shaders or pipelines in the measured seconds") }
-        }
+        .NoShaderBuilt => judge_shaders(r.every()),
         .NoCapture => no_capture(r)?,
+        .ScaledMedians => scaled_medians(r, input.record.options)?,
         .Steady { ms, share } => steady(r, ms, share),
         .LastFrame { rule, screen } => {
             let last = pixels(frames(input, r.seen.len())?[r.seen.len()])?

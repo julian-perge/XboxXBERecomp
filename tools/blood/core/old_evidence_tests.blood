@@ -178,12 +178,45 @@ test "a folder with display rows gives the window of each picture, the saved set
     }
 }
 
+test "a capture that the log does not name is of another run" {
+    let files: Vec<(str, str)> = [
+        ("evidence/scene.log", "$OS[ 9.0] vulkan: frame captured to /a/cap/1\n[ 9.1] vulkan: frame captured to /a/cap/2\n"),
+        ("stage/cap/8/final.bmp", ""), ("stage/cap/8/frame.txt", "0001 draw a\n"), ("stage/cap/9/final.bmp", ""),
+    ]
+    provide { Folder(files.clone()) } { assert record(game_of(SCENE_ACTS), .Scene)?.start("first")?.pictures.is_empty() }
+    files[0] = ("evidence/scene.log", OS)
+    provide { Folder(files) } { assert record(game_of(SCENE_ACTS), .Scene)?.start("first")?.picture("room")?.file == "stage/cap/8/final.bmp" }
+}
+
+test "the newest capture is kept when the captures stop behind it, and a picture can lie in a folder of its start" {
+    let files: Vec<(str, str)> = [("evidence/scene-5/scene.log", OS), ("evidence/scene-5/scene.png", ""), ("stage/cap/1/final.bmp", ""), ("stage/cap/2/final.bmp", "")]
+    provide { Folder(files.clone()) } {
+        let first = record(game_of([.Frame("scene"), .NewestCapture("city"), .PauseCaptures(true)]), .Scene)?.start("first")?
+        assert first.picture("city")?.file == "stage/cap/1/final.bmp" && first.picture("scene")?.file == "evidence/scene-5/scene.png"
+    }
+    provide { Folder(files) } { assert (try record(game_of([.NewestCapture("city"), .PauseCaptures(false)]), .Scene)?.start("first")?.picture("city")) is .Err(_) }
+}
+
+test "the log says when the game was asked to quit and when it ended" {
+    let asked = "[ 7.0] overlay: panel command quit\n"
+    assert quit(core.log.lines("$asked[ 7.5] Exit (0)\n")) == .Some(core.record.Quit { after: .Some(0.5), code: .None })
+    assert quit(core.log.lines("[ 6.0] Exit (0)\n$asked")) == .Some(core.record.Quit { after: .None, code: .None }) && quit(core.log.lines("[ 7.5] Exit (0)\n")).is_none()
+}
+
 test "a run of ab gives its options and the names of its frames" {
     let kept = "{\"label\": \"pin\", \"seconds\": 5, \"uncapped\": false, \"paused\": true, \"windows\": [{\"code\": \"old\", \"samples\": []}, {\"code\": \"new\", \"samples\": []}, {\"code\": \"old\"}, {\"code\": \"new\"}]}"
     let files: Vec<(str, str)> = [("evidence/ab-pin.log", OS), ("evidence/ab-pin.json", kept.clone()), ("evidence/ab-pin-walk.png", ""), ("evidence/ab-pin-frame-0.png", ""), ("evidence/ab-pin-frame-4.png", "")]
     provide { Folder(files.clone()) } {
         let got = record(game_of([]), .Ab)?
         assert got.options == ["--seconds", "5", "--windows", "2", "--still"] && [one.name.clone() for one in got.start("first")?.pictures] == ["walk", "frame 0", "frame 4"]
+    }
+    let turn = "perf: from here XBE_NO_STATE_DIRTY is on and XBE_NO_DRAW_REUSE is off"
+    files[0] = ("evidence/ab-pin.log", "$OS[ 1.0] $turn\n[ 2.0] $turn\n[ 3.0] $turn\n[ 4.0] $turn\n[ 9.0] vulkan: frame captured to /a/cap/7\n")
+    provide { Folder(files.clone()) } {
+        let game = game_of([.Capture("frame 0"), .Turns(values.Turns { switches: ["no_state_dirty"], seconds: 5, windows: 2 })])
+        game.checks.linux[0].mode = .Ab
+        let pictures = record(game, .Ab)?.start("first")?.pictures
+        assert [one.captured_at for one in pictures if one.name.starts_with("frame ")] == [.None, .Some(9.0)]
     }
     files[1] = ("evidence/ab-pin.json", kept.replace("\"uncapped\": false, \"paused\": true", "\"uncapped\": true"))
     provide { Folder(files) } { assert record(game_of([]), .Ab)?.options == ["--seconds", "5", "--windows", "2", "--uncapped"] }
@@ -225,6 +258,15 @@ test "a picture that names no start belongs only to a start without a name" {
     provide { Folder(two_starts("a/household-vulkan.log")) } {
         let got = record(game_of([]), .Household)?
         assert [one.name.clone() for one in got.start("cap144")?.pictures] == ["a/household", "a/display/02-panel"] && got.start("vulkan")?.pictures.is_empty()
+    }
+}
+
+test "a folder whose starts ran on two systems is no run, in either order" {
+    let windows = "[ 0.1] OS: Windows 11 Pro 25H2\n"
+    let mixed: fn(str, str) -> Vec<(str, str)> = { vulkan, d3d12 => [("household-d3d12.log", d3d12.clone()), ("household-vulkan.log", vulkan.clone())] }
+    provide { Folder(mixed(windows, windows)) } { assert record(game_of([]), .Household)?.system == .Windows }
+    for (vulkan, d3d12) in [(OS.clone(), windows.clone()), (windows, OS.clone())] {
+        provide { Folder(mixed(vulkan, d3d12)) } { assert (try record(game_of([]), .Household)) is .Err(problem) && problem.why.ends_with(": these are no starts of one run") && problem.why.contains("is of Windows") && problem.why.contains("is of Linux") }
     }
 }
 
@@ -364,7 +406,7 @@ test "the shots and the arrival of a trip" {
     ]
     let speed = values.Speed { trip: .Some(trip), ..speed_at([30]) }
     let log = "${panel_at("10.0", "30")}${panel_at("20.0", "60")}"
-    assert measured(log, std.text.join(walk_log.to_vec(), ""), speed) is .Some(got) && got.trip is .Some(seen) && seen.arrived && seen.distance == .Some(2.0) && seen.part_left == .Some(3.0) && seen.shots.len() == 1 && seen.shots[0].setting == 60 && [shot.len() for shot in seen.shots[0].shots] == [2, 1]
+    assert measured(log, std.text.join(walk_log.to_vec(), ""), speed) is .Some(got) && got.trip is .Some(seen) && seen.arrived && seen.distance == .Some(2.0) && seen.part_left == .Some(3.0) && seen.shots.len() == 1 && seen.shots[0].setting == 60 && [shot.reads.len() for shot in seen.shots[0].shots] == [2, 1] && [shot.began_with ?? 0.0 for shot in seen.shots[0].shots] == [70.0, 72.0]
     assert measured(log, STATUS, speed) is .Some(got) && got.trip.is_none()
 }
 
@@ -434,6 +476,21 @@ test "a table that cannot be read is refused" {
         (OF_LINUX.replace("\ta\tb\ttext\t", "\ttext\t"), "line 2 of the table of the old results has 7 columns, and its head has 9"),
     ]
     for (table, want) in cases { assert (try results(table)) is .Err(problem) && problem.why == want }
+}
+
+const SHORT_HEAD: str = "game\tcriterion\tclass\trun\tline\n"
+
+test "a row that ends before a column that is read is refused, and only the last column that nothing reads can be left out" {
+    assert (try results("${SHORT_HEAD}ub\tperf.host\treplay\tr1\n")) is .Err(problem) && problem.why == "line 2 of the table of the old results has 4 columns, and its head has 5"
+    assert results("${SHORT_HEAD}ub\tperf.host\treplay\tr1\tperf.log\n")?.len() == 1
+    assert results("game\tcriterion\tclass\trun\tline\tnote\nub\tperf.host\treplay\tr1\tperf.log\n")?.len() == 1
+}
+
+test "a result that stands twice is refused with both lines, also when only the case of the game differs" {
+    let row = "ub\tspeed.host\treplay\tr1\tspeed.log"
+    for again in ["ub\tspeed.host\treplay\tr1\tFAIL: wrong host", "UB\tspeed.host\ttext\tr2\tPASS: host"] {
+        assert (try results("$SHORT_HEAD$row\nbo\tspeed.host\treplay\tr1\tspeed.log\n$again\n")) is .Err(problem) && problem.why == "the table of the old results has `ub speed.host` twice, in line 2: `$row`, and in line 4: `$again`"
+    }
 }
 
 test "old and new agree, or the row fails, and a row that is not judged never agrees" {

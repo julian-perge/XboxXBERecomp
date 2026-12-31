@@ -1,0 +1,93 @@
+namespace core.hdr
+
+const STEPS: Vec<values.HdrStep> = [
+    values.HdrStep { commands: [], logged: "^d3d12: hdr = on, .*white at 250", says: "HDR is on", picture: .Some("on") },
+    values.HdrStep { commands: ["hdr=off"], logged: "^d3d12: hdr = off", says: "HDR is off", picture: .Some("off") },
+    values.HdrStep { commands: ["hdr=auto", "peak=200"], logged: "^d3d12: hdr = auto", says: "HDR is on" },
+]
+
+const LOG: str = """
+    [ 1.0] d3d12: hdr = on, a chain, white at 250 nits
+    [ 2.0] overlay: panel command open
+    [ 2.1] overlay: the HDR row says: HDR is on
+    [ 3.0] overlay: panel command hdr=off
+    [ 3.0] overlay: panel command apply
+    [ 13.0] d3d12: hdr = off, a chain
+    [ 14.0] overlay: the HDR row says: HDR is off
+    [ 15.0] overlay: panel command hdr=auto
+    [ 15.0] overlay: panel command peak=200
+    [ 15.0] overlay: panel command apply
+    [ 15.1] d3d12: hdr = auto, a chain
+    """
+
+priv fn limit(value: f64, direction: values.Direction) -> values.Limit { values.Limit { value, direction, accepted: .NotAccepted, limits: "a" } }
+
+priv fn logged(log: str) -> str {
+    let got = judge_logged(STEPS, core.log.lines(log), limit(10.0, .AtMost)) catch { core.evidence.Absent { field } => return "absent: $field", core.Problem { why } => return why.clone() }
+    "${if got is .Pass(_) { "pass" } else { "fail" }}: ${got.text()}"
+}
+
+test "after each HDR step the log has its line in time" {
+    assert logged(LOG) == "pass: d3d12: hdr = on, a chain, white at 250 nits; hdr=off: d3d12: hdr = off, a chain, 10.00 s (at most 10 s); hdr=auto, peak=200: d3d12: hdr = auto, a chain, 0.10 s (at most 10 s)"
+    assert logged(LOG.replace("[ 13.0]", "[ 13.1]")) == "fail: after hdr=off the line `d3d12: hdr = off, a chain` came after 10.10 s (at most 10 s)"
+    assert logged(LOG.replace("white at 250", "white at 80")) == "fail: after the start the log has no line `^d3d12: hdr = on, .*white at 250`"
+    assert logged(LOG.replace("d3d12: hdr = auto", "d3d12: hdr = on")) == "fail: after hdr=auto, peak=200 the log has no line `^d3d12: hdr = auto`"
+    assert logged(LOG.replace("command peak=200", "command peak=300")) == "absent: panel commands hdr=auto, peak=200 in the log"
+}
+
+test "the line of a step does not count for the step before it" {
+    let late = LOG.replace("[ 13.0] d3d12: hdr = off, a chain\n", "").replace("[ 15.1] d3d12: hdr = auto, a chain", "[ 15.1] d3d12: hdr = auto, a chain\n[ 15.2] d3d12: hdr = off, a chain")
+    assert logged(late) == "fail: after hdr=off the log has no line `^d3d12: hdr = off`"
+}
+
+priv fn says(log: str) -> str {
+    let got = judge_says(STEPS, core.log.lines(log)) catch { core.evidence.Absent { field } => return "absent: $field", core.Problem { why } => return why.clone() }
+    "${if got is .Pass(_) { "pass" } else { "fail" }}: ${got.text()}"
+}
+
+test "the HDR row says the state after each step that has a picture" {
+    assert says(LOG) == "pass: the start: HDR is on; hdr=off: HDR is off"
+    assert says(LOG.replace("says: HDR is off", "says: HDR is off, or not")) == "fail: after hdr=off the HDR row says `HDR is off, or not`, expected `HDR is off`"
+    assert says(LOG.replace("the HDR row says: HDR is off", "nothing")) == "fail: after hdr=off the log does not say what the HDR row says"
+}
+
+test "a row that the panel logs between two commands is of the step before" {
+    let steps = STEPS.clone()
+    steps[2].picture = .Some("auto")
+    let between = "${LOG.replace("command hdr=auto\n", "command hdr=auto\n[ 15.0] overlay: the HDR row says: HDR is off\n").trim_end()}\n[ 16.0] overlay: the HDR row says: HDR is on\n"
+    assert logged(between) == logged(LOG)
+    assert judge_says(steps, core.log.lines(between))? == core.Verdict.passed(3).saw("the start: HDR is on; hdr=off: HDR is off; hdr=auto, peak=200: HDR is on")
+    assert logged(LOG.replace("command hdr=auto\n", "command hdr=auto\n[ 15.0] overlay: panel command close\n")) == "absent: panel commands hdr=auto, peak=200 in the log"
+}
+
+test "the steps are those of the display" {
+    let one = STEPS.slice(0, 1)
+    let hdr = values.Hdr { before: "before", on_hdr_display: STEPS, on_sdr_display: one, saved_as: "hdr" }
+    let display: fn(bool, bool) -> core.record.HdrDisplay = { is_there, has_window => core.record.HdrDisplay { is_there, has_window } }
+    assert steps(hdr, display(true, true)).len() == 3 && steps(hdr, display(false, false)).len() == 1
+    assert judge_window(display(true, true)) is .Pass(_) && judge_window(display(true, false)) == .Fail("the window of the game is not on the display that Windows runs in HDR")
+}
+
+priv fn window(panel: u64, light: u8) -> image.Image {
+    let pixels: Vec<u8> = []
+    for y in 0..100u64 {
+        for x in 0..100u64 {
+            let of_the_panel = x >= 40 && x < 60 && y >= 30 && y < 70 && (y - 30) * 20 + x - 40 < panel
+            for channel in [if of_the_panel { light } else { 250 }, light, light, 255] { pixels.push(channel) }
+        }
+    }
+    image.Image { w: 100, h: 100, pixels: move pixels }
+}
+
+priv fn panel(panel: u64, light: u8, is_open: bool) -> str {
+    let got = judge_panel("a", window(panel, light), limit(0.6, .AtLeast), is_open)
+    "${if got is .Pass(_) { "pass" } else { "fail" }}: ${got.text()}"
+}
+
+test "the open panel is dark and has one colour in the middle of the window" {
+    assert panel(480, 40, true) == "pass: `a`: one colour in 0.60 (at least 0.60) of the middle, median 40, 40, 40"
+    assert panel(479, 40, true).starts_with("fail: the window does not show the settings panel: `a`: one colour in 0.59")
+    assert panel(800, 99, true).starts_with("pass: ") && panel(800, 100, true).starts_with("fail: ") && panel(800, 100, true).ends_with(", which is not the dark grey of the panel")
+    assert panel(480, 40, false).starts_with("fail: the window looks like the settings panel before it opened") && panel(479, 40, false).starts_with("pass: ")
+    assert judge_panel("a", image.Image { w: 1, h: 1, pixels: [1, 1, 1, 255] }, limit(0.6, .AtLeast), false) == .Fail("the picture `a` has no pixels")
+}

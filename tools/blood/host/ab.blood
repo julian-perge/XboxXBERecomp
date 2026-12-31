@@ -12,7 +12,7 @@ const SPARE_S: u64 = 10
 priv fn seconds_since(from: u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - from).to_f64() / 1000000000.0 }
 
 /// The game logs a second a little late, so a turn may take three times its seconds.
-priv fn longest_turn(seconds: u64) -> f64 { (3 * (seconds + 1) + SPARE_S).to_f64() }
+pub fn longest_turn(seconds: u64) -> f64 { (3 * (seconds + 1) + SPARE_S).to_f64() }
 
 priv fn turn_the_code(turns: values.Turns, is_old: bool, folder: str) needs { std.sys.Fs } fails { core.Problem } {
     for name in turns.switches {
@@ -64,11 +64,11 @@ priv fn limit_of_the_switches(check: values.Check) -> values.Limit fails { core.
     fail core.Problem { why: "no row of the mode ${check.mode.name()} limits the time until the log names the switches" }
 }
 
-/// The files that turn the old code on go away also when a turn fails or a signal ends the check.
-pub fn turns(of_the_table: values.Turns, setting: host.acts.Setting, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+/// `frames` is the start of the name of each picture. The files that turn the old code on go away also when a turn fails or a signal ends the check.
+pub fn turns(of_the_table: values.Turns, frames: str, setting: host.acts.Setting, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let turns = core.ab.with_options(of_the_table, setting.options)
     let folder = running.stage().captures()
-    let done: Result<(), core.run.Broken> = try { .Ok(each_turn(turns, setting, folder, mut running, mut start)?) } catch {
+    let done: Result<(), core.run.Broken> = try { .Ok(each_turn(turns, frames, setting, folder, mut running, mut start)?) } catch {
         core.Problem { why } => .Err(.Problem(why)),
         core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
     }
@@ -76,10 +76,10 @@ pub fn turns(of_the_table: values.Turns, setting: host.acts.Setting, mut running
     if done is .Err(broken) { broken.raise<()>()? }
 }
 
-priv fn each_turn(turns: values.Turns, setting: host.acts.Setting, folder: str, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+priv fn each_turn(turns: values.Turns, frames: str, setting: host.acts.Setting, folder: str, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let within = limit_of_the_switches(setting.check)?
     refuse_another_scene(setting, start)?
-    start.turns = .Some([])
+    if start.turns.is_none() { start.turns = .Some([]) }
     for number in 1..=core.ab.TURNS_OF_A_WINDOW * turns.windows {
         let is_old = number % core.ab.TURNS_OF_A_WINDOW == 1
         let from_line = running.log()?.len()
@@ -91,7 +91,7 @@ priv fn each_turn(turns: values.Turns, setting: host.acts.Setting, folder: str, 
         start.turns = .Some(all)
         wait_for_the_seconds(turns.seconds, line, mut running)?
         let .Some(capture) = host.captures.take_now(mut running, A_CAPTURE_WITHIN)? else { fail core.Problem { why: "the game wrote no capture after turn $number" } }
-        host.acts.keep(capture, "${core.ab.FRAMES}$number", .None, setting.folder, running, mut start)?
+        host.acts.keep(capture, "$frames$number", .None, setting.folder, running, mut start)?
     }
 }
 
@@ -125,7 +125,7 @@ pub fn open_pause_menu(names: (str, str), setting: host.acts.Setting, mut runnin
         let _ = running.wait_for_end(BEHIND_THE_MENU)?
         let tried = core.record.Start.with_nothing(start.name)
         for name in [names.0.clone(), names.1.clone()] {
-            let seen = host.captures.finished(running.stage().captures(), .All)?
+            let seen = host.captures.begun(running.stage().captures())?
             let .Some(capture) = host.captures.next(mut running, seen, A_NEW_FRAME_WITHIN)? else {
                 fail core.Problem { why: running.why_it_stopped()? ?? "the game wrote no new capture of its pause menu" }
             }

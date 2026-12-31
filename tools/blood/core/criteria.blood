@@ -19,11 +19,29 @@ pub fn walks(acts: Vec<values.Act>) -> Vec<values.Walk> {
 }
 
 pub fn not_ported(check: values.Check) -> Vec<str> {
-    [row.id.clone() for row in check.rows if [judge is .Later { .. } for judge in row.leaves()].contains(true)]
+    let rows = check.rows.clone()
+    if check.with_a_named_renderer() is .Some(named) { rows.append_cloned(named.rows) }
+    [row.id.clone() for row in rows if [judge is .Later { .. } for judge in row.leaves()].contains(true)]
 }
 
-pub fn not_driven(check: values.Check) -> Vec<str> {
-    if check.visit.is_none() && !(check.mode is .Build) { ["its starts"] } else { [] }
+/// The starts and the acts of the mode that no check can do on this system.
+pub fn not_driven(check: values.Check, system: values.System) -> Vec<str> {
+    let out: Vec<str> = []
+    let on_windows = system is .Windows
+    if check.visit.is_none() && !(check.mode is .Build) { out.push("its starts") }
+    for act in check.acts() {
+        let what = match act {
+            .KeepOnTop(_) if !on_windows => "a window above the others",
+            .MoveToHdrDisplay if !on_windows => THE_MOVE.clone(),
+            .HdrRows(_) if !on_windows => THE_HDR_ROWS.clone(),
+            .LookAtIcons if !on_windows => THE_ICONS.clone(),
+            .Build(.Kill) if on_windows => "the end of a game that the check kills",
+            .Build(.LookAtCompilers(when)) if on_windows => compilers_seen(when),
+            _ => continue,
+        }
+        if !out.contains(what) { out.push(what) }
+    }
+    out
 }
 
 const SYSTEMS: Vec<values.System> = [.Macos, .Windows, .Linux]
@@ -35,38 +53,59 @@ pub fn faults(game: values.Game) -> Vec<str> {
         for check in game.checks.on(system) {
             let mode = "${system.name()} ${check.mode.name()}"
             if !seen.insert(check.mode.name()) { out.push("$mode: the mode stands twice") }
-            if check.rows.is_empty() { out.push("$mode: the mode has no criterion") }
-            for row in check.rows {
-                if !seen.insert(row.id.clone()) { out.push("$mode: ${row.id} stands twice") }
-                if !row.id.starts_with("${check.mode.name()}.") { out.push("$mode: ${row.id} does not start with the name of its mode") }
-                if row.starts.is_empty() { out.push("$mode: ${row.id} names no start of the game") }
-                if row.judge is .LateFramesToldOnly(_) && row.may_skip != .Some(.NoLimitForLateFrames) { out.push("$mode: ${row.id} is always `not run`, and its row does not allow that") }
-            }
-            for limit in limits(check) { if !holds(game.limits, limit) { out.push("$mode: the limit of ${limit.text()} ${limit.limits} is not in the list of limits of the game") } }
-            for what in without_a_deadline(check) { out.push("$mode: no row limits the time of $what") }
-            for what in stops_by_no_row(check) { out.push("$mode: $what") }
-            for what in walks_on(check) { out.push("$mode: $what") }
-            if (try core.rates.speed_of(check)) is .Ok(speed) && speed.camera is .Some(camera) && camera.menu_is_open.is_empty() { out.push("$mode: the camera does not say when the pause menu is open") }
-            if game.run is .Some(run) {
-                for row in check.rows { for judge in row.leaves() { if judge is .BridgeAnswers(within) && within.value != run.pace.connect.count { out.push("$mode: ${row.id} allows ${within.text()} s, and a start waits ${values.number_text(run.pace.connect.count)} s") } } }
-            }
-            let starts: Set<str> = Set.new()
-            for visit in check.visits() { if !starts.insert(visit.start.clone()) { out.push("$mode: the start ${visit.start} stands twice") } }
-            for want in wants(check) {
-                if starts.len() > 0 && !starts.contains(want.start) { out.push("$mode: ${want.id} names the start ${want.start}, and no visit has it"); continue }
-                if want.what is .Some(what) && !given(check, want.start).contains(what) { out.push("$mode: ${want.id} needs $what, and nothing in the visit gives it") }
-            }
+            out.append_move(faults_in(game, check, mode, mut seen))
+            let of_its_own: Set<str> = Set.new()
+            if check.with_a_named_renderer() is .Some(named) { out.append_move(faults_in(game, named, "$mode ${values.RENDERER_OPTION}", mut of_its_own)) }
         }
     }
     out
 }
 
-pub enum Timed { Panel, Cursor, Quit, Picture { name: str }, Compilers { when: str }, Signal }
+priv fn faults_in(game: values.Game, check: values.Check, mode: str, mut seen: Set<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    if check.rows.is_empty() { out.push("$mode: the mode has no criterion") }
+    for row in check.rows {
+        if !seen.insert(row.id.clone()) { out.push("$mode: ${row.id} stands twice") }
+        if !row.id.starts_with("${check.mode.name()}.") { out.push("$mode: ${row.id} does not start with the name of its mode") }
+        if row.starts.is_empty() { out.push("$mode: ${row.id} names no start of the game") }
+        for start in row.starts { if row.leaves_in(start).is_empty() { out.push("$mode: ${row.id} has no demand for the start $start") } }
+        for start in starts_in(row.judge) { if !row.starts.contains(start) { out.push("$mode: ${row.id} has a demand for the start $start, and the row does not name it") } }
+        if row.judge is .LateFramesToldOnly(_) && row.may_skip != .Some(.NoLimitForLateFrames) { out.push("$mode: ${row.id} is always `not run`, and its row does not allow that") }
+    }
+    for limit in limits(check) { if !holds(game.limits, limit) { out.push("$mode: the limit of ${limit.text()} ${limit.limits} is not in the list of limits of the game") } }
+    for what in without_a_deadline(check) { out.push("$mode: no row limits the time of $what") }
+    for what in stops_by_no_row(check) { out.push("$mode: $what") }
+    for what in walks_on(check) { out.push("$mode: $what") }
+    for what in stops_too_early(check) { if !out.contains("$mode: $what") { out.push("$mode: $what") } }
+    if (try core.rates.speed_of(check)) is .Ok(speed) && speed.camera is .Some(camera) && camera.menu_is_open.is_empty() { out.push("$mode: the camera does not say when the pause menu is open") }
+    if game.run is .Some(run) {
+        for row in check.rows { for judge in row.leaves() { if judge is .BridgeAnswers(within) && within.value != run.pace.connect.count { out.push("$mode: ${row.id} allows ${within.text()} s, and a start waits ${values.number_text(run.pace.connect.count)} s") } } }
+    }
+    let starts: Set<str> = Set.new()
+    for visit in check.visits() { if !starts.insert(visit.start.clone()) { out.push("$mode: the start ${visit.start} stands twice") } }
+    for want in wants(check) {
+        if starts.len() > 0 && !starts.contains(want.start) { out.push("$mode: ${want.id} names the start ${want.start}, and no visit has it"); continue }
+        if want.what is .Some(what) && !given(check, want.start).contains(what) { out.push("$mode: ${want.id} needs $what, and nothing in the visit gives it") }
+    }
+    out
+}
+
+priv fn starts_in(judge: values.Judge) -> Vec<str> {
+    if judge is .InStart { start, .. } { return [start.clone()] }
+    let .All(of) = judge else { return [] }
+    let out: Vec<str> = []
+    for one in of { out.append_move(starts_in(one)) }
+    out
+}
+
+pub enum Timed { Panel, Cursor, Quit, Picture { name: str }, Compilers { when: str }, Signal, HdrLine, Uncapped }
 
 pub fn Timed.text(t: Timed) -> str {
     match t {
         .Panel => "the panel commands", .Cursor => A_CLOSED_PANEL.clone(), .Quit => THE_QUIT.clone(), .Picture(name) => picture_named(name), .Compilers(when) => compilers_seen(when),
         .Signal => THE_SIGNAL.clone(),
+        .HdrLine => "the line of the log after an HDR row",
+        .Uncapped => "the end of the frame limit",
     }
 }
 
@@ -80,6 +119,8 @@ pub fn deadline(check: values.Check, of: Timed) -> values.Limit fails { core.Pro
             (.PictureInTime { picture, within }, .Picture(name)) => if picture == name { return within.clone() },
             (.NoCompilerLeft { when, within: .Some(limit) }, .Compilers(moment)) => if when == moment { return limit.clone() },
             (.EndedOnSignal(within), .Signal) => return within.clone(),
+            (.HdrLogged(within), .HdrLine) => return within.clone(),
+            (.UncappedInTime(within), .Uncapped) => return within.clone(),
             _ => {}
         }
     }
@@ -96,6 +137,10 @@ priv fn timed_by(act: values.Act) -> Vec<Timed> {
         .DisplayRows(display) => [.Panel, .Picture(display.panel_picture.clone())],
         .Pad(.PressUntilDraws { picture, .. }) => [.Picture(picture.clone())],
         .Build(.AskToEnd) => [.Signal],
+        .WaitForBox { picture, .. } => [.Picture(picture.clone())],
+        .HdrRows(_) => [.Panel, .HdrLine],
+        .TurnUncapped | .UncappedTurns(_) => [.Uncapped],
+        .KeepOnTop(_) | .MoveToHdrDisplay | .LookAtIcons | .KeepSettings(_) | .MeasureSeconds { .. } => [],
         .Walk(_) | .Frame(_) | .AskState { .. } | .PauseCaptures(_) | .Capture(_) | .WaitForLine(_) | .Stay(_) | .MustHold { .. } | .NewestCapture(_) | .KeepPicture { .. } | .Pad(_) | .Build(_) | .Turns(_) | .OpenPauseMenu { .. } => [],
     }
 }
@@ -136,7 +181,7 @@ priv fn wants(check: values.Check) -> Vec<Want> {
     for row in check.rows {
         for start in row.starts {
             let all: Vec<str> = []
-            for judge in row.leaves() { out.append_move(others_in(judge, row.id)); all.append_move(needs_of(judge)) }
+            for judge in row.leaves_in(start) { out.append_move(others_in(judge, row.id)); all.append_move(needs_of(judge)) }
             if all.is_empty() { out.push(Want { id: row.id.clone(), start: start.clone(), what: .None }) }
             for what in all { out.push(Want { id: row.id.clone(), start: start.clone(), what: .Some(what.clone()) }) }
         }
@@ -145,8 +190,21 @@ priv fn wants(check: values.Check) -> Vec<Want> {
 }
 
 priv fn others_in(judge: values.Judge, id: str) -> Vec<Want> {
-    match judge { .Compiles(.FewerThan(start)) => [Want { id: id.clone(), start: start.clone(), what: .None }], .Compiles(.AsManyAs(start)) => [Want { id: id.clone(), start: start.clone(), what: .None }], _ => [] }
+    match judge {
+        .Compiles(.FewerThan(start)) => [want(id, start, .None)],
+        .Compiles(.AsManyAs(start)) => [want(id, start, .None)],
+        .LibrarySince { when, start, .. } => [want(id, start, .Some(files_seen(when)))],
+        .ObjectsSince { when, start, is: .Same } => [want(id, start, .Some(files_seen(when)))],
+        .ObjectsSince { when, start, is: .EachNew(first) } => [want(id, start, .Some(files_seen(when))), want(id, first, .Some(files_seen(when)))],
+        _ => [],
+    }
 }
+
+priv fn want(id: str, start: str, what: Option<str>) -> Want { Want { id: id.clone(), start: start.clone(), what: what.clone() } }
+
+priv fn files_seen(when: str) -> str { "the look at the files $when" }
+
+priv fn windows_seen(when: str) -> str { "the look at the windows $when" }
 
 priv fn after_the_looks(pictures: Vec<str>) -> Vec<str> {
     let out = [picture_named(picture) for picture in pictures]
@@ -168,8 +226,15 @@ const A_MEASUREMENT: str = "a measurement of the speed"
 const THE_DISPLAY_ROWS: str = "the display rows"
 const THE_SIGNAL: str = "the signal to end"
 const THE_TURNS: str = "the turns of the old and the new code"
+const THE_UNCAPPED_TURNS: str = "the turns without the frame limit"
+const THE_SECONDS: str = "the measured seconds"
 const THE_VIRTUAL_PAD: str = "the virtual pad"
 const A_STAY: str = "a stay in the scene"
+const AN_OPEN_PANEL: str = "the open settings panel"
+const A_RENDERER: str = "the name of a renderer"
+const THE_HDR_ROWS: str = "the HDR rows"
+const THE_MOVE: str = "the move to the HDR display"
+const THE_ICONS: str = "the look at the icons of the window"
 
 priv fn compilers_seen(when: str) -> str { "the look at the compilers $when" }
 
@@ -190,6 +255,7 @@ priv fn needs_of(judge: values.Judge) -> Vec<str> {
         .StateAt { name, .. } => ["the answer `$name`"],
         .Picture { picture, .. } => [picture_named(picture)],
         .PictureExists(picture) => [picture_named(picture)],
+        .NoBars { picture, .. } => [picture_named(picture)],
         .PictureInTime { picture, .. } => [picture_named(picture)],
         .Draws { picture, .. } => [picture_named(picture)],
         .LateFrames { borders, .. } => borders_of(borders),
@@ -199,11 +265,19 @@ priv fn needs_of(judge: values.Judge) -> Vec<str> {
         .Cursor { .. } => [A_CLOSED_PANEL],
         .Quit { .. } => [THE_QUIT],
         .Speed { .. } => [A_MEASUREMENT],
-        .Boxes { .. } | .PanelRows { .. } | .PanelCapLabel { .. } => [THE_DISPLAY_ROWS],
+        .Boxes { .. } => [THE_DISPLAY_ROWS],
+        .PanelRows { .. } | .PanelCapLabel { .. } | .PanelSays { .. } => [AN_OPEN_PANEL],
+        .Box { picture, .. } => [picture_named(picture)],
+        .ShowsPanel { picture, .. } => [picture_named(picture)],
+        .HdrLogged { .. } | .HdrRowSays | .HdrPictures { .. } => [THE_HDR_ROWS],
+        .WindowOnHdrDisplay => [THE_MOVE],
+        .WindowIcons => [THE_ICONS],
+        .DrawsWithItsRenderer => [A_RENDERER],
         .SettingsSaved { when, .. } => [settings_named(when)],
         .ProgressBar { picture, .. } => [picture_named(picture)],
-        .WindowShown(when) => ["the look at the windows $when"],
-        .Files { when, .. } => ["the look at the files $when"],
+        .WindowShown(when) => [windows_seen(when)],
+        .WindowOfClass { when, .. } => [windows_seen(when)],
+        .Files { when, .. } => [files_seen(when)],
         .NoCompilerLeft { when, .. } => [compilers_seen(when)],
         .EndedOnSignal { .. } => [THE_SIGNAL],
         .DrawsOutside { picture, .. } => [picture_named(picture)],
@@ -211,11 +285,19 @@ priv fn needs_of(judge: values.Judge) -> Vec<str> {
         .Stayed(_) => [A_STAY],
         .Pad(part) => match part { .Opens { from, .. } => [THE_VIRTUAL_PAD, mark_named(from)], .NoOtherButton(from) => [mark_named(from)], .States { .. } | .Taken(_) => [THE_VIRTUAL_PAD], .LookedAfter { picture, from, .. } => [picture_named(picture), picture_named(from)], .PressedAfter { pictures, .. } => after_the_looks(pictures), .PortRead(_) | .NoOtherPad => [] },
         .Ab(_) => [THE_TURNS],
+        .AbUncapped(_) => [THE_UNCAPPED_TURNS],
+        .Perf(part) => if part is .EndFrame { picture, .. } { [THE_SECONDS, picture_named(picture)] } else { [THE_SECONDS] },
+        .LooksOther { first, then, .. } => [picture_named(first), picture_named(then)],
+        .SavedDisc(when) => [settings_named(when)],
+        .CompiledEach(when) => [files_seen(when)],
+        .LibrarySince { when, .. } => [files_seen(when)],
+        .ObjectsSince { when, .. } => [files_seen(when)],
+        .UncappedInTime { .. } | .NamesItsRun | .TwoLabels | .SkinFiles { .. } => [],
         .HiddenFolders(folders) => [hidden_folder(folder) for folder in folders],
         .CompilerOfTheApp(when) => [programs_seen(when)],
         .RendererOfTheApp(when) => [libraries_seen(when)],
         .Released(step) => [release_step(step)],
-        .StageWithoutLibrary | .SavedGame | .LauncherScript { .. } | .OnlyWith { .. } | .OnlyWithout { .. } => [],
+        .StageWithoutLibrary | .SavedGame | .LauncherScript { .. } | .OnlyWith { .. } | .OnlyWithout { .. } | .InStart { .. } | .OnHdrDisplay { .. } | .OnSdrDisplay { .. } => [],
         .Host | .Xbe | .BuildExit | .Program { .. } | .StageReady | .BridgeAnswers { .. } | .NoCrash | .StateMarks | .PanelTook { .. } | .Icon | .SettingsLoaded { .. } | .Logged { .. } | .NotLogged { .. } | .Compiles { .. } | .All { .. } | .Later { .. } => [],
     }
 }
@@ -228,8 +310,9 @@ priv fn borders_of(borders: values.FrameBorders) -> Vec<str> {
 
 priv fn given_by_the_build(act: values.BuildAct) -> Vec<str> {
     match act {
-        .LookAtWindows(when) => ["the look at the windows $when"],
-        .LookAtFiles(when) => ["the look at the files $when"],
+        .LookAtWindows(when) => [windows_seen(when)],
+        .WatchWindows { when, .. } => [windows_seen(when)],
+        .LookAtFiles(when) => [files_seen(when)],
         .LookAtCompilers(when) => [compilers_seen(when)],
         .WatchCompilers { when, .. } => [programs_seen(when)],
         .LookAtLibraries(when) => [libraries_seen(when)],
@@ -242,13 +325,28 @@ priv fn given(check: values.Check, start: str) -> Vec<str> {
     let out: Vec<str> = []
     for step in core.packaged.steps_before_the_start(check.mode) { out.push(release_step(step)) }
     for step in core.packaged.steps_after_the_play(check.mode) { out.push(release_step(step)) }
-    let acts: Vec<values.Act> = []
     for visit in check.visits() {
         if visit.start != start { continue }
-        acts.append_cloned(visit.acts)
+        out.append_move(given_by_acts(visit.acts))
+        if visit.renderer != .OfTheSystem { out.push(A_RENDERER.clone()) }
         for folder in visit.hides { out.push(hidden_folder(folder)) }
     }
-    out.append_move(given_by_the_acts(acts))
+    out
+}
+
+pub fn gives_picture(acts: Vec<values.Act>, name: str) -> bool { given_by_acts(acts).contains(picture_named(name)) }
+
+/// A walk that stops at a picture whose bars its row refuses is lost, although the next picture could have been a right one.
+priv fn stops_too_early(check: values.Check) -> Vec<str> {
+    let wanted: Vec<(str, values.Bars)> = []
+    for row in check.rows { for leaf in row.leaves() { if leaf is .NoBars { bars, .. } { wanted.push((row.id.clone(), bars.clone())) } } }
+    let out: Vec<str> = []
+    for walk in walks(check.acts()) {
+        for step in walk.steps {
+            let .StandStill { still, .. } = step else { continue }
+            for (id, bars) in wanted { if still.bars != bars { out.push("the walk ${walk.name} finds a cutscene where less than ${still.bars.lit.text()} of the bars is lit, and $id where less than ${bars.lit.text()} is") } }
+        }
+    }
     out
 }
 
@@ -262,18 +360,18 @@ priv fn walks_on(check: values.Check) -> Vec<str> {
             let held = known_before_the_start(check, visit.start)
             for act in before { if act is .MustHold(rows) { held.append_cloned(rows) } }
             for row in check.rows {
-                if row.starts.contains(visit.start) && !held.contains(row.id) && is_known_by(row, before) { out.push("the start ${visit.start} takes a counted walk and does not look first if ${row.id} holds") }
+                if row.starts.contains(visit.start) && !held.contains(row.id) && is_known_by(row.leaves_in(visit.start), before) { out.push("the start ${visit.start} takes a counted walk and does not look first if ${row.id} holds") }
             }
         }
     }
     out
 }
 
-priv fn is_known_by(row: values.Row, acts: Vec<values.Act>) -> bool {
-    let given = given_by_the_acts(acts)
+priv fn is_known_by(leaves: Vec<values.Judge>, acts: Vec<values.Act>) -> bool {
+    let given = given_by_acts(acts)
     let waited_for = [line.clone() for act in acts if act is .WaitForLine(line)]
     let count: u64 = 0
-    for leaf in row.leaves() {
+    for leaf in leaves {
         if leaf is .Logged(line) && waited_for.contains(line) { continue }
         let needs = needs_of(leaf)
         let is_known = match leaf {
@@ -287,10 +385,21 @@ priv fn is_known_by(row: values.Row, acts: Vec<values.Act>) -> bool {
     count > 0
 }
 
-priv fn given_by_the_acts(acts: Vec<values.Act>) -> Vec<str> {
+priv fn given_by_acts(acts: Vec<values.Act>) -> Vec<str> {
     let out: Vec<str> = []
     for act in acts {
         match act {
+            .WaitForBox { picture, .. } => out.push(picture_named(picture)),
+            .MoveToHdrDisplay => out.push(THE_MOVE.clone()),
+            .LookAtIcons => out.push(THE_ICONS.clone()),
+            .KeepSettings(when) => out.push(settings_named(when)),
+            .MeasureSeconds { picture, .. } => { out.push(THE_SECONDS.clone()); out.push(picture_named(picture)) }
+            .KeepOnTop(_) | .TurnUncapped => {}
+            .UncappedTurns(_) => out.push(THE_UNCAPPED_TURNS.clone()),
+            .HdrRows(hdr) => {
+                out.append_move([THE_HDR_ROWS.clone(), AN_OPEN_PANEL.clone(), picture_named(hdr.before), settings_named(hdr.saved_as)])
+                for steps in [hdr.on_hdr_display.clone(), hdr.on_sdr_display.clone()] { for step in steps { if step.picture is .Some(picture) { out.push(picture_named(picture)) } } }
+            }
             .Stay(_) => out.push(A_STAY.clone()),
             .NewestCapture(picture) => out.push(picture_named(picture)),
             .KeepPicture { picture, .. } => out.push(picture_named(picture)),
@@ -312,7 +421,10 @@ priv fn given_by_the_acts(acts: Vec<values.Act>) -> Vec<str> {
             }
             .Cursor => out.push(A_CLOSED_PANEL.clone()),
             .Quit => out.push(THE_QUIT.clone()),
-            .DisplayRows(display) => { out.push(THE_DISPLAY_ROWS.clone()); out.push(picture_named(display.panel_picture)); out.push(settings_named(display.saved_as)) }
+            .DisplayRows(display) => {
+                out.append_move([THE_DISPLAY_ROWS.clone(), AN_OPEN_PANEL.clone(), picture_named(display.panel_picture), settings_named(display.saved_as)])
+                if (try core.display.steps(display)) is .Ok(steps) { for step in steps { out.push(picture_named(step.picture)) } }
+            }
             .PauseCaptures(_) | .MustHold(_) => {}
         }
     }
@@ -340,7 +452,9 @@ pub fn limits(check: values.Check) -> Vec<values.Limit> {
             .Walk(walk) => out.append_move(limits_of_steps(walk)),
             .WaitForDraws { limits, .. } => out.append_cloned(limits),
             .WaitForLine(line) => if line.within is .Some(within) { out.push(within.clone()) },
+            .WaitForBox { limits, rule, .. } => { out.append_cloned(limits); out.append_cloned([rule.offset.clone(), rule.smaller.clone()]) }
             .Build(.WatchCompilers { until, .. }) => if until.within is .Some(within) { out.push(within.clone()) },
+            .Build(.WatchWindows { until, .. }) => if until.within is .Some(within) { out.push(within.clone()) },
             .Pad(.PressUntilDraws { limits, none_of, .. }) => { out.append_cloned(limits); out.append_cloned(none_of) }
             .Measure(speed) => if speed.trip is .Some(trip) { out.append_move(limits_of_steps(trip.walk)); out.append_move(limits_of_steps(trip.destination)) },
             _ => {}
@@ -381,6 +495,7 @@ priv fn limits_of(judge: values.Judge) -> Vec<values.Limit> {
         .Speed(part) => limits_of_speed(part),
         .DrawsOutside { limit, .. } => [limit.clone()],
         .HoldsStill { draws, pixels, bars, .. } => [draws.clone(), pixels.clone(), bars.lit.clone()],
+        .NoBars { bars, .. } => [bars.lit.clone()],
         .Stayed(time) => [time.clone()],
         .Pad(part) => match part {
             .PortRead(within) => [within.clone()],
@@ -397,6 +512,26 @@ priv fn limits_of(judge: values.Judge) -> Vec<values.Limit> {
             .NoOtherButton(_) | .NoOtherPad => [],
         },
         .Ab(part) => limits_of_ab(part),
+        .AbUncapped(part) => limits_of_ab(part),
+        .Perf(part) => match part {
+            .LeastDraws(least) => [least.clone()],
+            .DrawsHold(change) => [change.clone()],
+            .DrawsWanted(off) => [off.clone()],
+            .EndFrame { rule, least, .. } => {
+                let out = limits_of_picture(rule)
+                out.push(least.clone())
+                out
+            }
+            .NoShaderBuilt | .WalkDoneFirst | .NoCapture => [],
+        },
+        .UncappedInTime(within) => [within.clone()],
+        .LooksOther { least, .. } => [least.clone()],
+        .NamesItsRun | .TwoLabels | .SkinFiles { .. } | .SavedDisc { .. } | .CompiledEach { .. } | .LibrarySince { .. } | .ObjectsSince { .. } | .WindowOfClass { .. } => [],
+        .Box { rule, .. } => [rule.offset.clone(), rule.smaller.clone()],
+        .HdrLogged(within) => [within.clone()],
+        .HdrPictures(one_colour) => [one_colour.clone()],
+        .ShowsPanel { one_colour, .. } => [one_colour.clone()],
+        .DrawsWithItsRenderer | .PanelSays { .. } | .WindowOnHdrDisplay | .HdrRowSays | .WindowIcons | .InStart { .. } | .OnHdrDisplay { .. } | .OnSdrDisplay { .. } => [],
         .StageWithoutLibrary | .SavedGame | .HiddenFolders { .. } | .CompilerOfTheApp { .. } | .RendererOfTheApp { .. } | .Released { .. } | .LauncherScript { .. } | .OnlyWith { .. } | .OnlyWithout { .. } => [],
         .Host | .Xbe | .BuildExit | .StageReady | .Walk { .. } | .StateAt { .. } | .NoCrash | .PictureExists { .. } | .StateMarks | .Icon | .PanelCapLabel { .. } | .SettingsSaved { .. } | .SettingsLoaded { .. } | .NotLogged { .. } | .WindowShown { .. } | .Files { .. } | .Compiles { .. } | .All { .. } | .Later { .. } => [],
     }
@@ -415,7 +550,7 @@ priv fn limits_of_ab(part: values.AbPart) -> Vec<values.Limit> {
         .LastFrame { rule, .. } => limits_of_picture(rule),
         .LastFrameDraws(limit) => [limit.clone()],
         .StillPixels(limit) => [limit.clone()],
-        .Switched | .Seconds | .NoShaderBuilt | .NoCapture | .StillDrawLines => [],
+        .Switched | .Seconds | .NoShaderBuilt | .NoCapture | .StillDrawLines | .ScaledMedians => [],
     }
 }
 

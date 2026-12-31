@@ -35,6 +35,13 @@ pub fn whole(picture: view image.Image) fails { core.Problem } {
     let _ = image.source_bytes(picture, image.MAX_RASTER_PIXELS) catch { e => fail core.Problem { why: "a picture of ${picture.w}x${picture.h} cannot be judged: $e" } }
 }
 
+pub fn is_same(one: view image.Image, other: view image.Image) -> bool {
+    if one.w != other.w || one.h != other.h { return false }
+    let (p, q) = (one.pixels.view_of(), other.pixels.view_of())
+    for i in 0..p.len() / 4 { if p[4 * i..4 * i + 3] != q[4 * i..4 * i + 3] { return false } }
+    true
+}
+
 pub fn size_of(picture: view image.Image) -> values.Size { values.Size { width: picture.w.to_i64(), height: picture.h.to_i64() } }
 
 pub fn scaled(picture: view image.Image, size: values.Size) -> image.Image fails { core.Problem } {
@@ -114,6 +121,24 @@ pub fn judge(look: Look, rule: values.PictureRule, part: values.PicturePart) -> 
     core.Verdict.passed(shown.len() * (look.size.width * look.size.height).to_u64()).saw(std.text.join(shown, ", "))
 }
 
+const ANOTHER_COLOUR: u8 = 24
+
+priv fn is_another_colour(a: [u8], b: [u8], at: u64) -> bool {
+    for channel in at..at + 3 { if std.num.max(a[channel], b[channel]) - std.num.min(a[channel], b[channel]) > ANOTHER_COLOUR { return true } }
+    false
+}
+
+pub fn judge_other(first: view image.Image, then: view image.Image, least: values.Limit) -> core.Verdict fails { core.Problem } {
+    whole(first)?
+    whole(then)?
+    if first.w != then.w || first.h != then.h { return .Fail("the pictures have ${first.w}x${first.h} and ${then.w}x${then.h} pixels") }
+    let count = first.pixels.len() / 4
+    let other: u64 = 0
+    for i in 0..count { if is_another_colour(first.pixels.view_of(), then.pixels.view_of(), 4 * i) { other += 1 } }
+    let part = core.measured.one(other.to_f64() / count.to_f64(), .Share, [least.clone()])
+    if part.holds() { core.Verdict.passed(count).saw("${part.text} of the pixels change") } else { .Fail("only ${part.text} of the pixels change") }
+}
+
 pub fn draws_in(list: str) -> u64 {
     let draws: u64 = 0
     for line in list.split("\n") {
@@ -189,7 +214,17 @@ pub fn is_chosen(picture: view image.Image, control: values.Control) -> bool {
     all > 0 && warm.to_f64() / all.to_f64() > WARM_SHARE_OF_A_CHOSEN_CONTROL
 }
 
+pub fn judge_no_bars(name: str, picture: view image.Image, bars: values.Bars) -> core.Verdict {
+    let .Some(lit) = lit_part_of_the_bars(picture, bars) else { return .Fail("the picture `$name` is too small to have a bar") }
+    let shown = "${std.text.fmt_f64_fixed(100.0 * lit, 2)} % of a bar is lit"
+    if bars.lit.allows(lit) { .Fail("the picture `$name` has the black bars of a cutscene: $shown") } else { core.Verdict.passed(1).saw("no black bars, $shown") }
+}
+
 pub fn has_bars(picture: view image.Image, bars: values.Bars) -> bool {
+    if lit_part_of_the_bars(picture, bars) is .Some(lit) { bars.lit.allows(lit) } else { false }
+}
+
+priv fn lit_part_of_the_bars(picture: view image.Image, bars: values.Bars) -> Option<f64> {
     let (width, height) = (picture.w.to_u64(), picture.h.to_u64())
     let rows = PLACES_OF_CONTROLS.height.to_u64()
     let p = picture.pixels.view_of()
@@ -198,5 +233,5 @@ pub fn has_bars(picture: view image.Image, bars: values.Bars) -> bool {
         all += 1
         if p[4 * i].to_u64() + p[4 * i + 1].to_u64() + p[4 * i + 2].to_u64() > BLACK_BAR { lit += 1 }
     }
-    all > 0 && bars.lit.allows(lit.to_f64() / all.to_f64())
+    if all == 0 { .None } else { .Some(lit.to_f64() / all.to_f64()) }
 }

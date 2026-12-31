@@ -1,0 +1,198 @@
+/// One round over both games on Windows: what it runs, what stops it before it builds, and its verdict.
+namespace core.round
+
+@derive(Copy, Eq, Show)
+pub enum Game { BustinOut, Urbz }
+
+pub const GAMES: Vec<Game> = [.BustinOut, .Urbz]
+
+pub fn Game.key(g: Game) -> str { match g { .BustinOut => "bustinout", .Urbz => "urbz" } }
+
+pub fn Game.title(g: Game) -> str { match g { .BustinOut => "Bustin' Out", .Urbz => "The Urbz" } }
+
+/// Where a check of the game looks for the file that counts the walks of a round.
+pub fn Game.walks_variable(g: Game) -> str { match g { .BustinOut => "SIMSBO_WALKS", .Urbz => "URBZ_WALKS" } }
+
+/// The draws of the scene that its measurements stand in.
+priv fn Game.draws(g: Game) -> u64 { match g { .BustinOut => 2078, .Urbz => 743 } }
+
+/// The medians of the round at f6f205a, old code -> new code: https://github.com/julian-perge/XboxXBERecomp/issues/40
+pub fn Game.at_f6f205a(g: Game, renderer: str) -> str {
+    match (g, renderer) {
+        (.BustinOut, "vulkan") => "state 1.58 -> 0.86 ms, draw 4.33 -> 3.30 ms",
+        (.BustinOut, _) => "state 1.54 -> 0.84 ms, draw 3.24 -> 3.12 ms",
+        (.Urbz, "vulkan") => "state 0.62 -> 0.40 ms, draw 1.86 -> 1.54 ms",
+        (.Urbz, _) => "state 0.60 -> 0.39 ms, draw 1.57 -> 1.53 ms",
+    }
+}
+
+pub const BUILD: str = "build"
+const RENDERERS: Vec<str> = ["vulkan", "d3d12"]
+const SCENE_THAT_SAVES: str = "bustinout household"
+
+/// `words` stand behind `recomp check`. The build of both games has no game and no words.
+@derive(Eq, Show)
+pub struct Step { pub key: str, pub game: Option<Game>, pub words: Vec<str>, pub needs: Option<str> = .None, pub reference: str = "" }
+
+priv fn check(game: Game, words: Vec<str>) -> Step {
+    let named = [word.clone() for word in words if word != values.RENDERER_OPTION]
+    Step { key: "${game.key()} ${std.text.join(named, " ")}", game: .Some(game), words: words.clone() }
+}
+
+priv fn measurement(game: Game, renderer: str, label: str, more: Vec<str>) -> Step {
+    let words: Vec<str> = ["ab", values.RENDERER_OPTION.clone(), renderer.clone(), core.perf.LABEL.clone(), label.clone(), core.ab.STILL.clone(), core.ab.WANTED_DRAWS.clone(), "${game.draws()}", core.ab.SECONDS.clone(), "15", core.ab.WINDOWS.clone(), "2"]
+    words.append_cloned(more)
+    Step { key: "", game: .Some(game), words, needs: if game == .BustinOut { .Some(SCENE_THAT_SAVES) } else { .None }, reference: game.at_f6f205a(renderer) }
+}
+
+/// The Urbz can pause its scene, so one start measures with the frame limit and then without it. The first message of
+/// the household of Bustin' Out closes during a second measurement, so that game starts twice.
+priv fn measurements(game: Game) -> Vec<Step> {
+    let out: Vec<Step> = []
+    for renderer in RENDERERS {
+        let (capped, uncapped) = ("round-$renderer-capped", "round-$renderer-uncapped")
+        if game == .Urbz {
+            out.push(Step { key: "urbz ab $renderer", ..measurement(game, renderer, capped, [core.ab.THEN_UNCAPPED.clone(), uncapped]) })
+        } else {
+            out.push(Step { key: "bustinout ab $renderer capped", ..measurement(game, renderer, capped, []) })
+            out.push(Step { key: "bustinout ab $renderer uncapped", ..measurement(game, renderer, uncapped, [core.ab.UNCAPPED.clone()]) })
+        }
+    }
+    out
+}
+
+/// The measurements of The Urbz walk to its city, so the round has no step `city` of its own unless it is asked for.
+pub fn plan(has_the_city: bool, only: Vec<str>) -> Vec<Step> {
+    let all: Vec<Step> = [Step { key: BUILD.clone(), game: .None, words: [] }]
+    for mode in ["build", "household", "launcher"] { all.push(check(.BustinOut, [mode.clone()])) }
+    all.push(check(.Urbz, ["build"]))
+    if has_the_city { for renderer in RENDERERS { all.push(check(.Urbz, ["city", values.RENDERER_OPTION.clone(), renderer.clone()])) } }
+    for mode in ["display", "launcher"] { all.push(check(.Urbz, [mode.clone()])) }
+    for game in GAMES { all.append_move(measurements(game)) }
+    if only.is_empty() { all } else { [step.clone() for step in all if is_named(step, only)] }
+}
+
+priv fn is_named(step: Step, only: Vec<str>) -> bool {
+    for start in only { if step.key.starts_with(start) { return true } }
+    false
+}
+
+/// What stops the round before it builds. `modes` are the ones that each game has on this computer.
+pub fn problems(steps: Vec<Step>, modes: Vec<(Game, Vec<str>)>, only: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for (game, has) in modes {
+        let told: Set<str> = Set.new()
+        for step in steps {
+            if step.game != .Some(game) || has.contains(step.words[0]) || !told.insert(step.words[0].clone()) { continue }
+            out.push("${game.title()} has no mode ${step.words[0]}, it has ${if has.is_empty() { "none" } else { std.text.join(has, ", ") }}")
+        }
+    }
+    for start in only { if ![step.key.starts_with(start) for step in steps].contains(true) { out.push("--only \"$start\" names no step") } }
+    if out.is_empty() && steps.is_empty() { out.push("the round has no step") }
+    out
+}
+
+@derive(Eq, Show)
+pub enum End { Ended { exit: u64, verdict: str }, NotStarted { why: str } }
+
+@derive(Eq, Show)
+pub struct Ran { pub key: str, pub seconds: f64, pub end: End }
+
+const PASSED: str = "VERDICT pass: "
+
+/// The last line of a check that judges.
+pub fn verdict_in(output: str) -> str {
+    let out = ""
+    for line in output.lines() { if line.starts_with("VERDICT ") { out = line.trim() } }
+    out
+}
+
+priv fn Ran.has_failed(r: Ran) -> bool { r.end is .Ended { exit, .. } && exit != 0 }
+
+/// Why the step must not start after the ones before it.
+pub fn blocked(step: Step, before: Vec<Ran>) -> Option<str> {
+    for one in before {
+        if !one.has_failed() { continue }
+        if one.key == BUILD { return .Some("the build failed") }
+        if step.needs == .Some(one.key.clone()) { return .Some("${one.key}, which makes the saved game of this step, failed") }
+    }
+    .None
+}
+
+priv fn verdict(step: Step, ran: Ran) -> core.Verdict {
+    let time = "${std.text.fmt_f64_fixed(ran.seconds, 0)} s"
+    match ran.end {
+        .NotStarted(why) => .CouldNotJudge("not started: $why"),
+        .Ended { exit, verdict } => {
+            if exit != 0 { return .Fail("it ended with $exit after $time: ${if verdict.is_empty() { "it printed no verdict" } else { verdict.clone() }}") }
+            if step.key != BUILD && !verdict.starts_with(PASSED) { return .Fail("it ended with 0 after $time, and it printed no verdict that passes") }
+            core.Verdict.passed(1).saw("$time${if verdict.is_empty() { "" } else { ", $verdict" }}")
+        }
+    }
+}
+
+priv fn id(step: Step) -> str { "round.${step.key.replace(" ", "_")}" }
+
+pub fn judge(steps: Vec<Step>, ran: Vec<Ran>) -> core.Report {
+    let lines: Vec<core.Line> = []
+    let cold: Vec<str> = []
+    for step in steps {
+        for one in ran {
+            if one.key != step.key { continue }
+            if one.end is .Ended { verdict, .. } && verdict.contains("(${core.cold.IN_A_VERDICT}") { cold.push(step.key.clone()) }
+            lines.push(core.Line { criterion: id(step), verdict: verdict(step, one) })
+        }
+    }
+    let report = core.Report.of("round", [core.Criterion { id: id(step) } for step in steps], lines)
+    if cold.is_empty() { report } else { report.with_share("a second start decided ${std.text.join(cold, ", ")}") }
+}
+
+/// The output of one attempt of the old round, from `NN-<step>-try<K>.txt`. That round ran a failed step again and
+/// called it passed, so a second attempt says that the first one failed. Its output does not name the rows that failed, so
+/// nobody can tell whether a warm start may decide them.
+priv struct Attempt { key: str, number: u64, last_line: str, shaders: u64 }
+
+priv fn attempt(name: str, text: str) -> Option<Attempt> {
+    if !name.ends_with(".txt") { return .None }
+    let stem: str = name[..name.len() - ".txt".len()].clone()
+    let at = (try std.text.rfind(stem, "-try")).ok()?
+    if stem.len() < 4 || at < 3 { return .None }
+    let number = (try std.num.parse_u64(stem[at + "-try".len()..])).ok()?
+    let lines = [line.trim() for line in text.lines() if !line.trim().is_empty()]
+    let shaders: u64 = 0
+    for line in lines {
+        if !line.starts_with("shader cache (0 compiled is a warm one): ") { continue }
+        let count = std.text.strip_suffix(line[line.find(": ") ?? 0..].clone(), " shaders compiled") catch { NotFound { .. } => continue }
+        shaders += std.num.parse_u64(count.replace(": ", "")) ?? 0
+    }
+    .Some(Attempt { key: stem[3..at].clone().replace("-", " "), number, last_line: if lines.is_empty() { "" } else { lines[lines.len() - 1].clone() }, shaders })
+}
+
+pub fn of_an_old_round(files: Vec<(str, str)>) -> (Vec<Step>, Vec<Ran>) {
+    let attempts: Vec<Attempt> = []
+    for (name, text) in files { if attempt(name, text) is .Some(one) { attempts.push(one) } }
+    let (steps, ran): (Vec<Step>, Vec<Ran>) = ([], [])
+    for first in attempts {
+        if first.number != 1 { continue }
+        let later = [one.last_line.clone() for one in attempts if one.key == first.key && one.number > 1]
+        let has_failed = !later.is_empty() || first.last_line.starts_with("FAIL")
+        let again = if later.is_empty() { "" } else { "; the round ran it again: ${later[later.len() - 1]}" }
+        let shaders = if has_failed { ", ${first.shaders} shaders compiled" } else { "" }
+        steps.push(Step { key: first.key.clone(), game: .None, words: [] })
+        ran.push(Ran { key: first.key.clone(), seconds: 0.0, end: .Ended { exit: if has_failed { 1 } else { 0 }, verdict: "${if has_failed { "" } else { PASSED }}${first.last_line}$shaders$again" } })
+    }
+    (steps, ran)
+}
+
+/// `medians` has the text of `ab.scaled_medians` for each step that measured.
+pub fn summary(steps: Vec<Step>, ran: Vec<Ran>, medians: Vec<(str, str)>, report: core.Report) -> str {
+    let out: Vec<str> = ["# Round on Windows", "", "| step | seconds | result |", "|---|---|---|"]
+    for step in steps {
+        for one in ran { if one.key == step.key { out.push("| ${step.key} | ${std.text.fmt_f64_fixed(one.seconds, 0)} | ${verdict(step, one).text().replace("|", "/")} |") } }
+    }
+    out.append_move(["", report.verdict_line()])
+    if medians.is_empty() { return "${std.text.join(out, "\n")}\n" }
+    out.append_move(["", "Medians per frame, old code -> new code, beside the round at f6f205a. They judge nothing.", "", "| step | this round | f6f205a |", "|---|---|---|"])
+    for (key, text) in medians { for step in steps { if step.key == key { out.push("| $key | $text | ${step.reference} |") } } }
+    "${std.text.join(out, "\n")}\n"
+}

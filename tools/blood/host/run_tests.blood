@@ -69,6 +69,38 @@ test "a line that a game writes just before its end is seen is found" {
     }
 }
 
+layer UnderATerminal: host.system.System needs { host.system.System } {
+    fn processes() -> Vec<host.system.Process> fails { core.Problem } { [] }
+    fn exit_code(mut child: std.sys.IoChild) -> Option<u64> fails { core.Problem } { .None }
+    fn over(window: u64) -> Vec<str> fails { core.Problem } { if window == 7 { ["a terminal"] } else { [] } }
+    ..
+}
+
+test "a window that must stay in view is looked at while the check waits, and no longer than that" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        host.files.write("$root/built/Game", "a program that git reads")?
+        host.files.write("$root/built/${match std.os.target() { .MacOs => "Game.dylib", .Windows => "Game.dll", _ => "Game.so" }}", "a library")?
+        host.files.make_folder("$root/checkout/assets")?
+        let stage = host.stage.Stage.of("$root/checkout", "household")?
+        stage.fill(host.stage.Contents { program: "$root/built/Game" }, .Cold)?
+        let covered: Vec<Vec<core.record.Covered>> = []
+        for (window, may_be_covered) in [(7u64, false), (8, false), (7, true)] {
+            let r = provide { UnderATerminal } { start(game(.Names([])), stage, Start { through: ["git", "hash-object"], may_build_its_code: true })? }
+            r.must_stay_in_view(window)
+            if may_be_covered { r.may_be_covered() }
+            let waited: Option<core.run.Waited> = provide { UnderATerminal } { try r.wait_for_end(values.Seconds { count: 0.1 }) }
+            covered.push(r.stop().covered.clone())
+            assert waited == .Some(.TimedOut)
+        }
+        assert covered[0].len() == 1 && covered[0][0].by == ["a terminal"] && covered[0][0].picture.is_none()
+        assert covered[1].is_empty() && covered[2].is_empty()
+    }
+}
+
 priv fn disturbed_in(root: str, kind: host.turn.Kind) -> Option<Vec<core.record.Disturbance>> needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let stage = host.stage.Stage.of("$root/checkout", "household")?
     stage.wipe()?

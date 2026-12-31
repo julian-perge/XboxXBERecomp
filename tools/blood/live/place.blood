@@ -10,8 +10,15 @@ pub struct Place {
 
 pub fn Place.of(sdk: str, name: str) -> Place { Place { sdk: sdk.clone(), out: std.path.join(sdk, "out/$name") } }
 
+/// A check that a test starts mutes this file, and never the output device of the computer.
+priv fn Place.without_the_real_device(p: Place, call: host.program.Call) -> host.program.Call {
+    let env: Vec<(str, str)> = [(host.sound.STAND_IN, std.path.join(p.out, "output-device"))]
+    env.append_cloned(call.env)
+    host.program.Call { env, ..call.clone() }
+}
+
 pub fn Place.start(mut p: Place, call: host.program.Call) -> u64 needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
-    match host.program.start(host.program.Call { stderr_into_stdout: true, ..call.clone() })? {
+    match host.program.start(host.program.Call { stderr_into_stdout: true, ..p.without_the_real_device(call) })? {
         .NoExitCode(why) => fail core.Problem { why: why.clone() },
         .Ended(ended) => {
             p.log.push(ended.stdout)
@@ -34,7 +41,7 @@ pub fn Place.new_folder(p: Place, name: str) -> str needs { std.sys.Fs } fails {
 }
 
 pub fn Place.ended(p: Place, call: host.program.Call) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
-    match host.program.start(call)? {
+    match host.program.start(p.without_the_real_device(call))? {
         .NoExitCode(why) => fail core.Problem { why: why.clone() },
         .Ended(ended) => ended.clone(),
     }

@@ -3,7 +3,18 @@ namespace live.made_up_game
 const SECOND: u64 = 1000000000
 const WAIT_S: u64 = 20
 
-pub struct Scene { pub driver: str, pub checkout: str, pub program: str }
+pub struct Scene { pub driver: str, pub checkout: str, pub program: str, pub state: str }
+
+/// The turn, the ledger and the shader caches of the owner stay as they are.
+pub fn state_in(folder: str) -> Vec<(str, str)> {
+    let native = live.place.native(folder)
+    [("HOME", native.clone()), ("LOCALAPPDATA", native.clone()), ("XDG_STATE_HOME", native)]
+}
+
+pub fn Scene.shader_cache(s: Scene) -> str {
+    let below = match std.os.target() { .MacOs => "Library/Application Support/recomp", _ => "recomp" }
+    "${s.state}/$below/shadercache/Game"
+}
 
 pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let of_windows: Vec<str> = if std.os.target() is .Windows { ["-static", "-luser32"] } else { [] }
@@ -19,7 +30,7 @@ pub fn Scene.of(place: live.place.Place, name: str) -> Scene needs { std.sys.Fs 
     host.files.write("$folder/built/$library", "a library")?
     host.files.write("$folder/built/shadercache/of-an-earlier-run", "a shader")?
     host.files.write("$folder/checkout/assets/default.xbe", "a made-up XBE")?
-    Scene { driver: live.stand_ins.path(place.sdk), checkout: "$folder/checkout", program }
+    Scene { driver: live.stand_ins.path(place.sdk), checkout: "$folder/checkout", program, state: "$folder/state" }
 }
 
 pub fn Scene.stage(s: Scene) -> str { "${s.checkout}/out/check/drive" }
@@ -33,7 +44,9 @@ priv fn Scene.words(s: Scene, options: [str], game: [str]) -> Vec<str> {
 }
 
 pub fn Scene.drive(s: Scene, place: live.place.Place, options: [str], game: [str]) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
-    place.ended(host.program.Call { words: s.words(options, game), env: [("XBE_NO_DRAW_REUSE", "1"), ("XBE_SKIP_LAUNCHER", "0")], limit_s: 60 })?
+    let env: Vec<(str, str)> = [("XBE_NO_DRAW_REUSE", "1"), ("XBE_SKIP_LAUNCHER", "0")]
+    env.append_move(state_in(s.state))
+    place.ended(host.program.Call { words: s.words(options, game), env, limit_s: 60 })?
 }
 
 pub fn says(mut c: live.checks.Checks, name: str, ended: host.program.Ended, wanted: [str]) {
@@ -68,7 +81,7 @@ pub fn ends_soon(pid: u64) -> bool needs { std.sys.Clock, std.sys.Process } {
 pub linear struct Driver { priv child: std.sys.IoChild, pub game: u64 }
 
 pub fn Scene.begin(s: Scene, options: [str]) -> Driver needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { core.Problem } {
-    let command = host.program.command(host.program.Call { words: s.words(options, ["stays"]) })?
+    let command = host.program.command(host.program.Call { words: s.words(options, ["stays"]), env: state_in(s.state) })?
     let streams = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
     let child = std.sys.spawn_io(command, streams) catch { std.sys.IoError { .. } => fail core.Problem { why: "the driver does not start" } }
     let said = std.bytes.Bytes.new()

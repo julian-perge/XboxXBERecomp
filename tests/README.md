@@ -451,7 +451,32 @@ When you fix one, remove the `KnownDifference` of its group in `main` of `test.c
 | `--show N` | Differences to print for each group (default 3) |
 | `--timeout SECONDS` | Stop the test and report `FAIL` after this time, without the build (default 600) |
 
+## Checks of Windows
+
+```
+blood run recomp.main -- test windows_visit
+```
+
+It runs `check household`, `perf`, `ab` and `firststart` against a made-up game with a real window, and checks that a game with faults fails in the right rows. It also checks that a mode takes no walk after a start that failed, that Ctrl+C before, beside and after a game puts the sound back, that a game under another window is not judged and gives no picture of the screen, and that each mode leaves the mouse and the sound as they were. A file takes the place of the output device. It runs on Windows only.
+Run it before you merge a change in what a check of Windows does with a game. The window lies above all others for some seconds, and the mouse moves to it and back, so do not use the computer during the test. The steps for a display in HDR run only on a computer that has one.
+
+## Sound of the computer
+
+```
+blood run recomp.main -- test sound
+```
+
+It checks that the checks mute the output device and put its state back: two checks that overlap, a check that crashes, one that is killed, and one that finds a note it cannot read. A file takes the place of the device.
+Run it before you merge a change in `tools/blood/host/sound.blood`.
+
 ## Windows round
+
+```
+blood run recomp.main -- test round
+```
+
+It runs `recomp round` over two made-up checkouts, with stand-ins for `blood`, `build.bat` and `ninja`: a round that passes, a step whose second start decided, once well and once too slow, a failed build, an old build that must be cleaned, a round with a mode that a game does not have, and Ctrl+C in a step that has muted the stand-in for the output device. The stand-in for `blood` ends at once on Ctrl+C, as `blood run` does.
+Run it before you merge a change in `recomp round`. It runs on Windows only and starts no game.
 
 ```
 uv run tests/windows_round/run.py
