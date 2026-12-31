@@ -34,8 +34,12 @@ const auto kPerformanceEvery = std::chrono::milliseconds(200);
 #ifdef __APPLE__
 const char kSystem[] = "OS: macOS 27.3 (kernel 27.3.0 arm64)", kLibrary[] = ".dylib";
 #else
-const char kSystem[] = "OS: a made-up Linux", kLibrary[] = ".so";
+const char kSystem[] = "OS: Ubuntu 26.04.1 LTS (kernel 7.0.0 x86_64)", kLibrary[] = ".so";
 #endif
+const auto kHalfAList = std::chrono::milliseconds(10);
+const auto kUntilThePresent = std::chrono::milliseconds(20);
+const auto kUntilTheCursorFollows = std::chrono::milliseconds(20);
+const int kLateFrame = 70;
 const auto g_start = std::chrono::steady_clock::now();
 
 const char g_made_from[] = "made from 509866399ae1623d7f363994627acf47ea60affc";
@@ -163,6 +167,21 @@ int Draws() {
     return g_frame_given && since > kBetweenTheLastTwoLooks ? kDraws : kDrawsOfTheCity;
 }
 
+// The renderer keeps the list open while it draws, and writes the clears and the vertices between the draws.
+void WriteDraws(std::ofstream& list, int draws) {
+    char number[8];
+    std::snprintf(number, sizeof number, "%04d", 0);
+    list << number << " clear rt 03D98000 ds 03C6C000 flags F3 color FF000000 z 1.000\n";
+    for (int i = 1; i <= draws; i++) {
+        if (i == draws / 2) {
+            list.flush();
+            std::this_thread::sleep_for(kHalfAList);
+        }
+        std::snprintf(number, sizeof number, "%04d", i);
+        list << number << " draw rt 03D98000 ds 03C6C000 prim 8 count 4\n     verts\n     c-38 320 -240 1.67772e+07 0\n";
+    }
+}
+
 void Captures() {
     const char* folder = std::getenv("XBE_CAPTURE_DIR");
     if (!folder) return;
@@ -174,21 +193,24 @@ void Captures() {
         fs::path capture = fs::path(folder) / name;
         fs::create_directories(capture);
         std::ofstream list(capture / "frame.txt");
-        for (int i = 0, draws = Draws(); i < draws; i++) list << i << " draw a\n";
-        list.close();
-        if (std::getenv("XBE_CAPTURE_PRESENT")) {
-            View view = Shown();
-            WriteBmp(capture / "present.bmp", Window(view), uint32_t(view.width), uint32_t(view.height));
-        }
+        const View view = Shown();
+        WriteDraws(list, Draws());
         WriteBmp(capture / "final.bmp", Picture(), kWidth, kHeight);
+        list.close();
         Log("vulkan: frame captured to " + capture.string());
+        std::this_thread::sleep_for(kUntilThePresent);
+        if (std::getenv("XBE_CAPTURE_PRESENT")) WriteBmp(capture / "present.bmp", Window(view), uint32_t(view.width), uint32_t(view.height));
     }
 }
 
 void Frames() {
-    for (;;) {
+    for (int number = 1;; number++) {
         std::this_thread::sleep_for(kFrame);
         if (g_hangs) continue;
+        if (number == kLateFrame && std::getenv("XBE_PERF")) {
+            Log("perf: late frame " + std::to_string(number) + ": guest 46.5 ms, present 0.0 ms");
+            Log("perf: per frame 585 draws (585 raw) 30k verts 3.0 MB upload 0.0 overflow | 3 shaders 5 psos this second, 0 stand-in draws 0 waits");
+        }
         if (bridge::FrameWanted()) {
             g_frame_given = std::chrono::steady_clock::now().time_since_epoch().count();
             bridge::DeliverFrame(Picture(), kWidth, kHeight);
@@ -202,7 +224,6 @@ void Frames() {
 }
 
 void Performance() {
-    Log("perf: late frame 2: guest 0.0 ms, present 73.9 ms");
     for (;;) {
         std::this_thread::sleep_for(kPerformanceEvery);
         Log("perf: per frame 289 draws (289 raw) 40k verts 2.0 MB upload 0.0 overflow | 0 shaders 0 psos this second, 0 stand-in draws 0 waits");
@@ -249,8 +270,6 @@ void Take(const std::string& command) {
     Log("overlay: panel command " + command);
     std::string value = command.substr(command.find('=') + 1);
     if (command == "open" && !is_open) g_panel_draws_its_rows = true;
-    if (command == "open") g_cursor = is_open = true;
-    if (command == "close") g_cursor = is_open = false;
     if (command.rfind("aspect_ratio=", 0) == 0) g_draft.aspect = value;
     if (command.rfind("ultrawide=", 0) == 0) g_settings["ultrawide"] = value == "1" ? "true" : "false";
     if (command.rfind("resolution=", 0) == 0) std::sscanf(value.c_str(), "%dx%d", &g_draft.width, &g_draft.height);
@@ -261,6 +280,10 @@ void Take(const std::string& command) {
     if (command == "apply" || command == "save") Apply();
     if (command == "save") Save();
     if (command == "quit") Leave(0);
+    if (command != "open" && command != "close") return;
+    is_open = command == "open";
+    std::this_thread::sleep_for(kUntilTheCursorFollows);
+    g_cursor = is_open;
 }
 
 int RunUntilTheLogSays(const char* log, const std::string& text) {
@@ -274,9 +297,23 @@ int RunUntilTheLogSays(const char* log, const std::string& text) {
 
 }  // namespace
 
+int BuildTheCode(const std::string& program, const std::string& game) {
+    if (!fs::exists(game + "/default.xbe") || !fs::exists("compiler/xbe_recomp")) return 3;
+    std::puts("progress 0.500 Compiling the game's code, file 1 of 2");
+    if (g_fault == "a-full-drive") {
+        std::puts("The drive of the game is full. Free 1 GB, then set the game up again.");
+        return 5;
+    }
+    if (g_fault != "builds-nothing") std::ofstream(program + kLibrary) << "a library";
+    std::puts("progress 1.000 Ready to play");
+    return 0;
+}
+
 int main(int count, char** words) {
     if (count == 4 && std::string(words[1]) == "until") return RunUntilTheLogSays(words[2], words[3]);
     if (const char* fault = std::getenv("STAND_IN_FAULT")) g_fault = fault;
+    const std::string kGame = "--game=";
+    if (count == 3 && std::string(words[1]) == "--prepare" && std::string(words[2]).rfind(kGame, 0) == 0) return BuildTheCode(words[0], words[2] + kGame.size());
     for (int number : {SIGTERM, SIGINT}) std::signal(number, [](int) { Leave(0); });
     std::fprintf(stderr, "%s\n", g_made_from);
     Log("Path: " + fs::current_path().string());

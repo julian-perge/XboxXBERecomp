@@ -81,8 +81,8 @@ priv fn starts_in(names: Vec<str>, mode: values.Mode) -> Vec<Files> {
 
 priv fn start(files: Files, all: Vec<Files>, names: Vec<str>, visit: Option<values.Visit>, program: str) -> core.record.Start needs { core.evidence.Evidence } fails { core.Problem } {
     let log = core.log.lines(read(files.log)?)
-    let of_the_cursor: Vec<core.record.Call> = if files.cursor is .Some(file) { calls(read(file)?) } else { [] }
-    let calls: Option<Vec<core.record.Call>> = if files.calls is .Some(file) { .Some(calls(read(file)?)) } else { .None }
+    let of_the_cursor: Vec<core.record.Call> = if files.cursor is .Some(file) { calls_on_one_clock(file)? } else { [] }
+    let calls: Option<Vec<core.record.Call>> = if files.calls is .Some(file) { .Some(calls_on_one_clock(file)?) } else { .None }
     let acts: Vec<values.Act> = if visit is .Some(one) { one.acts.clone() } else { [] }
     let followed = follow_acts(calls ?? [], acts)
     let marks = marks(calls ?? [], core.criteria.walks(acts), log)
@@ -158,6 +158,25 @@ pub fn calls(walk_log: str) -> Vec<core.record.Call> {
     for i in 0..lines.len() {
         let has_reply = i + 1 < lines.len() && lines[i + 1].starts_with("  ")
         if call(lines[i], if has_reply { lines[i + 1].trim() } else { "" }) is .Some(found) { out.push(found.clone()) }
+    }
+    out
+}
+
+/// The old tool of Windows wrote each walk of a start into the same log, and the clock of each walk began at 0.
+priv fn calls_on_one_clock(file: str) -> Vec<core.record.Call> needs { core.evidence.Evidence } fails { core.Problem } {
+    let out = calls(read(file)?)
+    let later: f64 = 0.0
+    let before: f64 = 0.0
+    for i in 0..out.len() {
+        let at = out[i].at
+        if at < before {
+            let (.Some(first), .Some(again)) = (core.frames.ahead(out[..i].to_vec()), core.frames.ahead([out[i].clone()])) else {
+                fail core.Problem { why: "$file: its clock starts again at `${std.text.join(out[i].words, " ")}`, and no reply there says how long the game ran" }
+            }
+            later = again.at_least - first.at_least
+        }
+        before = at
+        out[i].at = at + later
     }
     out
 }
@@ -415,7 +434,7 @@ priv fn pictures(files: Files, all: Vec<Files>, names: Vec<str>, acts: Vec<value
         if is_staged(path) || !path.ends_with(".png") { continue }
         let stem = path[(if path.starts_with("evidence/") { "evidence/".len() } else { 0 })..path.len() - ".png".len()].clone()
         let owner: Option<str> = if all.len() == 1 { .None } else { owner_of(stem, all) }
-        if (owner ?? all[0].name) != files.name { continue }
+        if (owner ?? values.FIRST_START) != files.name { continue }
         let name = if owner is .Some(ending) { stem[..stem.len() - ending.len() - 1].clone() } else { stem }
         let source = source_of(name, acts)
         if display is .Some(rows) { name = core.old_display.picture_name(name, rows) }

@@ -13,6 +13,7 @@ test "a mode judges the program of the build, and with a package the one in it" 
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = host.files.absolute(path)?
         let unpacked = with_package(.Some(root.clone()))
+        host.files.write("$root/$FILES_OF_THE_LINUX_PACKAGE", "MyGame-linux-x64/\nMyGame-linux-x64/MyGame\n")?
         assert program(my_game(), .Household, root, with_package(.None))? == built_program(my_game(), root)
         assert (try program(my_game(), .Household, root, unpacked)) == .Err(core.Problem { why: "$root holds ${program_name()} 0 times, and an unpacked package holds it once" })
         host.files.write("$root/MyGame-package/${program_name()}", "a program")?
@@ -21,6 +22,23 @@ test "a mode judges the program of the build, and with a package the one in it" 
         host.files.write("$root/another/${program_name()}", "a program")?
         assert (try program(my_game(), .Household, root, unpacked)).is_err()
     }
+}
+
+test "a package without a library of the list is refused by the name of that library" {
+    provide { std.sys.MemFs } {
+        host.files.write("/checkout/$FILES_OF_THE_LINUX_PACKAGE", "MyGame-linux-x64/MyGame\nMyGame-linux-x64/README.md\nMyGame-linux-x64/lib/\nMyGame-linux-x64/lib/libOne.so\nMyGame-linux-x64/lib/libTwo.so\n")?
+        host.files.write("/package/MyGame", "a program")?
+        host.files.write("/package/lib/libOne.so", "a library")?
+        let one_is_missing = "/package has no lib/libTwo.so, which $FILES_OF_THE_LINUX_PACKAGE lists. Build the package in the container of tools/release"
+        assert (try refuse_a_package_without_its_libraries(my_game(), "/checkout", "/package/MyGame")) == .Err(core.Problem { why: one_is_missing })
+        host.files.write("/package/lib/libTwo.so", "a library")?
+        assert (try refuse_a_package_without_its_libraries(my_game(), "/checkout", "/package/MyGame")) == .Ok(())
+    }
+}
+
+test "a list that does not name the program is no list of its package" {
+    assert (try libraries_in("", "MyGame")) == .Err(core.Problem { why: "$FILES_OF_THE_LINUX_PACKAGE does not name MyGame, so it is no list of the files of its package" })
+    assert libraries_in("MyGame-linux-x64/MyGame\n", "MyGame")?.is_empty()
 }
 
 priv fn refusal(mode: values.Mode, record: core.record.Record) -> str needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {

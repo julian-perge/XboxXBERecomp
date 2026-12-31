@@ -36,7 +36,7 @@ pub fn drive(game: values.Game, check: values.Check, visit: values.Visit, conten
     stage.wipe()?
     stage.fill(contents, run.shader_cache.on(.here()))?
     let start = core.record.Start.with_nothing(values.FIRST_START)
-    start.stage = .Some(core.record.Staged { folder: stage.folder(), has_library: .Some(host.files.is_file(stage.library())?) })
+    start.stage = .Some(core.record.Staged { folder: stage.folder(), has_library: .Some(stage.builds_code_first() || host.files.is_file(stage.library())?) })
     let running = host.run.start(game, stage, host.run.Start { switches: visit.switches.clone(), kind: host.turn.kind(check.mode) })?
     let ended: Option<core.run.Broken> = try {
         visit_it(game, check, run, visit, states, round, folder, mut running, mut start)?
@@ -50,6 +50,10 @@ pub fn drive(game: values.Game, check: values.Check, visit: values.Visit, conten
     if ended is .Some(.Interrupted(signal)) { fail core.run.Interrupted { signal } }
     start.stopped = .Some(how_it_ended(last.stopped, start.quit))
     start.disturbed = last.disturbed.clone()
+    if stage.builds_code_first() {
+        host.files.copy(std.path.join(stage.data(), host.run.PREPARED), std.path.join(folder, host.run.PREPARED))?
+        start.prepared = .Some(host.run.PREPARED)
+    }
     if host.files.is_file(written)? {
         host.files.copy(written, std.path.join(folder, LOG))?
         start.log = .Some(LOG)
