@@ -1,0 +1,74 @@
+namespace live.own.build_bat
+
+const LIBRARY_THAT_XBE_SYMBOLS_NEEDS: live.build_scripts.WantedChange = live.build_scripts.WantedChange { old: "\"%SDK%\\xdk\" --out", new: "\"%SDK%\\xdk\" --library %GAME_EXE%.dll --out" }
+const NO_LLVM_OF_THE_COMPUTER: live.build_scripts.WantedChange = live.build_scripts.WantedChange { old: "if exist \"%ProgramFiles%\\LLVM\\bin\\clang++.exe\" set \"PATH=%ProgramFiles%\\LLVM\\bin;%PATH%\"\n", new: "" }
+
+const VS_CMAKE: str = "vs/Common7/IDE/CommonExtensions/Microsoft/CMake"
+const VS_LLVM: str = "vs/VC/Tools/Llvm/x64/bin"
+const COMPILER_FILE_OF_CMAKE: str = "game/out/build/release/CMakeFiles/4.1.0/CMakeCXXCompiler.cmake"
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    live.build_scripts.build(mut place, "build.bat")?
+}
+
+priv fn did(run: live.build_scripts.Run, case: live.build_scripts.Case, script: str) -> live.build_scripts.Did needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    did_after_a_build_with(.None, run, case, script)?
+}
+
+priv fn did_after_a_build_with(compiler: Option<str>, run: live.build_scripts.Run, case: live.build_scripts.Case, script: str) -> live.build_scripts.Did needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let programs: Vec<(str, Vec<str>)> = [
+        ("x86/Microsoft Visual Studio/Installer", ["vswhere"]), ("programs/LLVM/bin", ["clang", "clang++"]), ("scoop", ["clang", "clang++", "git"]),
+        (VS_LLVM, ["clang", "clang++"]), ("$VS_CMAKE/CMake/bin", ["cmake"]), ("$VS_CMAKE/Ninja", ["ninja"]),
+    ]
+    for (folder, names) in programs { live.build_scripts.put_missing_stand_ins(run, folder, names)? }
+    live.build_scripts.write_with_line_ends_of_its_shell("${run.folder}/vs/Common7/Tools/VsDevCmd.bat", "@exit /b 0\n")?
+    live.build_scripts.lay_out(run, case, "build.bat", script)?
+    if compiler is .Some(path) { host.files.write("${run.folder}/$COMPILER_FILE_OF_CMAKE", "set(CMAKE_CXX_COMPILER \"$path\")\n")? }
+
+    let folder = live.place.native(run.folder)
+    let system = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
+    let env: Vec<(str, str)> = [
+        ("PATH", "$folder\\scoop;$system\\System32;$system"), ("ProgramFiles(x86)", "$folder\\x86"), ("CI", "1"),
+        ("STAND_IN_PROGRAM_FILES", "$folder\\programs"), ("STAND_IN",live.place.native(run.stand_in)), ("STAND_IN_LOG", "$folder\\game\\calls.txt"), ("STAND_IN_SDK", "$folder\\game\\sdk"), ("STAND_IN_VS", "$folder\\vs"),
+    ]
+    let words: Vec<str> = [std.sys.Env.var("ComSpec") ?? "cmd.exe", "/d", "/c", if case.from_elsewhere { "$folder\\game\\build.bat" } else { "build.bat" }]
+    live.build_scripts.start(run, case, words, env)?
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let run = live.build_scripts.Run.of(place)?
+    let cases = live.build_scripts.cases("$VS_CMAKE/CMake/bin/cmake.exe", "$VS_CMAKE/Ninja/ninja.exe")
+    cases.push(live.build_scripts.Case { name: "no Visual Studio", env: [("STAND_IN_VS", "")] })
+    cases.push(live.build_scripts.Case { name: "no Git", without: ["scoop/git.exe"] })
+    let plain = live.build_scripts.Case { name: "" }
+    live.build_scripts.compare_the_names_of_urbz(place, mut c, "build.bat")?
+    for game in live.build_scripts.games() {
+        let unchanged = live.build_scripts.old_script(place, game, "build.bat")?
+        let old = live.build_scripts.changed(unchanged, NO_LLVM_OF_THE_COMPUTER)?
+        if !game.is_template() { old = live.build_scripts.changed(old, LIBRARY_THAT_XBE_SYMBOLS_NEEDS)? }
+        let new = live.build_scripts.caller(place, game, "build.bat")?
+        let script = "build.bat of ${game.program}"
+        live.build_scripts.builds_without_a_config(mut c, script, did(run, live.build_scripts.Case { name: "", config: .None }, new)?)
+        for case in cases {
+            if case.runs_for(game) { live.build_scripts.compare(mut c, "$script: ${case.name}", did(run, case, new)?, did(run, case, old)?) }
+        }
+        let before = did(run, plain, unchanged.replace("%ProgramFiles%\\LLVM", "%STAND_IN_PROGRAM_FILES%\\LLVM"))?
+        c.that(before.exit == 0 && before.calls.contains("with clang++ of {run}\\programs\\LLVM\\bin\n"), "$script: the old script takes no LLVM of the computer, so the wanted change is none. It ends with ${before.exit} and starts ${std.text.fmt_quoted(before.calls)}: ${std.text.fmt_quoted("${before.stdout}${before.stderr}")}")
+    }
+    choice_of_the_compiler(mut c, run, live.build_scripts.caller(place, live.build_scripts.BUSTIN_OUT, "build.bat")?)?
+}
+
+priv fn choice_of_the_compiler(mut c: live.checks.Checks, run: live.build_scripts.Run, new: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let plain = live.build_scripts.Case { name: "" }
+    let refused: Vec<(live.build_scripts.Case, str)> = [
+        (live.build_scripts.Case { name: "no clang in Visual Studio", without: ["$VS_LLVM/clang++.exe"] }, "missing: clang++\n"),
+        (live.build_scripts.Case { name: "a clang of another folder", env: [("STAND_IN_CLANG_DIR", "C:\\msys64\\ucrt64\\bin")] }, "folder \"C:\\msys64\\ucrt64\\bin\", target \"x86_64-pc-windows-msvc\"\n"),
+        (live.build_scripts.Case { name: "a clang for MinGW", env: [("STAND_IN_TARGET", "x86_64-w64-windows-gnu")] }, "target \"x86_64-w64-windows-gnu\"\n"),
+        (live.build_scripts.Case { name: "no SDK", without: ["game/sdk"] }, "git submodule update --init\n"),
+    ]
+    for (case, said) in refused { live.build_scripts.stops_before_the_first_call(mut c, "build.bat: ${case.name}", did(run, case, new)?, said) }
+    let same = did_after_a_build_with(.Some("${run.folder}/$VS_LLVM/clang++.exe"), run, plain, new)?
+    c.that(same.exit == 0 && same.calls.starts_with("cmake [--preset] [release]\n"), "build.bat: after a build with the same compiler it starts ${std.text.fmt_quoted(same.calls)}")
+    let other = did_after_a_build_with(.Some("C:/scoop/clang++.exe"), run, plain, new)?
+    c.that(other.exit == 0 && other.calls.starts_with("cmake [--preset] [release] [--fresh]\n"), "build.bat: after a build with another compiler it starts ${std.text.fmt_quoted(other.calls)}")
+}

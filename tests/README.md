@@ -42,6 +42,16 @@ blood run recomp.main -- check exit-codes <program> <folder with its XBE>
 It starts the built program of a game and checks how it ends: 20 without a disc, 23 without a display (Linux only), and 22 without game code. The test `exit_codes` covers 20 and 21 for each kind of disc, with the disc check alone.
 The program runs from a copy without its `compiler` folder, so it never runs the XBE. The action `build-game` calls it with the stand-in XBE after each build on GitHub.
 
+## Build scripts
+
+```
+blood run recomp.main -- test build_sh build_bat
+```
+
+They run `build.sh` and `build.bat` of the SDK with the callers of both games and of the template, beside the scripts that each of them had before. A stand-in (`tests/build_sh/stand_in.cpp`) takes the place of `cmake`, `ninja` and `clang` and logs each call, so nothing is built. The old and the new script must end with the same exit code, print the same, make the same calls and write the same `config/game.toml`. The wanted differences are the `WantedChange` values of each test: the old script with that change must do what the new one does.
+The old scripts come from the last commits that had them, which the tests fetch from GitHub into `out/compare`. `build_bat` runs on Windows only. On Linux and macOS, `build_sh` shows Linux, macOS and MSYS2 with a stand-in for `uname`. On Windows it shows only MSYS2, and leaves out the cases in which a program is missing. The Urbz runs only the cases for its config, because its old scripts were the ones of Bustin' Out with other names, which the tests check.
+Run them before you merge a change in one of the four scripts.
+
 ## Old tools beside their Blood ports
 
 ```
@@ -91,12 +101,13 @@ blood run recomp.main -- rules
 It searches the source and the commits of the branch for what `AGENTS.md` forbids, and each finding names what to use instead. It needs the history of the branch, so it fails in a shallow clone.
 `--root <checkout>` checks another checkout, and `--base <commit>` names the commit that the branch started from (default: the merge base with `origin/main` or `origin/master`).
 
-A game has only the last two rules, because the others are for the source of the SDK.
+A game has only `rules.callers`, `rules.fixtures` and `rules.limits`, because the others are for the source of the SDK.
 
 - `rules.calls`: a message box, `std::_Exit` or a wait on an atomic in `runtime`, outside the one file that may have it.
 - `rules.fixes`: a commit that fixes an issue needs a new line in a test of its branch, or a line `Untested: ...`. A test is a file in `tests`, a file in `tools/blood/live/own` or a `*_tests.blood`. A line that only moved to another test does not count.
 - `rules.scripts`: no commit adds a `.py`, `.sh`, `.bat` or `.ps1` file under `tools` or `tests`.
 - `rules.faults`: each C++ program and each Blood test of the table has a planted fault.
+- `rules.callers`: `build.sh` and `build.bat` of a game are the ones of `sdk/templates/game`, except for the values of `GAME_EXE`, `GAME_TITLE` and `CONFIG_RULE`. Only a game has this rule.
 - `rules.fixtures`: a file in `tests/compare` that is no record, and a file that starts like an XBE or an Xbox disc image, needs an entry in `tests/compare/FIXTURES.toml` with the command that made it:
 
 ```toml
@@ -153,7 +164,7 @@ why = "issue 97: only fclose saw that the disk was full"
 ```
 
 `check` is `test.<row of the table>`, `compare.<tool>.<case>`, `unit.<name that blood test prints>`, or the name of a line of another command, such as `rules.calls`. All six keys are needed.
-The runner copies the tracked files into `out/mutations` and runs the check, which must pass. In a second copy it writes the fault and runs the check again. The fault is caught when the named line is a `FAIL` with the text of `expect` in it, and no other line of the report changed.
+The runner copies the tracked files into `out/mutations` and runs the check, which must pass. Faults of one check share that run. In a second copy it writes the fault and runs the check again. The fault is caught when the named line is a `FAIL` with the text of `expect` in it, and no other line of the report changed.
 These are failures too: no fault file, a search text that does not stand exactly once, a file outside the copy, a fault that does not compile, and a check that fails without the fault. A check that needs another system is `not run`.
 A new file counts after `git add`. The runner first builds the programs of the named tests in the checkout, unless `recomp test` built them from the same sources, and the copies take them from there. On GitHub it has a job of its own.
 

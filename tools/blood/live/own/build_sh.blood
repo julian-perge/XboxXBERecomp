@@ -1,0 +1,102 @@
+namespace live.own.build_sh
+
+const LIBRARY_THAT_XBE_SYMBOLS_NEEDS: live.build_scripts.WantedChange = live.build_scripts.WantedChange { old: "sdk/xdk --out", new: "\"$(cd sdk && pwd)/xdk\" --library \"$${GAME_EXE}.dll\" --out" }
+const RULE_OF_THE_TEMPLATE: live.build_scripts.WantedChange = live.build_scripts.WantedChange { old: "if [ -f config/game.toml ]; then", new: "if grep -q '^\\[symbols\\]' config/game.toml 2>/dev/null; then" }
+const FOLDER_OF_THE_CONFIG: live.build_scripts.WantedChange = live.build_scripts.WantedChange { old: "--target xbe_symbols >/dev/null\n", new: "--target xbe_symbols >/dev/null\n    mkdir -p config\n" }
+
+const MINGW: str = "MINGW64_NT-10.0-26100"
+const STAND_INS: Vec<str> = ["brew", "clang", "clang++", "cmake", "ld.lld", "llvm-dlltool", "ninja", "uname"]
+const PROGRAMS_OF_EVERY_SYSTEM: Vec<str> = ["bash", "cat", "dirname", "grep", "head", "mkdir", "sh"]
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    live.build_scripts.build(mut place, "build.sh")?
+}
+
+priv fn needs_the_whole_path() -> bool { std.os.target() is .Windows }
+
+priv fn did(run: live.build_scripts.Run, case: live.build_scripts.Case, script: str) -> live.build_scripts.Did needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = run.folder.clone()
+    live.build_scripts.put_missing_stand_ins(run, "bin", STAND_INS)?
+    for library in ["libvulkan.dylib", "libMoltenVK.dylib"] { host.files.write("$folder/brew/lib/$library", "a made-up library")? }
+    live.build_scripts.lay_out(run, case, "build.sh", script)?
+    let path = if needs_the_whole_path() { "${live.place.native("$folder/bin")};${std.sys.Env.var("PATH") ?? ""}" } else { "$folder/bin:$folder/base" }
+    let system = match std.os.target() { .Windows => MINGW, .MacOs => "Darwin", _ => "Linux" }
+    let env: Vec<(str, str)> = [
+        ("PATH", path), ("MSYSTEM", "UCRT64"), ("STAND_IN", run.stand_in.clone()), ("STAND_IN_BREW", "$folder/brew"),
+        ("STAND_IN_LOG", "$folder/game/calls.txt"), ("STAND_IN_SDK", "$folder/game/sdk"), ("STAND_IN_UNAME", system.clone()),
+    ]
+    let words: Vec<str> = ["sh", "-c", "exec bash \"$$0\" \"$$@\"", if case.from_elsewhere { "$folder/game/build.sh" } else { "./build.sh" }]
+    words.append_cloned(case.args)
+    live.build_scripts.start(run, case, words, env)?
+}
+
+priv struct Row { case: live.build_scripts.Case, old_template_did_the_same_work: bool }
+
+priv fn on(name: str, system: str) -> live.build_scripts.Case { live.build_scripts.Case { name: name.clone(), env: [("STAND_IN_UNAME", system.clone())] } }
+
+priv fn rows() -> Vec<Row> {
+    let shared = live.build_scripts.cases("bin/cmake", "bin/ninja")
+    shared.push(live.build_scripts.Case { name: "another preset", args: ["linux-debug"] })
+    shared.push(live.build_scripts.Case { config: .None, ..on("Linux, no config", "Linux") })
+    shared.push(live.build_scripts.Case { config: .None, ..on("macOS, no config", "Darwin") })
+    let unknown_to_the_old_template: Vec<live.build_scripts.Case> = [
+        live.build_scripts.Case { config: .None, ..on("MinGW, no config", MINGW) },
+        live.build_scripts.Case { config: .None, ..on("MSYS, no config", "MSYS_NT-10.0-26100") },
+        live.build_scripts.Case { without: ["bin/ld.lld"], ..on("MinGW without lld", MINGW) },
+        live.build_scripts.Case { name: "another shell of MSYS2", env: [("STAND_IN_UNAME", MINGW), ("MSYSTEM", "CLANG64")] },
+        live.build_scripts.Case { without: ["brew/lib/libMoltenVK.dylib"], ..on("macOS without MoltenVK", "Darwin") },
+        live.build_scripts.Case { without: ["bin/brew"], ..on("macOS without Homebrew", "Darwin") },
+    ]
+    let out = [ Row { case: case.clone(), old_template_did_the_same_work: !needs_the_whole_path() } for case in shared ]
+    for case in unknown_to_the_old_template { out.push(Row { case: case.clone(), old_template_did_the_same_work: false }) }
+    if needs_the_whole_path() { [ row.clone() for row in out if !leaves_out_a_program(row.case) && !is_on_another_system(row.case) ] } else { out }
+}
+
+priv fn leaves_out_a_program(case: live.build_scripts.Case) -> bool { !case.without.is_empty() && case.without[0].starts_with("bin/") }
+
+priv fn is_on_another_system(case: live.build_scripts.Case) -> bool {
+    case.without.is_empty() && [ value.clone() for (name, value) in case.env if name == "STAND_IN_UNAME" && (value == "Linux" || value == "Darwin") ].len() > 0
+}
+
+priv fn link_programs_of_every_system(mut place: live.place.Place, folder: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.make_folder(folder)?
+    for name in PROGRAMS_OF_EVERY_SYSTEM {
+        let program = if host.files.is_there("/bin/$name")? { "/bin/$name" } else { "/usr/bin/$name" }
+        place.must(host.program.Call { words: ["ln", "-s", program, "$folder/$name"] })?
+    }
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let run = live.build_scripts.Run.of(place)?
+    if !needs_the_whole_path() { link_programs_of_every_system(mut place, "${run.folder}/base")? }
+    live.build_scripts.compare_the_names_of_urbz(place, mut c, "build.sh")?
+    let template = live.build_scripts.TEMPLATE
+    let of_the_old_template = live.build_scripts.changed(live.build_scripts.old_script(place, template, "build.sh")?, FOLDER_OF_THE_CONFIG)?
+    for game in live.build_scripts.games() {
+        let printed_as = if game.is_template() { live.build_scripts.BUSTIN_OUT } else { game }
+        let unchanged = live.build_scripts.old_script(place, printed_as, "build.sh")?
+        let old = live.build_scripts.changed(unchanged, LIBRARY_THAT_XBE_SYMBOLS_NEEDS)?.replace(printed_as.title, game.title).replace(printed_as.program, game.program)
+        if game.is_template() { old = live.build_scripts.changed(old, RULE_OF_THE_TEMPLATE)? }
+        let new = live.build_scripts.caller(place, game, "build.sh")?
+        let script = "build.sh of ${game.program}"
+        live.build_scripts.builds_without_a_config(mut c, script, did(run, live.build_scripts.Case { name: "", config: .None }, new)?)
+        for row in rows() {
+            if !row.case.runs_for(game) { continue }
+            let got = did(run, row.case, new)?
+            live.build_scripts.compare(mut c, "$script: ${row.case.name}", got, did(run, row.case, old)?)
+            if game.is_template() && row.old_template_did_the_same_work {
+                let before = did(run, row.case, of_the_old_template)?
+                let name = "$script, beside its own old script: ${row.case.name}"
+                c.that(got.exit == before.exit, "$name: exit code ${got.exit}, not ${before.exit}")
+                c.equal("$name: calls", got.calls, before.calls)
+                c.equal("$name: config", got.config, before.config)
+            }
+        }
+        let no_config = did(run, live.build_scripts.Case { name: "", config: .None }, unchanged)?
+        c.that(no_config.exit == 1 && no_config.stderr.contains("--library"), "$script: the old script writes a config without --library, so the wanted change is none")
+        let no_sdk = did(run, live.build_scripts.Case { name: "", without: ["game/sdk"] }, new)?
+        live.build_scripts.stops_before_the_first_call(mut c, "$script: no SDK", no_sdk, "git submodule update --init")
+        let unknown_rule = did(run, live.build_scripts.Case { name: "" }, new.replace("CONFIG_RULE=\"${game.config_rule}\"", "CONFIG_RULE=\"keeps\""))?
+        c.that(unknown_rule.exit == 2 && unknown_rule.calls.is_empty() && unknown_rule.stderr.starts_with("usage: "), "$script: an unknown rule: exit code ${unknown_rule.exit}, prints ${std.text.fmt_quoted(unknown_rule.stderr)}")
+    }
+}

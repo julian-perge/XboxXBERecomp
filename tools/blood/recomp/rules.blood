@@ -10,6 +10,7 @@ pub struct Options {
 
 const NO_COMMITS: str = "the branch has no commit of its own"
 const OF_THE_SDK: str = "a rule of the SDK, and this repository is a game"
+const OF_A_GAME: str = "a rule of the games, and this repository is none"
 const NO_RUNTIME: str = "this repository has no runtime"
 const NO_LIMITS: str = "this repository has no limit and no judge of one"
 const TABLE: str = "tools/blood/live/table.blood"
@@ -48,6 +49,18 @@ priv fn limits(root: str, branch: core.rules.Branch) -> core.rules.Found needs {
     core.rules.Found { wrong, count }
 }
 
+priv fn callers(root: str) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
+    let template = std.path.join(root, "sdk/templates/game")
+    core.rules.callers([
+        core.rules.Caller {
+            name: name.clone(),
+            of_the_game: host.files.read_text(std.path.join(root, name))?,
+            of_the_template: host.files.read_text(std.path.join(template, name))?,
+        }
+        for name in core.rules.BUILD_SCRIPTS
+    ])
+}
+
 pub fn run(options: Options) -> core.Report needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
     let root = host.files.absolute(options.root ?? ".")?
     let branch = host.history.branch(root, options.base)?
@@ -63,8 +76,9 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Fs, std.sys.Stdio } 
     let rules: Vec<(str, Option<str>, core.rules.Found)> = [
         ("calls", no_runtime, core.rules.calls(sources)?),
         ("fixes", no_commits.clone(), if is_game { nothing.clone() } else { core.rules.fixes(branch)? }),
-        ("scripts", no_commits, if is_game { nothing } else { core.rules.scripts(branch) }),
+        ("scripts", no_commits, if is_game { nothing.clone() } else { core.rules.scripts(branch) }),
         ("faults", no_table, core.rules.faults(rows, recomp.mutations.read_all(root)?)),
+        ("callers", if is_game { .None } else { .Some(OF_A_GAME) }, if is_game { callers(root)? } else { nothing.clone() }),
         ("fixtures", .None, fixtures(root)?),
         ("limits", if limits.count == 0 { .Some(NO_LIMITS) } else { .None }, limits.clone()),
     ]

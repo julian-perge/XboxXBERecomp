@@ -211,3 +211,32 @@ pub fn scripts(branch: Branch) -> Found {
     }
     Found { wrong, count: branch.commits_without_merges.len() }
 }
+
+pub const BUILD_SCRIPTS: Vec<str> = ["build.sh", "build.bat"]
+const VALUES_OF_A_CALLER: Vec<str> = ["GAME_EXE=", "GAME_TITLE=", "CONFIG_RULE="]
+
+pub struct Caller { pub name: str, pub of_the_game: str, pub of_the_template: str }
+
+priv fn without_values(caller: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in caller.replace("\r\n", "\n").lines() {
+        let is_one_quoted_value = line.ends_with("\"") && line.split("\"").len() == 3
+        let names = [name.clone() for name in VALUES_OF_A_CALLER if is_one_quoted_value && (line.starts_with("$name\"") || line.starts_with("set \"$name"))]
+        out.push(if names.is_empty() { line.clone() } else { names[0].clone() })
+    }
+    out
+}
+
+pub fn callers(all: Vec<Caller>) -> Found {
+    let wrong: Vec<str> = []
+    for caller in all {
+        let (name, got, want) = (caller.name.clone(), without_values(caller.of_the_game), without_values(caller.of_the_template))
+        for i in 0..std.num.max(got.len(), want.len()) {
+            let (a, b) = (got.get(i) ?? "no line", want.get(i) ?? "no line")
+            if a == b { continue }
+            wrong.push("$name:${i + 1} is `$a`, and sdk/templates/game/$name has `$b`: change only the values, and put the rest into $name of the SDK")
+            break
+        }
+    }
+    Found { wrong, count: all.len() }
+}
