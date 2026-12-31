@@ -1,0 +1,57 @@
+/// A made-up site for tools that ask other sites. It is the proxy for `http`, so a tool asks for any address without the
+/// network, and what the tool prints has no port in it.
+namespace live.site
+
+/// Runs a program to its end beside a site that answers one request after the other. An address that is not in `pages`
+/// gets no answer.
+pub fn start(pages: Vec<core.compare.Page>, call: host.program.Call) -> host.program.Start needs { std.sys.Env, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {}) catch { std.sys.IoError { .. } => fail core.Problem { why: "the made-up site gets no port" } }
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) catch { std.sys.IoError { .. } => fail core.Problem { why: "the made-up site does not know its port" } }
+    let env = call.env.clone()
+    env.push(("http_proxy", "http://127.0.0.1:$port"))
+    env.push(("no_proxy", ""))
+    let done = scope {
+        let server = fork { serve(listener, pages) }
+        let done = try { host.program.start(host.program.Call { env, ..call.clone() })? }
+        std.tasks.Task.cancel(move server)
+        done
+    }
+    done?
+}
+
+/// Ends when its scope is cancelled.
+priv fn serve(listener: std.os.Fd, pages: Vec<core.compare.Page>) needs { std.sys.Net } {
+    let silent = Vec.new_linear<std.os.Fd>()
+    loop {
+        let peer = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => break }
+        let url = asked(peer)
+        let answer = [page.answer.clone() for page in pages if page.url == url].get(0) ?? .Closes
+        if answer is .Silent { silent.push_linear(move peer); continue }
+        let has_gone = (try std.sys.Net.send(peer, reply(answer))).is_err()
+        std.sys.Net.close_quiet(move peer)
+        if has_gone { continue }
+    }
+    Vec.drain_with(move silent) { move peer => std.sys.Net.close_quiet(move peer) }
+}
+
+/// The address in the first line of a request, such as `GET http://site.test/ HTTP/1.1`.
+priv fn asked(peer: std.os.Fd) -> str needs { std.sys.Net } {
+    let request = std.bytes.Bytes.new()
+    loop {
+        let more = std.sys.Net.recv(peer, mut request) catch { std.sys.IoError { .. } => 0 }
+        let text = std.text.from_utf8_lossy(request)
+        if text.contains("\r\n\r\n") { return text.split(" ").get(1) ?? "" }
+        if more == 0 { return "" }
+    }
+}
+
+/// Only a 200 has a body, so both kinds of answer occur.
+priv fn reply(answer: core.compare.Answer) -> str {
+    match answer {
+        .Status(code) if code == 200 => "HTTP/1.1 200 A\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello",
+        .Status(code) => "HTTP/1.1 $code A\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        .Redirect(to) => "HTTP/1.1 302 A\r\nLocation: $to\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        .Closes | .Silent => "",
+    }
+}
