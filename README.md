@@ -71,6 +71,19 @@ A game repository can also build for Windows with MinGW in MSYS2's UCRT64 shell,
 
 A new XDK build needs `xdk/<build>/layout.toml` and signatures made from titles whose configs are complete: `xbe_symbols --sign config/a.toml [config/b.toml] --out sdk/xdk/<build>/signatures.toml`. Signatures are lengths and hashes of the functions with addresses masked, never library code.
 
+### Tools
+
+The tools move from Python and shell to one [Blood](https://github.com/anomalyco/blood) program, `recomp`, whose source is `tools/blood`. Install Blood 0.0.28, which `workspace.blood` pins, and start it in the folder of the SDK:
+
+```
+blood run recomp.main -- --help
+blood run recomp.main -- xbe stand-in ..
+```
+
+The second line writes `assets/<xbe>` of the game folder `..` as a stand-in, so that the game builds without the game. It never replaces a file that it did not write. The executable that comes out plays no other XBE.
+
+A command that judges ends with a `VERDICT` line and one of these exit codes: 0 passed, 1 failed, 2 wrong command line, 3 could not be judged, 4 nothing ran.
+
 ### Windows measurement round
 
 `tools/windows_round.py` runs one measurement round of the two game repositories on a Windows PC with one command, and writes the time of each step:

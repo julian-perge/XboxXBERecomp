@@ -1,0 +1,32 @@
+name: Install Blood
+description: >-
+  Installs the Blood that workspace.blood of the SDK pins, puts it on PATH and fetches the packages of the SDK.
+inputs:
+  sdk:
+    description: The folder of the SDK.
+    default: .
+runs:
+  using: composite
+  steps:
+    # The digests are of tools/install/install.sh and install.ps1 at the tag v0.0.28 of https://github.com/anomalyco/blood
+    - if: runner.os != 'Windows'
+      shell: bash
+      run: |
+        curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.sh -o "$RUNNER_TEMP/install-blood.sh"
+        echo "29e42b571c5a519500dd65a94a285d20ade25f9a953f78c935f139309b526251  $RUNNER_TEMP/install-blood.sh" | shasum -a 256 -c
+        sh "$RUNNER_TEMP/install-blood.sh" --version 0.0.28 --root "$RUNNER_TEMP/blood"
+        echo "$RUNNER_TEMP/blood/bin" >> "$GITHUB_PATH"
+    # The clang of MSYS2 cannot link a Blood program, so BLOOD_CC names the one of the runner while that is there.
+    - if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $installer = "$env:RUNNER_TEMP\install-blood.ps1"
+        Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.ps1 -OutFile $installer
+        if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne "f61a2ef0cac6a53b01fede3aec66e14a67085d99371b6b1c7f7e8d3a12a784af") { throw "install.ps1 has another digest" }
+        & $installer -Version 0.0.28 -InstallRoot "$env:RUNNER_TEMP\blood" -NoPathUpdate
+        "$env:RUNNER_TEMP\blood\bin" >> $env:GITHUB_PATH
+        $clang = "$env:ProgramFiles\LLVM\bin\clang.exe"
+        if (Test-Path $clang) { "BLOOD_CC=$clang" >> $env:GITHUB_ENV }
+    - shell: bash
+      working-directory: ${{ inputs.sdk }}
+      run: blood --version && blood pkg fetch

@@ -3,7 +3,7 @@
 # requires-python = ">=3.15"
 # dependencies = []
 # ///
-"""Builds both games with this commit on a Mac, runs the tests and posts recomp-build/macos.
+"""Builds both games with this commit on a Mac, runs the checks and posts recomp-build/macos.
 
   uv run tools/post_macos.py [--games DIR] [--no-status]
 
@@ -29,6 +29,15 @@ OWNER = "julian-perge"
 REPO_NAME = "XboxXBERecomp"
 GAMES = ("bustinout-recomp", "urbz-recomp")
 CONTEXT = "recomp-build/macos"
+# The steps of the job `tests` in .github/workflows/system.yml
+BLOOD = {
+    "blood-fetch": ["blood", "pkg", "fetch"],
+    "blood-check": ["blood", "--frozen", "check"],
+    "blood-lint": ["blood", "--frozen", "lint"],
+    "blood-test": ["blood", "--frozen", "test"],
+    "blood-build": ["blood", "--frozen", "build", "recomp.main", "-o", "out/recomp"],
+    "compare": ["blood", "--frozen", "run", "recomp.main", "--", "compare"],
+}
 
 
 def git(folder: Path, *args: str | Path) -> str:
@@ -116,8 +125,9 @@ def main() -> int:
         if not passes(game, ["./build.sh"], folder):
             failed = game
             break
-    if not failed and not passes("tests", ["uv", "run", "tests/run.py"], REPO):
-        failed = "the tests"
+    for what, command in (BLOOD | {"tests": ["uv", "run", "tests/run.py"]}).items():
+        if not failed and not passes(what, command, REPO):
+            failed = what
     if git(REPO, "rev-parse", "HEAD") != sha or not (args.no_status or is_clean()):
         sys.exit("The checkout changed during the run, so the result does not count.")
     if not args.no_status:
