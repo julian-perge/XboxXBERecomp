@@ -1,0 +1,193 @@
+namespace host.meter
+
+const SECOND: f64 = 1000000000.0
+const NAP: values.Seconds = values.Seconds { count: 0.001 }
+const QUIET: f64 = 0.2
+const LONGEST_REST: f64 = 0.1
+const THE_END_IS_SEEN_WITHIN: f64 = 1.0
+const MOST_BYTES_OF_A_NUMBER: u64 = 4
+
+@derive(Eq, Show)
+pub enum Halt {
+    Stopped { why: str }
+    Broken { broken: core.run.Broken }
+    Fault { why: str }
+    TakenOver
+}
+
+@derive(Copy)
+pub enum Pause { Nap, Rest { time: values.Seconds } }
+
+pub struct Meter {
+    priv session: host.bridge.Session
+    priv states: str
+    priv began: u64
+    priv calls: Vec<core.record.Call>
+}
+
+pub fn Meter.of(session: host.bridge.Session, states: str, began: u64) -> Meter { Meter { session: session.clone(), states: states.clone(), began, calls: [] } }
+
+pub fn Meter.now(m: Meter) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - m.began).to_f64() / SECOND }
+
+pub fn Meter.take_calls(mut m: Meter) -> Vec<core.record.Call> {
+    let calls = m.calls.clone()
+    m.calls = []
+    calls
+}
+
+pub fn problem(why: str) -> Halt { .Broken(.Problem(why.clone())) }
+
+pub fn stops_at(limit: f64) -> values.Seconds { values.Seconds { count: std.f64.max(std.f64.min(limit, LONGEST_REST), 0.0) } }
+
+pub fn Meter.sleep(m: Meter, time: values.Seconds, rest: |Pause| -> Result<(), Halt>) needs { std.sys.Clock } fails { Halt } {
+    let until = m.now() + time.count
+    loop {
+        let left = until - m.now()
+        if left <= 0.0 { return }
+        rest(.Rest(stops_at(left)))?
+    }
+}
+
+priv fn Meter.hear(m: Meter, words: [str], rest: |Pause| -> Result<(), Halt>) -> std.json.Value needs { std.sys.Clock, std.sys.Net } fails { Halt, host.bridge.Refusal } {
+    let fd = host.bridge.connect(m.session.port) catch { e => fail m.session.did_not_answer(e) }
+    defer std.sys.Net.close_quiet(move fd)
+    try {
+        std.sys.Net.send(fd, "${m.session.token} ${std.text.join(words.to_vec(), " ")}\n")?
+        std.sys.Net.set_nonblocking(fd, true)?
+    } catch { e => fail m.session.did_not_answer(e) }
+    let answer = std.bytes.Bytes.new()
+    let asked = m.now()
+    let heard = asked
+    let silence = host.bridge.silence_s(words).to_f64()
+    loop {
+        match (try std.sys.Net.recv(fd, mut answer)) {
+            .Ok(0) => return m.session.reply(answer)?,
+            .Ok(_) => { heard = m.now() }
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => {
+                let now = m.now()
+                if now >= heard + silence { fail m.session.did_not_answer(std.sys.IoError { kind: .TimedOut, path: "" }) }
+                rest(if now < asked + QUIET { .Nap } else { .Rest(NAP) })?
+            }
+            .Err(e) => fail m.session.did_not_answer(e),
+        }
+    }
+}
+
+pub fn Meter.ask(m: Meter, words: [str], rest: |Pause| -> Result<(), Halt>) -> std.json.Value needs { std.sys.Clock, std.sys.Net } fails { Halt } {
+    m.hear(words, rest) catch {
+        host.bridge.Refusal { why, .. } => {
+            m.sleep(values.Seconds { count: THE_END_IS_SEEN_WITHIN }, rest)?
+            fail problem(why)
+        }
+        halt => fail halt,
+    }
+}
+
+priv fn Meter.noted(mut m: Meter, words: Vec<str>, call: core.walk.Call, rest: |Pause| -> Result<(), Halt>) -> std.json.Value needs { std.sys.Clock, std.sys.Net } fails { Halt } {
+    let at = m.now()
+    let answer = try m.ask(words, rest)
+    let (reply, is_answer): (str, bool) = match answer {
+        .Ok(value) => (value.encode(), true),
+        .Err(.Broken(.Problem(why))) => (why.clone(), false),
+        .Err(.Stopped(why)) => (why.clone(), false),
+        .Err(_) => ("the check was interrupted", false),
+    }
+    m.calls.push(core.record.Call { at, took: m.now() - at, words: call.words(), reply, is_answer })
+    answer?
+}
+
+priv fn Meter.condition(m: Meter, until: str) -> str needs { std.sys.Fs } fails { Halt } {
+    for operator in ["=", "!", "<", ">"] { if until.contains(operator) { return until.clone() } }
+    let state = host.bridge.Condition.state(until, m.states) catch { refusal => fail problem(refusal.why) }
+    state.text()
+}
+
+pub struct Held { pub matched: bool, pub value: Option<f64> }
+
+pub fn Meter.wait(mut m: Meter, until: str, time: values.Frames, rest: |Pause| -> Result<(), Halt>) -> Held needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { Halt } {
+    let condition = m.condition(until)?
+    let count: u64 = time.count
+    let answer = m.noted(["wait", "$count", "until", condition], .Wait { until: until.clone(), time }, rest)?
+    let matched = if answer.get_view("matched") is .Some(is) { is.as_bool() == .Some(true) } else { false }
+    let value: Option<f64> = if answer.get_view("value") is .Some(number) { number.as_f64() } else { .None }
+    Held { matched, value }
+}
+
+pub fn Meter.press(mut m: Meter, button: Option<values.Button>, time: values.Frames, rest: |Pause| -> Result<(), Halt>) needs { std.sys.Clock, std.sys.Net } fails { Halt } {
+    let count: u64 = time.count
+    let name = if button is .Some(one) { one.name() } else { "none" }
+    let _ = m.noted(["press", name, "$count"], .Press { button, time, until: .None }, rest)?
+}
+
+pub fn Meter.counted(mut m: Meter, number: values.GuestNumber, rest: |Pause| -> Result<(), Halt>) -> Option<core.record.Counted> needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { Halt } {
+    let held = m.wait("${core.walk.address(number)}>=0", values.Frames { count: 1 }, rest)?
+    let at = m.now()
+    if held.value is .Some(value) { .Some(core.record.Counted { at, value }) } else { .None }
+}
+
+pub fn Meter.read(m: Meter, address: u64, size: u64, rest: |Pause| -> Result<(), Halt>) -> Vec<u8> needs { std.sys.Clock, std.sys.Net } fails { Halt } {
+    let answer = m.ask(["read", "0x${std.text.fmt_hex_u64(address, 1)}", "$size"], rest)?
+    let text = if answer.get_view("bytes") is .Some(bytes) { bytes.as_str() ?? "" } else { "" }
+    let bytes = std.enc.hex_decode_vec(text) catch { std.Malformed { .. } => fail problem("the bridge gave bytes that are not hexadecimal: $text") }
+    if bytes.len() != size { fail problem("the bridge gave ${bytes.len()} bytes at 0x${std.text.fmt_hex_u64(address, 1)}, not $size") }
+    bytes
+}
+
+pub fn little_endian(bytes: [u8]) -> u64 {
+    let number: u64 = 0
+    for i in 0..bytes.len() { number += bytes[i].to_u64() << (8 * i) }
+    number
+}
+
+pub fn Meter.address_of(m: Meter, number: values.GuestNumber, rest: |Pause| -> Result<(), Halt>) -> Option<u64> needs { std.sys.Clock, std.sys.Net } fails { Halt } {
+    let at = number.base
+    for offset in number.offsets {
+        let pointer = little_endian(m.read(at, MOST_BYTES_OF_A_NUMBER, rest)?)
+        if pointer == 0 { return .None }
+        at = pointer + offset
+    }
+    .Some(at)
+}
+
+pub fn value_of(kind: values.NumberKind, bytes: [u8]) -> f64 {
+    let bits = little_endian(bytes)
+    match kind {
+        .U8 | .U16 | .U32 => bits.to_f64(),
+        .I32 => bits.to_u32().to_i32().to_f64(),
+        .F32 => std.f32.from_bits(bits.to_u32()).to_f64(),
+    }
+}
+
+pub fn Meter.number(m: Meter, number: values.GuestNumber, rest: |Pause| -> Result<(), Halt>) -> Option<f64> needs { std.sys.Clock, std.sys.Net } fails { Halt } {
+    let .Some(at) = m.address_of(number, rest)? else { return .None }
+    let size: u64 = match number.kind { .U8 => 1, .U16 => 2, .U32 | .I32 | .F32 => MOST_BYTES_OF_A_NUMBER }
+    .Some(value_of(number.kind, m.read(at, size, rest)?))
+}
+
+priv const BEHIND_A_NULL_POINTER: f64 = 0.0
+
+pub fn Meter.passes(m: Meter, tests: Vec<values.MemoryTest>, rest: |Pause| -> Result<(), Halt>) -> bool needs { std.sys.Clock, std.sys.Net } fails { Halt } {
+    for test_ in tests {
+        let value = m.number(test_.number, rest)? ?? BEHIND_A_NULL_POINTER
+        let holds = match test_.is { .Equal(wanted) => value == wanted.to_f64(), .Not(other) => value != other.to_f64() }
+        if !holds { return false }
+    }
+    true
+}
+
+pub fn Meter.sees(mut m: Meter, message: values.Message, rest: |Pause| -> Result<(), Halt>) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { Halt } {
+    match message {
+        .State(name) => m.wait(name, values.Frames { count: 1 }, rest)?.matched,
+        .OneOf { number, values } => {
+            let value = m.number(number, rest)? ?? BEHIND_A_NULL_POINTER
+            values.any({ one => value == one.to_f64() })
+        }
+    }
+}
+
+pub fn Meter.picture(m: Meter, name: str, folder: str, rest: |Pause| -> Result<(), Halt>) -> core.record.Picture needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { Halt } {
+    let (png, _, _) = host.bridge.png_of(m.ask(["frame"], rest)?) catch { host.bridge.Refusal { why, .. } => fail problem(why), halt => fail halt }
+    let file = "$name.png"
+    host.files.write(std.path.join(folder, file), png) catch { core.Problem { why } => fail problem(why) }
+    core.record.Picture { name: name.clone(), file, taken_as: .Bridge, draws: .None, draw_count: .None, shown: .None }
+}

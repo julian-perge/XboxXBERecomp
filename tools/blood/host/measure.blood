@@ -1,5 +1,305 @@
 namespace host.measure
 
-pub fn speed(speed: values.Speed, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } { core.unwritten("P16") }
+const LOOKS_AT_THE_LOG_EVERY_NS: u64 = 500000000
+const THE_PANEL_SAVES_WITHIN: values.Seconds = values.Seconds { count: 10.0 }
+const A_MINUTE_CHANGES_WITHIN: values.Frames = values.Frames { count: 60 }
+const ONE_FRAME: values.Frames = values.Frames { count: 1 }
+const ONE_SECOND: values.Seconds = values.Seconds { count: 1.0 }
+const SECONDS_OF_SOUND: u64 = 5
+const HALF_A_SECOND_OF_A_SHOT: values.Seconds = values.Seconds { count: 0.5 }
+const MESSAGES_BEFORE_THE_TRIP: u64 = 10
+const BEFORE_THE_TRIP: u64 = 60
+const MINUTES_OF_AN_HOUR: f64 = 60.0
+const SECONDS_OF_A_MINUTE: f64 = 60.0
+const SECONDS_OF_A_DAY: f64 = 86400.0
+const BYTES_OF_A_HUD_CLOCK: u64 = 14
 
-pub fn camera(camera: values.Camera, session: host.bridge.Session, setting: u64) -> core.record.CameraAtCap needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { core.Problem } { core.unwritten("P16") }
+priv linear struct Eyes { watch: host.turn.Watch, looked_at: u64 }
+
+priv fn broken(e: core.Problem) -> host.meter.Halt { host.meter.problem(e.why) }
+
+priv fn look(mut running: host.run.Running, mut eyes: Eyes, pause: host.meter.Pause) -> Result<(), host.meter.Halt> needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } {
+    try {
+        let time = match pause {
+            .Nap => values.Seconds { count: 0.001 },
+            .Rest(time) => {
+                eyes.watch.look([running.pid()])?
+                let now = std.sys.Clock.now()
+                if now >= eyes.looked_at + LOOKS_AT_THE_LOG_EVERY_NS {
+                    eyes.looked_at = now
+                    if running.why_it_stopped()? is .Some(why) { return .Err(.Stopped(why)) }
+                }
+                time
+            }
+        }
+        if running.wait_for_end(time)? is .Ended(code) { return .Err(.Stopped(core.run.exited(code))) }
+        .Ok(())
+    } catch {
+        core.Problem { why } => .Err(host.meter.problem(why)),
+        core.run.Interrupted { signal } => .Err(.Broken(.Interrupted(signal))),
+    }
+}
+
+pub fn commands(setting: u64, applied: values.Applied) -> Vec<str> {
+    ["open", "fps_cap=$setting", "vsync=0", match applied { .SettingsFile => "save", .LogLine { .. } => "apply" }, "close"]
+}
+
+priv fn set_limit(setting: u64, when: str, speed: values.Speed, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start, mut eyes: Eyes) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { host.meter.Halt } {
+    let within = match speed.applied { .SettingsFile => THE_PANEL_SAVES_WITHIN, .LogLine(within) => within }
+    let call = tools.panel.send(commands(setting, speed.applied), mut running, within) catch {
+        core.Problem { why } => fail host.meter.problem(why),
+        core.run.Interrupted { signal } => fail .Broken(.Interrupted(signal)),
+    }
+    let calls = start.panel.clone() ?? []
+    calls.push(call.clone())
+    start.panel = .Some(calls)
+    if call.answered_after.is_none() { return false }
+    if speed.applied is .SettingsFile {
+        let text = host.files.read_text(std.path.join(running.stage().data(), "settings.toml")) catch { e => fail broken(e) }
+        let saved = start.saved_settings.clone() ?? []
+        saved.push(core.record.SavedSettings { when: when.clone(), text })
+        start.saved_settings = .Some(saved)
+    }
+    look(mut running, mut eyes, .Rest(values.Seconds { count: 0.0 }))?
+    true
+}
+
+priv struct HudCount { turn: f64, previous: Option<f64> = .None, read_at: f64 = 0.0, moved_at: f64 = 0.0, seconds: f64 = 0.0, advanced: f64 = 0.0 }
+
+priv fn HudCount.begin(mut h: HudCount, now: f64) {
+    h.previous = .None
+    h.moved_at = now
+}
+
+priv fn HudCount.see(mut h: HudCount, now: f64, current: f64) {
+    if h.previous is .Some(previous) {
+        let more = std.f64.rem_euclid(current - previous, h.turn)
+        h.advanced += more
+        h.seconds += now - h.read_at
+        if more > 0.0 { h.moved_at = now }
+    } else { h.moved_at = now }
+    h.previous = .Some(current)
+    h.read_at = now
+}
+
+priv fn HudCount.stands_still(h: HudCount, now: f64, limit: values.Seconds) -> bool { now - h.moved_at > limit.count }
+
+pub fn second_of_the_day(clock: [u8]) -> Option<f64> {
+    let (hour, minute, second) = (host.meter.little_endian(clock[0..2]), host.meter.little_endian(clock[10..12]), host.meter.little_endian(clock[12..14]))
+    if hour < 24 && minute < 60 && second < 60 { .Some((hour * 3600 + minute * 60 + second).to_f64()) } else { .None }
+}
+
+priv fn as_text(time: values.Seconds) -> str { "${values.number_text(time.count)} s" }
+
+priv fn too_late(speed: values.Speed) -> host.meter.Halt { .Fault("the HUD clock did not run for ${as_text(speed.hud_runs)} in ${as_text(speed.hud_within)}") }
+
+priv fn wait_for_minutes(speed: values.Speed, minute: values.GuestNumber, pace: values.Pace, mut h: HudCount, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    let until = m.now() + speed.hud_within.count
+    let shown: Option<f64> = .None
+    while h.seconds < speed.hud_runs.count {
+        if m.now() >= until { fail too_late(speed) }
+        if m.sees(speed.message, rest)? {
+            close_with_a(pace, mut m, rest)?
+            h.begin(m.now())
+            shown = .None
+            continue
+        }
+        if shown.is_none() {
+            let first = m.wait("${core.walk.address(minute)}<60", ONE_FRAME, rest)?
+            if !first.matched || first.value.is_none() { fail .Fault("the HUD clock shows no minute") }
+            shown = first.value
+            h.begin(m.now())
+        }
+        let changed = m.wait("${core.walk.address(minute)}!=${values.number_text(shown ?? 0.0)}", A_MINUTE_CHANGES_WITHIN, rest)?
+        let now = m.now()
+        if changed.matched && changed.value is .Some(current) {
+            h.see(now, current)
+            shown = .Some(current)
+        } else if h.stands_still(now, speed.hud_stands_still) && !m.sees(speed.message, rest)? {
+            fail .Fault("the HUD clock stood still")
+        }
+    }
+}
+
+priv fn read_the_clock(speed: values.Speed, at: values.GuestNumber, each: values.Seconds, visible: Vec<values.MemoryTest>, mut h: HudCount, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    let until = m.now() + speed.hud_within.count
+    while h.seconds < speed.hud_runs.count {
+        if m.now() > until { fail too_late(speed) }
+        if m.sees(speed.message, rest)? {
+            h.begin(m.now())
+            host.camera.dismiss(mut m, speed.message, rest)?
+        } else if !m.passes(visible, rest)? {
+            h.begin(m.now())
+        } else {
+            let .Some(address) = m.address_of(at, rest)? else { fail .Fault("the HUD has no clock") }
+            let .Some(current) = second_of_the_day(m.read(address, BYTES_OF_A_HUD_CLOCK, rest)?) else { fail .Fault("the HUD clock shows no time of a day") }
+            let now = m.now()
+            h.see(now, current)
+            if h.stands_still(now, speed.hud_stands_still) { fail .Fault("the HUD clock stood still") }
+        }
+        m.sleep(each, rest)?
+    }
+}
+
+priv fn hud_run(speed: values.Speed, pace: values.Pace, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> core.record.HudRun needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    let (turn, per_minute): (f64, f64) = match speed.hud { .Waited { .. } => (MINUTES_OF_AN_HOUR, 1.0), .Read { .. } => (SECONDS_OF_A_DAY, SECONDS_OF_A_MINUTE) }
+    let count = HudCount { turn }
+    let ran = match speed.hud {
+        .Waited { minute, .. } => try wait_for_minutes(speed, minute, pace, mut count, mut m, rest),
+        .Read { at, each, visible } => try read_the_clock(speed, at, each, visible, mut count, mut m, rest),
+    }
+    let fault: Option<str> = match ran { .Ok(_) => .None, .Err(.Fault(why)) => .Some(why.clone()), .Err(halt) => fail halt }
+    core.record.HudRun { minutes: count.advanced / per_minute, seconds: count.seconds, fault }
+}
+
+priv fn close_with_a(pace: values.Pace, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) needs { std.sys.Clock, std.sys.Net } fails { host.meter.Halt } {
+    m.press(.Some(.A), pace.press, rest)?
+    m.sleep(pace.gap_after_tap, rest)?
+}
+
+priv struct Run { hud: core.record.HudRun, sound: Vec<core.record.Counted> }
+
+priv fn count_into(mut all: Vec<core.record.Counted>, number: values.GuestNumber, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    if m.counted(number, rest)? is .Some(one) { all.push(one) }
+}
+
+priv fn run_at_a_limit(speed: values.Speed, pace: values.Pace, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> Run needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    let sound: Vec<core.record.Counted> = []
+    if speed.averages is .Means { count_into(mut sound, speed.sound, mut m, rest)? }
+    let hud = hud_run(speed, pace, mut m, rest)?
+    count_into(mut sound, speed.sound, mut m, rest)?
+    if speed.averages is .Medians {
+        for _ in 0..SECONDS_OF_SOUND {
+            m.sleep(ONE_SECOND, rest)?
+            count_into(mut sound, speed.sound, mut m, rest)?
+        }
+    }
+    Run { hud, sound }
+}
+
+priv fn lines_of_the_log(running: host.run.Running) -> u64 needs { std.sys.Fs } fails { host.meter.Halt } {
+    let lines = running.log() catch { e => fail broken(e) }
+    lines.len()
+}
+
+priv fn each_limit(speed: values.Speed, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start, mut eyes: Eyes, mut m: host.meter.Meter, mut seen: core.record.Speed) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { host.meter.Halt } {
+    for cap in speed.caps {
+        if !set_limit(cap.setting, core.rates.limit_set(cap.setting), speed, mut tools, mut running, mut start, mut eyes)? { return false }
+        let log_from = lines_of_the_log(running)?
+        let run = run_at_a_limit(speed, tools.run.pace, mut m, { pause => look(mut running, mut eyes, pause) })?
+        seen.caps.push(core.record.AtCap { setting: cap.setting, log_from, log_to: lines_of_the_log(running)?, hud: .Some(run.hud), sound: .Some(run.sound) })
+        if seen.caps.len() == 1 { start.pictures.push(m.picture("speed-${cap.setting}", tools.folder, { pause => look(mut running, mut eyes, pause) })?) }
+    }
+    true
+}
+
+priv fn walk(walk: values.Walk, tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start, mut m: host.meter.Meter) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { host.meter.Halt } {
+    note_calls(mut m, mut start)
+    host.walker.take(walk, tools.run, mut running, tools.hands, tools.round, mut start) catch {
+        core.Problem { why } => fail host.meter.problem(why),
+        core.run.Interrupted { signal } => fail .Broken(.Interrupted(signal)),
+    }
+}
+
+priv fn note_calls(mut m: host.meter.Meter, mut start: core.record.Start) {
+    let calls = start.calls.clone() ?? []
+    calls.append_move(m.take_calls())
+    start.calls = .Some(calls)
+}
+
+priv fn close_messages(speed: values.Speed, pace: values.Pace, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    for _ in 0..MESSAGES_BEFORE_THE_TRIP {
+        if !m.sees(speed.message, rest)? { return }
+        close_with_a(pace, mut m, rest)?
+    }
+}
+
+priv fn shots(trip: values.Trip, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> Vec<Vec<core.record.Counted>> needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    let out: Vec<Vec<core.record.Counted>> = []
+    for _ in 0..trip.shots {
+        if !m.wait("${core.walk.address(trip.shot)}>=${trip.shot_from}", trip.shot_within, rest)?.matched { return out }
+        let shot: Vec<core.record.Counted> = []
+        count_into(mut shot, trip.shot, mut m, rest)?
+        m.sleep(HALF_A_SECOND_OF_A_SHOT, rest)?
+        count_into(mut shot, trip.shot, mut m, rest)?
+        out.push(shot)
+    }
+    out
+}
+
+priv fn arrive(trip: values.Trip, mut m: host.meter.Meter, mut seen: core.record.Trip, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    seen.arrived = m.wait(trip.arrived, trip.arrives_within, rest)?.matched
+    if !seen.arrived { return }
+    seen.distance = m.counted(trip.braking_distance, rest)?.map { move one => one.value }
+    seen.part_left = m.counted(trip.braking_part_left, rest)?.map { move one => one.value }
+}
+
+priv fn drive_the_trip(speed: values.Speed, trip: values.Trip, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start, mut eyes: Eyes, mut m: host.meter.Meter, mut seen: core.record.Trip) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { host.meter.Halt } {
+    if !set_limit(BEFORE_THE_TRIP, "limit $BEFORE_THE_TRIP before the trip", speed, mut tools, mut running, mut start, mut eyes)? { return false }
+    close_messages(speed, tools.run.pace, mut m, { pause => look(mut running, mut eyes, pause) })?
+    if !walk(trip.walk, tools, mut running, mut start, mut m)? { return false }
+    start.pictures.push(m.picture("speed-trip", tools.folder, { pause => look(mut running, mut eyes, pause) })?)
+    for setting in trip.caps {
+        if !set_limit(setting, core.rates.limit_set_on_the_trip(setting), speed, mut tools, mut running, mut start, mut eyes)? { return false }
+        seen.shots.push(core.record.ShotsAtCap { setting, shots: shots(trip, mut m, { pause => look(mut running, mut eyes, pause) })? })
+    }
+    if !walk(trip.destination, tools, mut running, mut start, mut m)? { return false }
+    arrive(trip, mut m, mut seen, { pause => look(mut running, mut eyes, pause) })?
+    true
+}
+
+priv fn stick_of(m: host.meter.Meter, most: Option<values.Limit>, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> host.camera.Stick needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    host.camera.Stick.of(host.camera.log_of(m, rest)?, most)?
+}
+
+priv fn turn_the_camera(speed: values.Speed, camera: values.Camera, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start, mut eyes: Eyes, mut m: host.meter.Meter, mut seen: core.record.Camera) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { host.meter.Halt } {
+    let stick = stick_of(m, host.camera.most_interruptions(tools.game.checks.on(.here())), { pause => look(mut running, mut eyes, pause) })?
+    seen.interruptions = .Some(0)
+    for setting in camera.caps {
+        if !set_limit(setting, core.rates.limit_set(setting), speed, mut tools, mut running, mut start, mut eyes)? { return false }
+        let measured = try host.camera.measure(camera, speed.message, setting, mut stick, mut m, { pause => look(mut running, mut eyes, pause) })
+        seen.interruptions = .Some(stick.interruptions)
+        seen.measured.push(measured?)
+    }
+    true
+}
+
+priv fn camera_at_each_limit(speed: values.Speed, camera: values.Camera, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start, mut eyes: Eyes, mut m: host.meter.Meter, mut seen: core.record.Speed) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { host.meter.Halt } {
+    let there = core.record.Camera { measured: [], interruptions: .None, fault: .None }
+    let turned = try turn_the_camera(speed, camera, mut tools, mut running, mut start, mut eyes, mut m, mut there)
+    if turned is .Err(.Fault(why)) { there.fault = .Some(why.clone()) }
+    seen.camera = .Some(there)
+    match turned { .Ok(goes_on) => goes_on, .Err(.Fault(_)) => false, .Err(halt) => fail halt }
+}
+
+priv fn all_parts(speed: values.Speed, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start, mut eyes: Eyes, mut m: host.meter.Meter, mut seen: core.record.Speed) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { host.meter.Halt } {
+    if !each_limit(speed, mut tools, mut running, mut start, mut eyes, mut m, mut seen)? { return false }
+    if speed.trip is .Some(trip) {
+        let there = core.record.Trip { shots: [], arrived: false, distance: .None, part_left: .None }
+        let drove = try drive_the_trip(speed, trip, mut tools, mut running, mut start, mut eyes, mut m, mut there)
+        seen.trip = .Some(there)
+        if !drove? { return false }
+    }
+    if speed.camera is .Some(camera) { return camera_at_each_limit(speed, camera, mut tools, mut running, mut start, mut eyes, mut m, mut seen)? }
+    true
+}
+
+pub fn speed(speed: values.Speed, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let eyes = Eyes { watch: host.turn.Watch.begin(tools.game.program), looked_at: 0 }
+    let m = host.meter.Meter.of(tools.hands.session, tools.hands.states, tools.hands.began)
+    let seen = core.record.Speed { caps: [], trip: .None, camera: .None }
+    let done = try all_parts(speed, mut tools, mut running, mut start, mut eyes, mut m, mut seen)
+    let Eyes { watch, looked_at: _ } = move eyes
+    let disturbed = start.disturbed.clone() ?? []
+    disturbed.append_move(watch.end())
+    start.disturbed = .Some(disturbed)
+    note_calls(mut m, mut start)
+    start.speed = .Some(seen)
+    match done {
+        .Ok(goes_on) => goes_on,
+        .Err(.Stopped(_)) => false,
+        .Err(.Broken(why)) => why.raise()?,
+        .Err(.Fault(why)) => fail core.Problem { why: why.clone() },
+        .Err(.TakenOver) => fail core.Problem { why: "the game took the camera over outside of a hold" },
+    }
+}
