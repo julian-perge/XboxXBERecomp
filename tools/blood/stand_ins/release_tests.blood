@@ -22,6 +22,24 @@ test "a DLL that is neither beside its program nor a part of Windows is named" {
     assert dlls.refusals == ["libclang-cpp.dll loads libLLVM.dll, which is not beside it and not a part of Windows"].to_vec()
 }
 
+const LIST: str = "compiler/\ncompiler/clang.exe\n"
+
+priv fn accepted(files: Vec<(str, Vec<str>)>, list: str) -> Vec<str> {
+    let names = ["compiler/$name" for (name, _) in files]
+    core.release.Dlls.of(folder(files)).accepted_beside_the_list(names, list)
+}
+
+test "only the two DLLs of the clang of Visual Studio may stand beside the list, and only when a program loads them" {
+    let both = ["compiler/libLLVM.dll", "compiler/libclang-cpp.dll"].to_vec()
+    assert accepted([("clang.exe", ["libclang-cpp.dll"]), ("libclang-cpp.dll", ["libLLVM.dll"]), ("libLLVM.dll", [])], LIST) == both
+    assert accepted([("clang.exe", ["KERNEL32.dll"])], LIST) == []
+    assert accepted([("clang.exe", ["libclang-cpp.dll"]), ("libclang-cpp.dll", []), ("libLLVM.dll", [])], LIST) == ["compiler/libclang-cpp.dll"].to_vec()
+    assert accepted([("clang.exe", ["LTO.dll"]), ("LTO.dll", [])], LIST) == []
+    assert accepted([("clang.exe", ["libLLVM.dll"]), ("libLLVM.dll", [])], "${LIST}compiler/libLLVM.dll\n") == []
+    let elsewhere = core.release.Dlls.of(folder([("clang.exe", ["libLLVM.dll"]), ("libLLVM.dll", [])]))
+    assert elsewhere.accepted_beside_the_list(["libLLVM.dll", "compiler/include/libLLVM.dll"], LIST) == []
+}
+
 const VISUAL_CPP: [str; 3] = ["msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"]
 
 priv fn a_windows_build(root: str, clang_loads: Vec<str>) -> host.release_pack.Place needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
