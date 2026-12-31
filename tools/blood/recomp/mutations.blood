@@ -211,15 +211,30 @@ priv fn judged(mutations: Vec<core.mutations.Mutation>, runs: Vec<Ran>, mut crit
     }
 }
 
+priv fn build_in_checkout(w: Workspace, mutations: Vec<core.mutations.Mutation>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let rows = [row.clone() for row in live.table() if row.runs_here() && [m.checks_row(row.name) for m in mutations].contains(true)]
+    std.tasks.for_n_unordered(rows.len(), std.tasks.Tasks.width()) { i => build_row(w, rows[i]) }
+}
+
+priv fn build_row(w: Workspace, row: live.Test) needs { std.sys.Fs, std.sys.Process } {
+    provide { std.sys.Env.Fixed(w.vars.clone()) } {
+        let place = live.place.Place.of(w.sdk, row.name)
+        let failure_shows_in_the_clean_run = try row.build(mut place)
+        let _ = failure_shows_in_the_clean_run
+    }
+}
+
 pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
     let sdk = host.sdk.folder()?
     let all = read_all(sdk)?
     let known = [m.name.clone() for m in all]
     for name in options.names { if !known.contains(name) { fail cli.refuse("no fault `$name`. The faults are ${std.text.join(known, ", ")}") } }
     let chosen = [m.clone() for m in all if options.names.is_empty() || options.names.contains(m.name)]
-    let w = Workspace { files: [file.clone() for file in host.history.tracked(sdk)? if host.files.is_there(std.path.join(sdk, file))?], vars: std.sys.Env.snapshot(), sdk }
+    let vars = std.sys.EnvMap.set(std.sys.Env.snapshot(), live.place.BUILT, sdk) catch { std.Malformed { .. } => fail core.Problem { why: "$sdk is no value of a variable" } }
+    let w = Workspace { files: [file.clone() for file in host.history.tracked(sdk)? if host.files.is_there(std.path.join(sdk, file))?], vars, sdk }
     let criteria: Vec<core.Criterion> = []
     let lines: Vec<core.Line> = []
+    build_in_checkout(w, chosen)
     let jobs = both_sides(chosen)
     let beside_others = std.tasks.for_n_bounded(jobs.len(), std.tasks.Tasks.width()) { i => ran(w, jobs[i]) }
     let runs: Vec<Ran> = []
