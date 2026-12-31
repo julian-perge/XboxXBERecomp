@@ -4,29 +4,34 @@ $cdb = "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe"
 $symbols = "srv*C:\symbols*https://msdl.microsoft.com/download/symbols"
 $names = "host", "WerFault", "WerFaultSecure", "wermgr"
 $seen = @{}
+$started = @{}
 $shown = @{}
 $snapshots = 0
 $rows = [System.Collections.Generic.List[string]]::new()
 
 function Stacks([int]$id) {
-    & $cdb -pv -p $id -y $symbols -c "~*k 40; q" 2>&1 | Where-Object { $_ -notmatch "^(ModLoad|\s*$)" } | Select-Object -First 90
+    & $cdb -pv -p $id -y $symbols -c ".lines; ~*kn 40; !locks; q" 2>&1 | Where-Object { $_ -notmatch "^(ModLoad|\s*$)" } | Select-Object -First 90
 }
 
 while (-not (Test-Path $Stop)) {
     foreach ($p in Get-Process -Name $names -ErrorAction SilentlyContinue) {
-        if (-not $seen.ContainsKey($p.Id) -or $seen[$p.Id].StartTime -ne $p.StartTime) {
-            try { $null = $p.Handle; $seen[$p.Id] = $p } catch { }
-        }
+        if ($seen.ContainsKey($p.Id)) { continue }
+        try {
+            $null = $p.Handle
+            $started[$p.Id] = $p.StartTime
+            if ($started[$p.Id]) { $seen[$p.Id] = $p }
+        } catch { }
     }
     foreach ($id in @($seen.Keys)) {
         $p = $seen[$id]
         if ($p.HasExited) {
-            $rows.Add("$($p.ProcessName) $id $($p.StartTime.ToFileTimeUtc()) $($p.ExitTime.ToFileTimeUtc()) $($p.TotalProcessorTime.TotalMilliseconds)")
+            $gone = if ($p.ExitTime) { $p.ExitTime } else { Get-Date }
+            $rows.Add("$($p.ProcessName) $id $($started[$id].ToFileTimeUtc()) $($gone.ToFileTimeUtc()) 0")
             $seen.Remove($id)
             $shown.Remove($id)
             continue
         }
-        $age = ((Get-Date) - $p.StartTime).TotalSeconds
+        $age = ((Get-Date) - $started[$id]).TotalSeconds
         if ($p.ProcessName -eq "host" -and $age -gt $SlowSeconds -and -not $shown.ContainsKey($id) -and $snapshots -lt 6) {
             $shown[$id] = $true
             $snapshots++
