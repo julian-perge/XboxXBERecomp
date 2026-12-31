@@ -26,9 +26,13 @@ priv fn two_branches(folder: str, on_main: str) needs { std.sys.Env, std.sys.Fs,
     git(folder, ["switch", "--quiet", "branch"])?
 }
 
-priv fn rules(folder: str) -> host.program.Start needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+/// The exit code and all that the rules print.
+priv fn rules(folder: str) -> (u64, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let run = std.path.join(host.sdk.folder()?, "tests/rules/run.py")
-    host.program.run(["uv", "run", "--quiet", run, "--root", folder.clone()], ".", [])?
+    match host.program.run(["uv", "run", "--quiet", run, "--root", folder.clone()], ".", [])? {
+        .NotStarted(why) => fail core.Problem { why: why.clone() },
+        .Ended(ended) => (ended.exit, "${ended.stdout}${ended.stderr}"),
+    }
 }
 
 test "a script that only the merge commit adds is found" {
@@ -41,9 +45,9 @@ test "a script that only the merge commit adds is found" {
         host.files.write(std.path.join(folder, "tests/odd/run.py"), "a\n")?
         git(folder, ["add", "."])?
         git(folder, ["commit", "--quiet", "-m", "merge main"])?
-        let .Ended(ended) = rules(folder)? else { assert false; return }
-        assert ended.stdout == "the branch adds tests/odd/run.py: write a new tool or test in Blood, in tools/blood\nFAIL: 1 broken rules\n"
-        assert ended.exit == 1
+        let (exit, text) = rules(folder)?
+        assert text == "the branch adds tests/odd/run.py: write a new tool or test in Blood, in tools/blood\nFAIL: 1 broken rules\n"
+        assert exit == 1
     }
 }
 
@@ -54,8 +58,8 @@ test "a script that came in from main does not count" {
         let folder = t.path().clone()
         two_branches(folder, "tools/from_main.py")?
         git(folder, ["merge", "--quiet", "--no-ff", "-m", "merge main", "main"])?
-        let .Ended(ended) = rules(folder)? else { assert false; return }
-        assert ended.stdout == "PASS\n"
-        assert ended.exit == 0
+        let (exit, text) = rules(folder)?
+        assert text == "PASS\n"
+        assert exit == 0
     }
 }
