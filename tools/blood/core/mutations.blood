@@ -145,6 +145,26 @@ pub fn Mutation.caught(m: Mutation, clean: Run, faulty: Run) -> str fails { core
     mine.text
 }
 
-pub fn Mutation.checks_row(m: Mutation, row: str) -> bool {
-    if m.check is .Command { words, criterion } { words[0] == "test" && criterion == row } else { false }
+pub fn Mutation.runs(m: Mutation, command: str) -> bool { if m.check is .Command { words, .. } { words[0] == command } else { false } }
+
+pub fn Mutation.checks_row(m: Mutation, row: str) -> bool { m.runs("test") && m.criterion() == row }
+
+@derive(Copy, Eq, Show)
+pub struct Part { priv number: u64, priv of_all: u64 }
+
+pub fn Part.parse(text: str) -> Part fails { core.Problem } {
+    let numbers = [std.num.parse_u64(word) catch { std.Malformed { .. } | std.Overflow { .. } => 0 } for word in text.split("/")]
+    if numbers.len() != 2 || numbers[0] == 0 || numbers[0] > numbers[1] { fail core.Problem { why: "`$text` is no part such as 2/3" } }
+    Part { number: numbers[0], of_all: numbers[1] }
+}
+
+priv fn cost_order(m: Mutation) -> str {
+    let kind: u64 = if m.runs("test") { 0 } else if m.check is .Command { .. } { 1 } else { 2 }
+    "$kind ${m.criterion()} ${m.name}"
+}
+
+pub fn Part.of(p: Part, mutations: Vec<Mutation>) -> Vec<Mutation> {
+    let sorted = mutations.clone()
+    std.sort.sort_by_key(mut sorted) { m => cost_order(m) }
+    [sorted[i].clone() for i in 0..sorted.len() if i % p.of_all + 1 == p.number]
 }
