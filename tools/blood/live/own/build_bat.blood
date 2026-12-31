@@ -28,8 +28,8 @@ priv fn did_after_a_build_with(compiler: Option<str>, run: live.build_scripts.Ru
     let folder = live.place.native(run.folder)
     let system = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
     let env: Vec<(str, str)> = [
-        ("PATH", "$folder\\scoop;$system\\System32;$system"), ("ProgramFiles", "$folder\\programs"), ("ProgramFiles(x86)", "$folder\\x86"), ("CI", "1"),
-        ("STAND_IN", live.place.native(run.stand_in)), ("STAND_IN_LOG", "$folder\\game\\calls.txt"), ("STAND_IN_SDK", "$folder\\game\\sdk"), ("STAND_IN_VS", "$folder\\vs"),
+        ("PATH", "$folder\\scoop;$system\\System32;$system"), ("ProgramFiles(x86)", "$folder\\x86"), ("CI", "1"),
+        ("STAND_IN_PROGRAM_FILES", "$folder\\programs"), ("STAND_IN",live.place.native(run.stand_in)), ("STAND_IN_LOG", "$folder\\game\\calls.txt"), ("STAND_IN_SDK", "$folder\\game\\sdk"), ("STAND_IN_VS", "$folder\\vs"),
     ]
     let words: Vec<str> = [std.sys.Env.var("ComSpec") ?? "cmd.exe", "/d", "/c", if case.from_elsewhere { "$folder\\game\\build.bat" } else { "build.bat" }]
     live.build_scripts.start(run, case, words, env)?
@@ -41,12 +41,7 @@ pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.s
     cases.push(live.build_scripts.Case { name: "no Visual Studio", env: [("STAND_IN_VS", "")] })
     cases.push(live.build_scripts.Case { name: "no Git", without: ["scoop/git.exe"] })
     let plain = live.build_scripts.Case { name: "" }
-    let refused: Vec<(live.build_scripts.Case, str)> = [
-        (live.build_scripts.Case { name: "no clang in Visual Studio", without: ["$VS_LLVM/clang++.exe"] }, "missing: clang++\n"),
-        (live.build_scripts.Case { name: "a clang of another folder", env: [("STAND_IN_CLANG_DIR", "C:\\msys64\\ucrt64\\bin")] }, "folder \"C:\\msys64\\ucrt64\\bin\", target \"x86_64-pc-windows-msvc\"\n"),
-        (live.build_scripts.Case { name: "a clang for MinGW", env: [("STAND_IN_TARGET", "x86_64-w64-windows-gnu")] }, "target \"x86_64-w64-windows-gnu\"\n"),
-        (live.build_scripts.Case { name: "no SDK", without: ["game/sdk"] }, "git submodule update --init\n"),
-    ]
+    live.build_scripts.compare_the_names_of_urbz(place, mut c, "build.bat")?
     for game in live.build_scripts.games() {
         let unchanged = live.build_scripts.old_script(place, game, "build.bat")?
         let old = live.build_scripts.changed(unchanged, NO_LLVM_OF_THE_COMPUTER)?
@@ -54,13 +49,26 @@ pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.s
         let new = live.build_scripts.caller(place, game, "build.bat")?
         let script = "build.bat of ${game.program}"
         live.build_scripts.builds_without_a_config(mut c, script, did(run, live.build_scripts.Case { name: "", config: .None }, new)?)
-        for case in cases { live.build_scripts.compare(mut c, "$script: ${case.name}", did(run, case, new)?, did(run, case, old)?) }
-        let before = did(run, plain, unchanged)?
+        for case in cases {
+            if case.runs_for(game) { live.build_scripts.compare(mut c, "$script: ${case.name}", did(run, case, new)?, did(run, case, old)?) }
+        }
+        let before = did(run, plain, unchanged.replace("%ProgramFiles%\\LLVM", "%STAND_IN_PROGRAM_FILES%\\LLVM"))?
         c.that(before.exit == 0 && before.calls.contains("with clang++ of {run}\\programs\\LLVM\\bin\n"), "$script: the old script takes no LLVM of the computer, so the wanted change is none. It ends with ${before.exit} and starts ${std.text.fmt_quoted(before.calls)}: ${std.text.fmt_quoted("${before.stdout}${before.stderr}")}")
-        for (case, said) in refused { live.build_scripts.stops_before_the_first_call(mut c, "$script: ${case.name}", did(run, case, new)?, said) }
-        let same = did_after_a_build_with(.Some("${run.folder}/$VS_LLVM/clang++.exe"), run, plain, new)?
-        c.that(same.exit == 0 && same.calls.starts_with("cmake [--preset] [release]\n"), "$script: after a build with the same compiler it starts ${std.text.fmt_quoted(same.calls)}")
-        let other = did_after_a_build_with(.Some("C:/scoop/clang++.exe"), run, plain, new)?
-        c.that(other.exit == 0 && other.calls.starts_with("cmake [--preset] [release] [--fresh]\n"), "$script: after a build with another compiler it starts ${std.text.fmt_quoted(other.calls)}")
     }
+    choice_of_the_compiler(mut c, run, live.build_scripts.caller(place, live.build_scripts.BUSTIN_OUT, "build.bat")?)?
+}
+
+priv fn choice_of_the_compiler(mut c: live.checks.Checks, run: live.build_scripts.Run, new: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let plain = live.build_scripts.Case { name: "" }
+    let refused: Vec<(live.build_scripts.Case, str)> = [
+        (live.build_scripts.Case { name: "no clang in Visual Studio", without: ["$VS_LLVM/clang++.exe"] }, "missing: clang++\n"),
+        (live.build_scripts.Case { name: "a clang of another folder", env: [("STAND_IN_CLANG_DIR", "C:\\msys64\\ucrt64\\bin")] }, "folder \"C:\\msys64\\ucrt64\\bin\", target \"x86_64-pc-windows-msvc\"\n"),
+        (live.build_scripts.Case { name: "a clang for MinGW", env: [("STAND_IN_TARGET", "x86_64-w64-windows-gnu")] }, "target \"x86_64-w64-windows-gnu\"\n"),
+        (live.build_scripts.Case { name: "no SDK", without: ["game/sdk"] }, "git submodule update --init\n"),
+    ]
+    for (case, said) in refused { live.build_scripts.stops_before_the_first_call(mut c, "build.bat: ${case.name}", did(run, case, new)?, said) }
+    let same = did_after_a_build_with(.Some("${run.folder}/$VS_LLVM/clang++.exe"), run, plain, new)?
+    c.that(same.exit == 0 && same.calls.starts_with("cmake [--preset] [release]\n"), "build.bat: after a build with the same compiler it starts ${std.text.fmt_quoted(same.calls)}")
+    let other = did_after_a_build_with(.Some("C:/scoop/clang++.exe"), run, plain, new)?
+    c.that(other.exit == 0 && other.calls.starts_with("cmake [--preset] [release] [--fresh]\n"), "build.bat: after a build with another compiler it starts ${std.text.fmt_quoted(other.calls)}")
 }

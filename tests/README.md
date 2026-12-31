@@ -39,7 +39,7 @@ blood run recomp.main -- test build_sh build_bat
 ```
 
 They run `build.sh` and `build.bat` of the SDK with the callers of both games and of the template, beside the scripts that each of them had before. A stand-in (`tests/build_sh/stand_in.cpp`) takes the place of `cmake`, `ninja` and `clang` and logs each call, so nothing is built. The old and the new script must end with the same exit code, print the same, make the same calls and write the same `config/game.toml`. The wanted differences are the `WantedChange` values of each test: the old script with that change must do what the new one does.
-The old scripts come from the last commits that had them, which the tests fetch from GitHub into `out/compare`. `build_bat` runs on Windows only. `build_sh` shows Linux, macOS and MSYS2 on every computer, with a stand-in for `uname`. On Windows it leaves out the cases in which a program is missing.
+The old scripts come from the last commits that had them, which the tests fetch from GitHub into `out/compare`. `build_bat` runs on Windows only. On Linux and macOS, `build_sh` shows Linux, macOS and MSYS2 with a stand-in for `uname`. On Windows it shows only MSYS2, and leaves out the cases in which a program is missing. The Urbz runs only the cases for its config, because its old scripts were the ones of Bustin' Out with other names, which the tests check.
 Run them before you merge a change in one of the four scripts.
 
 ## Old tools beside their Blood ports
@@ -118,7 +118,7 @@ why = "issue 97: only fclose saw that the disk was full"
 ```
 
 `check` is `test.<row of the table>`, `compare.<tool>.<case>`, `unit.<name that blood test prints>`, or the name of a line of another command, such as `rules.calls`. All six keys are needed.
-The runner copies the tracked files into `out/mutations` and runs the check, which must pass. In a second copy it writes the fault and runs the check again. The fault is caught when the named line is a `FAIL` with the text of `expect` in it, and no other line of the report changed.
+The runner copies the tracked files into `out/mutations` and runs the check, which must pass. Faults of one check share that run. In a second copy it writes the fault and runs the check again. The fault is caught when the named line is a `FAIL` with the text of `expect` in it, and no other line of the report changed.
 These are failures too: no fault file, a search text that does not stand exactly once, a file outside the copy, a fault that does not compile, and a check that fails without the fault. A check that needs another system is `not run`.
 A new file counts after `git add`. The runner first builds the programs of the named tests in the checkout, unless `recomp test` built them from the same sources, and the copies take them from there. On GitHub it has a job of its own.
 

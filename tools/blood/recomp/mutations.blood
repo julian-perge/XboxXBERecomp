@@ -14,7 +14,7 @@ const LIMIT_S: u64 = 600
 
 priv enum Job {
     UnitTestsWithoutFault { mutations: Vec<core.mutations.Mutation> }
-    WithoutFault { mutation: core.mutations.Mutation }
+    WithoutFault { mutations_of_one_check: Vec<core.mutations.Mutation> }
     WithFault { mutation: core.mutations.Mutation }
 }
 
@@ -124,9 +124,10 @@ priv fn ran(w: Workspace, job: Job) -> Vec<Ran> needs { std.sys.Clock, std.sys.F
             let ns = std.sys.Clock.now() - start
             [Ran { mutation: m.name.clone(), side: .Clean, run: m.own_part(run), ns } for m in mutations]
         }
-        .WithoutFault(m) => {
-            let run = work(w, m, .Clean)
-            [Ran { mutation: m.name.clone(), side: .Clean, run, ns: std.sys.Clock.now() - start }]
+        .WithoutFault(mutations) => {
+            let run = work(w, mutations[0], .Clean)
+            let ns = std.sys.Clock.now() - start
+            [Ran { mutation: m.name.clone(), side: .Clean, run: run.clone(), ns } for m in mutations]
         }
         .WithFault(m) => {
             let run = work(w, m, .Faulty)
@@ -182,10 +183,16 @@ priv fn both_sides(mutations: Vec<core.mutations.Mutation>) -> Vec<Job> {
     let jobs: Vec<Job> = []
     let units = [m.clone() for m in mutations if m.check is .UnitTest(_)]
     if !units.is_empty() { jobs.push(.UnitTestsWithoutFault(units)) }
+    let by_command: Map<str, Vec<core.mutations.Mutation>> = Map.new()
     for m in mutations {
         jobs.push(.WithFault(m.clone()))
-        if !(m.check is .UnitTest(_)) { jobs.push(.WithoutFault(m.clone())) }
+        let .Command { words, .. } = m.check else { continue }
+        let command = if needs_quiet(m) { m.name.clone() } else { std.text.join(words, " ") }
+        let same = by_command.lookup(command) ?? []
+        same.push(m.clone())
+        by_command.insert(command, same)
     }
+    by_command.for_each { _, same => jobs.push(.WithoutFault(same.clone())) }
     jobs
 }
 
