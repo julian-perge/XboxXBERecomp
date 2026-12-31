@@ -377,10 +377,17 @@ priv fn build_row(sdk: str, row: live.Test, case: Option<str>) -> Option<core.Pr
 }
 
 /// `elsewhere` has the reason of each test and case that does not run on the asked system.
-pub struct Systems { priv of_rows: Map<str, Vec<std.os.Os>>, priv of_cases: Map<str, Vec<std.os.Os>>, priv rows_elsewhere: Map<str, str>, priv cases_elsewhere: Map<str, str> }
+/// A unit test of one system says so at the start of its name, and is not there on the others.
+priv fn system_of_the_unit_test(m: core.mutations.Mutation) -> Option<std.os.Os> {
+    let .UnitTest(name) = m.check else { return .None }
+    for system in core.status.SYSTEMS { if name.contains(".on ${live.name_of(system)}, ") { return .Some(system) } }
+    .None
+}
+
+pub struct Systems { priv here: std.os.Os, priv of_rows: Map<str, Vec<std.os.Os>>, priv of_cases: Map<str, Vec<std.os.Os>>, priv rows_elsewhere: Map<str, str>, priv cases_elsewhere: Map<str, str> }
 
 pub fn Systems.known(here: std.os.Os) -> Systems {
-    let out = Systems { of_rows: Map.new(), of_cases: Map.new(), rows_elsewhere: Map.new(), cases_elsewhere: Map.new() }
+    let out = Systems { here, of_rows: Map.new(), of_cases: Map.new(), rows_elsewhere: Map.new(), cases_elsewhere: Map.new() }
     for row in live.table() {
         out.of_rows.insert(row.name.clone(), row.runs_on())
         if row.why_not_on(here) is .Some(why) { out.rows_elsewhere.insert(row.name.clone(), why) }
@@ -396,6 +403,7 @@ pub fn Systems.known(here: std.os.Os) -> Systems {
 }
 
 pub fn Systems.elsewhere(s: Systems, m: core.mutations.Mutation) -> Option<str> {
+    if system_of_the_unit_test(m) is .Some(only) { return if only == s.here { .None } else { .Some("needs ${live.name_of(only)}") } }
     if m.runs("test") { s.rows_elsewhere.lookup(m.criterion()) } else if m.runs("compare") { s.cases_elsewhere.lookup(m.criterion()) } else { .None }
 }
 
@@ -424,6 +432,7 @@ priv fn blocks(mutations: Vec<core.mutations.Mutation>, systems: Systems) -> Vec
 }
 
 pub fn Systems.of(s: Systems, m: core.mutations.Mutation) -> Vec<std.os.Os> {
+    if system_of_the_unit_test(m) is .Some(only) { return [only] }
     let named: Option<Vec<std.os.Os>> = if m.runs("test") { s.of_rows.lookup(m.criterion()) } else if m.runs("compare") { s.of_cases.lookup(m.criterion()) } else { .None }
     named ?? core.status.SYSTEMS.to_vec()
 }

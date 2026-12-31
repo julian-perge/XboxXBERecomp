@@ -31,6 +31,19 @@ test "a folder is the release when each package was built from HEAD, or is given
     assert judged(NOTE, .Some("11"), .Some("22")) == .MustBeBuilt
 }
 
+test "each package in the folder has the SHA-256 that the note names, also one that was given" {
+    let changed: fn(u64) -> Vec<Packed> = { i => [if j == i { Packed { sha256: "99", ..NOTE.packages[j].clone() } } else { NOTE.packages[j].clone() } for j in 0..NOTE.packages.len()] }
+    assert not_as_noted(.Some(NOTE), NOTE.packages, "out") is .None
+    for (i, name) in [(0u64, LINUX), (1u64, WINDOWS)] { assert not_as_noted(.Some(NOTE), changed(i), "out") == .Some("$name in out/ is not the file that commit.txt names: run build again") }
+    let another: Vec<Packed> = [Packed { name: "Game-v1.0.0-jp.1-macos-arm64.zip", ..NOTE.packages[0].clone() }]
+    assert not_as_noted(.Some(NOTE), another, "out").is_some() && not_as_noted(.None, NOTE.packages, "out").is_some() && not_as_noted(.Some(NOTE), [], "out").is_some()
+}
+
+test "a folder with as many packages under other names is built again" {
+    let other_names = Note { packages: [Packed { name: "Game-v1.0.0-jp.1-macos-arm64.zip", ..NOTE.packages[0].clone() }, NOTE.packages[1].clone()], ..NOTE }
+    assert judged(other_names, .None, .Some("22")) == .MustBeBuilt
+}
+
 test "a folder of another commit, with changes, with other packages or without a note is built again" {
     for commit in ["abd", "abc with changes"] { assert judged(Note { commit: commit.clone(), ..NOTE }, .None, .Some("22")) == .MustBeBuilt }
     assert judged(Note { packages: NOTE.packages.slice(0, 1), ..NOTE }, .None, .Some("22")) == .MustBeBuilt

@@ -41,6 +41,41 @@ test "a look at the files counts what the first build left" {
     }
 }
 
+const OPENS_AFTER_NS: u64 = 700000000
+
+const BUILT: str = "the game code is built"
+
+/// The window of the game, and later the one of its build. The log says that the build is done as soon as both were there.
+layer OpensASecondWindow(from_ns: u64, move log: str): host.system.System needs { host.system.System, std.sys.Clock, std.sys.Fs } {
+    fn processes() -> Vec<host.system.Process> fails { core.Problem } { [] }
+    fn exit_code(mut child: std.sys.IoChild) -> Option<u64> fails { core.Problem } { .None }
+    fn windows(pid: u64) -> host.system.Windows fails { core.Problem } {
+        let window: fn(u64, str) -> host.system.Window = { id, class => host.system.Window { id, box: values.Box { x: 0, y: 0, width: 10, height: 20 }, is_on_screen: true, class: class.clone() } }
+        if std.sys.Clock.now() < from_ns + OPENS_AFTER_NS { return .Listed([window(1, "the game")]) }
+        host.files.append(log, "$BUILT\n")?
+        .Listed([window(2, "the build"), window(1, "the game")])
+    }
+    ..
+}
+
+test "each window that opens until the line comes is noted once" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let stage = filled(host.files.absolute(path)?)?
+        let start = core.record.Start.with_nothing("first")
+        let within = values.Limit { value: 10.0, direction: .AtMost, accepted: .NotAccepted, limits: "seconds" }
+        provide { OpensASecondWindow(std.sys.Clock.now(), "${stage.data()}/run.log") } {
+            let r = host.run.start(host.run.game(.Names([])), stage, host.run.Start { through: ["git", "hash-object"], may_build_its_code: true })?
+            let watched: Option<()> = try watch_windows("in the build", values.LogLine { pattern: BUILT, within: .Some(within) }, mut r, mut start)
+            let _ = r.stop()
+            assert watched.is_some()
+        }
+        assert [seen.sizes.len() for seen in start.windows ?? []] == [2]
+    }
+}
+
 test "a picture comes from the captures or from the shots of the launcher, and one that is not there is not kept" {
     provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
         let dir = std.r#test.TempDir.new()?

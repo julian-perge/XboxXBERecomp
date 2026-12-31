@@ -5,19 +5,20 @@ const WITHIN_S: u64 = 60
 const NO_DEVICE: str = "none"
 /// The methods stand in the order of the interface: https://learn.microsoft.com/windows/win32/api/endpointvolume/nn-endpointvolume-iaudioendpointvolume
 const TYPES: str = r#"$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IVolume {
     int M1(); int M2(); int M3(); int M4(); int M5(); int M6(); int M7(); int M8(); int M9(); int M10(); int M11();
-    int SetMute([MarshalAs(UnmanagedType.Bool)] bool on, ref Guid context);
-    int GetMute([MarshalAs(UnmanagedType.Bool)] out bool on);
+    [PreserveSig] int SetMute([MarshalAs(UnmanagedType.Bool)] bool on, ref Guid context);
+    [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool on);
 }
 [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IDevice { int Activate(ref Guid id, int context, IntPtr parameters, [MarshalAs(UnmanagedType.IUnknown)] out object volume); }
+interface IDevice { [PreserveSig] int Activate(ref Guid id, int context, IntPtr parameters, [MarshalAs(UnmanagedType.IUnknown)] out object volume); }
 [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-interface IDevices { int M1(); int GetDefaultAudioEndpoint(int flow, int role, out IDevice device); }
+interface IDevices { int M1(); [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IDevice device); }
 [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
 class Devices { }
 public static class Sound {
@@ -58,7 +59,7 @@ priv fn encoded(script: str) -> str {
 }
 
 priv fn asked(call: str) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
-    let words: Vec<str> = ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded("$TYPES$call\n")]
+    let words: Vec<str> = ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded("${TYPES}try { $call } catch { [Console]::Error.WriteLine($$_.Exception.Message); exit 1 }\n")]
     match host.program.start(host.program.Call { words, limit_s: WITHIN_S })? {
         .NoExitCode(why) => fail core.Problem { why: "the output device does not answer: $why" },
         .Ended(ended) => if ended.exit == 0 { ended.stdout.trim() } else { fail core.Problem { why: "the output device does not answer: ${ended.stderr.trim()}" } },
