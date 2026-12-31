@@ -154,11 +154,26 @@ priv fn is_one_of(name: str, programs: [str]) -> bool {
     false
 }
 
+/// The game compiles its code at its first start, so its own compilers do not disturb it.
+priv fn is_started_by(process: host.system.Process, own: Vec<u64>, all: Vec<host.system.Process>) -> bool {
+    let (pid, parent) = (process.pid, process.parent)
+    for _ in 0..all.len() {
+        if own.contains(pid) { return true }
+        let up: Option<host.system.Process> = .None
+        for one in all { if one.pid == parent { up = .Some(one.clone()) } }
+        let .Some(one) = up else { return false }
+        pid = one.pid
+        parent = one.parent
+    }
+    false
+}
+
 pub fn Watch.look(mut w: Watch, own: Vec<u64>) needs { host.system.System, std.sys.Clock } fails { core.Problem } {
     let now = std.sys.Clock.now()
     if now < w.next_ns { return }
     w.next_ns = now + SECOND_NS
-    let programs = [process.program.clone() for process in host.system.System.processes()? if disturbs(process.program, w.game) &&!own.contains(process.pid)]
+    let all = host.system.System.processes()?
+    let programs = [process.program.clone() for process in all if disturbs(process.program, w.game) && !is_started_by(process, own, all)]
     if !programs.is_empty() { w.seen.push(core.record.Disturbance { at: (now - w.from_ns).to_f64() / 1000000000.0, load: host.system.System.load(), programs }) }
 }
 

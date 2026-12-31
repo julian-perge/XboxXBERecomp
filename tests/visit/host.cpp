@@ -11,6 +11,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -50,6 +51,12 @@ std::atomic<bool> g_cursor(false), g_hangs(false);
 std::atomic<std::chrono::steady_clock::rep> g_frame_given(0);
 bool g_was_pressed = false;
 std::string g_fault;
+std::atomic<int> g_scene(0);
+std::atomic<bool> g_builds(false), g_stops(false);
+const int kDrawsOfTheScenes[] = {3, 20, 60};
+const char kXbe[] = "a made-up XBE";
+const int kObjects = 8;
+const auto kCompile = std::chrono::milliseconds(250), kCompileThatStays = std::chrono::milliseconds(2000);
 
 struct View {
     int width = int(kWidth), height = int(kHeight);
@@ -162,6 +169,7 @@ void WriteBmp(const fs::path& path, const std::vector<unsigned char>& pixels, ui
 }
 
 int Draws() {
+    if (std::getenv("GAME_STEP")) return kDrawsOfTheScenes[g_scene];
     if (g_fault != "draws-its-room-late") return kDraws;
     auto since = std::chrono::steady_clock::now().time_since_epoch() - std::chrono::steady_clock::duration(g_frame_given);
     return g_frame_given && since > kBetweenTheLastTwoLooks ? kDraws : kDrawsOfTheCity;
@@ -286,6 +294,167 @@ void Take(const std::string& command) {
     g_cursor = is_open;
 }
 
+struct Pad {
+    std::string buttons;
+    int lx = 0, ly = 0, rx = 0, ry = 0, lt = 0, rt = 0;
+    bool Holds(const std::string& name) const { return ("," + buttons + ",").find("," + name + ",") != std::string::npos; }
+};
+
+std::atomic<bool> g_a_pressed(false);
+
+// The movies, the title and the menu, as the number of draws tells them apart.
+void PressStart(bool is_of_the_virtual_pad) {
+    if (!is_of_the_virtual_pad && g_scene == 0) g_scene = 1;
+    if (!is_of_the_virtual_pad) return;
+    static int starts_in_the_menu = 0;
+    if (g_scene == 1) {
+        g_scene = 2;
+        g_presses = 1;
+    } else if (g_scene == 2 && ++starts_in_the_menu == 2) {
+        g_presses = 2;
+    }
+}
+
+std::string Report(const Pad& pad) {
+    const std::pair<const char*, int> digital[] = {{"dpup", 1}, {"dpdown", 2}, {"dpleft", 4}, {"dpright", 8}, {"start", 16}, {"back", 32}, {"leftstick", 64}, {"rightstick", 128}};
+    const char* const analog[] = {"a", "b", "x", "y", "rightshoulder", "leftshoulder"};
+    int buttons = 0;
+    for (const auto& [name, bit] : digital) buttons |= pad.Holds(name) ? bit : 0;
+    char text[160];
+    int at = std::snprintf(text, sizeof text, "wButtons=0x%04X analog=", unsigned(buttons));
+    for (const char* name : analog) at += std::snprintf(text + at, sizeof text - size_t(at), "%02X ", pad.Holds(name) ? 255u : 0u);
+    std::snprintf(text + at, sizeof text - size_t(at), "%02X %02X lx=%d ly=%d rx=%d ry=%d", unsigned(pad.lt / 128), unsigned(pad.rt / 128), pad.lx, -1 - pad.ly, pad.rx, -1 - pad.ry);
+    return text;
+}
+
+void VirtualPad(const std::string file) {
+    Log("input: virtual pad attached, states come from " + (fs::current_path() / file).string());
+    Log("input: controller 1 plugged in: XBE virtual pad");
+    std::string taken, reported;
+    for (int packet = 1;; std::this_thread::sleep_for(std::chrono::milliseconds(10))) {
+        std::ifstream in(file);
+        std::string line;
+        if (!std::getline(in, line) || in.eof()) continue;
+        Pad pad;
+        std::istringstream words(line);
+        for (std::string word; words >> word;) {
+            const size_t between = word.find('=');
+            const std::string key = word.substr(0, between), value = word.substr(between + 1);
+            if (key == "buttons") pad.buttons = value;
+            for (auto& [name, axis] : std::initializer_list<std::pair<const char*, int&>>{{"lx", pad.lx}, {"ly", pad.ly}, {"rx", pad.rx}, {"ry", pad.ry}, {"lt", pad.lt}, {"rt", pad.rt}})
+                if (key == name) axis = std::stoi(value);
+        }
+        if (line != taken) {
+            Log("input: virtual pad " + line);
+            if (pad.buttons == "a") g_a_pressed = true;
+            if (pad.buttons == "start") PressStart(true);
+        }
+        taken = line;
+        if (std::getenv("XBE_PAD_TRACE") && Report(pad) != reported) {
+            reported = Report(pad);
+            Log("xapi: pad port=0 packet=" + std::to_string(packet++) + " " + reported);
+        }
+    }
+}
+
+void ScriptedPad(const std::string file) {
+    for (;; std::this_thread::sleep_for(std::chrono::milliseconds(10))) {
+        std::ifstream in(file);
+        std::string word;
+        if (in >> word && word == "START") PressStart(false);
+    }
+}
+
+std::string TextOf(const fs::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(file), {}};
+}
+
+// Each object holds what it was compiled from, so a change is seen by its text and not by its date.
+struct Code {
+    fs::path program, work;
+    std::map<std::string, std::string> wanted;
+    explicit Code(const std::string& path) : program(path), work(fs::path("compiler") / "work" / program.filename()) {
+        const std::string header = TextOf("compiler/include/cpu/x86_ops.h");
+        for (int i = 0; i < kObjects - 1; i++) wanted["x86_recomp." + std::to_string(i) + ".o"] = header;
+        wanted["host.o"] = header + TextOf("compiler/" + program.filename().string() + "_host.cpp");
+    }
+    fs::path Library() const { return program.string() + kLibrary; }
+    fs::path Stamp() const { return program.string() + "_built.txt"; }
+    std::string Key() const {
+        std::string all;
+        for (const auto& [name, text] : wanted) all += name + text;
+        return all;
+    }
+    bool IsCurrent() const { return fs::exists(Library()) && (!fs::exists(Stamp()) || TextOf(Stamp()) == Key()); }
+};
+
+// The words of the compiler name the folder of its object, and it ends when the game that started it is gone.
+int Compile(const std::string& object, const std::string& text) {
+    const bool stays = g_fault == "leaves-its-compilers";
+    if (!stays)
+        std::thread([] {
+            for (char one; read(0, &one, 1) > 0;) {}
+            _exit(1);
+        }).detach();
+    const std::string half = object + "." + std::to_string(getpid()) + ".tmp";
+    std::ofstream(half) << "half";
+    std::this_thread::sleep_for(stays ? kCompileThatStays : kCompile);
+    std::ofstream(half) << TextOf(text);
+    fs::rename(half, object);
+    return 0;
+}
+
+void WritePage(const char* stage) {
+    if (const char* folder = std::getenv("XBE_CAPTURE_DIR")) WriteBmp(fs::path(folder) / (std::string("game_code_") + stage + ".bmp"), Picture(), kWidth, kHeight);
+}
+
+void BuildTheMissingCode(const std::string& program) {
+    const Code code(program);
+    if (code.IsCurrent()) return;
+    Log("Game code: building " + code.Library().filename().string());
+    fs::create_directories(code.work);
+    std::vector<std::string> jobs;
+    for (const auto& entry : fs::directory_iterator(code.work))
+        if (entry.path().extension() == ".tmp") fs::remove(entry.path());
+    for (const auto& [name, text] : code.wanted)
+        if (!fs::exists(code.work / name) || TextOf(code.work / name) != text) jobs.push_back(name);
+    Log("Game code: compiling " + std::to_string(jobs.size()) + " files, 1 at a time");
+    for (size_t done = 0; done < jobs.size(); done++) {
+        const fs::path object = fs::absolute(code.work / jobs[done]), text = fs::absolute(code.work / "source.txt");
+        fs::remove(object);
+        std::ofstream(text) << code.wanted.at(jobs[done]);
+        FILE* compiler = popen(("exec '" + program + "' compile '" + object.string() + "' '" + text.string() + "'").c_str(), "w");
+        while (!fs::exists(object) && !g_stops) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        if (g_stops && g_fault == "leaves-its-compilers") Leave(0);
+        pclose(compiler);
+        if (g_stops) {
+            Log("Game code: stopped before it was done, the next start carries on");
+            Leave(0);
+        }
+        Log("Game code: compiled " + std::to_string(done + 1) + " of " + std::to_string(jobs.size()) + " files");
+        if (done == jobs.size() / 2) WritePage("compiling_half");
+    }
+    Log("Game code: linking");
+    std::ofstream(code.Library()) << "a library";
+    std::ofstream(code.Stamp()) << code.Key();
+    WritePage("ready");
+    if (std::getenv("XBE_SKIP_LAUNCHER")) {
+        Log("Game code: ready, starting the game");
+        return;
+    }
+    Log("Game code: ready, the window asks whether to start the game");
+    while (!g_a_pressed) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    g_presses = 1;
+}
+
+void AskAboutAnotherRelease() {
+    const std::string xbe = TextOf("assets/default.xbe");
+    if (xbe.empty() || xbe == kXbe) return;
+    Log("Game: default.xbe in " + fs::absolute("assets").string() + ", sha1 0000000000000000000000000000000000000000, another release");
+    for (;;) std::this_thread::sleep_for(std::chrono::seconds(1));
+}
+
 int RunUntilTheLogSays(const char* log, const std::string& text) {
     for (;;) {
         std::ifstream file(log);
@@ -314,14 +483,29 @@ int main(int count, char** words) {
     if (const char* fault = std::getenv("STAND_IN_FAULT")) g_fault = fault;
     const std::string kGame = "--game=";
     if (count == 3 && std::string(words[1]) == "--prepare" && std::string(words[2]).rfind(kGame, 0) == 0) return BuildTheCode(words[0], words[2] + kGame.size());
-    for (int number : {SIGTERM, SIGINT}) std::signal(number, [](int) { Leave(0); });
+    if (count == 4 && std::string(words[1]) == "compile") return Compile(words[2], words[3]);
+    for (int number : {SIGTERM, SIGINT})
+        std::signal(number, [](int) {
+            if (g_builds) g_stops = true;
+            else Leave(0);
+        });
     std::fprintf(stderr, "%s\n", g_made_from);
     Log("Path: " + fs::current_path().string());
     Log(kSystem);
     LoadSettings();
     if (std::getenv("XBE_STATE_VERIFY")) Log("render thread: XBE_STATE_VERIFY, all draw state compared on every command, a change that no mark covered is logged");
     Log("icon: title image 128x128");
-    fs::remove(std::string(words[0]) + kLibrary);
+    if (const char* file = std::getenv("XBE_VIRTUAL_PAD")) std::thread(VirtualPad, std::string(file)).detach();
+    if (const char* file = std::getenv("GAME_STEP")) std::thread(ScriptedPad, std::string(file)).detach();
+    AskAboutAnotherRelease();
+    if (fs::exists("compiler/xbe_recomp")) {
+        g_builds = true;
+        BuildTheMissingCode(words[0]);
+        g_builds = false;
+    } else {
+        fs::remove(std::string(words[0]) + kLibrary);
+    }
+    Log("Vulkan device: made-up, Vulkan 1.3");
     std::string panel;
     for (const char* name : {"SIMSBO_PANEL", "URBZ_PANEL"})
         if (const char* file = std::getenv(name)) panel = file;

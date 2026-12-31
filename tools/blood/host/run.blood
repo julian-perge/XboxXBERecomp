@@ -18,6 +18,7 @@ pub linear struct Running {
     priv stage: host.stage.Stage
     priv run: values.Run
     priv ended: Option<u64>
+    priv ended_at: Option<u64>
     priv signal: Option<u8>
 }
 
@@ -25,6 +26,7 @@ pub const PREPARED: str = "prepare.log"
 const SECOND: f64 = 1000000000.0
 const LOOK: values.Seconds = values.Seconds { count: 0.1 }
 const LONGEST_NAP_NS: u64 = 5000000
+const GONE_AFTER_A_KILL_WITHIN: values.Seconds = values.Seconds { count: 5.0 }
 const SKIP_LAUNCHER: str = "XBE_SKIP_LAUNCHER"
 const SOUND_IS_OFF: str = "XBE_MUTE"
 const SOUND_IS_OFF_WITHIN: values.Seconds = values.Seconds { count: 60.0 }
@@ -136,7 +138,7 @@ pub fn start(game: values.Game, stage: host.stage.Stage, start: Start) -> Runnin
             fail core.Problem { why: "${stage.program()} does not start" }
         }
     }
-    let r = Running { kind: start.kind, watch: host.turn.Watch.begin(game.program), child, signals, stage: stage.clone(), run: run.clone(), ended: .None, signal: .None }
+    let r = Running { kind: start.kind, watch: host.turn.Watch.begin(game.program), child, signals, stage: stage.clone(), run: run.clone(), ended: .None, ended_at: .None, signal: .None }
     try {
         stage.note_pid(host.stage.Left { pid: r.pid(), program: stage.program() })?
         r.look_around()?
@@ -176,14 +178,34 @@ pub fn Running.log(r: Running) -> Vec<core.log.Line> needs { std.sys.Fs } fails 
     core.log.lines(std.text.from_utf8_lossy(host.files.read(file)?))
 }
 
-priv fn Running.look(mut r: Running) -> Option<u64> needs { host.system.System } fails { core.Problem } {
-    if r.ended.is_none() { r.ended = host.system.System.exit_code(mut r.child)? }
+priv fn Running.look(mut r: Running) -> Option<u64> needs { host.system.System, std.sys.Clock } fails { core.Problem } {
+    if r.ended.is_none() {
+        r.ended = host.system.System.exit_code(mut r.child)?
+        if r.ended.is_some() { r.ended_at = .Some(std.sys.Clock.now()) }
+    }
     r.ended
+}
+
+/// The seconds since the check first saw that the game had ended.
+pub fn Running.since_its_end(r: Running) -> Option<f64> needs { std.sys.Clock } { r.ended_at.map { move at => (std.sys.Clock.now() - at).to_f64() / SECOND } }
+
+pub fn Running.ask_to_end(mut r: Running, within: values.Seconds) -> core.record.Quit needs { host.system.System, std.sys.Clock, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    if r.look()? is .Some(code) { fail core.Problem { why: "before the check asked it to end, ${core.run.exited(code)}" } }
+    let asked = std.sys.Clock.now()
+    host.system.System.ask_to_end(r.pid(), r.run.stop.on(.here()))?
+    let waited = r.wait_for_end(within)?
+    if waited is .Ended(code) { core.record.Quit { after: .Some((std.sys.Clock.now() - asked).to_f64() / SECOND), code: .Some(code) } } else { core.record.Quit { after: .None, code: .None } }
+}
+
+pub fn Running.kill(mut r: Running) needs { host.system.System, std.sys.Clock, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    if r.look()? is .Some(code) { fail core.Problem { why: "before the check killed it, ${core.run.exited(code)}" } }
+    host.system.System.kill(r.pid())?
+    if !(r.wait_for_end(GONE_AFTER_A_KILL_WITHIN)? is .Ended(_)) { fail core.Problem { why: "the game still runs ${values.number_text(GONE_AFTER_A_KILL_WITHIN.count)} s after it was killed" } }
 }
 
 priv fn Running.look_around(mut r: Running) needs { host.system.System, std.sys.Clock } fails { core.Problem } {
     let own: Vec<u64> = [r.pid()]
-    if r.kind is .Timed { r.watch.look(own)? }
+    if r.kind is .Timed && r.ended.is_none() { r.watch.look(own)? }
 }
 
 pub fn Running.why_it_stopped(mut r: Running) -> Option<str> needs { host.system.System, std.sys.Clock, std.sys.Fs } fails { core.Problem } {
@@ -254,7 +276,7 @@ priv fn Running.end(mut r: Running) -> core.run.Stopped needs { host.system.Syst
 
 pub fn Running.stop(move r: Running) -> Ended needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } {
     let stopped = r.end()
-    let Running { kind, watch, child, signals, stage, run: _, ended: _, signal: _ } = move r
+    let Running { kind, watch, child, signals, stage, run: _, ended: _, ended_at: _, signal: _ } = move r
     child.abort()
     stage.forget_pid() ?? ()
     close(move signals)

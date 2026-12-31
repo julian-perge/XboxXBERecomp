@@ -40,6 +40,14 @@ priv fn built_in(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } f
     host.files.make_folder("$root/checkout/assets")?
 }
 
+layer WithTwoWindows: host.system.System needs { host.system.System } {
+    fn windows(pid: u64) -> host.system.Windows fails { core.Problem } {
+        let shown = host.system.Window { id: 1, box: values.Box { x: 5, y: 6, width: 640, height: 480 }, is_on_screen: true }
+        .Listed([shown, host.system.Window { id: 2, box: values.Box { x: 0, y: 0, width: 10, height: 20 }, is_on_screen: false }])
+    }
+    ..
+}
+
 priv fn two_starts_and_a_line_that_does_not_come() needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted, std.Malformed, std.sys.IoError } {
     let dir = std.r#test.TempDir.new()?
     let path = dir.path().clone()
@@ -53,6 +61,9 @@ priv fn two_starts_and_a_line_that_does_not_come() needs { host.system.System, s
         assert (all[0].start.files ?? [])[0].objects == 1 && (all[0].start.files ?? [])[0].has_stamp
         assert host.files.read_text("$root/evidence/run.log")? == "Game code: compiling 2 files\nout/check/firststart/Game ~/pad.txt\nGame code: ready\n"
         assert host.files.read_text("$root/evidence/second.log")? == "Vulkan device: made-up\n"
+        let watched = provide { WithTwoWindows } { seen(root, [visit("first", [.WaitForLine(COMPILING), .Build(.LookAtWindows("while it compiles")), .Stay(values.Seconds { count: 0.1 })])])? }
+        assert watched[0].start.windows == .Some([core.record.WindowsSeen { when: "while it compiles", is_running: true, sizes: [values.Size { width: 640, height: 480 }] }])
+        assert (watched[0].start.stayed ?? 0.0) >= 0.1
         let late = values.LogLine { within: .Some(values.Limit { value: 0.5, ..SOON }), ..RENDERER }
         let cut = seen(root, [visit("first", [.WaitForLine(COMPILING), .WaitForLine(late), .Build(.LookAtFiles("after the build"))])])?
         assert !cut[0].did_all_acts && cut[0].start.files.is_none()
