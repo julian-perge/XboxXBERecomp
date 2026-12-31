@@ -117,16 +117,19 @@ const BOXES: Vec<str> = [
     "display/12-aspect_ratio-21x9.png", "display/13-resolution-320x240.png", "display/14-aspect_ratio-auto.png", "display/15-aspect_ratio-16x9.png", "display/16-aspect_ratio-4x3.png",
 ]
 
-pub fn the_display_rows(place: live.place.Place, mut c: live.checks.Checks, mode: str, rows: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+pub struct DisplayRows { pub mode: str, pub rows: u64, pub commands: Vec<str>, pub boxes: Vec<str> }
+
+pub fn the_display_rows(place: live.place.Place, mut c: live.checks.Checks, wanted: DisplayRows) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let (mode, rows) = (wanted.mode.clone(), wanted.rows)
     let scene = Scene.of(place, "rows-of-$mode")?
     let ended = place.ended(scene.call(mode, []))?
     let failed = [line.clone() for line in ended.stdout.lines() if line.starts_with("FAIL ") || line.starts_with("COULD NOT JUDGE ")]
     c.that(ended.exit == 0 && ended.stdout.contains("VERDICT pass: $rows passed, 0 failed, 0 could not be judged"), "the display rows of $mode ended with ${ended.exit}, and not with $rows rows that pass: ${std.text.join(failed, "; ")} ${ended.stderr}")
     let commands = commands_in(host.files.read_text("${scene.evidence()}/run.log")?)
-    c.equal("$mode: the panel commands", std.text.join(commands, " "), std.text.join(COMMANDS_OF_THE_DISPLAY_ROWS, " "))
+    c.equal("$mode: the panel commands", std.text.join(commands, " "), std.text.join(wanted.commands, " "))
     let start = scene.record()?
     let boxes = [picture.file.clone() for picture in start.pictures if picture.name.starts_with(core.display.BOX_PICTURE)]
-    c.equal("$mode: the pictures of the boxes", std.text.join(boxes, " "), std.text.join(BOXES, " "))
+    c.equal("$mode: the pictures of the boxes", std.text.join(boxes, " "), std.text.join(wanted.boxes, " "))
     for file in boxes { c.that(host.files.is_file("${scene.evidence()}/$file")?, "$mode: the evidence has no $file") }
     c.that(!host.files.is_there("${scene.stage(mode)}/game.pid")?, "$mode: the pid of the game is left")
 }
@@ -263,7 +266,7 @@ pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.C
     if c.starts("a check that gets SIGTERM") { a_driver_that_gets_sigterm(place, mut c)? }
     if c.starts("a compiler beside the walk") { a_compiler_beside_the_walk(place, mut c)? }
     if c.starts("a room that draws late") { a_room_that_draws_late(place, mut c)? }
-    if c.starts("the display rows") { the_display_rows(place, mut c, "display", 15)? }
+    if c.starts("the display rows") { the_display_rows(place, mut c, DisplayRows { mode: "display", rows: 15, commands: COMMANDS_OF_THE_DISPLAY_ROWS, boxes: BOXES })? }
     if c.starts("a wrong box") { a_wrong_box(place, mut c)? }
     if c.starts("a package") { a_package(place, mut c)? }
     if c.starts("a package that does not start") { a_package_that_does_not_start(place, mut c)? }
