@@ -3,31 +3,31 @@ on:
   pull_request:
 permissions:
   contents: read
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  windows:
-    name: windows
-    uses: ./.github/workflows/system.yml
-    with:
-      runner: windows-2025
-  linux:
-    name: linux
-    uses: ./.github/workflows/system.yml
-    with:
-      runner: ubuntu-24.04
-  windows-status:
-    name: recomp-build/windows
-    needs: windows
-    if: always()
-    runs-on: ubuntu-24.04
+  parts:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, ubuntu-24.04]
+        part: [1, 2, 3]
+        cache: [false, true]
+    name: ${{ matrix.runner }} ${{ matrix.part }} cache=${{ matrix.cache }}
+    runs-on: ${{ matrix.runner }}
     steps:
-      - run: test '${{ needs.windows.result }}' = success
-  linux-status:
-    name: recomp-build/linux
-    needs: linux
-    if: always()
-    runs-on: ubuntu-24.04
-    steps:
-      - run: test '${{ needs.linux.result }}' = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: matrix.cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/blood
+            ~/AppData/Local/blood
+          key: blood-0.0.28-${{ runner.os }}-${{ hashFiles('package.lock') }}-parts-${{ matrix.part }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - uses: ./.github/actions/blood
+      - uses: ./.github/actions/compilers
+      - run: blood --frozen run --dev recomp.main -- mutations --part ${{ matrix.part }}/3
+      - if: matrix.cache
+        shell: bash
+        run: du -sm ~/.cache/blood ~/AppData/Local/blood 2>/dev/null || true
