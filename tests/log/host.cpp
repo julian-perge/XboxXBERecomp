@@ -29,6 +29,41 @@ void LogCrash(int sig) {
     std::raise(sig);
 }
 
+#ifdef _WIN32
+char g_end[32];
+char g_mode[32];
+
+void Note(const char* what) {
+    char path[MAX_PATH];
+    if (!GetEnvironmentVariableA("HOST_TIMES", path, sizeof(path))) return;
+    FILETIME now;
+    GetSystemTimePreciseAsFileTime(&now);
+    const unsigned long long at = (unsigned long long)(now.dwHighDateTime) << 32 | now.dwLowDateTime;
+    char line[128];
+    const int n = std::snprintf(line, sizeof(line), "%lu %s %s %llu\n", GetCurrentProcessId(), g_end, what, at);
+    HANDLE file = CreateFileA(path, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, 0, nullptr);
+    DWORD written;
+    WriteFile(file, line, DWORD(n), &written, nullptr);
+    CloseHandle(file);
+}
+
+LONG AfterTheRuntime(EXCEPTION_POINTERS* e) {
+    constexpr DWORD kHeapCorruption = 0xC0000374;
+    if (e->ExceptionRecord->ExceptionCode == kHeapCorruption) {
+        Note("handled");
+        if (!std::strcmp(g_mode, "terminate")) TerminateProcess(GetCurrentProcess(), kHeapCorruption);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void Measure(const std::string& end) {
+    std::snprintf(g_end, sizeof(g_end), "%s", end.c_str());
+    GetEnvironmentVariableA("HOST_END", g_mode, sizeof(g_mode));
+    if (!std::strcmp(g_mode, "error_mode")) SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+    AddVectoredExceptionHandler(0, AfterTheRuntime);
+}
+#endif
+
 void CorruptHeap() {
 #ifdef _WIN32
     char* p = static_cast<char*>(HeapAlloc(GetProcessHeap(), 0, 64));
@@ -91,6 +126,9 @@ int main(int argc, char** argv) {
     const int lines = std::atoi(argv[3]), width = std::atoi(argv[4]);
     std::signal(SIGABRT, LogCrash);
     std::signal(SIGSEGV, LogCrash);
+#ifdef _WIN32
+    Measure(end);
+#endif
     const bool stderr_is_full = end == "full_queue";
     if (stderr_is_full && !FillStderrPipe()) return 3;
     logx::Init(dir, "test");
@@ -101,6 +139,9 @@ int main(int argc, char** argv) {
     }
     std::puts("written");
     std::fflush(stdout);
+#ifdef _WIN32
+    Note("crash");
+#endif
     if (end == "segv") {
         volatile int* nowhere = nullptr;
         *nowhere = 1;

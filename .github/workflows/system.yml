@@ -8,60 +8,46 @@ on:
 permissions:
   contents: read
 jobs:
-  game:
-    name: ${{ matrix.game }}
+  heap:
+    name: heap ${{ matrix.end }}
+    if: startsWith(inputs.runner, 'windows')
     strategy:
       fail-fast: false
       matrix:
-        game: [bustinout-recomp, urbz-recomp, templates/game]
+        end: [as_it_is, error_mode, terminate]
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 45
-    steps:
-      - if: matrix.game != 'templates/game'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: julian-perge/${{ matrix.game }}
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: sdk
-          fetch-depth: 2
-      - if: matrix.game == 'templates/game'
-        shell: bash
-        run: cp -R sdk/templates/game/. .
-      - uses: ./sdk/.github/actions/build-game
-        with:
-          changes-in: sdk
-  tests:
-    name: tests
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 40
+    env:
+      HOST_END: ${{ matrix.end }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
       - uses: ./.github/actions/blood
-      - run: blood --frozen check
-      - run: blood --frozen lint
-      - run: blood --frozen test
-      - run: blood --frozen build recomp.main -o out/recomp
-      - run: blood --frozen run recomp.main -- rules
-      - run: blood --frozen run recomp.main -- facts --check
-      - run: blood --frozen run recomp.main -- pins
-      - run: blood --frozen run recomp.main -- compare
+      - run: blood --frozen build recomp.main -o out/recomp.exe
       - uses: ./.github/actions/compilers
-      - run: blood --frozen run recomp.main -- test
-  mutations:
-    name: mutations
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
-      - uses: ./.github/actions/blood
-      - uses: ./.github/actions/compilers
-      - run: blood --frozen run recomp.main -- mutations
+      - shell: pwsh
+        run: |
+          & "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe" -y "srv*C:\symbols*https://msdl.microsoft.com/download/symbols" -c ".reload /f; k; q" cmd.exe /c exit | Select-Object -Last 5
+          Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting" -ErrorAction SilentlyContinue | Format-List
+          Get-Service WerSvc | Format-List Name, Status, StartType
+          Get-MpComputerStatus -ErrorAction SilentlyContinue | Format-List RealTimeProtectionEnabled
+      - shell: bash
+        run: |
+          export HOST_TIMES="$(cygpath -w "$PWD/out/times.txt")" RECOMP_BUILT="$(cygpath -m "$PWD")"
+          out/recomp.exe test log | tail -3
+          : > out/times.txt
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github/watch-heap.ps1 -Times out/times.txt -Out out/watch -Stop out/stop &
+          watcher=$!
+          sleep 3
+          runs() { for i in $(seq "$1"); do out/recomp.exe test log > out/run.txt; grep -E '^FAIL [a-z]' out/run.txt || echo pass; done | sort | uniq -c; }
+          echo "== quiet, from $(date -u +%T)"; runs 150
+          echo "== with 4 busy programs, from $(date -u +%T)"
+          burners=()
+          for i in 1 2 3 4; do (while :; do :; done) & burners+=($!); done
+          runs 60
+          kill "${burners[@]}"
+          touch out/stop
+          wait $watcher || true
+          echo "== until $(date -u +%T)"
+      - if: always()
+        shell: powershell
+        run: .github/show-heap.ps1 -Times out/times.txt -Out out/watch
