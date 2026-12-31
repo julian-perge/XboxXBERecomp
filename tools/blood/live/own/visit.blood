@@ -280,6 +280,62 @@ priv fn a_walk_too_many(place: live.place.Place, mut c: live.checks.Checks) need
     c.that(scene.record()?.stopped == .Some(.Closed(0)), "a walk too many: the record does not say that the check closed the game")
 }
 
+const WALKS_OF_TWO_STARTS: str = "new_family\nnew_family (second start after a cold one)\n"
+
+priv fn Scene.kept_cold_failures(s: Scene) -> Vec<core.cold.Kept> needs { std.sys.Fs } fails { core.Problem } {
+    let file = "${s.folder}/${if std.os.target() is .MacOs { "Library/Application Support" } else { "state" }}/recomp/cold-failures.jsonl"
+    if host.files.is_there(file)? { core.cold.read(host.files.read_text(file)?, file)? } else { [] }
+}
+
+/// The note that a build leaves, so the ledger takes a pass of this game.
+priv fn Scene.note_the_build(s: Scene) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = host.ledger.build_folder(s.checkout)
+    let commit = host.program.must(["git", "rev-parse", "HEAD"], s.checkout, [])?.trim()
+    let note = "clang\nbuilt from commit $commit with sdk $commit\nbuilt from a checkout without changes\n"
+    for name in ["Game", if std.os.target() is .MacOs { "Game.dylib" } else { "Game.so" }] { note.push("built ${host.files.sha256("$folder/$name")?} $name\n") }
+    host.files.write("$folder/${core.ledger.NOTE}", note)?
+}
+
+/// The numbers are the ones of the cold household of 2026-12-31 on Windows: 66 shaders and a frame of 2303 ms.
+pub fn a_cold_start_that_only_was_slow(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "cold")?
+    scene.note_the_build()?
+    let fault: Vec<(str, str)> = [("STAND_IN_FAULT", "starts-cold")]
+    let cold = place.ended(scene.call("household", fault))?
+    c.that(cold.exit == 0 && has_line(cold, "VERDICT pass: ", " (cold start 66 shaders compiled, longest frame 2303.0 ms; the warm start decided household.frames_play)"), "a cold start that only was slow ended with ${cold.exit}: ${shown(cold)}")
+    c.that(has_line(cold, "FAIL Game household.frames_play: ", " 2303.0 ms ") && has_line(cold, "PASS Game household.frames_play: the second start: ", " ms (below 66.7 ms)"), "the two verdicts on the late frame are not told: ${shown(cold)}")
+    c.equal("the walks of a cold start and of the warm one after it", host.files.read_text("${scene.evidence()}/${host.walker.WALKS_FILE}")?, WALKS_OF_TWO_STARTS)
+    let kept = scene.kept_cold_failures()?
+    c.that(kept.len() == 1 && kept[0].longest_ms == .Some(2303.0) && kept[0].shaders == 66, "the longest frame of the cold start is not kept")
+    let replayed = place.ended(host.program.Call { words: [scene.checker.clone(), "check", "household", "--replay", scene.evidence()], ..scene.call("household", []) })?
+    c.that(replayed.exit == 0 && has_line(replayed, "VERDICT pass: ", "; the warm start decided household.frames_play)"), "the replay of both starts ended with ${replayed.exit}: ${shown(replayed)}")
+    let later = place.ended(scene.call("household", fault))?
+    c.that(later.exit == 0 && has_line(later, "VERDICT pass: ", "; the warm start decided household.frames_play) (from the ledger, "), "the ledger does not hold the pass of both starts: ${shown(later)}")
+    let new_checkout = Scene { folder: scene.folder.clone(), ..Scene.of(place, "cold-new-checkout")? }
+    let warm = place.ended(new_checkout.call("household", fault))?
+    c.that(warm.exit == 0 && has_line(warm, "shader cache ", ": 0 shaders compiled") && !warm.stdout.contains("second start"), "a new checkout does not start warm, it ended with ${warm.exit}: ${shown(warm)}")
+}
+
+pub fn a_game_that_compiles_in_each_start(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "cold-each-time")?
+    let ended = place.ended(scene.call("household", [("STAND_IN_FAULT", "starts-cold-each-time")]))?
+    c.that(ended.exit == 1 && has_line(ended, "FAIL Game household.frames_play: the second start: ", " 2303.0 ms ") && has_line(ended, "VERDICT fail: ", "; the second start, 66 shaders compiled, decided household.frames_play)"), "a game that compiles in each start ended with ${ended.exit}: ${shown(ended)}")
+}
+
+pub fn a_cold_start_with_another_failure(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "cold-and-wrong")?
+    let ended = place.ended(scene.call("household", [("STAND_IN_FAULT", "starts-cold-without-an-icon")]))?
+    c.that(ended.exit == 1 && has_line(ended, "FAIL Game household.icon: ", "") && has_line(ended, "FAIL Game household.frames_play: ", " 2303.0 ms "), "a cold start without an icon ended with ${ended.exit}: ${shown(ended)}")
+    c.equal("the walks of a cold start with another failure", host.files.read_text("${scene.evidence()}/${host.walker.WALKS_FILE}")?, "new_family\n")
+    c.that(!host.files.is_there("${scene.evidence()}/second-start")? && scene.kept_cold_failures()?.len() == 1, "a cold start with another failure got a second start, or its longest frame is not kept")
+}
+
+pub fn cold_starts(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if c.starts("a cold start") { a_cold_start_that_only_was_slow(place, mut c)? }
+    if c.starts("a cold start each time") { a_game_that_compiles_in_each_start(place, mut c)? }
+    if c.starts("a cold start with another failure") { a_cold_start_with_another_failure(place, mut c)? }
+}
+
 priv fn pid_in(file: str) -> u64 needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
     let until = std.sys.Clock.now() + WAIT_S * SECOND
     while std.sys.Clock.now() < until {
@@ -405,7 +461,8 @@ priv fn a_package_that_does_not_start(place: live.place.Place, mut c: live.check
 }
 
 pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    if c.starts("household") { a_whole_visit(place, mut c, "household", 23)? }
+    if c.starts("household") { a_whole_visit(place, mut c, "household", 24)? }
+    cold_starts(place, mut c)?
     if c.starts("scene") { a_whole_visit(place, mut c, "scene", 22)? }
     if c.starts("a game that ends") { a_game_that(place, mut c, "ends", "the game exited with code 3")? }
     if c.starts("a game that crashes") { a_game_that(place, mut c, "crashes", "the game log reports a crash: guest trap at 0x00012340")? }

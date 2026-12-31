@@ -1,6 +1,8 @@
 namespace core.judge
 
-pub struct Judged { pub report: core.Report, pub told: Vec<str>, pub starts: Vec<core.cold.Started> }
+/// `waits_for_a_warm_start` has the rows over their limit that a compile disturbed, when nothing else keeps the mode from
+/// passing. Only then is a second start worth its walks.
+pub struct Judged { pub report: core.Report, pub told: Vec<str>, pub starts: Vec<core.cold.Started>, pub waits_for_a_warm_start: Vec<str> }
 
 pub struct Input {
     pub game: values.Game
@@ -33,9 +35,12 @@ pub fn record(game: values.Game, record: core.record.Record) -> Judged needs { c
     for row in check.rows { for name in row.starts { if ![one.name == name for one in seen].contains(true) { seen.push(look_at(game, check, run, record, name)) } } }
     let lines: Vec<core.Line> = []
     let failing: Set<str> = Set.new()
+    let slowed: Vec<str> = []
+    let has_warm_starts = run.shader_cache.on(record.system) is .OfTheBuild
     for row in check.rows {
         let in_starts = in_each_start(row, seen)
         for (start, verdict) in in_starts { if verdict is .Fail(_) { failing.insert(start.clone()) } }
+        if has_warm_starts && only_a_compile_fails(row, seen, in_starts) { slowed.push(row.id.clone()) }
         lines.push(core.Line { criterion: row.id.clone(), verdict: together([verdict.clone() for (_, verdict) in in_starts]) })
     }
     let told: Vec<str> = []
@@ -47,8 +52,31 @@ pub fn record(game: values.Game, record: core.record.Record) -> Judged needs { c
         told.append_move(frames_told(mine, one))
     }
     let report = core.Report.of(game.program, core.criteria.of(check), lines)
+    let waits_for_a_warm_start: Vec<str> = if report.passes_without(slowed) { slowed } else { [] }
     if core.cold.told(core.cold.failed(starts)) is .Some(shaders) { report = report.with_share(shaders) }
-    Judged { report, told, starts }
+    Judged { report, told, starts, waits_for_a_warm_start }
+}
+
+priv fn only_a_compile_fails(row: values.Row, seen: Vec<Seen>, in_starts: Vec<(str, core.Verdict)>) -> bool needs { core.evidence.Evidence } {
+    let failed: Vec<bool> = []
+    for (name, verdict) in in_starts { for one in seen { if one.name == name && !holds(verdict) { failed.push(verdict is .Fail(_) && is_slowed(row, one)) } } }
+    !failed.is_empty() && !failed.contains(false)
+}
+
+priv fn holds(verdict: core.Verdict) -> bool { verdict is .Pass(_) || verdict is .NotRun(_) }
+
+/// The start compiled shaders, and the row holds in it but for the times that a compile disturbs.
+priv fn is_slowed(row: values.Row, one: Seen) -> bool needs { core.evidence.Evidence } {
+    if !core.cold.Started.of(one.input.start, one.input.log, true).is_cold() { return false }
+    let .Some(rest) = row.judge.without_what_a_compile_slows() else { return true }
+    rest.leaves_in(one.name).is_empty() || holds(in_start(values.Row { judge: rest, ..row.clone() }, one))
+}
+
+/// The verdict on a mode whose second start judges the rows that waited for a warm one.
+pub fn after_a_second_start(first: Judged, second: Judged) -> core.Report {
+    let cold = core.cold.cold(first.starts)
+    let warm = core.cold.told(core.cold.same(second.starts, cold)) ?? "its log counts no shaders"
+    first.report.decided_by(first.waits_for_a_warm_start, second.report).with_share("${core.cold.IN_A_VERDICT}${core.cold.stops(cold)}; ${if warm == core.cold.NO_SHADER { "the warm start" } else { "the second start, $warm," }} decided ${std.text.join(first.waits_for_a_warm_start, ", ")}")
 }
 
 priv fn lines_of(file: str) -> Vec<core.log.Line> needs { core.evidence.Evidence } fails { core.evidence.Absent } { core.log.lines(core.evidence.Evidence.text(file)?) }
@@ -112,6 +140,7 @@ priv fn in_start(row: values.Row, one: Seen) -> core.Verdict needs { core.eviden
 }
 
 /// The first row of the starts so far that does not hold. A row that waits for a start that did not come yet counts too.
+/// One that waits for a warm start does not: the mode can still pass, so the next start is worth its walk.
 pub fn first_that_fails(game: values.Game, record: core.record.Record) -> Option<str> needs { core.evidence.Evidence } fails { core.Problem } {
     let (check, run) = table_of(game, record)?
     for start in record.starts {
@@ -119,6 +148,7 @@ pub fn first_that_fails(game: values.Game, record: core.record.Record) -> Option
         for row in check.rows {
             if !row.starts.contains(start.name) { continue }
             let verdict = in_start(row, one)
+            if verdict is .Fail(_) && run.shader_cache.on(record.system) is .OfTheBuild && is_slowed(row, one) { continue }
             if verdict is .Fail(_) || verdict is .CouldNotJudge(_) { return .Some("${row.id} does not hold in the start ${start.name}: ${verdict.text()}") }
         }
     }

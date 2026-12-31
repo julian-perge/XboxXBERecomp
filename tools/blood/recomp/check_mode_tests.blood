@@ -55,6 +55,29 @@ test "a replay judges only a record of its own mode and game" {
     }
 }
 
+priv fn keep_a_start(folder: str, options: Vec<str>, log: str) needs { std.sys.Fs } fails { core.Problem } {
+    host.files.write("$folder/first.log", log)?
+    host.evidence.save(folder, core.record.Record { version: core.record.VERSION, writer: .Driver, mode: .Household, system: .here(), game: "MyGame", options: options.clone(), made: .None, build: .None, starts: [core.judge.start("first")] })?
+}
+
+test "a replay of a cold start takes the verdict of the warm start beside it" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let checks: Vec<values.Check> = [values.Check { mode: .Household, rows: [values.Row { id: "household.play", judge: core.judge.play(66.7) }] }]
+        let game = values.Game { run: .Some(core.judge.run()), checks: values.PerSystem { macos: checks.clone(), windows: checks.clone(), linux: checks }, ..my_game() }
+        keep_a_start("/evidence", [], core.judge.LOG)?
+        let alone = replay(game, .Household, "/evidence", [])?
+        assert alone.exit_code() == 1 && alone.verdict_line().ends_with("; the folder has no record of a second start, which would decide household.play)")
+        let warm = core.judge.LOG.replace("34 shaders", "0 shaders")
+        keep_a_start("/evidence/$FOLDER_OF_THE_SECOND_START", [], warm.replace("79.5", "9.5"))?
+        assert replay(game, .Household, "/evidence", [])?.exit_code() == 0
+        keep_a_start("/evidence/$FOLDER_OF_THE_SECOND_START", [], warm)?
+        assert replay(game, .Household, "/evidence", [])?.exit_code() == 1
+        keep_a_start("/evidence/$FOLDER_OF_THE_SECOND_START", ["--uncapped"], warm)?
+        let refused = try { let _ = replay(game, .Household, "/evidence", [])?; "judged" } catch { cli.Usage { message, .. } => message.clone(), core.Problem { why } => why.clone() }
+        assert refused == "/evidence/$FOLDER_OF_THE_SECOND_START holds the record of another run"
+    }
+}
+
 test "a mode that nothing drives starts no game" {
     let pad = values.Check { mode: .Pad, rows: [] }
     assert (try refuse_what_nothing_drives(pad, .Macos)) is .Err(usage) && usage.code == 2

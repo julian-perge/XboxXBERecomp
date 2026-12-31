@@ -68,6 +68,33 @@ pub fn Report.of(program: str, criteria: Vec<Criterion>, lines: Vec<Line>) -> Re
     Report { program: program.clone(), lines: out }
 }
 
+/// Whether the report would pass if these rows did.
+pub fn Report.passes_without(r: Report, rows: Vec<str>) -> bool {
+    let rest = [Line { criterion: line.criterion.clone(), verdict: if rows.contains(line.criterion) { .passed(1) } else { line.verdict.clone() } } for line in r.lines]
+    Report { program: r.program.clone(), lines: rest }.exit_code() == 0
+}
+
+/// The report of a second run gives the verdict of these rows, but a row that did not run in it keeps its first one. All
+/// other rows keep theirs too, unless they fail in the second run.
+pub fn Report.decided_by(r: Report, rows: Vec<str>, later: Report) -> Report {
+    let lines: Vec<Line> = []
+    for line in r.lines {
+        let verdict = line.verdict.clone()
+        for other in later.lines {
+            if other.criterion != line.criterion { continue }
+            let is_told = "the second start: ${other.verdict.text()}"
+            match other.verdict {
+                .Fail(_) => verdict = .Fail(is_told),
+                .CouldNotJudge(_) => if rows.contains(line.criterion) { verdict = .CouldNotJudge(is_told) },
+                .Pass(_) => if rows.contains(line.criterion) { verdict = other.verdict.saw(is_told) },
+                .NotRun(_) => {}
+            }
+        }
+        lines.push(Line { criterion: line.criterion.clone(), verdict })
+    }
+    Report { program: r.program.clone(), lines }
+}
+
 /// Words behind the counts of the verdict. A second call adds its words to those of the first.
 pub fn Report.with_share(r: Report, share: str) -> Report { Report { share: .Some(if r.share is .Some(before) { "$before; $share" } else { share.clone() }), ..r.clone() } }
 

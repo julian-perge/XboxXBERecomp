@@ -17,6 +17,14 @@ test "a failed start that compiled shaders is cold, and one that compiled none i
     assert told([started("first", COLD, true)]) == .Some("77 shaders compiled") && told([started("vulkan", WARM, true), started("d3d12", COLD, true)]) == .Some("d3d12: 77 shaders compiled")
 }
 
+const NEW_DRIVER: str = "[ 0.1] vulkan: shader cache in shadercache/ for dxc 1.9, pipeline.bin not read: made by another device or driver\n"
+
+test "a start that made its pipelines again is cold, although it compiled no shader" {
+    let one = started("vulkan", "$NEW_DRIVER$WARM", true)
+    assert cold([one.clone()]) == [one.clone()] && told([one.clone()]) == .Some("vulkan: pipeline.bin not read: made by another device or driver")
+    assert stops([one, started("d3d12", COLD, true)]) == "vulkan: pipeline.bin not read: made by another device or driver, longest frame 230.2 ms, d3d12: 77 shaders compiled, longest frame 1096.7 ms"
+}
+
 test "a game that crashed or left by itself gets no second start" {
     for stopped in [core.run.Stopped.Crashed("guest trap"), core.run.Stopped.Gone(3)] {
         let start = core.record.Start { stopped: .Some(stopped.clone()), ..core.record.Start.with_nothing("d3d12") }
