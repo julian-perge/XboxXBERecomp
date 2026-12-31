@@ -6,6 +6,19 @@ test "a traceback becomes its last line, and a text without one stays" {
     assert without_frames("no trace\n") == "no trace\n"
 }
 
+test "a text is shortened only on stderr, and only from a line that starts with the word of Python" {
+    let start = "Traceback (most recent call last):"
+    for text in ["the log has $start\nfirst\nend\n", "the log has $start\nsecond\nend\n", " $start\nfirst\nend\n"] {
+        let seen = ran(host.program.Ended { exit: 0, stdout: text.clone(), stderr: text.clone() }, "/sdk", "game", [])
+        assert seen.stdout == text
+        assert seen.stderr == text
+    }
+    let trace = "$start\n  File \"/somewhere/tool.py\"\nValueError: wrong\n"
+    let seen = ran(host.program.Ended { exit: 1, stdout: trace.clone(), stderr: trace.clone() }, "/sdk", "game", [])
+    assert seen.stdout == trace
+    assert seen.stderr == "{traceback} ValueError: wrong\n"
+}
+
 /// A git without a network.
 layer NoFetch: std.sys.Process needs { std.sys.Process } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
