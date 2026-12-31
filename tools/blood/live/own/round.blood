@@ -98,9 +98,14 @@ priv fn a_stop(place: live.place.Place, mut c: live.checks.Checks) needs { std.s
     let s = Scene.of(place, "stop")?
     host.files.write("${s.bustinout}/household.txt", "waits for Ctrl+C\n")?
     let stops = "${s.bustinout}/household-stops.txt"
-    let round = live.ctrl_c.begin(s.call(place, [])?, "${s.folder}/output.txt")?
+    let device = "${s.folder}/device"
+    host.files.write(device, "on")?
+    let call = s.call(place, [])?
+    call.env.push((host.sound.STAND_IN, live.place.native(device)))
+    let round = live.ctrl_c.begin(call, "${s.folder}/output.txt")?
     let pressed = try {
         live.ctrl_c.until_file_has(stops, "waits\n")?
+        c.equal("the output device during a step", text(device), "muted")
         live.ctrl_c.press(place, round.pid().to_u64())?
     }
     let exit: Option<std.sys.Exit> = if pressed.is_ok() { live.ctrl_c.end_of(mut round) } else { .None }
@@ -109,6 +114,7 @@ priv fn a_stop(place: live.place.Place, mut c: live.checks.Checks) needs { std.s
     if pressed is .Err(core.Problem { why }) { fail core.Problem { why: "$why: $said" } }
     c.that(exit == .Some(.Code(130)), "a round that was stopped did not end with 130: $said")
     c.equal("the step of a round that was stopped", text(stops), "waits\ncleaned up\n")
+    c.equal("the output device after a round that was stopped", text(device), "on")
 }
 
 pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {

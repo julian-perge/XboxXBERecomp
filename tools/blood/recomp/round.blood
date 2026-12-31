@@ -28,6 +28,7 @@ pub struct Options {
 const SECOND: f64 = 1000000000.0
 const BUILD_FOLDER: str = "out/build/release"
 const CACHE: str = "CMakeCache.txt"
+const PROGRAM: str = "recomp.exe"
 const NINJA: str = "CMAKE_MAKE_PROGRAM:"
 const MEDIANS: str = "ab.scaled_medians"
 
@@ -46,14 +47,15 @@ priv fn checkouts(options: Options) -> Vec<Checkout> needs { std.sys.Fs } fails 
 }
 
 /// Each game has its own values and its own sdk, so its own `recomp` runs in its checkout.
-priv fn of_the_game(words: Vec<str>) -> Vec<str> {
-    let all: Vec<str> = ["blood", "--frozen", "run", "recomp.main", "--", "check"]
-    all.append_cloned(words)
-    all
+priv fn modes(checkout: Checkout) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let words: Vec<str> = ["blood", "--frozen", "run", "recomp.main", "--", "check", "--list"]
+    [line.trim() for line in host.program.must(words, checkout.folder, [])?.lines() if !line.trim().is_empty()]
 }
 
-priv fn modes(checkout: Checkout) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
-    [line.trim() for line in host.program.must(of_the_game(["--list"]), checkout.folder, [])?.lines() if !line.trim().is_empty()]
+priv fn Round.program_of(r: Round, game: core.round.Game) -> str { std.path.join(r.out, "${game.key()}/$PROGRAM") }
+
+priv fn Round.build_the_check(r: Round, one: Checkout) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let _ = host.program.must(["blood", "--frozen", "build", "recomp.main", "--dev", "-o", r.program_of(one.game)], one.folder, [])?
 }
 
 pub fn run(options: Options) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, core.Problem } {
@@ -106,6 +108,7 @@ priv fn Round.whole(r: Round, mut signals: std.sys.SignalWatcher) -> core.Report
         if !left.is_empty() { fail core.Problem { why: "a game of an earlier run still runs: ${left[0].program} (pid ${left[0].pid}). Close it first" } }
         host.files.make_folder(host.files.parent(r.walks_of(one.game)))?
         host.files.write(r.walks_of(one.game), "")?
+        r.build_the_check(one)?
     }
     let ran: Vec<core.round.Ran> = []
     let medians: Vec<(str, str)> = []
@@ -162,7 +165,8 @@ priv fn finish(move child: std.sys.IoChild, learns: recomp.check_all.Learns, mut
 }
 
 priv fn Round.check(r: Round, step: core.round.Step, game: core.round.Game, output: str, mut signals: std.sys.SignalWatcher) -> core.round.End needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
-    let words = of_the_game(step.words)
+    let words: Vec<str> = [r.program_of(game), "check"]
+    words.append_cloned(step.words)
     words.append_move(["--evidence", std.path.join(r.out, "${game.key()}/${step.key.replace(" ", "-")}")])
     let env: Vec<(str, str)> = [(host.turn.OWNER, r.turn.clone()), (game.walks_variable(), r.walks_of(game)), (host.program.RECORD_TO, "$output.json")]
     let learns = recomp.check_all.a_check_learns()

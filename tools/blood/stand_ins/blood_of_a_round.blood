@@ -3,6 +3,7 @@
 namespace stand_ins.blood_of_a_round
 
 pub const NAME: str = "blood"
+pub const CHECK: str = "recomp"
 const CALLS: str = "calls.txt"
 const WALKS: Vec<str> = ["SIMSBO_WALKS", "URBZ_WALKS"]
 const GOOD: str = "0\nVERDICT pass: 1 passed, 0 failed, 0 could not be judged, 0 not run"
@@ -23,32 +24,49 @@ const NEEDS_TO_CLEAN_UP: i64 = 700
 const LONGEST_WAIT: u64 = 30000000000
 
 /// A check that has something to put back after Ctrl+C.
-priv fn wait_for_ctrl_c(file: str) -> u8 needs { std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem } {
+priv fn wait_for_ctrl_c(file: str) -> u8 needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { core.Problem } {
+    if std.sys.Env.var_non_empty(host.sound.STAND_IN).is_none() { fail core.Problem { why: "no test mutes the real device: set ${host.sound.STAND_IN}" } }
     let signals = std.sys.Signals.open([.Int]) catch { std.sys.IoError { .. } => fail core.Problem { why: "this system tells the check of no signal" } }
-    let waits = try host.files.append(file, "waits\n")
+    let waits = try { let _ = host.sound.mute()?; host.files.append(file, "waits\n")? }
     let seen = std.sys.Signals.wait(signals, .Some(LONGEST_WAIT)) ?? .None
     std.sys.Clock.sleep(std.time.millis(NEEDS_TO_CLEAN_UP))
     std.sys.Signals.close(move signals) ?? ()
     waits?
     if seen.is_none() { fail core.Problem { why: "nobody pressed Ctrl+C" } }
+    let _ = host.sound.put_back()?
     host.files.append(file, "cleaned up\n")?
     host.run.number(.Int) + 128
 }
 
-pub fn play() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Signals, std.sys.Stdio } fails { core.Problem } {
+const RUN: [str; 4] = ["--frozen", "run", "recomp.main", "--"]
+const BUILD: [str; 5] = ["--frozen", "build", "recomp.main", "--dev", "-o"]
+
+pub fn play() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let words = std.os.args()
-    if words.len() < 6 || words.slice(0, 5) != ["--frozen", "run", "recomp.main", "--", "check"] { fail core.Problem { why: "the round calls blood with ${std.text.join(words, " ")}" } }
+    if words.len() == 6 && words.slice(0, 5) == BUILD.to_vec() { stand_ins.copy_as(words[5])?; return 0 }
+    if words.len() < 6 || words.slice(0, 4) != RUN.to_vec() { fail core.Problem { why: "the round calls blood with ${std.text.join(words, " ")}" } }
     if words[5] == "--list" { stand_ins.say(host.files.read_text("modes.txt")?)?; return 0 }
+    let program = host.files.absolute("$CHECK.exe")?
+    stand_ins.copy_as(program)?
+    let all: Vec<str> = [program]
+    all.append_cloned(words[4..].to_vec())
+    host.program.instead(all)?
+}
+
+pub fn check() -> u8 needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem } {
+    let words = std.os.args()
+    if words.len() < 4 || words[0] != "check" { fail core.Problem { why: "the round calls recomp with ${std.text.join(words, " ")}" } }
+    let mode = words[1].clone()
     let has_a_turn = std.sys.Env.var_non_empty(host.turn.OWNER).is_some()
     let walks = [name.clone() for name in WALKS if std.sys.Env.var_non_empty(name).is_some()]
-    let until_the_evidence = [word.clone() for word in words.slice(5, words.len() - 2)]
+    let until_the_evidence = [word.clone() for word in words.slice(1, words.len() - 2)]
     host.files.append(CALLS, "${std.text.join(until_the_evidence, " ")} | turn $has_a_turn, ${std.text.join(walks, " ")}\n")?
-    let file = "${words[5]}.txt"
+    let file = "$mode.txt"
     let all = (if host.files.is_file(file)? { host.files.read_text(file)? } else { GOOD.clone() }).lines()
     let leaves_a_record = all[0] != LEAVES_NO_RECORD
     let lines = if leaves_a_record { all.clone() } else { all[1..].to_vec() }
-    if leaves_a_record && words[5] == "ab" && std.sys.Env.var_non_empty(host.program.RECORD_TO) is .Some(to) { host.files.write(to, MEDIANS)? }
-    if lines[0] == WAITS_FOR_CTRL_C { return wait_for_ctrl_c("${words[5]}-stops.txt")? }
+    if leaves_a_record && mode == "ab" && std.sys.Env.var_non_empty(host.program.RECORD_TO) is .Some(to) { host.files.write(to, MEDIANS)? }
+    if lines[0] == WAITS_FOR_CTRL_C { return wait_for_ctrl_c("$mode-stops.txt")? }
     stand_ins.say("${std.text.join(lines[1..].to_vec(), "\n")}\n")?
     let exit = std.num.parse_u64(lines[0].trim()) catch { _ => fail core.Problem { why: "$file does not begin with an exit code" } }
     exit.to_u8()
