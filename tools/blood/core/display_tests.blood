@@ -111,6 +111,22 @@ test "a picture of other settings, of another size or of no display row fails" {
     assert why(more, FOUR_THREE)? == "box 09-other: no display row gives this picture"
 }
 
+test "a window that is wrong in one side only fails, for the width and for the height" {
+    let sizes: Vec<values.Size> = [values.Size { width: 160, height: 122 }, values.Size { width: 162, height: 120 }]
+    for size in sizes {
+        let shown = "${size.width}x${size.height}"
+        let pictures = all_taken()
+        pictures[3] = taken(NAMES[3], "4:3", size)
+        assert why(pictures, FOUR_THREE)? == "box 05-resolution-160x120: it shows aspect_ratio 4:3 in a window of $shown, and not 4:3 in 160x120"
+        let captured = core.record.Start { pictures: [taken(NAMES[0], "21:9", WIDE)], ..core.record.Start.with_nothing("first") }
+        let other = values.Display { changes: [], at_start: [setting("aspect_ratio", "21:9"), setting("width", "320"), setting("height", "180")], ..display() }
+        let larger = values.Size { width: 320 + size.width - 160, height: 180 + size.height - 120 }
+        let files: Vec<(str, image.Image)> = [("${NAMES[0]}.png", with_box(larger, values.Box { x: 0, y: 0, width: 320, height: 180 }))]
+        let got = provide { Pictures(move files) } { judge_boxes(captured, RULE, other)? }
+        assert got == .Fail("box 01-start: the picture is ${larger.width}x${larger.height}, the window was set to 320x180")
+    }
+}
+
 test "a display setting without its picture, its window or its shape cannot be judged" {
     let without: Vec<core.record.Picture> = [one.clone() for one in all_taken() if one.name != NAMES[2]]
     let twice = all_taken()
@@ -155,7 +171,7 @@ test "settings that were not read once after Save cannot be judged" {
 
 const OPENED: str = "[ 60.0] overlay: panel command open\n[ 60.5] overlay: panel command close\n[ 61.0] overlay: panel command open\n"
 
-priv fn rows(text: str) -> core.Verdict fails { core.evidence.Absent } { judge_rows(core.log.lines(text), ["Aspect ratio", "Ultrawide"], ["HDR", "Paper white"], limit(5.0))? }
+priv fn rows(text: str) -> core.Verdict fails { core.Problem, core.evidence.Absent } { judge_rows(core.log.lines(text), ["Aspect ratio", "Ultrawide"], ["HDR", "Paper white"], limit(5.0))? }
 
 test "the panel draws its rows in time, and none about HDR" {
     let drawn = "$OPENED[ 66.0] overlay: the settings panel draws the rows Resolution, Aspect ratio, Ultrawide\n"
@@ -173,8 +189,10 @@ test "the panel draws its rows in time, and none about HDR" {
 
 test "rows of a panel that nobody opened, or without a time, cannot be judged" {
     let line = "overlay: the settings panel draws the rows Aspect ratio, Ultrawide\n"
-    assert (try rows("[ 66.0] $line")) == .Err(core.evidence.Absent { field: "the panel command open before the rows of the panel" })
-    assert (try rows("$OPENED$line")) == .Err(core.evidence.Absent { field: "the time of the line `overlay: the settings panel draws the rows Aspect ratio, Ultrawide`" })
+    let not_judged: fn(str) -> str = { text => try { rows(text)?.text() } catch { core.Problem { why } => why.clone(), core.evidence.Absent { field } => field.clone() } }
+    assert not_judged("[ 66.0] $line") == "the panel command open before the rows of the panel"
+    assert not_judged("$OPENED$line") == "the time of the line `overlay: the settings panel draws the rows Aspect ratio, Ultrawide`"
+    assert not_judged("$OPENED[ 5.0] $line") == "the clock runs backwards: the panel command open at 61.00 s, and the rows of the panel at 5.00 s"
 }
 
 test "the last name of the frame limit must be the one of the launcher" {
