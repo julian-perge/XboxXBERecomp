@@ -114,3 +114,41 @@ pub fn append(path: str, bytes: [u8]) needs { std.sys.Fs } fails { core.Problem 
 pub fn remove_file(path: str) needs { std.sys.Fs } fails { core.Problem } {
     if is_there(path)? { std.sys.Fs.remove(path) catch { e => fail problem(e) } }
 }
+
+/// Copies a file with its time.
+pub fn copy_with_time(from_path: str, to_path: str) needs { std.sys.Fs } fails { core.Problem } {
+    copy(from_path, to_path)?
+    let time = std.sys.FileTime.At { value: stat(from_path)?.modified }
+    std.sys.Fs.set_times(to_path, time, time) catch { e => fail problem(e) }
+}
+
+/// Copies what is in a folder into another one, with the times of the files. A folder or file with the name `except` stays
+/// out.
+pub fn copy_folder(from_path: str, to_path: str, except: str) needs { std.sys.Fs } fails { core.Problem } {
+    make_folder(to_path)?
+    for name in names(from_path)? {
+        if name == except { continue }
+        let (source, target) = (std.path.join(from_path, name), std.path.join(to_path, name))
+        if stat(source)?.kind is .Dir { copy_folder(source, target, except)? } else { copy_with_time(source, target)? }
+    }
+}
+
+const PART: u64 = 16777216
+
+/// Copies the first bytes of a file, at most `longest`.
+pub fn copy_start(from_path: str, to_path: str, longest: u64) needs { std.sys.Fs } fails { core.Problem } {
+    try {
+        let source = std.sys.Fs.open(from_path, .Read)?
+        defer std.sys.Fs.close_quiet(move source)
+        let target = std.sys.Fs.open(to_path, .Truncate)?
+        defer std.sys.Fs.close_quiet(move target)
+        let at: u64 = 0
+        while at < longest {
+            let part = std.bytes.Bytes.new()
+            let read = std.sys.Fs.read_at(source, at, std.num.min(PART, longest - at), mut part)?
+            if read == 0 { break }
+            std.sys.Fs.write_all(target, part)?
+            at += read
+        }
+    } catch { e => fail problem(e) }
+}
