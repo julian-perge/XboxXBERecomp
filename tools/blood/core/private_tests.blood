@@ -9,6 +9,13 @@ test "a private name is found in any case, in a text and in the name of a file, 
     assert found("my-tool", "docs/my-tool.md", "nothing")? == ["the name of docs/my-tool.md holds the private name in line 1 of the list"]
 }
 
+test "a commit answers for the lines that it adds, and not for the ones that stood there before" {
+    let change = core.rules.Change { path: "a.md", old: .Some("my-tool here\nold\n"), new: .Some("my-tool here\nnew\nmy-tool there\n") }
+    assert added(change) == .Some("\nnew\nmy-tool there")
+    assert found("my-tool", "a.md", added(change) ?? "")? == ["a.md:3 holds the private name in line 1 of the list"]
+    assert added(core.rules.Change { path: "a.md", old: .None, new: .Some("my-tool\n") }) == .Some("my-tool") && added(core.rules.Change { path: "a.md", old: .Some("a"), new: .None }).is_none()
+}
+
 test "a name inside a longer word is another word" {
     for other in ["cat", "concatenate", "acct", "cct2", "\u{e9}cct"] { assert found("cct", "a.md", other)?.is_empty() }
     for same in ["cct", "`cct sql`", "x-cct", "acct cct", "cct/"] { assert found("cct", "a.md", same)?.len() == 1 }
