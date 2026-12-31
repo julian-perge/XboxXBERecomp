@@ -1,0 +1,153 @@
+namespace core.pe_write
+
+const PAGE: u64 = 0x1000
+const PE_HEADER_AT: u64 = 0x40
+const EXPORT_DIRECTORY_SIZE: u64 = 40
+const MOST_EXPORTS: u64 = 0x10000
+
+pub fn names_with_symbols_over_functions_over_recompiled(config: core.xbe_config.Config, func_mapping_cpp: str) -> Map<u64, str> fails { core.Problem } {
+    let out: Map<u64, str> = Map.new()
+    let recompiled = regex.Matcher.compile(r"\{0x([0-9A-F]+)u, sub_", regex.CompileOptions {}) catch {
+        regex.Refused { .. } => fail core.Problem { why: "the pattern of the function mapping does not compile" },
+    }
+    for found in recompiled.captures_all(func_mapping_cpp) {
+        let .Some(digits) = found.text(func_mapping_cpp, 1) else { continue }
+        let at = core.xbe_config.address("0x$digits")?.to_u64()
+        out.insert(at, "sub_${std.text.fmt_hex_u64_upper(at, 8)}")
+    }
+    for key in config.keys("functions") {
+        let .Some(.Str(name)) = config.value("functions", key) else { fail core.Problem { why: "the name of `$key` in [functions] is not a text" } }
+        out.insert(core.xbe_config.number(.Int(core.xbe_config.address(key)?), "`$key` in [functions]")?, name.replace("::", "_"))
+    }
+    for name in config.keys("symbols") {
+        let .Some(value) = config.value("symbols", name) else { continue }
+        let at = core.xbe_config.number(value, "$name in [symbols]")?
+        if at != 0 { out.insert(at, name.clone()) }
+    }
+    out
+}
+
+priv fn page_end(size: u64) -> u64 { (size + PAGE - 1) / PAGE * PAGE }
+
+priv fn put(mut b: std.bytes.Bytes, at: u64, bytes: [u8]) { b.copy_from_slice(at, bytes, 0, bytes.len()) }
+
+priv fn push_u32s(mut b: std.bytes.Bytes, words: [u64]) { for word in words { b.push_u32_le(word.to_u32()) } }
+
+priv fn push_u16s(mut b: std.bytes.Bytes, words: [u64]) { for word in words { b.push_u16_le(word.to_u16()) } }
+
+priv fn all_bytes(xbe: core.xbe.Xbe, at: u64, count: u64, what: str) -> [u8] fails { core.Problem } {
+    let bytes = xbe.bytes(at, count)
+    if bytes.len() < count { fail core.Problem { why: "the file ends inside $what" } }
+    bytes
+}
+
+priv fn put_image(mut b: std.bytes.Bytes, xbe: core.xbe.Xbe) fails { core.Problem } {
+    put(mut b, 0, all_bytes(xbe, 0, xbe.headers_size, "the header")?)
+    for s in xbe.sections {
+        let bytes = all_bytes(xbe, s.raw_at, std.num.min(s.size, s.raw_size), "section ${s.name}")?
+        if s.at < xbe.base || s.at - xbe.base + bytes.len() > xbe.image_size { fail core.Problem { why: "section ${s.name} is outside the image" } }
+        put(mut b, s.at - xbe.base, bytes)
+    }
+}
+
+priv fn exports(names: Map<u64, str>, base: u64, at: u64) -> std.bytes.Bytes fails { core.Problem } {
+    let addresses = names.keys()
+    addresses.sort()
+    let count = addresses.len()
+    if count > MOST_EXPORTS { fail core.Problem { why: "a PE holds $MOST_EXPORTS exports with a name, and these are $count" } }
+    if count > 0 && addresses[0] < base { fail core.Problem { why: "0x${std.text.fmt_hex_u64_upper(addresses[0], 0)} is below the image" } }
+    let texts = [names.get(address) ?? "" for address in addresses]
+
+    let addresses_at = at + EXPORT_DIRECTORY_SIZE
+    let name_places_at = addresses_at + 4 * count
+    let ordinals_at = name_places_at + 4 * count
+    let texts_at = ordinals_at + 2 * count
+    let strings = std.bytes.Bytes.from_vec(b"image.exe\0")
+    let name_places: Vec<u64> = []
+    for text in texts {
+        name_places.push(texts_at + strings.len())
+        strings.push_str(text)
+        strings.push_byte(0)
+    }
+    let by_name = [i for i in 0..count]
+    by_name.sort_by { a, b => if texts[a] == texts[b] { a.cmp(b) } else { texts[a].cmp(texts[b]) } }
+
+    let (characteristics, timestamp, version, first_ordinal): (u64, u64, u64, u64) = (0, 0, 0, 1)
+    let b = std.bytes.Bytes.new()
+    push_u32s(mut b, [characteristics, timestamp, version, texts_at, first_ordinal, count, count, addresses_at, name_places_at, ordinals_at])
+    for address in addresses { b.push_u32_le((address - base).to_u32()) }
+    for i in by_name { b.push_u32_le(name_places[i].to_u32()) }
+    for i in by_name { b.push_u16_le(i.to_u16()) }
+    b.push_bytes(strings)
+    b
+}
+
+@derive(Copy)
+priv struct Place { at: u64, size: u64, end: u64 }
+
+priv fn push_section(mut b: std.bytes.Bytes, name: str, size: u64, at: u64, size_in_file: u64, flags: u64) {
+    b.push_str(name)
+    for _ in name.len()..8 { b.push_byte(0) }
+    let (relocations, line_numbers, their_counts): (u64, u64, u64) = (0, 0, 0)
+    push_u32s(mut b, [size, at, size_in_file, at, relocations, line_numbers, their_counts, flags])
+}
+
+const X86: u64 = 0x14C
+const EXECUTABLE_FOR_32_BITS: u64 = 0x102
+const OPTIONAL_HEADER_SIZE: u64 = 0xE0
+const PE32: u64 = 0x10B
+const LINKER_14_0: u64 = 14
+const GUI_SUBSYSTEM: u64 = 2
+const DIRECTORIES: u64 = 16
+const CODE_DATA_READ_WRITE_EXECUTE: u64 = 0xE0000060
+const DATA_READ: u64 = 0x40000040
+
+priv fn headers(xbe: core.xbe.Xbe, exports: Place) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.from_vec(Vec.filled(PE_HEADER_AT, 0))
+    put(mut b, 0, b"MZ")
+    b.put_u32_le(0x3C, PE_HEADER_AT.to_u32())
+    b.push_bytes(b"PE\0\0")
+
+    let (sections, timestamp, coff_symbols_at, coff_symbols): (u64, u64, u64, u64) = (2, 0, 0, 0)
+    push_u16s(mut b, [X86, sections])
+    push_u32s(mut b, [timestamp, coff_symbols_at, coff_symbols])
+    push_u16s(mut b, [OPTIONAL_HEADER_SIZE, EXECUTABLE_FOR_32_BITS])
+
+    let (initialized_data, uninitialized_data, code_at, data_at): (u64, u64, u64, u64) = (0, 0, PAGE, PAGE)
+    let (section_alignment, file_alignment): (u64, u64) = (PAGE, PAGE)
+    push_u16s(mut b, [PE32, LINKER_14_0])
+    push_u32s(mut b, [xbe.image_size, initialized_data, uninitialized_data, xbe.entry - xbe.base, code_at, data_at, xbe.base, section_alignment, file_alignment])
+    let (windows_4_0, image_version, subsystem_4_0): ([u64; 2], [u64; 2], [u64; 2]) = ([4, 0], [0, 0], [4, 0])
+    push_u16s(mut b, windows_4_0)
+    push_u16s(mut b, image_version)
+    push_u16s(mut b, subsystem_4_0)
+    let (reserved, headers_size, checksum, no_dll_flags, loader_flags): (u64, u64, u64, u64, u64) = (0, PAGE, 0, 0, 0)
+    push_u32s(mut b, [reserved, exports.end, headers_size, checksum])
+    push_u16s(mut b, [GUI_SUBSYSTEM, no_dll_flags])
+    let (stack_reserve, stack_commit, heap_reserve, heap_commit): (u64, u64, u64, u64) = (0x100000, PAGE, 0x100000, PAGE)
+    push_u32s(mut b, [stack_reserve, stack_commit, heap_reserve, heap_commit, loader_flags, DIRECTORIES])
+    push_u32s(mut b, [exports.at, exports.size])
+    for _ in 1..DIRECTORIES { push_u32s(mut b, [0, 0]) }
+
+    let after_first_page = xbe.image_size - PAGE
+    push_section(mut b, ".flat", after_first_page, PAGE, after_first_page, CODE_DATA_READ_WRITE_EXECUTE)
+    push_section(mut b, ".edata", exports.size, exports.at, exports.end - exports.at, DATA_READ)
+    b
+}
+
+pub fn flat_pe(xbe: core.xbe.Xbe, names: Map<u64, str>) -> Vec<u8> fails { core.Problem } {
+    if xbe.build == .Unknown { fail core.Problem { why: "no known key gives the XBE an entry point in its image" } }
+    if xbe.image_size < PAGE || xbe.headers_size > xbe.image_size { fail core.Problem { why: "the header of the XBE does not fit in its image" } }
+    let at = page_end(xbe.image_size)
+    let table = exports(names, xbe.base, at)?
+    let place = Place { at, size: table.len(), end: at + page_end(table.len()) }
+    if place.end > 0xFFFFFFFF { fail core.Problem { why: "the PE does not fit in 32 bits" } }
+
+    let b = std.bytes.Bytes.from_vec(Vec.filled(place.end, 0))
+    put_image(mut b, xbe)?
+    let first_page: Vec<u8> = Vec.filled(PAGE, 0)
+    put(mut b, 0, first_page)
+    put(mut b, 0, headers(xbe, place))
+    put(mut b, at, table)
+    b.into_vec()
+}

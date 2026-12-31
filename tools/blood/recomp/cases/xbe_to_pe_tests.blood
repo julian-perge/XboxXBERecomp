@@ -1,0 +1,26 @@
+namespace recomp.cases
+
+priv fn has_pe_and_never_traps(bytes: Vec<u8>) -> bool {
+    try { core.pe_write.flat_pe(core.xbe.read("a.xbe", bytes)?, Map.new())?.len() == 0x6000 } catch { core.Problem { .. } => false }
+}
+
+test "a PE of an XBE that is cut anywhere is a problem" {
+    let file = mapped([])
+    assert has_pe_and_never_traps(file)
+    for length in 0..0x100 { assert !has_pe_and_never_traps(file[..16 * length].to_vec()) }
+    assert !has_pe_and_never_traps(file[..file.len() - 1].to_vec())
+}
+
+const EXTREMES: [u64; 3] = [0, 0x7FFFFFFF, 0xFFFFFFFF]
+
+priv fn extremes_with_pe(at: u64) -> u64 { [value for value in EXTREMES if has_pe_and_never_traps(mapped([(at, u32s([value]))]))].len() }
+
+test "a number of the header with any extreme value gives a PE or a problem" {
+    let (count_of_sections, size, place_in_file, size_in_file) = (0x11Cu64, SECTIONS + 8, SECTIONS + 12, SECTIONS + 16)
+    let (each_value, only_zero) = ([size, size_in_file], [count_of_sections, place_in_file])
+    for at in each_value { assert extremes_with_pe(at) == 3 }
+    for at in only_zero { assert extremes_with_pe(at) == 1 }
+    for at in [0x104u64, 0x108, 0x118, 0x120, 0x128, SECTIONS + 4] { assert extremes_with_pe(at) == 0 }
+}
+
+test "an image of 4 GB is a problem" { assert !has_pe_and_never_traps(mapped([(0x10C, u32s([0xFFFFF000]))])) }

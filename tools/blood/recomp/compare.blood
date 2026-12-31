@@ -173,6 +173,10 @@ priv fn slashes_on(system: std.os.Os, text: str) -> str {
     if system is .Windows { text.replace("\\\\", "\\").replace("\\", "/") } else { text.clone() }
 }
 
+priv fn without_line_ends_of_python_on(system: std.os.Os, text: str) -> str {
+    if system is .Windows { text.replace("\r\n", "\n") } else { text.clone() }
+}
+
 priv fn ran_on(system: std.os.Os, ran: core.compare.Ran) -> core.compare.Ran {
     let written = [core.compare.Written { text: slashes_on(system, file.text), ..file.clone() } for file in ran.written]
     core.compare.Ran { exit: ran.exit, stdout: slashes_on(system, ran.stdout), stderr: slashes_on(system, ran.stderr), written }
@@ -272,7 +276,8 @@ priv fn side(case: core.compare.Case, places: Places, files: Vec<Input>, name: s
 /// A file of `Case.texts` with its text in place of its size and hash.
 priv fn as_text(file: core.compare.Written, case: core.compare.Case, places: Places, below: str, folder: str) -> core.compare.Written needs { std.sys.Fs } fails { core.Problem } {
     if !case.texts.contains(file.path) || file.sha256 == "removed" { return file.clone() }
-    let text = plain_text(host.files.read_text(std.path.join(folder, file.path))?, places, below)
+    let own = host.files.read_text(std.path.join(folder, file.path))?
+    let text = plain_text(without_line_ends_of_python_on(std.os.target(), own), places, below)
     if text.is_empty() { fail core.Problem { why: "${file.path} is empty" } }
     core.compare.Written { path: file.path.clone(), size: 0, sha256: "", text }
 }

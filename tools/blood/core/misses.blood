@@ -1,0 +1,73 @@
+namespace core.misses
+
+@derive(Copy)
+pub struct Miss { pub target: u64, pub return_address: u64 }
+
+pub fn read(path: str, text: str) -> Vec<Miss> fails { core.Problem } {
+    let out: Vec<Miss> = []
+    let lines = text.lines()
+    for i in 0..lines.len() {
+        let words = [word.clone() for word in lines[i].replace("\t", " ").replace("\r", " ").split(" ") if !word.is_empty()]
+        if words.is_empty() { continue }
+        let wrong = core.Problem { why: "$path:${i + 1}: `${lines[i].trim()}` is not a target and a return address" }
+        if words.len() < 2 { fail wrong }
+        out.push(try { Miss { target: address(words[0])?, return_address: address(words[1])? } } catch { core.Problem { .. } => fail wrong })
+    }
+    out
+}
+
+priv fn address(word: str) -> u64 fails { core.Problem } { core.xbe_config.number(.Int(core.xbe_config.address(word)?), word)? }
+
+pub struct Answer { pub report: str, pub changed_config: Option<str> }
+
+priv fn hex(number: u64) -> str { "0x${std.text.fmt_hex_u64_upper(number, 0)}" }
+
+pub fn add(path: str, config: str, xbe: core.xbe.Xbe, misses: Vec<Miss>) -> Answer fails { core.Problem } {
+    let parsed = core.xbe_config.Config.new()
+    parsed.add(core.xbe_config.parse(path, config)?)
+    let .Some(.Array(code_sections)) = parsed.xbe("code_sections") else { fail core.Problem { why: "$path: [xbe] has no code_sections" } }
+    let names: Vec<str> = []
+    for name in code_sections { if name is .Str(text) { names.push(text.clone()) } }
+    let code = [s.clone() for s in xbe.sections if names.contains(s.name)]
+    let known: Set<i64> = Set.new()
+    for key in parsed.keys("functions") { known.insert(core.xbe_config.address(key)?) }
+
+    let report = ""
+    let rows: Vec<str> = []
+    for miss in misses {
+        if known.contains(miss.target.to_i64()) { continue }
+        let (target, caller) = (hex(miss.target), hex(miss.return_address))
+        if ![miss.target >= s.at && miss.target < s.at + s.size for s in code].contains(true) {
+            report.push("skipped $target (called from $caller): not in a code section\n")
+            continue
+        }
+        known.insert(miss.target.to_i64())
+        rows.push("\"$target\" = \"\"  # indirect call from $caller")
+        report.push("added $target (called from $caller)\n")
+    }
+    if rows.is_empty() { return Answer { report: "${report}nothing to add\n", changed_config: .None } }
+    let changed = with_functions(path, config, rows)?
+    let _ = core.xbe_config.parse(path, changed) catch { core.Problem { .. } => fail core.Problem { why: "$path: its functions are not in a table [functions], so nothing can be added" } }
+    Answer { report, changed_config: .Some(changed) }
+}
+
+priv fn with_functions(path: str, text: str, rows: Vec<str>) -> str fails { core.Problem } {
+    let doc = toml.parse_cst_bytes_with(text, .V1_1) catch { toml.Error { line, msg, .. } => fail core.Problem { why: "$path:$line: $msg" } }
+    let line_end = if doc.crlf { "\r\n" } else { "\n" }
+    let added = std.text.join(["$row$line_end" for row in rows], "")
+    for section in doc.sections {
+        if !(section.kind is .Table) || section.header_keys.len() != 1 || section.header_keys[0].name != "functions" { continue }
+        let after_last_entry = section.header_line_span.end
+        for item in section.items { if item is .Entry(entry) { after_last_entry = entry.line_span.end } }
+        let before = text[..after_last_entry]
+        let missing_line_end = if before.ends_with("\n") { "" } else { line_end }
+        return "$before$missing_line_end$added${text[after_last_entry..]}"
+    }
+    "${without_empty_end(text)}$line_end$line_end[functions]$line_end$added"
+}
+
+priv fn without_empty_end(text: str) -> str {
+    let end = text.len()
+    while end > 0 && (text.byte(end - 1) == '\n' || text.byte(end - 1) == '\r') { end -= 1 }
+    text[..end].clone()
+}
