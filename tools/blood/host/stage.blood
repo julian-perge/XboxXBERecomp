@@ -41,6 +41,9 @@ pub const ALLOWED: str = "out/check"
 const UNFINISHED: str = "unfinished.txt"
 const ASSETS: str = "assets"
 const SHADER_CACHE: str = "shadercache"
+/// The game reads its files behind `assets`, and the kernel of the runtime opens a file of D: for reading only
+/// (OpenOnDisc in runtime/kernel/files.cpp, tested in tests/files). The cache of the build holds nothing of the owner.
+const LINKS_THAT_LEAD_OUT: Vec<str> = [ASSETS, SHADER_CACHE]
 const COMPILER: str = "compiler"
 pub const LIBRARIES_OF_A_PACKAGE: str = "lib"
 const WORK_OF_AN_EARLIER_START: str = "work"
@@ -48,6 +51,7 @@ const LONGEST_NAME: u64 = 2
 const DISC_IN_A_SCRIPT: str = "{disc}"
 const HARD_DISK: str = "hdd"
 const HARD_DISK_ASIDE: str = "-hdd"
+const HARD_DISK_OF_THE_FIRST_START: str = "hdd-of-the-first-start"
 const CHANGE: str = "\n// changed by the update check\n"
 const NOON_OF_2020_01_01: i64 = 1577880000
 
@@ -147,13 +151,21 @@ pub fn Stage.refuse_games_left(s: Stage) needs { host.system.System, std.sys.Fs 
 pub fn Stage.wipe(s: Stage) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
     s.refuse_a_link_that_came_later()?
     s.refuse_games_left()?
-    for name in [ASSETS, SHADER_CACHE] {
+    for name in LINKS_THAT_LEAD_OUT {
         let path = std.path.join(s.folder, name)
         if !host.files.is_taken(path)? { continue }
         if host.system.System.is_link(path)? { host.system.System.remove_link(path)? } else if std.os.target() is .Windows { fail core.Problem { why: "${s.folder} is not deleted: $name in it is a real folder" } }
     }
     host.files.remove(s.folder)?
     if host.files.is_taken(s.folder)? { fail core.Problem { why: "${s.folder} is still there after it was deleted" } }
+}
+
+/// Keeps the hard disk as the first start left it, for a mode that comes later. The second start plays on with the other one.
+pub fn Stage.keep_the_hard_disk(s: Stage) needs { host.system.System, std.sys.Fs } fails { core.Problem } { host.whole.copy(s.hard_disk(), std.path.join(s.data, HARD_DISK_OF_THE_FIRST_START))? }
+
+pub fn Stage.hard_disk_for_another_mode(s: Stage) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let kept = std.path.join(s.data, HARD_DISK_OF_THE_FIRST_START)
+    if host.files.is_folder(kept)? { kept } else { s.hard_disk() }
 }
 
 /// For a second start that goes on with the saved game of the first one in the same stage.
@@ -257,6 +269,7 @@ pub fn Stage.fill(mut s: Stage, given: Contents, cache: values.ShaderCache) need
     if contents.hard_disk is .Some(folder) && !has_its_hard_disk { host.whole.copy(folder, s.hard_disk())? }
     s.give_launcher_script(contents.launcher_script)?
     host.files.make_folder(s.captures())?
+    host.whole.refuse_links_that_lead_out(s.folder, LINKS_THAT_LEAD_OUT)?
 }
 
 /// The check has ended by itself, so another mode may take from the stage. A check that was killed never comes here.

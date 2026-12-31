@@ -805,12 +805,18 @@ pub fn results(table: str) -> Vec<Result> fails { core.Problem } {
     let head = lines[0].split("\t")
     let at = [column(head, [name.clone()])? for name in ["game", "criterion", "class", "run"]]
     let line_at = column(head, LINE_COLUMNS)?
+    let last_read = line_at
+    for one in at { last_read = std.num.max(last_read, one) }
     let out: Vec<Result> = []
+    let line_of: Map<str, u64> = Map.new()
     for i in 1..lines.len() {
         if lines[i].is_empty() { continue }
         let cells = lines[i].split("\t")
-        if cells.len() < head.len() - 1 { fail core.Problem { why: "line ${i + 1} of the table of the old results has ${cells.len()} columns, and its head has ${head.len()}" } }
+        if cells.len() < head.len() - 1 || cells.len() <= last_read { fail core.Problem { why: "line ${i + 1} of the table of the old results has ${cells.len()} columns, and its head has ${head.len()}" } }
         let left: Left = match cells[at[2]] { "replay" => .Files, "text" => .PrintedLine, "none" => .Nothing, class => fail core.Problem { why: "line ${i + 1} of the table of the old results has the class `$class`" } }
+        let key = "${std.text.lower(cells[at[0]])} ${cells[at[1]]}"
+        if line_of.lookup(key) is .Some(first) { fail core.Problem { why: "the table of the old results has `$key` twice, in line $first: `${lines[first - 1]}`, and in line ${i + 1}: `${lines[i]}`" } }
+        line_of.insert(key, i + 1)
         out.push(Result { game: cells[at[0]].clone(), id: cells[at[1]].clone(), left, run: cells[at[3]].clone(), line: cells[line_at].clone() })
         let last = out.len() - 1
         out[last].run = std.text.strip_prefix(out[last].run, KEPT_RUNS) ?? out[last].run.clone()

@@ -43,9 +43,21 @@ priv fn Release.git(r: Release, words: Vec<str>) -> str needs { std.sys.Env, std
 
 priv fn Release.has_changes(r: Release) -> bool needs { std.sys.Env, std.sys.Process } fails { core.Problem } { !r.git(["status", "--porcelain", "--untracked-files=no"])?.is_empty() }
 
+priv fn Release.checkout(r: Release) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let commit = r.git(["rev-parse", "HEAD"])?
+    if r.has_changes()? { "$commit with changes" } else { commit }
+}
+
+priv fn Release.must_still_be(r: Release, before: str, what: str) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let now = r.checkout()?
+    if now != before { fail refusal("the checkout went from $before to $now $what") }
+}
+
 priv fn Given.of(g: Given, system: core.release.System) -> Option<str> {
     match system { .Macos => g.macos_zip.clone(), .Linux => g.linux_tar.clone(), .Windows => g.windows_zip.clone(), .Mingw => .None }
 }
+
+priv fn option_of(system: core.release.System) -> str { match system { .Macos => "--macos-zip", .Linux => "--linux-tar", .Windows | .Mingw => "--windows-zip" } }
 
 const IN_THE_ORDER_OF_THE_SUMS: Vec<core.release.System> = [.Macos, .Linux, .Windows]
 
@@ -116,11 +128,11 @@ priv fn Release.modes_to_run(r: Release) -> Vec<values.Mode> needs { std.sys.Clo
 
 const LOGGED: str = "set -o pipefail; \"$$@\" 2>&1 | tee \"$$0\""
 
-priv fn Release.run_logged(r: Release, words: Vec<str>, log: str, what: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+priv fn Release.run_logged(r: Release, words: Vec<str>, log: str, what: str, on_a_stop: Vec<str> = []) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     host.files.make_folder(r.at("out"))?
     let line: Vec<str> = ["bash", "-c", LOGGED.clone(), "out/$log"]
     line.append_cloned(words)
-    if host.program.instead_in(line, r.root)? != 0 { fail refusal("$what failed, see out/$log") }
+    if host.program.in_a_group(line, r.root, on_a_stop)? != 0 { fail refusal("$what failed, see out/$log") }
 }
 
 priv fn took(start: u64, what: str) needs { std.sys.Clock, std.sys.Stdio } fails { core.Problem } {
@@ -135,18 +147,27 @@ pub fn linux_build(exe: str) -> str {
     script.replace("set -euo pipefail\n", "set -euo pipefail\ncmake --preset linux-release --fresh\ncmake --build --preset linux-release\n")
 }
 
+priv fn Release.container_name(r: Release) -> str { "recomp-release-${r.game.program}" }
+
+priv fn builds_linux_here() -> bool needs { std.sys.Env } { std.os.target() is .Linux && std.os.uname_arch() == .Some(.X86_64) }
+
+priv fn Release.refuse_a_newer_glibc(r: Release) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    if !builds_linux_here() || ![one.system for one in r.wanted() if one.given.is_none()].contains(.Linux) { return }
+    if core.release.too_new_to_build_on(host.program.must(["getconf", "GNU_LIBC_VERSION"], ".", [])?)? is .Some(why) { fail refusal(why) }
+}
+
 priv fn Release.container(r: Release, build: str) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
     let (root, assets, sdk) = (r.root.clone(), host.files.absolute(r.at("assets"))?, host.files.absolute(r.at("sdk"))?)
     [
-        "podman", "run", "--rm", "--platform", "linux/amd64", "--volume=$root:$root", "--workdir=$root", "--volume=$assets:$assets:ro", "--volume=$sdk:$sdk:ro",
+        "podman", "run", "--rm", "--replace", "--name=${r.container_name()}", "--platform", "linux/amd64", "--volume=$root:$root", "--workdir=$root", "--volume=$assets:$assets:ro", "--volume=$sdk:$sdk:ro",
         "--volume=$COMPILER_CACHE", IMAGE.clone(), "bash", "-c", build.clone(),
     ]
 }
 
-priv fn Release.build_linux(r: Release) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+priv fn Release.build_linux(r: Release) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
     let build = linux_build(r.game.program)
     let start: u64 = 0
-    if std.os.target() is .Linux && std.os.uname_arch() == .Some(.X86_64) {
+    if builds_linux_here() {
         host.release_check.say("== Linux build and package (this machine)")?
         start = std.sys.Clock.now()
         r.run_logged(["bash", "-c", build], "release-linux.log", "the Linux build")?
@@ -155,17 +176,18 @@ priv fn Release.build_linux(r: Release) -> str needs { std.sys.Clock, std.sys.En
         need(["podman"])?
         if !(host.program.run(["podman", "image", "exists", IMAGE], r.root, [])? is .Ended(ended) && ended.exit == 0) {
             let lists = r.at(core.release.LISTS)
-            host.release_pack.must_end_well(["podman", "build", "--platform", "linux/amd64", "-t", IMAGE.clone(), "-f", "$lists/$CONTAINERFILE", lists.clone()], r.root)?
+            let image: Vec<str> = ["podman", "build", "--platform", "linux/amd64", "-t", IMAGE.clone(), "-f", "$lists/$CONTAINERFILE", lists.clone()]
+            if host.program.in_a_group(image, r.root, [])? != 0 { fail refusal("${core.release.command_line(image)} failed") }
         }
         start = std.sys.Clock.now()
-        r.run_logged(r.container(build)?, "release-linux.log", "the Linux build")?
+        r.run_logged(r.container(build)?, "release-linux.log", "the Linux build", ["podman", "rm", "--force", "--ignore", "--time", "0", r.container_name()])?
     }
     r.place().linux_from_stage(host.release_pack.LINUX_BUILD)?
     took(start, "the Linux build")?
     r.at("${r.game.program}-linux-x64.tar.zst")
 }
 
-priv fn Release.build(r: Release, system: core.release.System) -> str needs { host.mac_app.Maker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+priv fn Release.build(r: Release, system: core.release.System) -> str needs { host.mac_app.Maker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
     match system {
         .Linux => r.build_linux()?,
         .Macos => {
@@ -196,27 +218,43 @@ priv fn Release.check(r: Release, record: bool) needs { std.sys.Env, std.sys.Fs,
     host.release_check.check(host.release_check.Place.of(r.root, r.game, record), r.packages())?
 }
 
-pub fn Release.make<E>(r: Release, record: bool, check_modes: |Vec<values.Mode>| -> bool from { check_modes } fails E) needs { host.mac_app.Maker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem, E } {
+priv fn Release.packed(r: Release) -> Vec<core.release_origin.Packed> needs { std.sys.Fs } fails { core.Problem } {
+    [core.release_origin.Packed { name: one.name.clone(), origin: if one.given.is_some() { .Given } else { .Built }, sha256: host.files.sha256(r.at("${r.folder()}/${one.name}"))? } for one in r.wanted()]
+}
+
+priv fn Release.say_what_is_not_checked(r: Release) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    for line in core.release_origin.not_checked(r.packed()?, system_of_this_computer().package(r.game.program, r.tag)) { host.release_check.say(line)? }
+}
+
+pub fn Release.build_alone<E>(r: Release, record: bool, check_modes: |Vec<values.Mode>| -> bool from { check_modes } fails E) needs { host.mac_app.Maker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted, E } {
+    r.make<E>(record) { modes => check_modes(modes)? }?
+    if !record { r.say_what_is_not_checked()? }
+}
+
+priv fn Release.make<E>(r: Release, record: bool, check_modes: |Vec<values.Mode>| -> bool from { check_modes } fails E) needs { host.mac_app.Maker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted, E } {
     r.refuse_before_a_build()?
-    let commit = r.git(["rev-parse", "HEAD"])?
-    if r.has_changes()? { commit = "$commit with changes" }
+    let folder = r.at(r.folder())
+    if !host.files.is_file("$folder/$MADE_FROM")? { host.files.remove(folder)? }
+    let commit = r.checkout()?
     let builds_its_own = [one.system for one in r.wanted() if one.given.is_none()].contains(system_of_this_computer())
     if builds_its_own {
+        r.refuse_a_newer_glibc()?
         let modes = r.modes_to_run()?
         if !modes.is_empty() && !check_modes(modes)? { fail refusal("a mode of recomp check did not pass, so nothing is packed") }
     } else { host.release_check.say("NOT CHECKED: the modes of recomp check, because this run does not build the ${system_of_this_computer().name()} package")? }
     let sources: Vec<(str, str)> = []
     for one in r.wanted() { sources.push((one.name.clone(), if one.given is .Some(file) { file.clone() } else { r.build(one.system)? })) }
-    let folder = r.at(r.folder())
     if r.given.only.is_some() {
         for stale in [core.release.SUMS, MADE_FROM] { host.files.remove_file("$folder/$stale")? }
     } else { host.files.remove(folder)? }
     for (name, source) in sources { host.files.copy(source, "$folder/$name")? }
     r.check(record)?
     if record { return host.release_check.say("review the diff of ${core.release.LISTS}/*.txt, commit it and run build again")? }
-    let sums = r.sums()?
+    r.must_still_be(commit, "while the packages were built: run build ${r.tag} again")?
+    let packed = r.packed()?
+    let sums = core.release.sums([(one.name.clone(), one.sha256.clone()) for one in packed])
     host.files.write("$folder/${core.release.SUMS}", sums)?
-    host.files.write("$folder/$MADE_FROM", "$commit\n")?
+    host.files.write("$folder/$MADE_FROM", core.release_origin.Note { commit: commit.clone(), packages: packed.clone() }.text())?
     host.release_check.say("wrote ${r.folder()}/ from commit $commit:\n${sums.trim()}")?
 }
 
@@ -231,25 +269,21 @@ priv fn Release.commit(r: Release) -> str needs { std.sys.Env, std.sys.Fs, std.s
     head
 }
 
-priv fn Release.is_made_from(r: Release, head: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
-    let folder = r.at(r.folder())
-    let (made_from, sums) = ("$folder/$MADE_FROM", "$folder/${core.release.SUMS}")
-    if !host.files.is_file(made_from)? || host.files.read_text(made_from)?.trim() != head || !host.files.is_file(sums)? { return false }
-    let named: Vec<str> = []
-    for line in host.files.read_text(sums)?.lines() { named.push((std.text.split_once(line, "  ") catch { NotFound { .. } => return false }).after.clone()) }
-    if named != [one.name.clone() for one in r.wanted()] { return false }
+priv fn Release.is_the_release_of(r: Release, head: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    let made_from = r.at("${r.folder()}/$MADE_FROM")
+    let note: Option<core.release_origin.Note> = if host.files.is_file(made_from)? { core.release_origin.read(host.files.read_text(made_from)?) } else { .None }
+    let wanted: Vec<core.release_origin.Wanted> = []
     for one in r.wanted() {
-        let .Some(file) = one.given else { continue }
-        let copy = "$folder/${one.name}"
-        if !host.files.is_file(file)? || !host.files.is_file(copy)? || host.files.sha256(file)? != host.files.sha256(copy)? { return false }
+        let given_sha256: Option<str> = if one.given is .Some(file) { if !host.files.is_file(file)? { fail refusal("$file is not a file") }; .Some(host.files.sha256(file)?) } else { .None }
+        wanted.push(core.release_origin.Wanted { name: one.name.clone(), option: option_of(one.system), given_sha256 })
     }
-    true
+    match core.release_origin.judge(note, head, wanted, r.folder()) { .IsTheRelease => true, .MustBeBuilt => false, .Refused(why) => fail refusal(why) }
 }
 
 @derive(Copy)
 pub struct Ending { pub dry_run: bool, pub draft: bool }
 
-pub fn Release.publish<E>(r: Release, ending: Ending, check_modes: |Vec<values.Mode>| -> bool from { check_modes } fails E) needs { host.mac_app.Maker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem, E } {
+pub fn Release.publish<E>(r: Release, ending: Ending, check_modes: |Vec<values.Mode>| -> bool from { check_modes } fails E) needs { host.mac_app.Maker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted, E } {
     let (dry_run, draft) = (ending.dry_run, ending.draft)
     let head = r.commit()?
     let notes = r.at(NOTES)
@@ -261,7 +295,7 @@ pub fn Release.publish<E>(r: Release, ending: Ending, check_modes: |Vec<values.M
         .Ended(ended) if !ended.stderr.contains("not found") => fail refusal("gh release view ${r.tag} failed: ${ended.stderr.trim()}"),
         _ => {}
     }
-    if r.is_made_from(head)? { host.release_check.say("== the packages of ${r.folder()}/ were made from HEAD, so nothing is built")? } else { r.make<E>(false) { modes => check_modes(modes)? }? }
+    if r.is_the_release_of(head)? { host.release_check.say("== ${r.folder()}/ holds the packages of HEAD, so nothing is built")? } else { r.make<E>(false) { modes => check_modes(modes)? }? }
     let files = r.packages()
     files.push(r.at("${r.folder()}/${core.release.SUMS}"))
     for file in files { if !host.files.is_file(file)? { fail refusal("no ${file.replace("${r.root}/", "")}: run build ${r.tag} again") } }
@@ -273,9 +307,11 @@ pub fn Release.publish<E>(r: Release, ending: Ending, check_modes: |Vec<values.M
     let commands: Vec<Vec<str>> = [create]
     if !draft { commands.push(["gh", "release", "edit", r.tag.clone(), "--repo", repo.clone(), "--draft=false", "--latest"]) }
     host.release_check.say("== publish ${r.tag}")?
-    for command in commands {
-        host.release_check.say("${if dry_run { "would run: " } else { "$$ " }}${core.release.command_line(command)}")?
-        if !dry_run { host.release_pack.must_end_well(command, r.root)? }
+    r.must_still_be(head, "while the packages were checked, so nothing is uploaded")?
+    for i in 0..commands.len() {
+        host.release_check.say("${if dry_run { "would run: " } else { "$$ " }}${core.release.command_line(commands[i])}")?
+        if i == 0 { r.say_what_is_not_checked()? }
+        if !dry_run { host.release_pack.must_end_well(commands[i], r.root)? }
     }
     host.release_check.say(
         if dry_run { "dry run: no release and no tag" }

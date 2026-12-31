@@ -53,6 +53,34 @@ priv fn Place.note(p: Place, noted: Noted) needs { std.sys.Fs } fails { core.Pro
     std.sys.Fs.write_atomic(p.file, std.json.encode(noted)) catch { e => fail host.files.problem(e) }
 }
 
+const SAYS_THAT_THE_OWNER_MUTED_IT: str = "\"was_muted\":true"
+
+priv struct Before { noted: Option<Noted>, told: Option<str> }
+
+/// A note that cannot be read is kept under another name. Only a check mutes the device after it wrote a note, so a muted
+/// device beside such a note comes from a check that was killed, but for a note that still says that the owner muted it.
+priv fn Place.before(p: Place, is_muted: Option<bool>) -> Before needs { std.sys.Clock, std.sys.Fs } {
+    try { Before { noted: p.noted()?, told: .None } } catch {
+        core.Problem { why } => {
+            let aside = "${p.file}.unreadable-${std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%Y%m%d-%H%M%S")}"
+            let is_of_the_owner = std.text.from_utf8_lossy(host.files.read(p.file) ?? []).replace(" ", "").contains(SAYS_THAT_THE_OWNER_MUTED_IT)
+            let kept = if (try host.files.rename(p.file, aside)).is_ok() { "It is now $aside" } else { "It could not get another name" }
+            let state = match is_muted {
+                .Some(true) if is_of_the_owner => "The output device is muted, and the note still says that it was so before the first check, so it stays muted"
+                .Some(true) => "The output device is muted, probably by a check that was killed, so the sound comes back when this check ends"
+                .Some(false) => "The output device is on"
+                .None => "There is no output device"
+            }
+            Before { noted: if is_muted == .Some(true) { .Some(Noted { was_muted: is_of_the_owner, by: [] }) } else { .None }, told: .Some("The note about the sound cannot be read: $why. $kept. $state") }
+        }
+    }
+}
+
+/// `muted`, `on` or why nobody knows it.
+pub fn now() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    try { match device().is_muted()? { .Some(true) => MUTED.clone(), .Some(false) => ON.clone(), .None => "not there" } } catch { core.Problem { why } => "in a state that nobody knows: $why" }
+}
+
 /// A pid is given again after a program ended, so its program must be the same too.
 priv fn still_running(checks: Vec<Check>) -> Vec<Check> needs { host.system.System } fails { core.Problem } {
     if checks.is_empty() { return [] }
@@ -74,30 +102,33 @@ priv fn locked() -> (Place, std.sys.Fs.Lock) needs { std.sys.Clock, std.sys.Env,
 }
 
 /// The note is written before the device is muted. So a check that is killed between the two leaves nothing muted that
-/// nobody knows of.
-pub fn mute() needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+/// nobody knows of. The answer is what the owner has to know about a note that could not be read.
+pub fn mute() -> Option<str> needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let device = device()
-    if device is .Nothing { return }
+    if device is .Nothing { return .None }
     let (place, lock) = locked()?
     defer std.sys.Fs.Lock.release(move lock)
-    let noted = place.noted()?
     let is_muted = device.is_muted()?
-    let was_muted = if noted is .Some(before) { before.was_muted } else if is_muted is .Some(now) { now } else { return }
+    let Before { noted, told } = place.before(is_muted)
+    let was_muted = if noted is .Some(before) { before.was_muted } else if is_muted is .Some(now) { now } else { return told }
     let by = still_running(if noted is .Some(before) { before.by.clone() } else { [] })?
     by.push(own()?)
     place.note(Noted { was_muted, by })?
     if is_muted == .Some(false) { device.set_muted(true)? }
+    told
 }
 
-pub fn put_back() needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+pub fn put_back() -> Option<str> needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let device = device()
-    if device is .Nothing { return }
+    if device is .Nothing { return .None }
     let (place, lock) = locked()?
     defer std.sys.Fs.Lock.release(move lock)
-    let .Some(noted) = place.noted()? else { return }
+    let Before { noted, told } = place.before(device.is_muted()?)
+    let .Some(before) = noted else { return told }
     let me = own()?
-    let others = [one.clone() for one in still_running(noted.by)? if one != me]
-    if !others.is_empty() { place.note(Noted { was_muted: noted.was_muted, by: others })?; return }
-    device.set_muted(noted.was_muted)?
+    let others = [one.clone() for one in still_running(before.by)? if one != me]
+    if !others.is_empty() { place.note(Noted { was_muted: before.was_muted, by: others })?; return told }
+    device.set_muted(before.was_muted)?
     host.files.remove_file(place.file)?
+    told
 }

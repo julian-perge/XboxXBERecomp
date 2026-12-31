@@ -25,6 +25,15 @@ priv fn Check.judge(mut c: Check, passed: str, refusals: Vec<str>) needs { std.s
     c.failed += refusals.len()
 }
 
+/// The clang of Visual Studio loads two DLLs that the clang of the cross build has built in, and only the package of the cross build is published.
+priv fn Check.without_the_dlls_of_clang(c: Check, items: Vec<host.archive.Item>, names: Vec<str>, list: str) -> Vec<str> needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let file = std.path.join(c.place.root, "${core.release.LISTS}/$list")
+    let named = if host.files.is_file(file)? { host.files.read_text(file)? } else { "" }
+    let accepted = core.release.Dlls.of(host.archive.compiler_of(items, "compiler/")).accepted_beside_the_list(names, named)
+    if !accepted.is_empty() { say("ACCEPTED: ${std.text.join(accepted, " and ")}, not in ${core.release.LISTS}/$list, because a program of the compiler loads it")? }
+    [name.clone() for name in names if !accepted.contains(name)]
+}
+
 priv fn Check.compare(mut c: Check, names: Vec<str>, list: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
     let file = std.path.join(c.place.root, "${core.release.LISTS}/$list")
     if c.place.record {
@@ -111,7 +120,8 @@ priv fn Check.package(mut c: Check, package: str) needs { std.sys.Env, std.sys.F
     say("== ${host.files.name(package)} (${system.name()})")?
     c.judge("the name is the one of a package", core.release.wrong_name(package, c.place.exe, system))?
     c.judge("no game files and no game code", core.release.game_files(names, c.place.exe))?
-    c.compare(names, "${system.name()}-files.txt")?
+    let list = "${system.name()}-files.txt"
+    c.compare(if system is .Windows { c.without_the_dlls_of_clang(items, names, list)? } else { names }, list)?
     c.entries(items, system)?
     if !(system is .Mingw) { c.launcher(items, package, system, exe, launcher)? }
     if system is .Linux { c.floors(items)? }
@@ -124,6 +134,7 @@ priv fn Check.package(mut c: Check, package: str) needs { std.sys.Env, std.sys.F
 priv fn Check.entries(mut c: Check, items: Vec<host.archive.Item>, system: core.release.System) needs { std.sys.Stdio } fails { core.Problem } {
     let entries = [core.release.Entry {
         path: item.path.clone(), mode: item.mode, links_to: if item.content is .Link(to) { .Some(to.clone()) } else { .None }, is_folder: item.content is .Folder,
+        kind: if item.content is .File(bytes) { core.release.kind_of(bytes) } else { "" },
     } for item in items]
     if system is .Macos | .Linux {
         let (programs, refusals) = core.release.wrong_modes(entries, c.place.exe)
@@ -131,6 +142,8 @@ priv fn Check.entries(mut c: Check, items: Vec<host.archive.Item>, system: core.
     }
     let (links, refusals) = core.release.wrong_links(entries)
     c.judge("the links among the ${entries.len()} names lead to files of the package: $links compared", refusals)?
+    let (commands, not_started) = core.release.wrong_commands(entries, system)
+    c.judge("the $commands commands of the compiler are programs that can be started", not_started)?
 }
 
 priv fn Check.launcher(mut c: Check, items: Vec<host.archive.Item>, package: str, system: core.release.System, exe: Option<Vec<u8>>, launcher: Option<Vec<u8>>) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {

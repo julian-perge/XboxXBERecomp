@@ -63,6 +63,47 @@ test "a link leads to a file of the package" {
     assert wrong_links(files) == (0, [])
 }
 
+test "a link is followed to its end, and a circle is refused" {
+    let chain: Vec<Entry> = [entry("c/lld", 0o755), link("c/a", "b"), link("c/b", "./lld")]
+    assert wrong_links(chain) == (2, [])
+    assert wrong_links([link("c/clang", "clang")]) == (1, ["c/clang is a link to clang, which leads in a circle"].to_vec())
+    assert wrong_links([link("c/a", "b"), link("c/b", "a")]) == (2, [
+        "c/a leads to a link: c/b is a link to a, which leads in a circle", "c/b leads to a link: c/a is a link to b, which leads in a circle",
+    ].to_vec())
+    assert wrong_links([link("c/a", "b"), link("c/b", "gone")]) == (2, ["c/a leads to a link: c/b is a link to gone, which is not in the package", "c/b is a link to gone, which is not in the package"].to_vec())
+    assert wrong_links([link("c/a", "b"), link("c/b", "../../sh")]).1[0] == "c/a leads to a link: c/b is a link to ../../sh, which leads out of the package"
+}
+
+priv fn program(path: str) -> Entry { Entry { kind: System.Linux.kind(), ..entry(path, 0o755) } }
+
+test "each command of the compiler ends at a program that can be started" {
+    let right: Vec<Entry> = [program("top/Game"), program("top/compiler/clang"), link("top/compiler/ld.lld", "clang"), entry("top/compiler/clang_link.txt", 0o644), entry("top/lib/clang", 0o644)]
+    assert wrong_commands(right, .Linux) == (2, [])
+    let wrong: Vec<(Entry, str)> = [
+        (link("top/compiler/xbe_recomp", "xbe_recomp"), "top/compiler/xbe_recomp is a link to xbe_recomp, which leads in a circle"),
+        (link("top/compiler/xbe_recomp", "clang_link.txt"), "top/compiler/xbe_recomp leads to top/compiler/clang_link.txt, which is a file of another kind, expected an ELF x86-64 executable"),
+        (Entry { kind: System.Macos.kind(), ..program("top/compiler/xbe_recomp") }, "top/compiler/xbe_recomp is a Mach-O arm64 executable, expected an ELF x86-64 executable"),
+        (Entry { mode: 0o644, ..program("top/compiler/xbe_recomp") }, "top/compiler/xbe_recomp has the mode 644, so nobody can start it"),
+        (link("top/compiler/xbe_recomp", "../lib"), "top/compiler/xbe_recomp leads to top/lib, which is a folder, expected an ELF x86-64 executable"),
+    ]
+    for (one, why) in wrong {
+        let entries = right.clone()
+        entries.push(Entry { is_folder: true, ..entry("top/lib", 0o755) })
+        entries.push(one.clone())
+        let (commands, refusals) = wrong_commands(entries, .Linux)
+        assert commands == 3 && refusals.get_cloned(0) == .Some(why.clone())
+    }
+    let without_modes = Entry { kind: System.Windows.kind(), ..entry("compiler/lld-link.exe", 0) }
+    assert wrong_commands([without_modes], .Windows) == (1, [])
+    assert wrong_commands([program("top/Game")], .Linux) == (0, ["the package holds no command of a compiler, so none was compared"].to_vec())
+}
+
+test "a computer with a newer glibc than the oldest system of the package builds none" {
+    assert too_new_to_build_on("glibc 2.35\n")? is .None && too_new_to_build_on("glibc 2.31")? is .None
+    assert (too_new_to_build_on("glibc 2.43\n")? ?? "").starts_with("this computer has glibc 2.43, and the package must start on Ubuntu 22.04 with glibc 2.35")
+    assert (try too_new_to_build_on("musl")) == .Err(core.Problem { why: "getconf GNU_LIBC_VERSION says `musl`, and that names no glibc" })
+}
+
 test "only a function with the address of the game is game code" {
     assert game_functions("0 T _sub_00012340\n0 T _subtract\n0 T sub_1234\n0 U __imp__sub_0001234F\n") == ["the executable holds 2 sub_ symbols of the game's code"].to_vec()
     assert game_functions("0 T _main\n").is_empty()

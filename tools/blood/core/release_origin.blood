@@ -1,0 +1,62 @@
+namespace core.release_origin
+
+@derive(Copy, Eq, Show)
+pub enum Origin { Built, Given }
+
+@derive(Eq, Show)
+pub struct Packed { pub name: str, pub origin: Origin, pub sha256: str }
+
+@derive(Eq, Show)
+pub struct Note { pub commit: str, pub packages: Vec<Packed> }
+
+const BUILT_HERE: str = "built here"
+const GIVEN: str = "given"
+const FROM_COMMIT: str = "from commit"
+const BETWEEN: str = "  "
+
+pub fn Note.text(n: Note) -> str {
+    let lines = [std.text.join([if one.origin is .Built { BUILT_HERE } else { GIVEN }, one.sha256.clone(), one.name.clone()], BETWEEN) for one in n.packages]
+    lines.push("$FROM_COMMIT$BETWEEN${n.commit}")
+    "${std.text.join(lines, "\n")}\n"
+}
+
+pub fn read(text: str) -> Option<Note> {
+    let out = Note { commit: "", packages: [] }
+    for line in text.replace("\r\n", "\n").lines() {
+        let words = line.split(BETWEEN)
+        if words.len() == 2 && words[0] == FROM_COMMIT { out.commit = words[1].clone(); continue }
+        if words.len() != 3 || words[0] != BUILT_HERE && words[0] != GIVEN { return .None }
+        out.packages.push(Packed { name: words[2].clone(), origin: if words[0] == GIVEN { .Given } else { .Built }, sha256: words[1].clone() })
+    }
+    if out.commit.is_empty() || out.packages.is_empty() { .None } else { .Some(out) }
+}
+
+pub fn not_checked(packages: Vec<Packed>, package_of_this_computer: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in packages {
+        let how = if one.origin is .Given { "given" } else if one.name != package_of_this_computer { "built here for another system" } else { continue }
+        out.push("NOT CHECKED: ${one.name} was $how, no mode of recomp check ran on it")
+    }
+    out
+}
+
+pub struct Wanted { pub name: str, pub option: str, pub given_sha256: Option<str> }
+
+@derive(Eq, Show)
+pub enum Folder { IsTheRelease, MustBeBuilt, Refused { why: str } }
+
+pub fn judge(note: Option<Note>, head: str, wanted: Vec<Wanted>, folder: str) -> Folder {
+    let .Some(made) = note else { return .MustBeBuilt }
+    if made.commit != head || [one.name.clone() for one in made.packages] != [one.name.clone() for one in wanted] { return .MustBeBuilt }
+    let must_be_built = false
+    for i in 0..wanted.len() {
+        let (one, asked) = (made.packages[i].clone(), wanted[i].clone())
+        match (one.origin, asked.given_sha256) {
+            (.Built, .None) => {}
+            (.Built, .Some(_)) => must_be_built = true,
+            (.Given, .None) => return .Refused("${one.name} in $folder/ was given and not built here: name the same file again with ${asked.option}"),
+            (.Given, .Some(sha256)) => if sha256 != one.sha256 { return .Refused("${asked.option} names another file than the ${one.name} in $folder/: run build again with the file that you want") },
+        }
+    }
+    if must_be_built { .MustBeBuilt } else { .IsTheRelease }
+}

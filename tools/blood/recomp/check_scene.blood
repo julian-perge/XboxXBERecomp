@@ -14,18 +14,52 @@ pub fn drive(check: values.Check, place: recomp.check_mode.Place) -> core.record
         return record
     }
     recomp.say("The game starts in ${stage.folder()}")?
-    host.sound.mute() catch { core.Problem { why } => recomp.say("The sound of this computer stays on: $why")? }
-    let driven: Result<core.record.Record, core.run.Broken> = try { .Ok(with_its_starts(record, check, place, stage)?) } catch {
+    let signals = std.sys.Signals.open([.Term, .Hup, .Int]) catch { std.sys.IoError { .. } => fail core.Problem { why: "this system tells the check of no signal" } }
+    let driven = try muted(record, check, place, stage, signals)
+    let last = asked_to_end(signals)
+    std.sys.Signals.close(move signals) ?? ()
+    match move driven {
+        .Ok(whole) => if last is .Some(signal) { fail core.run.Interrupted { signal } } else { whole },
+        .Err(broken) => broken.raise()?,
+    }
+}
+
+/// Without a watch, a signal ends this program at once, also between two starts, and nobody turns the sound on again.
+priv fn asked_to_end(signals: std.sys.SignalWatcher) -> Option<u8> needs { std.sys.Signals } {
+    if (std.sys.Signals.try_recv(signals) ?? .None) is .Some(signal) { .Some(host.run.number(signal)) } else { .None }
+}
+
+priv fn muted(record: core.record.Record, check: values.Check, place: recomp.check_mode.Place, stage: host.stage.Stage, signals: std.sys.SignalWatcher) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.run.Broken } {
+    let off = host.sound.mute() catch { core.Problem { why } => .Some("The check cannot turn the sound off: $why. The output device is ${host.sound.now()}") }
+    let driven: Result<core.record.Record, core.run.Broken> = try {
+        if off is .Some(line) { recomp.say(line)? }
+        .Ok(with_its_starts(record, check, place, stage, signals)?)
+    } catch {
         core.Problem { why } => .Err(.Problem(why)),
         core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
     }
-    host.sound.put_back() catch { core.Problem { why } => recomp.say("The sound of this computer can still be off: $why")? }
-    match move driven { .Ok(whole) => whole, .Err(broken) => broken.raise()? }
+    let back = host.sound.put_back() catch { core.Problem { why } => .Some("The check cannot put the sound back: $why. The output device is ${host.sound.now()}") }
+    if back is .Some(line) { recomp.say(line) catch { core.Problem { why } => fail core.run.Broken.Problem(why) } }
+    match move driven { .Ok(whole) => whole, .Err(broken) => fail broken }
 }
 
-priv fn with_its_starts(before: core.record.Record, check: values.Check, place: recomp.check_mode.Place, of_the_mode: host.stage.Stage) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+/// Why the start stays out: a row of the starts before it does not hold, so the mode cannot pass, and its walk would count for nothing.
+priv fn why_not_next(one: values.Visit, before: core.record.Record, place: recomp.check_mode.Place) -> Option<str> needs { std.sys.Fs } fails { core.Problem } {
+    if before.starts.is_empty() || one.after_a_failure is .GoesOn || !one.takes_a_counted_walk() { return .None }
+    let root = place.folder.clone()
+    provide { host.evidence.Folder(move root) } { core.judge.first_that_fails(place.game, core.record.Record { options: place.words.clone(), ..before.clone() })? }
+}
+
+priv fn with_its_starts(before: core.record.Record, check: values.Check, place: recomp.check_mode.Place, of_the_mode: host.stage.Stage, signals: std.sys.SignalWatcher) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
     let (record, stage) = (before.clone(), of_the_mode.clone())
+    let did_all_acts = true
     for one in check.visits() {
+        if !did_all_acts && !(one.after_a_failure is .GoesOn) { break }
+        if why_not_next(one, record, place)? is .Some(why) {
+            recomp.say("The start ${one.start} stays out: $why")?
+            break
+        }
+        if asked_to_end(signals) is .Some(signal) { fail core.run.Interrupted { signal } }
         if record.starts.len() > 0 { recomp.say("The start ${one.start}")? }
         let seen: Result<host.visit.Driven, core.run.Broken> = try { .Ok(host.visit.drive(place.game, check, one, staging(place, one)?, mut stage, place.round, place.folder, place.words)?) } catch {
             core.Problem { why } => .Err(.Problem(why)),
@@ -35,7 +69,7 @@ priv fn with_its_starts(before: core.record.Record, check: values.Check, place: 
         let driven = match move seen { .Ok(driven) => driven, .Err(broken) => broken.raise()? }
         record.starts.push(driven.start)
         if driven.ended_early is .Some(why) { recomp.say("The visit ended early: $why")? }
-        if !driven.did_all_acts { break }
+        did_all_acts = driven.did_all_acts
     }
     stage.finish()?
     core.record.Record { made: .Some(host.ledger.made_as_before(place.made, place.checkout, place.program)?), ..record }
@@ -80,8 +114,8 @@ priv fn other_xbe(checkout: str) -> Vec<u8> needs { std.sys.Fs } fails { core.Pr
 /// A later start of a mode can take the hard disk that the start before it left. The check is not over then, and its stage says so.
 priv fn hard_disk_of(place: recomp.check_mode.Place, mode: values.Mode) -> str needs { std.sys.Fs } fails { core.Problem } {
     let stage = host.stage.Stage.of(place.checkout, mode.name())?
-    let folder = stage.hard_disk()
     let is_of_this_check = place.stage is .Some(own) && own.folder() == stage.folder()
+    let folder = if is_of_this_check { stage.hard_disk() } else { stage.hard_disk_for_another_mode()? }
     if !is_of_this_check && stage.is_unfinished()? { fail core.Problem { why: "the last run of `recomp check ${mode.name()}` was cut off, so its hard disk in ${stage.folder()} proves nothing: run it again first" } }
     if !host.files.is_folder(folder)? { fail core.Problem { why: "no hard disk at $folder: run `recomp check ${mode.name()}` first" } }
     folder

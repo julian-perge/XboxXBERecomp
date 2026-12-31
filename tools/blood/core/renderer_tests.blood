@@ -1,7 +1,9 @@
 namespace core.renderer
 
-priv fn told(renderer: values.Renderer, log: str) -> str {
-    match (try judge(renderer, core.log.lines(log))) { .Ok(.Fail(why)) => why, .Ok(verdict) => "pass: ${verdict.text()}", .Err(problem) => problem.why }
+priv fn told(renderer: values.Renderer, log: str) -> str { told_in(.Scene, renderer, log) }
+
+priv fn told_in(mode: values.Mode, renderer: values.Renderer, log: str) -> str {
+    match (try judge(renderer, mode, core.log.lines(log))) { .Ok(.Fail(why)) => why, .Ok(verdict) => "pass: ${verdict.text()}", .Err(problem) => problem.why }
 }
 
 const VULKAN: str = "[ 1.0] Vulkan device: a\n"
@@ -15,9 +17,15 @@ test "the log names the renderer of the start, and no other one took its place" 
     }
 }
 
-test "a renderer that is lost behind the exit of the game has drawn each frame" {
-    assert told(.Vulkan, "$VULKAN[ 2.0] Exit (0)\n[ 2.1] error: Renderer: Direct3D 12 lost the GPU\n") == "pass: Vulkan device: a"
-    assert told(.Vulkan, "[ 2.0] Exit (0)\n$VULKAN").contains("no line `Vulkan device:`")
+/// Four kept runs of `scene`, `display`, `household` and `launcher` have these lines, such as UB/scene/2026-12-15_2338-21de2a8.
+const LOST_AT_THE_END: str = "[ 1.0] D3D12 adapter: c\n[   44.157] Exit (0)\n[   44.187] error: Renderer: Direct3D 12 lost the GPU\n"
+
+test "perf and ab read the whole log, and the other modes read it until the exit of the game" {
+    for mode in [values.Mode.Scene, .City, .Display, .Household, .Launcher, .Speed] {
+        assert told_in(mode, .Direct3D12, LOST_AT_THE_END) == "pass: D3D12 adapter: c"
+        assert told_in(mode, .Vulkan, "[ 2.0] Exit (0)\n$VULKAN").contains("no line `Vulkan device:`")
+    }
+    for mode in [values.Mode.Perf, .Ab] { assert told_in(mode, .Direct3D12, LOST_AT_THE_END) == "another renderer took the place of d3d12: error: Renderer: Direct3D 12 lost the GPU" }
 }
 
 test "the option names the renderer of a run" {

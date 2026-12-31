@@ -71,7 +71,18 @@ pub struct Visit {
     pub renderer: RendererOf = .OfTheSystem
     /// The game runs in a sandbox that cannot read these folders, on macOS.
     pub hides: Vec<str> = []
+    /// What a start with a counted walk does when a row of the start before it does not hold.
+    pub after_a_failure: AfterAFailure = .StaysOut
 }
+
+@derive(Copy, Eq, Show)
+pub enum AfterAFailure {
+    StaysOut
+    /// The start proves something of its own, such as the same scene with another renderer.
+    GoesOn
+}
+
+pub fn Visit.takes_a_counted_walk(v: Visit) -> bool { [act is .Walk(walk) && walk.counts for act in v.acts].contains(true) }
 
 @derive(Copy, Eq, Show)
 pub enum RendererOf {
@@ -189,9 +200,13 @@ pub enum PressedOn { ScriptedPad, VirtualPad }
 
 pub enum BuildAct {
     LookAtWindows { when: str }
+    /// Looks at the windows of the game again and again until the log has the line.
+    WatchWindows { when: str, until: LogLine }
     LookAtFiles { when: str }
     /// Looks until no compiler of the game runs.
     LookAtCompilers { when: str }
+    WatchCompilers { when: str, until: LogLine }
+    LookAtLibraries { when: str }
     /// Sends the signal that asks the game to end.
     AskToEnd
     Kill
@@ -273,6 +288,11 @@ pub enum PerfPart {
 @derive(Copy, Eq, Show)
 pub enum LibrarySince { Same, Newer, NewerWithANewStamp }
 
+/// What became of the compiled files since another start, each by its name and its time. `EachNew`: the game compiled each
+/// of them again, and they are as many as the generated sources of the start `of`.
+@derive(Eq, Show)
+pub enum ObjectsSince { Same, EachNew { of: str } }
+
 @derive(Copy, Eq, Show, std.Json)
 pub enum ReleaseStep { Release, Unpack, ReleaseCheck, Signature }
 
@@ -312,6 +332,8 @@ pub enum Judge {
     NotLogged { pattern: str, before: Option<str> }
     /// The system listed a window of the running game at this moment of the run.
     WindowShown { when: str }
+    /// One of the windows had a class of Windows whose name ends so.
+    WindowOfClass { when: str, ends_in: str }
     ProgressBar { picture: str, rule: BarRule }
     /// What lies in the stage at this moment of the run.
     Files { when: str, facts: Vec<FileFact> }
@@ -343,6 +365,8 @@ pub enum Judge {
     Ab { part: AbPart }
     /// The program could list none of these folders that exist on this computer, and one exists.
     HiddenFolders { folders: Vec<str> }
+    CompilerOfTheApp { when: str }
+    RendererOfTheApp { when: str }
     /// This step of the release ended with 0.
     Released { step: ReleaseStep }
     /// Each `expect` of the script passed, in its order, and the launcher finished the script without a failure.
@@ -387,8 +411,9 @@ pub enum Judge {
     SkinFiles { kinds: Vec<str> }
     /// `disc` in the settings kept as `when` is the folder with the game files in the stage.
     SavedDisc { when: str }
-    /// The stage has one compiled file for each file that the log names in this start.
+    /// The stage has one compiled file for each generated source, and the log names as many files in this start.
     CompiledEach { when: str }
+    ObjectsSince { when: str, start: str, is: ObjectsSince }
     LibrarySince { when: str, start: str, is: LibrarySince }
     /// A criterion of a mode that has no Blood form yet. A mode with such a row does not start.
     Later { limit: str }

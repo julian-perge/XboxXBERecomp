@@ -20,12 +20,14 @@ priv fn Scene.of(place: live.place.Place, name: str) -> Scene needs { std.sys.Fs
     s
 }
 
-priv fn Scene.round(s: Scene, place: live.place.Place, more: Vec<str>) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+priv fn Scene.round(s: Scene, place: live.place.Place, more: Vec<str>) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } { place.ended(s.call(place, more)?)? }
+
+priv fn Scene.call(s: Scene, place: live.place.Place, more: Vec<str>) -> host.program.Call needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     let words: Vec<str> = [live.place.recomp()?, "round", "--bustinout", s.bustinout.clone(), "--urbz", s.urbz.clone(), "--out", "${s.folder}/out"]
     words.append_cloned(more)
     let path = "${live.place.native("${s.folder}/bin")};${std.sys.Env.var("PATH") ?? ""}"
     let env: Vec<(str, str)> = [("PATH", path), ("LOCALAPPDATA", live.place.native(s.folder)), (host.turn.OWNER, "")]
-    place.ended(host.program.Call { words, env, limit_s: 60 })?
+    host.program.Call { words, env, limit_s: 60 }
 }
 
 priv fn text(file: str) -> str needs { std.sys.Fs } { host.files.read_text(file) ?? "" }
@@ -82,7 +84,36 @@ priv fn a_round_that_cannot_run(place: live.place.Place, mut c: live.checks.Chec
     c.that(text("${removed.bustinout}/built.txt").is_empty() && text("${removed.urbz}/built.txt").is_empty(), "a round that cannot run built a game first")
 }
 
-pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+/// The folder of the output still has the record of a round before.
+priv fn a_folder_that_is_used_again(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let s = Scene.of(place, "used-again")?
+    let first = s.round(place, ["--only", "build", "--only", "urbz ab"])?
+    c.that(first.exit == 0 && text("${s.folder}/out/round.md").contains("| urbz ab vulkan | state 1.00 -> 0.50 ms |"), "the first round into a folder ended with ${first.exit}: ${shown(first)}")
+    host.files.write("${s.urbz}/ab.txt", "leaves no record\n1\nab broke\n")?
+    let second = s.round(place, ["--only", "build", "--only", "urbz ab"])?
+    c.that(second.exit == 1 && !text("${s.folder}/out/round.md").contains("state 1.00"), "a round whose ab breaks shows the medians of the round before: ${text("${s.folder}/out/round.md")}")
+}
+
+priv fn a_stop(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let s = Scene.of(place, "stop")?
+    host.files.write("${s.bustinout}/household.txt", "waits for Ctrl+C\n")?
+    let stops = "${s.bustinout}/household-stops.txt"
+    let round = live.ctrl_c.begin(s.call(place, [])?, "${s.folder}/output.txt")?
+    let pressed = try {
+        live.ctrl_c.until_file_has(stops, "waits\n")?
+        live.ctrl_c.press(place, round.pid().to_u64())?
+    }
+    let exit: Option<std.sys.Exit> = if pressed.is_ok() { live.ctrl_c.end_of(mut round) } else { .None }
+    round.abort()
+    let said = text("${s.folder}/output.txt")
+    if pressed is .Err(core.Problem { why }) { fail core.Problem { why: "$why: $said" } }
+    c.that(exit == .Some(.Code(130)), "a round that was stopped did not end with 130: $said")
+    c.equal("the step of a round that was stopped", text(stops), "waits\ncleaned up\n")
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if c.starts("a folder that is used again") { a_folder_that_is_used_again(place, mut c)? }
+    if c.starts("a stop") { a_stop(place, mut c)? }
     if c.starts("a whole round") { a_whole_round(place, mut c)? }
     if c.starts("a cold failure") { a_cold_failure(place, mut c)? }
     if c.starts("a failed build") { a_failed_build(place, mut c)? }

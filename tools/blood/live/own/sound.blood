@@ -88,7 +88,36 @@ priv fn a_check_that_dies(place: live.place.Place, mut c: live.checks.Checks, is
     c.that(!s.has_a_note()?, "the check after one that was $what leaves a note")
 }
 
+/// The note is cut, as by a full disk. `muted` and `on` are the states of the device before the next check.
+priv struct Unreadable { name: str, device: str, note: str, after: str, told: str }
+
+const UNREADABLE: Vec<Unreadable> = [
+    Unreadable { name: "a cut note of a killed check", device: "muted", note: "{\"was_muted\":fal", after: "on", told: "The output device is muted, probably by a check that was killed, so the sound comes back when this check ends" }
+    Unreadable { name: "a cut note of a muted computer", device: "muted", note: "{\"was_muted\":true,\"by\":[{\"pi", after: "muted", told: "it stays muted" }
+    Unreadable { name: "an empty note beside a device that is on", device: "on", note: "", after: "on", told: "The output device is on" }
+]
+
+priv fn an_unreadable_note(place: live.place.Place, mut c: live.checks.Checks, one: Unreadable) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let Unreadable { name, device, note, after, told } = one.clone()
+    let s = Scene.of(place, name.replace(" ", "-"), "on")?
+    let killed = s.begin("killed", [])?
+    killed.abort()
+    let notes = [file.clone() for file in host.files.below(s.folder)? if host.files.name(file) == "sound.json"]
+    if notes.len() != 1 { fail core.Problem { why: "a killed check left ${notes.len()} notes, not one" } }
+    host.files.write("${s.folder}/${notes[0]}", note)?
+    host.files.write(s.device, device)?
+    let one = s.begin("one", [])?
+    c.equal("the device during a check with $name", s.state() ?? "unreadable", "muted")
+    c.that(s.end("one", move one)? == .Some(.Code(0)), "a check with $name does not end with 0")
+    c.equal("the device after a check with $name", s.state()?, after)
+    let kept = [one.clone() for one in host.files.below(s.folder)? if host.files.name(one).starts_with("sound.json.unreadable-")]
+    c.that(kept.len() == 1 && host.files.read_text("${s.folder}/${kept[0]}")? == note && !s.has_a_note()?, "$name is not kept under another name")
+    let said = host.files.read_text("${s.folder}/output.txt")?
+    c.that(said.contains(told), "a check with $name does not say `$told`: $said")
+}
+
 pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    for one in UNREADABLE { if c.starts(one.name) { an_unreadable_note(place, mut c, one)? } }
     for before in ["on", "muted", ""] { if c.starts("a check alone${if before.is_empty() { " without a device" } else { " with the device $before" }}") { a_check_alone(place, mut c, before)? } }
     for first in ["one", "two"] { if c.starts("two checks, and $first ends first") { two_checks(place, mut c, first)? } }
     if c.starts("a killed check") { a_check_that_dies(place, mut c, true)? }

@@ -12,6 +12,9 @@ pub shareable extern service Api {
     fn next_window(parent: u64, behind: u64, class_name: u64, title: u64) -> u64 = "FindWindowExW"
     fn owner_of(window: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId"
     fn is_visible(window: u64) -> i32 = "IsWindowVisible"
+    fn class_of(window: u64, @ptr mut name: [u16], most: i32) -> i32 = "GetClassNameW"
+    fn is_minimized(window: u64) -> i32 = "IsIconic"
+    fn about_window(window: u64, what: u32, @ptr mut answer: [i32], bytes: u32) -> i32 = "DwmGetWindowAttribute"
     fn box_of(window: u64, @ptr mut edges: [i32]) -> i32 = "GetWindowRect"
     fn post(window: u64, message: u32, wide: u64, long: i64) -> i32 = "PostMessageW"
     fn count_real_pixels(context: i64) -> i32 = "SetProcessDpiAwarenessContext"
@@ -56,12 +59,21 @@ pub fn windows(pid: u64) -> host.system.Windows needs { Api } {
             let edges: Vec<i32> = Vec.filled(4, 0)
             if Api.box_of(window, mut edges) != 0 {
                 let (left, top) = (edges[0].to_i64(), edges[1].to_i64())
-                out.push(host.system.Window { id: window, box: values.Box { x: left, y: top, width: edges[2].to_i64() - left, height: edges[3].to_i64() - top }, is_on_screen: true })
+                out.push(host.system.Window { id: window, box: values.Box { x: left, y: top, width: edges[2].to_i64() - left, height: edges[3].to_i64() - top }, is_on_screen: true, class: class_of(window) })
             }
         }
         window = Api.next_window(0, window, 0, 0)
     }
     host.system.Windows.Listed { windows: out }
+}
+
+const LONGEST_CLASS: u64 = 256
+
+priv fn class_of(window: u64) -> str needs { Api } {
+    let name: Vec<u16> = Vec.filled(LONGEST_CLASS, 0)
+    let length = Api.class_of(window, mut name, LONGEST_CLASS.to_i32())
+    if length <= 0 { return "" }
+    std.sys.utf16_to_utf8(name.slice(0, length.to_u64())) ?? ""
 }
 
 const ABOVE_ALL: i64 = -1
@@ -90,8 +102,57 @@ const NUMBERS_OF_THE_COLOURS: u64 = 8
 
 priv fn refused(what: str) -> core.Problem { core.Problem { why: "Windows does not $what" } }
 
+priv fn put(window: u64, above: i64) needs { Api } fails { core.Problem } {
+    if Api.place(window, above, 0, 0, 0, 0, KEEP_SIZE | KEEP_PLACE | DO_NOT_ACTIVATE) == 0 { fail refused("change the place of the window of the game above the others") }
+}
+
+/// The first call only makes the window one of those above all others, below the ones that are there. The second one lifts it over them.
 pub fn keep_on_top(window: u64, on: bool) needs { Api } fails { core.Problem } {
-    if Api.place(window, if on { ABOVE_ALL } else { NOT_ABOVE_ALL }, 0, 0, 0, 0, KEEP_SIZE | KEEP_PLACE | DO_NOT_ACTIVATE) == 0 { fail refused("change the place of the window of the game above the others") }
+    if !on { put(window, NOT_ABOVE_ALL)?; return }
+    put(window, ABOVE_ALL)?
+    put(window, ABOVE_ALL)?
+}
+
+/// The two questions of https://learn.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute
+const SHOWN_FRAME: u32 = 9
+const IS_CLOAKED: u32 = 14
+
+priv fn owner_of(window: u64) -> u32 needs { Api } {
+    let pid: u32 = 0
+    let _ = Api.owner_of(window, mut pid)
+    pid
+}
+
+/// A cloaked window counts as visible for Windows, and the screen does not show it.
+priv fn is_shown(window: u64) -> bool needs { Api } {
+    let cloaked: Vec<i32> = [0]
+    let is_known = Api.about_window(window, IS_CLOAKED, mut cloaked, 4) == 0
+    Api.is_visible(window) != 0 && Api.is_minimized(window) == 0 && !(is_known && cloaked[0] != 0)
+}
+
+priv fn shown_box(window: u64) -> values.Box needs { Api } {
+    let edges: Vec<i32> = Vec.filled(4, 0)
+    if Api.about_window(window, SHOWN_FRAME, mut edges, 16) != 0 { let _ = Api.box_of(window, mut edges) }
+    let (left, top) = (edges[0].to_i64(), edges[1].to_i64())
+    values.Box { x: left, y: top, width: edges[2].to_i64() - left, height: edges[3].to_i64() - top }
+}
+
+pub fn meet(a: values.Box, b: values.Box) -> bool {
+    let share_a_column = std.num.max(a.x, b.x) < std.num.min(a.x + a.width, b.x + b.width)
+    share_a_column && std.num.max(a.y, b.y) < std.num.min(a.y + a.height, b.y + b.height)
+}
+
+/// Windows lists its windows from the front to the back.
+pub fn over(window: u64) -> Vec<str> needs { Api } fails { core.Problem } {
+    let (inside, owner) = (inside_of(window)?, owner_of(window))
+    let out: Vec<str> = []
+    let other = Api.next_window(0, 0, 0, 0)
+    while other != 0 && other != window {
+        if owner_of(other) != owner && is_shown(other) && meet(shown_box(other), inside) { out.push(class_of(other)) }
+        other = Api.next_window(0, other, 0, 0)
+    }
+    if other != window { fail refused("list the window of the game") }
+    out
 }
 
 pub fn move_window(window: u64, x: i64, y: i64) needs { Api } fails { core.Problem } {

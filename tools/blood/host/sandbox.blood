@@ -8,19 +8,23 @@ pub fn without(folders: Vec<str>) -> Vec<str> fails { core.Problem } {
         if !folder.starts_with("/") || folder.contains("\"") || folder.contains("\\") { fail core.Problem { why: "`$folder` is no folder that a sandbox can hide" } }
         rules.push("(deny file-read* (subpath \"$folder\"))")
     }
-    ["sandbox-exec", "-p", rules]
+    ["/usr/bin/sandbox-exec", "-p", rules]
 }
 
-priv fn names_seen(through: Vec<str>, folder: str) -> Option<u64> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+priv fn listed(through: Vec<str>, folder: str) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     let words = through.clone()
     words.append_move(["/bin/ls", "-A", folder.clone()])
-    let .Ended(listed) = host.program.start(host.program.Call { words })? else { fail core.Problem { why: "the look at $folder does not start" } }
-    names_in(listed)
+    let .Ended(ended) = host.program.start(host.program.Call { words, env: [("LC_ALL", "C")] })? else { fail core.Problem { why: "the look at $folder does not start" } }
+    ended
 }
 
-priv fn names_in(listed: host.program.Ended) -> Option<u64> { if listed.exit == 0 { .Some(listed.stdout.lines().len()) } else { .None } }
+priv fn seen(folder: str, is_there: bool, listed: host.program.Ended) -> core.record.HiddenFolder {
+    if listed.exit == 0 { return core.record.HiddenFolder { path: folder.clone(), is_there, names_that_the_app_sees: .Some(listed.stdout.lines().len()) } }
+    let error = listed.stderr.trim().split(": ")
+    core.record.HiddenFolder { path: folder.clone(), is_there, names_that_the_app_sees: .None, refusal: .Some(error[error.len() - 1].clone()) }
+}
 
 pub fn look(folders: Vec<str>) -> Vec<core.record.HiddenFolder> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let through = without(folders)?
-    [core.record.HiddenFolder { path: folder.clone(), is_there: host.files.is_there(folder)?, names_that_the_app_sees: names_seen(through, folder)? } for folder in folders]
+    [seen(folder, host.files.is_there(folder)?, listed(through, folder)?) for folder in folders]
 }

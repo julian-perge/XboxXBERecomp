@@ -19,7 +19,15 @@ pub extern service Api {
     fn number(number: Ref, kind: i64, mut out: i64) -> bool = "CFNumberGetValue"
     fn text(allocator: Option<Ref>, text: std.ffi.CStr, encoding: u32) -> Option<Ref> = "CFStringCreateWithCString"
     fn release(one: Ref) = "CFRelease"
+    fn system_value(@ptr name: [i32], names: u32, @ptr mut out: [u8], mut size: u64, @ptr new: Option<[u8]>, new_size: u64) -> i32 = "sysctl"
 }
+
+// CTL_KERN, KERN_PROCARGS2 and ARG_MAX of the kernel
+// (https://github.com/apple-oss-distributions/xnu/blob/main/bsd/sys/sysctl.h and bsd/sys/syslimits.h).
+const KERNEL: i32 = 1
+const ARGUMENTS_OF_A_PROCESS: i32 = 49
+const MOST_BYTES_OF_THE_ARGUMENTS: u64 = 1048576
+const BYTES_OF_THE_COUNT: u64 = 4
 
 const ALL_WINDOWS: u32 = 0
 const WINDOWS_ON_THE_SCREEN: u32 = 1
@@ -42,11 +50,43 @@ pub fn processes() -> Vec<host.system.Process> needs { std.sys.Env, std.sys.Proc
     out
 }
 
-pub fn words_of(pid: u64) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
-    match host.program.run(["ps", "-ww", "-o", "args=", "-p", "$pid"], ".", [])? {
-        .Ended(ended) if ended.exit == 0 => [word.clone() for word in ended.stdout.trim().split(" ") if !word.is_empty()],
-        _ => [],
+/// The number of words, the path of the program, zeros up to a border of the memory, and each word with a zero behind it.
+pub fn words_in(arguments: [u8]) -> Vec<str> {
+    if arguments.len() < BYTES_OF_THE_COUNT { return [] }
+    let count = std.bytes.load_u32_le(arguments, 0).to_u64()
+    let at = BYTES_OF_THE_COUNT
+    while at < arguments.len() && arguments[at] != 0 { at += 1 }
+    while at < arguments.len() && arguments[at] == 0 { at += 1 }
+    let out: Vec<str> = []
+    while at < arguments.len() && out.len() < count {
+        let from = at
+        while at < arguments.len() && arguments[at] != 0 { at += 1 }
+        out.push(std.text.from_utf8_lossy(arguments[from..at]))
+        at += 1
     }
+    out
+}
+
+pub fn mapped_files(pids: Vec<u64>) -> Vec<Vec<str>> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let words: Vec<str> = ["/usr/sbin/lsof", "-a", "-p", std.text.join(["$pid" for pid in pids], ","), "-d", "txt", "-Fn"]
+    let .Ended(listed) = host.program.start(host.program.Call { words, env: [("LC_ALL", LOCALE_THAT_KEEPS_EVERY_LETTER)] })? else { fail core.Problem { why: "lsof has no exit code" } }
+    files_in(listed.stdout)
+}
+
+pub fn files_in(listed: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for line in listed.lines() {
+        if line.starts_with("p") { out.push([]) }
+        if line.starts_with("n/") && !out.is_empty() { out[out.len() - 1].push(line[1..].clone()) }
+    }
+    [files.clone() for files in out if !files.is_empty()]
+}
+
+pub fn words_of(pid: u64) -> Vec<str> needs { Api } {
+    let arguments = std.Vec.filled(MOST_BYTES_OF_THE_ARGUMENTS, 0u8)
+    let size = arguments.len()
+    if Api.system_value([KERNEL, ARGUMENTS_OF_A_PROCESS, pid.to_i32()], 3, mut arguments, mut size, .None, 0) != 0 { return [] }
+    words_in(arguments[0..std.num.min(size, arguments.len())])
 }
 
 pub fn load() -> Option<f64> needs { std.sys.Env, std.sys.Process } {
@@ -94,7 +134,7 @@ priv fn listed(which: u32, pid: u64) -> Option<Vec<host.system.Window>> needs { 
 pub fn windows(pid: u64) -> host.system.Windows needs { Api } {
     let (.Some(out), .Some(all)) = (listed(WINDOWS_ON_THE_SCREEN, pid), listed(ALL_WINDOWS, pid)) else { return .CannotTell("this session may not ask macOS for its windows") }
     let on_screen = [window.id for window in out]
-    for window in all { if !on_screen.contains(window.id) { out.push(window) } }
+    for window in all { if !on_screen.contains(window.id) { out.push(window.clone()) } }
     .Listed(out)
 }
 

@@ -32,7 +32,7 @@ using Pixels = std::vector<unsigned char>;
 const uint32_t kPresses = 0x12000;
 const int kWidth = 160, kHeight = 120, kDraws = 585, kDrawsOfTheIntro = 20;
 const auto kCapture = std::chrono::milliseconds(60);
-const auto kUntilThePresent = std::chrono::milliseconds(20), kCompile = std::chrono::milliseconds(150);
+const auto kUntilThePresent = std::chrono::milliseconds(20), kCompile = std::chrono::milliseconds(150), kTranslate = std::chrono::milliseconds(600);
 const char g_made_from[] = "made from 509866399ae1623d7f363994627acf47ea60affc";
 const char kHeader[] = "compiler/include/cpu/x86_ops.h";
 const UINT kNewView = WM_APP + 1, kNewPicture = WM_APP + 2;
@@ -105,6 +105,7 @@ void SetPad(const bridge::PadState& pad) {
     if (is_pressed && !g_was_pressed) Log("pad: press " + std::to_string(++g_presses));
     g_was_pressed = is_pressed;
     if (g_presses < 2) return;
+    if (Has("leaves-in-vulkan") && !IsDirect3D()) Leave(7);
     fs::create_directories("hdd/E/UDATA");
     std::ofstream("hdd/E/UDATA/family") << "a family";
 }
@@ -238,7 +239,9 @@ void Paint(HWND window) {
 
 LRESULT CALLBACK OnMessage(HWND window, UINT message, WPARAM wide, LPARAM low) {
     switch (message) {
-        case WM_CLOSE: Leave(0);
+        case WM_CLOSE:
+            if (Has("hangs-in-vulkan") && !IsDirect3D()) return 0;
+            Leave(0);
         case WM_PAINT: Paint(window); return 0;
         case WM_ERASEBKGND: return 1;
         case kNewView: PlaceTheWindow(); [[fallthrough]];
@@ -249,6 +252,35 @@ LRESULT CALLBACK OnMessage(HWND window, UINT message, WPARAM wide, LPARAM low) {
             return TRUE;
     }
     return DefWindowProcW(window, message, wide, low);
+}
+
+/// Another program that also wants to be above all others, over the window of the game.
+[[noreturn]] void Cover() {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    WNDCLASSW kind{};
+    kind.lpfnWndProc = DefWindowProcW;
+    kind.hInstance = GetModuleHandleW(nullptr);
+    kind.lpszClassName = L"made-up cover";
+    RegisterClassW(&kind);
+    const HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOPMOST, kind.lpszClassName, L"made-up cover", WS_POPUP, 60, 90, 60, 40, nullptr, nullptr, kind.hInstance, nullptr);
+    ShowWindow(window, SW_SHOWNOACTIVATE);
+    for (;; Sleep(5)) {
+        for (MSG message; PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE);) DispatchMessageW(&message);
+        SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE);
+    }
+}
+
+void StartTheCover() {
+    wchar_t own[MAX_PATH];
+    GetModuleFileNameW(nullptr, own, MAX_PATH);
+    if (!CopyFileW(own, L"cover.exe", FALSE)) Leave(1);
+    std::wstring line = L"cover.exe cover";
+    STARTUPINFOW how{};
+    how.cb = sizeof how;
+    PROCESS_INFORMATION cover{};
+    if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &how, &cover)) Leave(1);
+    CloseHandle(cover.hThread);
+    CloseHandle(cover.hProcess);
 }
 
 void OpenTheWindow() {
@@ -278,7 +310,7 @@ void Captures() {
         fs::create_directories(capture);
         const bool is_intro = g_presses == 0;
         std::ofstream list(capture / "frame.txt");
-        for (int i = 0; i < (is_intro ? kDrawsOfTheIntro : kDraws); i++) {
+        for (int i = 0; i < (is_intro && !Has("shows-no-intro") ? kDrawsOfTheIntro : kDraws); i++) {
             char line[80];
             std::snprintf(line, sizeof line, "%04d draw rt 03D98000 ds 03C6C000 prim 8 count 4\n", i);
             list << line;
@@ -389,6 +421,17 @@ void TakeCommands(const std::string panel) {
     }
 }
 
+HWND WindowOfTheBuild() {
+    WNDCLASSW kind{};
+    kind.lpfnWndProc = DefWindowProcW;
+    kind.hInstance = GetModuleHandleW(nullptr);
+    kind.lpszClassName = L"MadeUpGameCode";
+    RegisterClassW(&kind);
+    const HWND window = CreateWindowExW(WS_EX_NOACTIVATE, kind.lpszClassName, L"made-up build", WS_OVERLAPPEDWINDOW, 40, 40, 200, 100, nullptr, nullptr, kind.hInstance, nullptr);
+    ShowWindow(window, SW_SHOWNOACTIVATE);
+    return window;
+}
+
 std::string Hash(const std::string& text) { return std::to_string(std::hash<std::string>()(text)); }
 
 void BuildTheMissingCode(const fs::path& program) {
@@ -397,21 +440,28 @@ void BuildTheMissingCode(const fs::path& program) {
     const fs::path library = program.parent_path() / (name + ".dll"), stamp_file = program.parent_path() / (name + "_built.txt"), work = fs::path("compiler/work") / name / "x86_recomp";
     if (fs::exists(library) && TextOf(stamp_file) == stamp) return;
     Log("Game code: building " + library.filename().string());
+    const HWND window = Has("builds-without-a-window") ? nullptr : WindowOfTheBuild();
+    std::this_thread::sleep_for(kTranslate);
     fs::create_directories(work);
     std::vector<fs::path> jobs;
     for (int i = 0; i < 4; i++) {
-        const fs::path object = work / (std::to_string(i) + ".obj");
-        if (TextOf(object) != source) jobs.push_back(object);
+        const std::string file = "x86_recomp." + std::to_string(i);
+        std::ofstream(work / (file + ".cpp"), std::ios::binary) << "a generated source";
+        if (TextOf(work / (file + ".obj")) != source) jobs.push_back(work / (file + ".obj"));
     }
     Log("Game code: compiling " + std::to_string(jobs.size()) + " files, 1 at a time");
+    if (Has("leaves-in-its-build")) Leave(7);
+    const bool is_the_first = !fs::exists(library);
     for (size_t done = 0; done < jobs.size(); done++) {
         std::this_thread::sleep_for(kCompile);
-        std::ofstream(jobs[done], std::ios::binary) << source;
+        if (is_the_first || done > 0 || !Has("keeps-a-stale-object")) std::ofstream(jobs[done], std::ios::binary) << source;
         Log("Game code: compiled " + std::to_string(done + 1) + " of " + std::to_string(jobs.size()) + " files");
     }
+    if (jobs.empty() && Has("compiles-more-than-it-says")) std::ofstream(work / "x86_recomp.0.obj", std::ios::binary) << source;
     Log("Game code: linking");
     std::ofstream(library, std::ios::binary) << "a library";
     std::ofstream(stamp_file, std::ios::binary) << stamp;
+    if (window) DestroyWindow(window);
     Log("Game code: ready, starting the game");
 }
 
@@ -432,7 +482,8 @@ void Play(const fs::path program) {
 
 }  // namespace
 
-int main(int, char** words) {
+int main(int count, char** words) {
+    if (count > 1 && std::string(words[1]) == "cover") Cover();
     if (const char* fault = std::getenv("STAND_IN_FAULT")) g_faults = fault;
     timeBeginPeriod(1);
     fs::create_directories("logs");
@@ -443,6 +494,7 @@ int main(int, char** words) {
     LoadSettings();
     Log("icon: title image 128x128");
     OpenTheWindow();
+    if (Has("is-covered") || (Has("is-covered-in-direct3d") && IsDirect3D())) StartTheCover();
     std::thread(Play, fs::absolute(words[0])).detach();
     MSG message;
     while (GetMessageW(&message, nullptr, 0, 0) > 0) DispatchMessageW(&message);

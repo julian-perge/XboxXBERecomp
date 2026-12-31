@@ -43,15 +43,18 @@ pub fn of_start(check: values.Check, start: str, options: Vec<str>) -> values.Re
     fail core.Problem { why: "the mode ${check.mode.name()} has no start `$start`" }
 }
 
-/// Direct3D 12 can lose the GPU while the game ends, behind the line with its exit code. It has drawn every frame by then.
+/// The old checks of these modes read the log after they had stopped the game. The other ones read it before, and Direct3D
+/// 12 can lose the GPU while the game ends, behind the line with its exit code.
+const READ_AFTER_THE_STOP: Vec<values.Mode> = [.Perf, .Ab]
+
 priv fn until_the_exit(log: [core.log.Line]) -> Vec<core.log.Line> {
     let out: Vec<core.log.Line> = []
     for line in log { if line.text.starts_with(core.log.EXIT) { return out } else { out.push(line.clone()) } }
     out
 }
 
-pub fn judge(renderer: values.Renderer, whole_log: [core.log.Line]) -> core.Verdict fails { core.Problem } {
-    let log = until_the_exit(whole_log)
+pub fn judge(renderer: values.Renderer, mode: values.Mode, whole_log: [core.log.Line]) -> core.Verdict fails { core.Problem } {
+    let log = if READ_AFTER_THE_STOP.contains(mode) { whole_log.to_vec() } else { until_the_exit(whole_log) }
     let wanted = ""
     for (one, line) in LINES { if one == renderer { wanted = line.clone() } }
     if core.run.line_with(log, 0, REPLACED)? is .Some(at) { return .Fail("another renderer took the place of ${renderer.key()}: ${log[at].text.trim()}") }

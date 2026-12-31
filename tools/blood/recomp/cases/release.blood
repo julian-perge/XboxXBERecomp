@@ -31,8 +31,13 @@ priv fn ReleaseOf.case(r: ReleaseOf, name: str, scene: Vec<str>, old: Vec<str>, 
     through.append_cloned(scene)
     let new_words: Vec<str> = ["{stand_ins}", "release", r.name()]
     new_words.append_cloned(new)
-    core.compare.Case { name: name.clone(), input: .Empty, files, start_in: .Game, through, systems: [.Linux], old: old.clone(), new: new_words, wanted: wanted.clone() }
+    core.compare.Case { name: name.clone(), input: .Empty, files, start_in: .Game, through, systems: [.Linux], program_of_the_old_tool: if PACKED_WITH_7Z.contains(name) { .Some("7z") } else { .None }, old: old.clone(), new: new_words, wanted: wanted.clone() }
 }
+
+pub const PACKED_WITH_7Z: Vec<str> = [
+    "pack_windows", "pack_mingw", "pack_both_on_linux", "pack_mingw_without_a_build", "pack_windows_with_the_dlls_of_clang", "build_on_linux", "build_in_a_container", "build_with_the_macos_package",
+    "build_windows_alone", "publish_dry_run", "publish_release", "publish_draft", "publish_that_gh_refuses",
+]
 
 priv fn ReleaseOf.pack(r: ReleaseOf, name: str, scene: Vec<str>, old: Vec<str>, new: Vec<str>, wanted: Vec<core.compare.Difference> = []) -> core.compare.Case {
     let old_words: Vec<str> = ["./release.sh"]
@@ -52,12 +57,12 @@ priv fn ReleaseOf.python(r: ReleaseOf, name: str, scene: Vec<str>, old: str, new
 
 const NAME_IS_CHECKED: str = "the old check took a package with any name, such as one with the tag v9banana"
 const MODES_ARE_CHECKED: str = "the old check did not look at the mode of a program, and without 755 no player can start it"
-const LINKS_ARE_CHECKED: str = "the old check did not look where a link leads"
+const LINKS_ARE_CHECKED: str = "the old check did not look where a link leads, and not whether a command of the compiler can be started"
 const DLLS_ARE_CHECKED: str = "the old check did not look whether the compiler finds the DLLs that it loads"
 const REFUSAL_IS_ON_STDERR: str = "each command writes its refusal on stderr, with `refused: ` before it"
 const ENDS_OF_THE_NEW_CHECK: str = "a package with a fault that the old check did not know is refused"
 
-priv struct NewLines { package: str, name: str, system: core.release.System, last_of_files: str, modes: str, links: str, last_of_imports: str, dlls: str }
+priv struct NewLines { package: str, name: str, system: core.release.System, last_of_files: str, modes: str, links: str, commands: str, last_of_imports: str, dlls: str }
 
 priv fn ReleaseOf.new_lines(r: ReleaseOf, system: core.release.System) -> NewLines {
     NewLines {
@@ -66,21 +71,24 @@ priv fn ReleaseOf.new_lines(r: ReleaseOf, system: core.release.System) -> NewLin
         last_of_files: "PASS: the ${r.names(system)} names match ${system.name()}-files.txt",
         modes: match system { .Linux => "PASS: 4 programs $RIGHT_MODES", .Macos => "PASS: 3 programs $RIGHT_MODES", .Windows | .Mingw => "" },
         links: right_links(r.names(system), system),
+        commands: RIGHT_COMMANDS,
         last_of_imports: "PASS: the 33 names match windows-imports.txt",
         dlls: "PASS: the 3 programs of the compiler find their DLLs",
     }
 }
 
 const RIGHT_MODES: str = "have the mode 755, and each other file 644 or 755"
+const RIGHT_COMMANDS: str = "PASS: the 3 commands of the compiler are programs that can be started"
 
 priv fn right_links(names: i64, system: core.release.System) -> str { "PASS: the links among the $names names lead to files of the package: ${if system is .Macos { "1" } else { "0" }} compared" }
 
 priv fn NewLines.with_names(n: NewLines, names: i64, last_of_files: str) -> NewLines { NewLines { last_of_files: last_of_files.clone(), links: right_links(names, n.system), ..n.clone() } }
 
 priv fn NewLines.all(n: NewLines) -> Vec<core.compare.Difference> {
+    let links = "${n.links}\n${n.commands}"
     let out: Vec<core.compare.Difference> = [
         after("== ${n.package} (${n.system.name()})", n.name, NAME_IS_CHECKED),
-        if n.modes.is_empty() { after(n.last_of_files, n.links, LINKS_ARE_CHECKED) } else { after(n.last_of_files, "${n.modes}\n${n.links}", MODES_ARE_CHECKED) },
+        if n.modes.is_empty() { after(n.last_of_files, links, LINKS_ARE_CHECKED) } else { after(n.last_of_files, "${n.modes}\n$links", MODES_ARE_CHECKED) },
     ]
     if n.system is .Windows { out.push(after(n.last_of_imports, n.dlls, DLLS_ARE_CHECKED)) }
     out
@@ -121,15 +129,57 @@ priv fn ReleaseOf.modes(r: ReleaseOf, from_ledger: str, to_run: str) -> core.com
 }
 
 const ALL_THE_MODES: str = "build, speed, tools"
+const ORIGIN_IS_NOTED: str = "the old commit.txt named the commit of the build also for a package that was given, and publish took it"
+const NOT_CHECKED_IS_NAMED: str = "the old tool did not say that no check of the game ran on a package that was given, or built for another system"
 
-priv fn ReleaseOf.built(r: ReleaseOf) -> Vec<core.compare.Difference> {
+priv fn ReleaseOf.commit_of_the_scene(r: ReleaseOf) -> str { match r { .Bustinout => "a4b81418fbfdae26abc256eb78539059d66cfe3b", .Urbz => "3a57087ee63ba9d37d1478b4cfa5c6274d00ab4b" } }
+
+priv fn ReleaseOf.built_line(r: ReleaseOf, system: core.release.System) -> str {
+    let first_with_the_bytes = if system is .Linux { "${r.exe()}-linux-x64.tar.zst" } else { "${r.exe()}.zip" }
+    "built here  (the SHA-256 of $first_with_the_bytes)  ${system.package(r.exe(), RELEASE_TAG)}"
+}
+
+priv fn ReleaseOf.given_line(r: ReleaseOf, system: core.release.System) -> str {
+    let package = system.package(r.exe(), RELEASE_TAG)
+    "given  (the SHA-256 of $package)  $package"
+}
+
+priv fn ReleaseOf.origins(r: ReleaseOf, lines: Vec<str>, changes: str = "") -> core.compare.Difference {
+    let commit = "${r.commit_of_the_scene()}$changes"
+    core.compare.Difference { part: .Stdout, old: commit.clone(), new: "${std.text.join(lines, "\n")}\nfrom commit  $commit", why: ORIGIN_IS_NOTED, one_line: true }
+}
+
+priv fn ReleaseOf.given(r: ReleaseOf, system: core.release.System) -> str { "NOT CHECKED: ${system.package(r.exe(), RELEASE_TAG)} was given, no mode of recomp check ran on it" }
+
+priv fn ReleaseOf.built_for_windows(r: ReleaseOf) -> str { "NOT CHECKED: ${core.release.System.Windows.package(r.exe(), RELEASE_TAG)} was built here for another system, no mode of recomp check ran on it" }
+
+priv fn at_the_end_of_the_build(first_listed: str, lines: Vec<str>) -> core.compare.Difference { before("$first_listed holds:", std.text.join(lines, "\n"), NOT_CHECKED_IS_NAMED) }
+
+priv fn ReleaseOf.upload(r: ReleaseOf) -> str {
+    let files = ["{game}/out/dist/$RELEASE_TAG/$file" for file in [core.release.System.Linux.package(r.exe(), RELEASE_TAG), core.release.System.Windows.package(r.exe(), RELEASE_TAG), core.release.SUMS.clone()]]
+    "gh release create $RELEASE_TAG --repo julian-perge/${r.name()}-recomp --draft --target ${r.commit_of_the_scene()} --notes-file {game}/docs/release-notes.md --title $RELEASE_TAG ${std.text.join(files, " ")}"
+}
+
+priv fn ReleaseOf.built_without_a_note(r: ReleaseOf) -> Vec<core.compare.Difference> {
     let out: Vec<core.compare.Difference> = [r.modes("none", ALL_THE_MODES)]
     out.append_move(r.accepted(.Linux))
     out.append_move(r.accepted(.Windows))
     out
 }
 
-priv fn ReleaseOf.built_and_checked_again(r: ReleaseOf) -> Vec<core.compare.Difference> { [core.compare.Difference { times: if d.why == MODES_FROM_THE_LEDGER { 1 } else { 2 }, ..d.clone() } for d in r.built()] }
+priv fn ReleaseOf.built(r: ReleaseOf) -> Vec<core.compare.Difference> {
+    let out = r.built_without_a_note()
+    out.push(r.origins([r.built_line(.Linux), r.built_line(.Windows)]))
+    out.push(at_the_end_of_the_build("${r.exe()}-linux-x64.tar.zst", [r.built_for_windows()]))
+    out
+}
+
+priv fn ReleaseOf.built_and_checked_again(r: ReleaseOf, before_the_command: str = "$$ ") -> Vec<core.compare.Difference> {
+    let out = [core.compare.Difference { times: if d.why == MODES_FROM_THE_LEDGER { 1 } else { 2 }, ..d.clone() } for d in r.built_without_a_note()]
+    out.push(r.origins([r.built_line(.Linux), r.built_line(.Windows)]))
+    out.push(after("$before_the_command${r.upload()}", r.built_for_windows(), NOT_CHECKED_IS_NAMED))
+    out
+}
 
 priv fn ReleaseOf.build(r: ReleaseOf, name: str, scene: Vec<str>, words: Vec<str>, wanted: Vec<core.compare.Difference>) -> core.compare.Case {
     let all: Vec<str> = [RELEASE_TAG.clone()]
@@ -143,7 +193,7 @@ priv fn ReleaseOf.publish(r: ReleaseOf, name: str, scene: Vec<str>, words: Vec<s
     r.python("publish_$name", scene, "publish", "publish", all, wanted)
 }
 
-const PACKED_OUTSIDE: str = "the tarball is written by the host, because the container has no Blood. release.sh wrote it in the container"
+const PACKED_OUTSIDE: str = "the tarball is written by the host, because the container has no Blood. release.sh wrote it in the container. The container has a name, so that a build that is stopped can end it"
 const OLD_CONTAINER_BUILD: str = "cmake --preset linux-release --fresh && cmake --build --preset linux-release && ./release.sh"
 const NEW_CONTAINER_BUILD: str = r#"set -euo pipefail
 cmake --preset linux-release --fresh
@@ -153,7 +203,9 @@ cmake --build --preset linux-release >/dev/null
 rm -rf out/package/linux
 mkdir -p out/package/linux/lib
 ldd out/build/linux-release/SimsBustinOut | awk '/=> \// && $3 ~ /glslang|SPIRV/ {print $3}' | while read -r so; do cp -L "$so" out/package/linux/lib/; done"#
-const PODMAN_RUN: str = "podman run --rm --platform linux/amd64 --volume={game}:{game} --workdir={game} --volume={game}/assets:{game}/assets:ro --volume={game}/sdk:{game}/sdk:ro --volume=recomp-llvm:/root/.cache/xbe-recomp localhost/recomp-release-linux:2 bash -c "
+const PODMAN_RUN: str = "podman run --rm "
+const PODMAN_OPTIONS: str = "--platform linux/amd64 --volume={game}:{game} --workdir={game} --volume={game}/assets:{game}/assets:ro --volume={game}/sdk:{game}/sdk:ro --volume=recomp-llvm:/root/.cache/xbe-recomp localhost/recomp-release-linux:2 bash -c "
+const NAME_OF_THE_CONTAINER: str = "--replace --name=recomp-release-SimsBustinOut "
 
 priv fn in_a_container(wanted: Vec<core.compare.Difference>) -> Vec<core.compare.Difference> {
     let out = [if d.why == MODES_FROM_THE_LEDGER {
@@ -161,7 +213,7 @@ priv fn in_a_container(wanted: Vec<core.compare.Difference>) -> Vec<core.compare
         let emulated = "== Linux build and package (amd64 container, emulated on Apple Silicon)"
         core.compare.Difference { old: emulated.clone(), new: d.new.replace(native, emulated), ..d.clone() }
     } else { d.clone() } for d in wanted]
-    out.push(core.compare.Difference { part: .Stdout, old: "$PODMAN_RUN$OLD_CONTAINER_BUILD", new: "$PODMAN_RUN$NEW_CONTAINER_BUILD", why: PACKED_OUTSIDE, one_line: true })
+    out.push(core.compare.Difference { part: .Stdout, old: "$PODMAN_RUN$PODMAN_OPTIONS$OLD_CONTAINER_BUILD", new: "$PODMAN_RUN$NAME_OF_THE_CONTAINER$PODMAN_OPTIONS$NEW_CONTAINER_BUILD", why: PACKED_OUTSIDE, one_line: true })
     out
 }
 
@@ -221,12 +273,14 @@ pub fn release_bustinout() -> core.compare.Tool {
 priv fn checks_of_modes_and_links(r: ReleaseOf) -> Vec<core.compare.Case> {
     let (linux, macos) = (r.new_lines(.Linux), r.new_lines(.Macos))
     let out_of_it = "is a link to ../../../../../outside.txt, which leads out of the package"
-    let link_on_linux = NewLines { links: "FAIL: SimsBustinOut-linux-x64/THIRD_PARTY.txt $out_of_it\n$REST_OF_THE_LINUX_CHECK", ..linux.clone() }.all()
+    let link_on_linux = NewLines { links: "FAIL: SimsBustinOut-linux-x64/THIRD_PARTY.txt $out_of_it", commands: "$RIGHT_COMMANDS\n$REST_OF_THE_LINUX_CHECK", ..linux.clone() }.all()
     link_on_linux.push(differs(
         .Stderr, "refused: blood run recomp.main -- launcher check-file failed: the scene is broken: {game}/given/${linux.package} is no .tar.zst that can be read\n", "refused: see the FAIL lines above\n", LINK_IS_NAMED,
     ))
     [
-        r.check("wrong_mode", .Linux, ["mode"], NewLines { modes: "FAIL: SimsBustinOut-linux-x64/compiler/clang has the mode 644, not 755", ..linux.clone() }.refused()),
+        r.check("wrong_mode", .Linux, ["mode"], NewLines {
+            modes: "FAIL: SimsBustinOut-linux-x64/compiler/clang has the mode 644, not 755", commands: "FAIL: SimsBustinOut-linux-x64/compiler/clang has the mode 644, so nobody can start it", ..linux.clone()
+        }.refused()),
         r.check("link_leading_out", .Linux, ["link-out"], link_on_linux),
         r.check("macos_link_leading_out", .Macos, ["link-out"], NewLines { links: "FAIL: SimsBustinOut.app/Contents/Resources/licenses/THIRD_PARTY.txt $out_of_it", ..macos }.refused()),
     ]
@@ -245,7 +299,21 @@ priv fn checks_of_the_dlls(r: ReleaseOf) -> Vec<core.compare.Case> {
     let missing = NewLines { dlls: "FAIL: clang.exe loads libclang-cpp.dll, which is not beside it and not a part of Windows", ..windows.clone() }
     [
         r.check("windows_without_the_dlls_of_clang", .Windows, ["compiler-imports-missing"], missing.refused()),
-        r.check("windows_with_the_dlls_of_clang", .Windows, ["compiler-imports"], windows.with_names(46, "FAIL: ${ADDED_DLLS[1]} is not in tools/release/windows-files.txt").all()),
+        r.check("windows_with_the_dlls_of_clang", .Windows, ["compiler-imports"], takes_the_two_dlls(windows)),
+    ]
+}
+
+const TWO_DLLS_ARE_TAKEN: str = "the clang of Visual Studio loads two DLLs, and the old check refused each Windows package that was built with it"
+
+priv fn takes_the_two_dlls(windows: NewLines) -> Vec<core.compare.Difference> {
+    let refused = ["FAIL: $path is not in tools/release/windows-files.txt" for path in ADDED_DLLS]
+    let accepted = "ACCEPTED: ${std.text.join(ADDED_DLLS.to_vec(), " and ")}, not in tools/release/windows-files.txt, because a program of the compiler loads it"
+    [
+        after("== ${windows.package} (windows)", windows.name, NAME_IS_CHECKED),
+        core.compare.Difference { part: .Stdout, old: refused[0].clone(), new: accepted, why: TWO_DLLS_ARE_TAKEN, one_line: true },
+        core.compare.Difference { part: .Stdout, old: refused[1].clone(), new: "${windows.last_of_files}\n${right_links(46, .Windows)}\n${windows.commands}", why: TWO_DLLS_ARE_TAKEN, one_line: true },
+        after(windows.last_of_imports, "${windows.dlls}\nall checks passed", DLLS_ARE_CHECKED),
+        exit_becomes(1, 0, TWO_DLLS_ARE_TAKEN), differs(.Stderr, "refused: see the FAIL lines above\n", "", TWO_DLLS_ARE_TAKEN),
     ]
 }
 
@@ -265,17 +333,27 @@ const OLD_BUILD_REFUSAL: str = "refused: the Linux build failed, see out/release
 
 priv fn builds(r: ReleaseOf) -> Vec<core.compare.Case> {
     let (tar, zip, app) = (core.release.System.Linux.package(r.exe(), RELEASE_TAG), core.release.System.Windows.package(r.exe(), RELEASE_TAG), core.release.System.Macos.package(r.exe(), RELEASE_TAG))
-    let with_macos = r.built()
+    let with_macos = r.built_without_a_note()
     with_macos.append_move(r.accepted(.Macos))
+    with_macos.push(at_the_end_of_the_build("SimsBustinOut-linux-x64.tar.zst", [r.given(.Macos), r.built_for_windows()]))
+    with_macos.push(r.origins([r.given_line(.Macos), r.built_line(.Linux), r.built_line(.Windows)]))
     let linux_alone: Vec<core.compare.Difference> = [r.modes("none", ALL_THE_MODES)]
     linux_alone.append_move(r.accepted(.Linux))
+    let with_changes = linux_alone.clone()
+    with_changes.push(r.origins([r.built_line(.Linux)], " with changes"))
+    linux_alone.push(r.origins([r.built_line(.Linux)]))
     let given_both: Vec<core.compare.Difference> = [before("== $tar (linux)", "NOT CHECKED: the modes of recomp check, because this run does not build the linux package", NOTHING_BUILT_HERE)]
     given_both.append_move(r.accepted(.Linux))
     given_both.append_move(r.accepted(.Windows))
+    given_both.push(at_the_end_of_the_build("out/dist/$RELEASE_TAG/$tar", [r.given(.Linux), r.given(.Windows)]))
+    given_both.push(r.origins([r.given_line(.Linux), r.given_line(.Windows)]))
     let windows_alone: Vec<core.compare.Difference> = [before("== Windows build and package (windows-cross preset)", "NOT CHECKED: the modes of recomp check, because this run does not build the linux package", NOTHING_BUILT_HERE)]
     windows_alone.append_move(r.accepted(.Windows))
+    windows_alone.push(r.origins([r.built_line(.Windows)]))
+    windows_alone.push(at_the_end_of_the_build("SimsBustinOut.zip", [r.built_for_windows()]))
     let from_the_ledger: Vec<core.compare.Difference> = [r.modes("build, speed", "tools")]
     from_the_ledger.append_move(r.accepted(.Linux))
+    from_the_ledger.push(r.origins([r.built_line(.Linux)]))
     let the_same: Vec<core.compare.Difference> = [r.modes("none", ALL_THE_MODES)]
     [
         r.build("on_linux", [], ["--no-macos"], r.built()),
@@ -284,7 +362,7 @@ priv fn builds(r: ReleaseOf) -> Vec<core.compare.Case> {
         r.build("with_the_macos_package", ["--given", "macos"], ["--macos-zip", "given/$app"], with_macos),
         r.build("from_given_packages", ["--given", "linux", "--given", "windows"], ["--no-macos", "--linux-tar", "given/$tar", "--windows-zip", "given/$zip"], given_both),
         r.build("windows_alone", [], ["--only", "windows"], windows_alone),
-        r.build("with_changes", ["--fault", "changes"], ["--only", "linux"], linux_alone),
+        r.build("with_changes", ["--fault", "changes"], ["--only", "linux"], with_changes),
         r.build("modes_from_the_ledger", ["--built", "linux", "--passed", "build", "--passed", "speed", "--passed", "tools"], ["--only", "linux"], from_the_ledger),
         r.build("that_fails", ["--fault", "build-fails"], ["--no-macos"], the_same),
         r.build("after_a_mode_that_fails", ["--fault", "build-fails", "--fault", "speed-fails"], ["--no-macos"], [
@@ -308,7 +386,7 @@ priv fn builds(r: ReleaseOf) -> Vec<core.compare.Case> {
 
 priv fn publishes(r: ReleaseOf) -> Vec<core.compare.Case> {
     [
-        r.publish("dry_run", [], ["--dry-run"], r.built_and_checked_again()),
+        r.publish("dry_run", [], ["--dry-run"], r.built_and_checked_again("would run: ")),
         r.publish("release", [], [], r.built_and_checked_again()),
         r.publish("draft", [], ["--draft"], r.built_and_checked_again()),
         r.publish("that_gh_refuses", ["--fault", "gh-fails"], [], r.built_and_checked_again()),

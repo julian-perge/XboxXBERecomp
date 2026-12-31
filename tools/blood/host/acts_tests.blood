@@ -23,15 +23,17 @@ test "a look at the files counts what the first build left" {
         look_at_files("before", stage, mut start)?
         let work = "${stage.folder()}/compiler/work/Game"
         for name in OBJECTS { host.files.write("$work/$name", "compiled")?; host.files.write("$work/x86_recomp/$name", "compiled")? }
+        for name in ["x86_recomp.0.cpp", "x86_recomp/x86_func_mapping.cpp", "x86_recomp_shared.h", "Game_host.cpp"] { host.files.write("$work/$name", "a source")? }
         host.files.write("$work/c${host.files.name(OBJECTS[0])}.tmp", "half")?
         host.files.write("${stage.folder()}/Game_built.txt", "a stamp")?
         look_at_files("after", stage, mut start)?
         let half_written: Vec<str> = ["c${host.files.name(OBJECTS[0])}.tmp"]
         let library_time: Option<i64> = .Some(host.files.stat(stage.library())?.modified.ns)
         let stamp: Option<str> = .Some(host.files.sha256("${stage.folder()}/Game_built.txt")?)
-        assert start.files == .Some([
-            core.record.FilesSeen { when: "before", library_bytes: .Some(9), has_stamp: false, objects: 0, half_written: [], has_work_folder: false, library_time },
-            core.record.FilesSeen { when: "after", library_bytes: .Some(9), has_stamp: true, objects: 4, half_written, has_work_folder: true, library_time, stamp },
+        let compiled: Vec<core.record.ObjectSeen> = [core.record.ObjectSeen { name: name.clone(), time: host.files.stat("$work/$name")?.modified.ns } for name in host.files.below(work)? if [name.ends_with(object) for object in OBJECTS].contains(true)]
+        assert compiled.len() == 4 && start.files == .Some([
+            core.record.FilesSeen { when: "before", library_bytes: .Some(9), has_stamp: false, objects: 0, half_written: [], has_work_folder: false, library_time, compiled: .Some([]), sources: .Some(0) },
+            core.record.FilesSeen { when: "after", library_bytes: .Some(9), has_stamp: true, objects: 4, half_written, has_work_folder: true, library_time, stamp, compiled: .Some(compiled), sources: .Some(2) },
         ])
         host.files.remove_file(stage.library())?
         look_at_files("without", stage, mut start)?

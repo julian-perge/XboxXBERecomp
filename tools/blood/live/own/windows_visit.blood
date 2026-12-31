@@ -2,6 +2,10 @@
 namespace live.own.windows_visit
 
 const STATES: str = "[title]\ntype = \"u32\"\naddress = 0x00012000\nop = \">=\"\nvalue = 1\n\n[main_menu]\ntype = \"u32\"\naddress = 0x00012000\nop = \">=\"\nvalue = 2\n"
+const DEVICE: str = "device"
+const SOUND_ON: str = "on"
+const SOUND_OFF: str = "muted"
+const NOTE: str = "recomp/sound.json"
 const PICTURES_OF_THE_ROWS: Vec<str> = ["display/00-intro.png", "display/01-start.png", "panel.png", "display/03-aspect_ratio-4x3.png", "display/04-resolution-480x360.png", "display/05-display_mode-Borderless.png", "display/06-display_mode-Windowed.png"]
 
 priv fn tools() -> live.blood_program.Program { live.blood_program.of_a_game("windows_visit", [("tests/windows_visit/values.blood", "tools/game/values.blood")]) }
@@ -9,6 +13,7 @@ priv fn tools() -> live.blood_program.Program { live.blood_program.of_a_game("wi
 pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let flags: Vec<str> = ["-static", "-D_CRT_SECURE_NO_WARNINGS", "-luser32", "-lgdi32", "-lws2_32", "-ldxgi", "-lwinmm"]
     live.cxx.compile(mut place, "host", flags, ["tests/windows_visit/host.cpp", "runtime/bridge/bridge.cpp"])?
+    live.stand_ins.build(place.sdk)?
     tools().build(place.sdk)?
 }
 
@@ -21,7 +26,7 @@ priv fn Scene.of(place: live.place.Place, name: str) -> Scene needs { std.sys.En
     host.files.copy(live.cxx.program(place, "host"), "$built/Game.exe")?
     let files: Vec<(str, str)> = [
         ("$built/Game.dll", "a library"), ("$built/compiler/xbe_recomp.exe", "a translator"), ("$built/compiler/include/cpu/x86_ops.h", "int header;\n"), ("$checkout/assets/default.xbe", "a made-up XBE"),
-        ("$checkout/tools/states.toml", STATES), ("$checkout/workspace.blood", ""), ("$checkout/tools/game/values.blood", ""), ("$checkout/.gitignore", "/out/\n"),
+        ("$folder/$DEVICE", SOUND_ON), ("$checkout/tools/states.toml", STATES),("$checkout/workspace.blood", ""), ("$checkout/tools/game/values.blood", ""), ("$checkout/.gitignore", "/out/\n"),
     ]
     for (file, text) in files { host.files.write(file, text)? }
     host.program.must(["git", "init", "--quiet", "."], checkout, [])?
@@ -32,14 +37,34 @@ priv fn Scene.of(place: live.place.Place, name: str) -> Scene needs { std.sys.En
 
 priv fn Scene.evidence(s: Scene, mode: str) -> str { "${s.folder}/evidence-$mode" }
 
-priv fn Scene.check(s: Scene, place: live.place.Place, words: Vec<str>, faults: str) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+priv fn Scene.call(s: Scene, words: Vec<str>, faults: str) -> host.program.Call {
     let folder = live.place.native(s.folder)
     let all: Vec<str> = [s.checker.clone(), "check"]
     all.append_cloned(words)
     all.append_move(["--evidence", s.evidence(words[0])])
-    let env: Vec<(str, str)> = [("USERPROFILE", folder.clone()), ("LOCALAPPDATA", folder), ("RECOMP_TURN", ""), ("STAND_IN_FAULT", faults.clone())]
-    place.ended(host.program.Call { words: all, folder: s.checkout.clone(), env, limit_s: 150 })?
+    let env: Vec<(str, str)> = [("USERPROFILE", folder.clone()), ("LOCALAPPDATA", folder), ("RECOMP_TURN", ""), ("STAND_IN_FAULT", faults.clone()), (host.sound.STAND_IN, "${s.folder}/$DEVICE")]
+    host.program.Call { words: all, folder: s.checkout.clone(), env, limit_s: 150 }
 }
+
+/// What the owner of the computer has after a check: the sound as it was, no note about it, and the mouse where it was.
+priv fn Scene.of_the_owner(s: Scene, place: live.place.Place) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let mouse = place.ended(host.program.Call { words: [live.stand_ins.path(place.sdk), "mouse"], limit_s: 20 })?.stdout.trim()
+    "the device is ${host.files.read_text("${s.folder}/$DEVICE")?}, ${if host.files.is_there("${s.folder}/$NOTE")? { "a note" } else { "no note" }}, the mouse is at $mouse"
+}
+
+priv fn Scene.check(s: Scene, place: live.place.Place, mut c: live.checks.Checks, words: Vec<str>, faults: str) -> host.program.Ended needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let before = s.of_the_owner(place)?
+    let ended = place.ended(s.call(words, faults))?
+    c.equal("what the owner has after ${words[0]}${if faults.is_empty() { "" } else { " with $faults" }}", s.of_the_owner(place)?, before)
+    ended
+}
+
+priv fn Scene.walks(s: Scene, mode: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let file = "${s.evidence(mode)}/${host.walker.WALKS_FILE}"
+    if host.files.is_there(file)? { std.text.join(host.files.read_text(file)?.trim().lines(), ", ") } else { "none" }
+}
+
+priv fn Scene.starts(s: Scene, mode: str) -> str needs { std.sys.Fs } fails { core.Problem } { std.text.join([start.name.clone() for start in s.record(mode)?.starts], ", ") }
 
 priv fn Scene.record(s: Scene, mode: str) -> core.record.Record needs { std.sys.Fs } fails { core.Problem } { core.record.read(host.files.read_text("${s.evidence(mode)}/${core.record.FILE}")?)? }
 
@@ -56,7 +81,7 @@ priv fn fails_in(mut c: live.checks.Checks, ended: host.program.Ended, row: str,
 
 priv fn the_household(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let scene = Scene.of(place, "household")?
-    let ended = scene.check(place, ["household"], "")?
+    let ended = scene.check(place, mut c, ["household"], "")?
     let record = scene.record("household") catch { core.Problem { .. } => fail core.Problem { why: "the household ended with ${ended.exit} and no record: ${ended.stderr.trim()}" } }
     let first = record.start("vulkan") catch { core.evidence.Absent { field } => fail core.Problem { why: "the record has no $field: ${others(ended)}" } }
     let second = record.start("d3d12") catch { core.evidence.Absent { field } => fail core.Problem { why: "the record has no $field: ${others(ended)}" } }
@@ -67,23 +92,143 @@ priv fn the_household(place: live.place.Place, mut c: live.checks.Checks) needs 
     c.equal("the pictures of the HDR rows", std.text.join([picture.name.clone() for picture in second.pictures if picture.taken_as == .Window], " "), std.text.join(steps, " "))
     c.that(second.has_saved_game == .Some(true), "the second start has no saved game of the first one")
     c.that(host.files.names("${scene.checkout}/out/check")? == ["household"], "the hard disk of the first start is left beside the stage")
+    c.that(host.files.is_file("${scene.checkout}/out/check/household/hdd-of-the-first-start/E/UDATA/family")?, "the hard disk of the first start is not kept for the measurements")
+    c.equal("the walks of the household", scene.walks("household")?, "new_family, saved_family")
 }
 
 priv fn a_household_with_faults(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let scene = Scene.of(place, "faults")?
-    let ended = scene.check(place, ["household"], "keeps-its-frame hides-its-panel keeps-its-cursor has-no-big-icon")?
+    let ended = scene.check(place, mut c, ["household"], "hides-its-panel keeps-its-cursor has-no-big-icon")?
     c.that(ended.exit == 1, "a household with faults ended with ${ended.exit}: ${others(ended)}")
-    for (row, why) in [("household.boxes", "05-display_mode-Borderless: the picture is 480x360"), ("household.hdr", "does not show the settings panel"), ("household.cursor", "close"), ("household.window_icons", "big")] { fails_in(mut c, ended, row, why) }
+    for (row, why) in [("household.hdr", "does not show the settings panel"), ("household.cursor", "close"), ("household.window_icons", "big")] { fails_in(mut c, ended, row, why) }
+}
+
+/// A condition of the first start that failed must not cost the walk of the second one.
+priv fn a_first_start_that_fails(place: live.place.Place, mut c: live.checks.Checks, name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let (fault, row, why, walks) = match name {
+        "no intro" => ("shows-no-intro", "household.intro", "585 draws (at most 30)", "none")
+        "a wrong frame" => ("keeps-its-frame", "household.boxes", "05-display_mode-Borderless: the picture is 480x360", "new_family")
+        "a hang" => ("hangs-in-vulkan", "household.no_crash", "had to kill it", "new_family")
+        _ => ("leaves-in-vulkan", "household.no_crash", "code 7", "new_family")
+    }
+    let scene = Scene.of(place, "fails-$fault")?
+    let ended = scene.check(place, mut c, ["household"], fault)?
+    c.that(ended.exit == 1, "a household with $name ended with ${ended.exit}: ${others(ended)}")
+    fails_in(mut c, ended, row, why)
+    c.equal("the walks of a household with $name", scene.walks("household")?, walks)
+    c.equal("the starts of a household with $name", scene.starts("household")?, "vulkan")
+}
+
+priv fn the_same_scene_twice(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "city")?
+    let ended = scene.check(place, mut c, ["city"], "leaves-in-vulkan")?
+    c.that(ended.exit == 1, "a city whose first start fails ended with ${ended.exit}: ${others(ended)}")
+    c.equal("the starts of a city whose first start fails", scene.starts("city")?, "vulkan, d3d12")
+    c.equal("the walks of a city whose first start fails", scene.walks("city")?, "city, city")
+}
+
+priv fn not_judged(mut c: live.checks.Checks, ended: host.program.Ended, rows: Vec<str>) {
+    for row in rows {
+        let is_told = for line in ended.stdout.lines() { if line.starts_with("COULD NOT JUDGE Game $row: ") && line.contains("made-up cover") { break true } } else { false }
+        c.that(is_told, "$row does not say that another window lay over the game: ${others(ended)}")
+    }
+}
+
+/// Another window that also wants to be above all others lies over a part of the game.
+priv fn a_covered_game(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "covered")?
+    let first = scene.check(place, mut c, ["household"], "is-covered")?
+    c.that(first.exit == 3, "a household under another window ended with ${first.exit}: ${others(first)}")
+    c.equal("the walks of a household under another window", scene.walks("household")?, "none")
+    let second = scene.check(place, mut c, ["household"], "is-covered-in-direct3d")?
+    c.that(second.exit == 3, "a household whose second start is under another window ended with ${second.exit}: ${others(second)}")
+    not_judged(mut c, second, ["household.before_panel", "household.cursor"])
+    let pictures = [name.clone() for name in host.files.names("${scene.evidence("household")}/display")? if name.starts_with("2")]
+    c.equal("the pictures of the screen while another window lay over the game", std.text.join(pictures, ", "), "")
+}
+
+priv struct Stop { scene: Scene, words: Vec<str>, moment: str, before: str }
+
+priv fn Stop.of(place: live.place.Place, moment: str, words: Vec<str>) -> Stop needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "stop-${moment.replace(" ", "-")}")?
+    host.files.make_folder("${scene.folder}/recomp")?
+    Stop { scene: scene.clone(), words: words.clone(), moment: moment.clone(), before: scene.of_the_owner(place)? }
+}
+
+priv fn Stop.output(s: Stop) -> str { "${s.scene.folder}/output.txt" }
+
+priv fn Stop.begin(s: Stop) -> std.sys.IoChild needs { std.sys.Env, std.sys.Process } fails { core.Problem } { live.ctrl_c.begin(s.scene.call(s.words, ""), s.output())? }
+
+priv fn Stop.game(s: Stop) -> str { "${s.scene.checkout}/out/check/${if s.words[0] == "perf" { "perf" } else { "household" }}/game.pid" }
+
+/// The check waits for this lock before it touches the output device.
+priv fn Stop.hold_the_note(s: Stop) -> std.sys.Fs.Lock needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    std.sys.Fs.lock_path_within("${s.scene.folder}/recomp/sound", std.time.millis(10000)) catch { e => fail host.files.problem(e) }
+}
+
+priv fn Stop.judge(s: Stop, place: live.place.Place, mut c: live.checks.Checks, move child: std.sys.IoChild, pressed: Result<(), core.Problem>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let exit: Option<std.sys.Exit> = if pressed.is_ok() { live.ctrl_c.end_of(mut child) } else { .None }
+    child.abort()
+    let said = host.files.read_text(s.output())?
+    if pressed is .Err(core.Problem { why }) { fail core.Problem { why: "$why: $said" } }
+    c.that(exit == .Some(.Code(130)), "a check that was stopped ${s.moment} did not end with 130: $said")
+    c.equal("what the owner has after a stop ${s.moment}", s.scene.of_the_owner(place)?, s.before)
+    c.that(!host.files.is_there(s.game())?, "a check that was stopped ${s.moment} leaves its game")
+}
+
+const UNTIL_THE_CHECK_WAITS: i64 = 500
+
+priv fn a_stop_before_the_start(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let s = Stop.of(place, "before the start", ["household"])?
+    let lock = s.hold_the_note()?
+    let child = s.begin() catch { e => { std.sys.Fs.Lock.release(move lock); fail e } }
+    let pressed = try {
+        live.ctrl_c.until_file_has(s.output(), "The game starts in")?
+        std.sys.Clock.sleep(std.time.millis(UNTIL_THE_CHECK_WAITS))
+        live.ctrl_c.press(place, child.pid().to_u64())?
+    }
+    std.sys.Fs.Lock.release(move lock)
+    s.judge(place, mut c, move child, pressed)?
+}
+
+priv fn a_stop_beside_a_game(place: live.place.Place, mut c: live.checks.Checks, moment: str, mode: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let s = Stop.of(place, moment, [mode.clone()])?
+    let child = s.begin()?
+    let during = ""
+    let pressed = try {
+        live.ctrl_c.until_file_has(s.game(), "")?
+        during = host.files.read_text("${s.scene.folder}/$DEVICE")?
+        live.ctrl_c.press(place, child.pid().to_u64())?
+    }
+    s.judge(place, mut c, move child, pressed)?
+    c.equal("the device while a game runs", during, SOUND_OFF)
+}
+
+/// The game has ended, and the check waits to put the sound back.
+priv fn a_stop_after_the_last_game(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let s = Stop.of(place, "after the last game", WORDS_OF_A_SHORT_MEASUREMENT)?
+    let child = s.begin()?
+    let runs = try live.ctrl_c.until_file_has(s.game(), "")
+    let lock = s.hold_the_note() catch { e => { child.abort(); fail e } }
+    let pressed = try {
+        runs?
+        live.ctrl_c.until_file_is_gone(s.game())?
+        std.sys.Clock.sleep(std.time.millis(UNTIL_THE_CHECK_WAITS))
+        live.ctrl_c.press(place, child.pid().to_u64())?
+    }
+    std.sys.Fs.Lock.release(move lock)
+    s.judge(place, mut c, move child, pressed)?
 }
 
 priv fn a_measurement(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let scene = Scene.of(place, "perf")?
     let words: Vec<str> = ["perf", "--renderer", "d3d12", "--label", "pin", "--settle", "1", "--seconds", "2", "--draws", "585", "--uncapped"]
-    passes(mut c, scene.check(place, words, "")?, "perf", 12)
-    let limited = scene.check(place, words, "keeps-its-frame-limit")?
+    let whole = scene.check(place, mut c, words, "")?
+    passes(mut c, whole, "perf", 12)
+    let limited = scene.check(place, mut c, words,"keeps-its-frame-limit")?
     c.that(limited.exit == 1 && limited.stdout.contains("The visit ended early: the log did not say within 4 s that the frame limit is off"), "a game that keeps its frame limit ended with ${limited.exit}: ${others(limited)}")
     fails_in(mut c, limited, "perf.uncapped", "")
-    let without_a_label = scene.check(place, ["perf", "--renderer", "d3d12"], "")?
+    let without_a_label = scene.check(place, mut c, ["perf", "--renderer", "d3d12"], "")?
     c.that(without_a_label.exit == 2 && without_a_label.stderr.contains("the run has no --label"), "perf without a label ended with ${without_a_label.exit}: ${without_a_label.stderr}")
 }
 
@@ -93,7 +238,7 @@ const COLD_FAILURES: str = "recomp/cold-failures.jsonl"
 /// The game keeps what it compiled, so the second start is warm. A whole run after it needs no second start.
 priv fn a_cold_start(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let scene = Scene.of(place, "cold")?
-    let cold = scene.check(place, WORDS_OF_A_SHORT_MEASUREMENT, "starts-cold")?
+    let cold = scene.check(place, mut c, WORDS_OF_A_SHORT_MEASUREMENT, "starts-cold")?
     let lines = cold.stdout.trim().lines()
     let last = lines[lines.len() - 1].clone()
     c.that(cold.exit == 1 && last.starts_with("VERDICT fail: ") && last.contains(" shaders compiled; the second start, after this cold failure: VERDICT pass: ") && last.ends_with(", no shader compiled)"), "a cold start ended with ${cold.exit} and `$last`: ${cold.stderr}")
@@ -101,13 +246,15 @@ priv fn a_cold_start(place: live.place.Place, mut c: live.checks.Checks) needs {
     let kept = core.cold.read(host.files.read_text("${scene.folder}/$COLD_FAILURES")?, COLD_FAILURES)?
     c.that(kept.len() == 1 && kept[0].longest_ms == .Some(1096.7) && kept[0].shaders > 0, "the longest frame of the cold start is not kept")
     c.that(host.files.is_file("${scene.evidence("perf")}/second-start/${core.record.FILE}")?, "the second start has no record of its own")
-    let warm = scene.check(place, WORDS_OF_A_SHORT_MEASUREMENT, "starts-cold")?
+    c.equal("the walks of a cold start and of the start after it", scene.walks("perf")?, "saved_family, saved_family (second start after a cold failure)")
+    let warm = scene.check(place, mut c, WORDS_OF_A_SHORT_MEASUREMENT, "starts-cold")?
     c.that(warm.exit == 0 && !warm.stdout.contains("second start"), "a warm start after it ended with ${warm.exit}: ${others(warm)}")
 }
 
 priv fn the_turns(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let scene = Scene.of(place, "ab")?
-    passes(mut c, scene.check(place, ["ab", "--renderer", "vulkan", "--label", "pin", "--then-uncapped", "pin-free", "--seconds", "1", "--windows", "1"], "")?, "ab", 10)
+    let whole = scene.check(place, mut c, ["ab", "--renderer", "vulkan", "--label", "pin", "--then-uncapped", "pin-free", "--seconds", "1", "--windows", "1"], "")?
+    passes(mut c, whole, "ab", 10)
     let start = scene.record("ab")?.starts[0].clone()
     c.equal("the frames of ab", std.text.join([picture.name.clone() for picture in start.pictures], ", "), "frame 0, frame 1, frame 2, uncapped frame 1, uncapped frame 2")
     c.that((start.turns ?? []).len() == 4, "the record of ab does not have the 4 turns of both measurements")
@@ -115,15 +262,47 @@ priv fn the_turns(place: live.place.Place, mut c: live.checks.Checks) needs { st
 
 priv fn the_first_start(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let scene = Scene.of(place, "firststart")?
-    passes(mut c, scene.check(place, ["firststart"], "")?, "firststart", 10)
+    let whole = scene.check(place, mut c, ["firststart"], "")?
+    passes(mut c, whole, "firststart", 10)
     c.equal("the starts of firststart", std.text.join([start.name.clone() for start in scene.record("firststart")?.starts], ", "), "first, again, program, header, both, new time, no compiler")
 }
 
-pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+/// The log of this game says the right numbers of files, and its objects tell another story.
+priv fn a_first_start_with_faults(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "firststart-faults")?
+    let ended = scene.check(place, mut c, ["firststart"], "compiles-more-than-it-says keeps-a-stale-object")?
+    c.that(ended.exit == 1 && ended.stdout.contains("VERDICT fail: 7 passed, 3 failed, 0 could not be judged"), "a first start with other objects ended with ${ended.exit}: ${others(ended)}")
+    let whys: Vec<(str, str)> = [
+        ("firststart.program", "1 compiled files are not the ones of the start `again`: x86_recomp/x86_recomp.0.obj"), ("firststart.header", "1 compiled files are still the ones of the start `program`: x86_recomp/x86_recomp.0.obj"),
+        ("firststart.both", "1 compiled files are still the ones of the start `header`: x86_recomp/x86_recomp.0.obj"),
+    ]
+    for (row, why) in whys { fails_in(mut c, ended, row, why) }
+    let hidden = scene.check(place, mut c, ["firststart"], "builds-without-a-window")?
+    c.that(hidden.exit == 1 && hidden.stdout.contains("VERDICT fail: 6 passed, 4 failed, 0 could not be judged"), "a first start without the window of the build ended with ${hidden.exit}: ${others(hidden)}")
+    for row in ["firststart.window", "firststart.program", "firststart.header", "firststart.both"] { fails_in(mut c, hidden, row, "no window of the game while it builds has a class that ends in GameCode: made-up game of the visit") }
+}
+
+priv fn a_build_that_ends_early(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "early")?
+    let ended = scene.check(place, mut c, ["firststart"], "leaves-in-its-build")?
+    c.that(ended.exit == 1, "a firststart whose build ends early ended with ${ended.exit}: ${others(ended)}")
+    c.equal("the starts of a firststart whose build ends early", scene.starts("firststart")?, "first")
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     if c.starts("the household") { the_household(place, mut c)? }
     if c.starts("a household with faults") { a_household_with_faults(place, mut c)? }
+    for name in ["no intro", "a wrong frame", "a hang", "an early end"] { if c.starts("a first start with $name") { a_first_start_that_fails(place, mut c, name)? } }
+    if c.starts("a build that ends early") { a_build_that_ends_early(place, mut c)? }
+    if c.starts("the same scene twice") { the_same_scene_twice(place, mut c)? }
+    if c.starts("a covered game") { a_covered_game(place, mut c)? }
+    if c.starts("a stop before the start") { a_stop_before_the_start(place, mut c)? }
+    if c.starts("a stop beside a game") { a_stop_beside_a_game(place, mut c, "beside a game", "household")? }
+    if c.starts("a stop of all modes") { a_stop_beside_a_game(place, mut c, "in check all", "all")? }
+    if c.starts("a stop after the last game") { a_stop_after_the_last_game(place, mut c)? }
     if c.starts("a measurement") { a_measurement(place, mut c)? }
     if c.starts("a cold start") { a_cold_start(place, mut c)? }
     if c.starts("the turns") { the_turns(place, mut c)? }
     if c.starts("the first start") { the_first_start(place, mut c)? }
+    if c.starts("a first start with faults") { a_first_start_with_faults(place, mut c)? }
 }

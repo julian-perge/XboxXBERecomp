@@ -197,6 +197,41 @@ test "a folder that must be hidden stands in the visit" {
     assert faults_of(packed(.Tools, ["/a"])) == ["Linux tools: tools.hidden needs the folder /b hidden from the game, and nothing in the visit gives it"]
 }
 
+const AT_THE_END: str = "at the end"
+
+priv fn checked(judge: values.Judge, acts_of_the_first: Vec<values.Act>) -> Vec<str> {
+    let acts_of_the_second: Vec<values.Act> = [.Build(.LookAtFiles(AT_THE_END)), .Build(.WatchWindows { when: "in the build", until: values.LogLine { pattern: "ready" } })]
+    faults_of(values.Check {
+        mode: .FirstStart, rows: [row("firststart.first", .Host), values.Row { starts: ["second"], ..row("firststart.second", judge) }], visit: .Some(values.Visit { settings: "", switches: [], acts: acts_of_the_first.clone() })
+        later: [values.Visit { settings: "", switches: [], start: "second", code: .OfTheStartBefore, acts: acts_of_the_second }]
+    })
+}
+
+test "a row that compares two starts needs the look at the files in both, and a row about a class needs the watched windows" {
+    let missing = ["Linux firststart: firststart.second needs the look at the files at the end, and nothing in the visit gives it"]
+    let judges: Vec<values.Judge> = [
+        .LibrarySince { when: AT_THE_END, start: "first", is: .Same }, .ObjectsSince { when: AT_THE_END, start: "first", is: .Same }, .ObjectsSince { when: AT_THE_END, start: "second", is: .EachNew("first") },
+    ]
+    for judge in judges { assert checked(judge, [.Build(.LookAtFiles(AT_THE_END))]) == [] && checked(judge, []) == missing }
+    assert checked(.ObjectsSince { when: AT_THE_END, start: "third", is: .Same }, []) == ["Linux firststart: firststart.second names the start third, and no visit has it"]
+    assert checked(.WindowOfClass { when: "in the build", ends_in: "GameCode" }, []) == []
+    assert checked(.WindowOfClass { when: "later", ends_in: "GameCode" }, []) == ["Linux firststart: firststart.second needs the look at the windows later, and nothing in the visit gives it"]
+}
+
+test "a row about the compiler or the renderer of the app needs the look at the same moment" {
+    let acts: Vec<values.Act> = [.Build(.WatchCompilers { when: "in the build", until: values.LogLine { pattern: "ready" } }), .Build(.LookAtLibraries("in the play"))]
+    let with_rows: fn(Vec<values.Act>, str) -> values.Check = { acts, when => values.Check {
+        mode: .Tools, rows: [row("tools.compiler", .CompilerOfTheApp("in the build")), row("tools.moltenvk", .RendererOfTheApp(when.clone()))]
+        visit: .Some(values.Visit { settings: "", switches: [], acts: acts.clone() })
+    } }
+    assert faults_of(with_rows(acts, "in the play")) == []
+    assert faults_of(with_rows(acts, "later")) == ["Linux tools: tools.moltenvk needs the look at the libraries of the game later, and nothing in the visit gives it"]
+    assert faults_of(with_rows(acts[1..].to_vec(), "in the play")) == ["Linux tools: tools.compiler needs the look at the programs of the game in the build, and nothing in the visit gives it"]
+    let limited = values.LogLine { pattern: "ready", within: .Some(TIME) }
+    assert limits(with_rows([.Build(.WatchCompilers { when: "in the build", until: limited.clone() })], "")) == [TIME]
+    assert limits(with_rows([.Build(.WatchWindows { when: "in the build", until: limited })], "")) == [TIME]
+}
+
 test "a step of the release belongs to the modes that take it" {
     let package = packed(.Package, ["/a", "/b"])
     package.rows.append_move([row("package.check", .Released(.ReleaseCheck)), row("package.signature", .Released(.Signature))])
@@ -229,6 +264,38 @@ test "a visit stops only by a row of its own start" {
     }
     assert stops(["firststart.window"]) == [] && stops([]) == ["Linux firststart: the start second stops by no row"]
     assert stops(["firststart.files"]) == ["Linux firststart: the start second stops by firststart.files, which is no row of that start"]
+}
+
+const OPEN: values.LogLine = values.LogLine { pattern: "^open", within: .Some(TIME) }
+
+priv fn walk_after_a_build(counts: bool, held: Vec<str>) -> Vec<str> {
+    let walk = values.Act.Walk { walk: values.Walk { name: "room", counts, steps: [] } }
+    let look = values.Act.Build { act: .LookAtFiles("after") }
+    let check = values.Check {
+        mode: .Package
+        rows: [
+            row("package.stage", .StageWithoutLibrary), row("package.open", .Logged(OPEN)), row("package.files", .All([.Logged(OPEN), .Files { when: "after", facts: [] }])), row("package.pictures", .PictureExists("page")),
+            row("package.script", .LauncherScript(["pad start"])), row("package.settings", .SettingsLoaded(["a = 1"])), row("package.waits", .NotLogged { pattern: "^renderer", before: .Some("^a") }), row("package.window", .WindowShown("open")),
+            row("package.crash", .NoCrash), row("package.walk", .Walk("room")), row("package.scene", .Files { when: "in the room", facts: [] }),
+        ]
+        visit: .Some(values.Visit {
+            settings: "", switches: [], code: .Compiler, launcher_script: ["pad start"]
+            acts: [
+                .WaitForLine(OPEN), .Build(.LookAtWindows("open")), .KeepPicture { picture: "page", file: "page.png" }, look, .Pad(.Press { button: "a", time: values.Seconds { count: 0.3 } }), .MustHold(held.clone()), walk, .Build(.LookAtFiles("in the room")),
+            ]
+        })
+    }
+    faults_of(check)
+}
+
+priv fn no_look_at(id: str) -> str { "Linux package: the start first takes a counted walk and does not look first if $id holds" }
+
+test "a visit takes no counted walk before it has looked at each row that may have failed by then" {
+    let known: Vec<str> = ["package.files", "package.pictures", "package.script", "package.settings", "package.waits", "package.window"]
+    assert walk_after_a_build(true, known) == []
+    assert walk_after_a_build(true, ["package.walk"]) == [no_look_at(id) for id in known]
+    for id in known { assert walk_after_a_build(true, [one.clone() for one in known if one != id]) == [no_look_at(id)] }
+    assert walk_after_a_build(false, ["package.walk"]) == []
 }
 
 test "a mode builds the code of its game when a start gets the compiler" {

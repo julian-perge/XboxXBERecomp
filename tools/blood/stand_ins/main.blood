@@ -51,6 +51,13 @@ pub enum Command {
     MacApp(stand_ins.mac_app.Options)
     /// Run a command that builds the compiler of a macOS package, with stand-ins for curl and cmake, and list its calls
     MacCompiler(stand_ins.mac_compiler.Options)
+    /// Press Ctrl+C in the console of a program, on Windows
+    CtrlC {
+        @cli.Command(positional: true)
+        pid: u64
+    }
+    /// Say where the mouse is, on Windows
+    Mouse
     /// Say the windows of a program as a check sees them
     Windows {
         @cli.Command(positional: true)
@@ -58,7 +65,7 @@ pub enum Command {
     }
 }
 
-priv fn run(command: Command) -> u8 needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem } {
+priv fn run(command: Command) -> u8 needs { host.system.System, stand_ins.console.Api, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem } {
     match command {
         .Pack(options) => stand_ins.pack.run(options)?,
         .Release(options) => stand_ins.release.run(options)?,
@@ -79,6 +86,8 @@ priv fn run(command: Command) -> u8 needs { host.system.System, std.sys.Clock, s
         .WalkLog(options) => stand_ins.walk_script.follow_log(options)?,
         .MacApp(options) => stand_ins.mac_app.run(options)?,
         .MacCompiler(options) => stand_ins.mac_compiler.run(options)?,
+        .CtrlC(pid) => stand_ins.console.press_ctrl_c(pid)?,
+        .Mouse => { let (x, y) = host.system.System.mouse()?; say("$x,$y\n")?; 0 }
         .Windows(pid) => say_windows(pid)?,
     }
 }
@@ -140,7 +149,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
         if stand_ins.guest.TOOLS.to_vec().contains(name) { return stand_ins.guest.tool(name)? }
         if name == stand_ins.game.NAME && !std.os.args().is_empty() { return provide { std.os.Libc } { stand_ins.game.prepare()? } }
         if stand_ins.guest.GAMES.to_vec().contains(name) { return stand_ins.guest.play()? }
-        provide { host.system.System.Native, host.macos.Api, host.windows.Api } { run(cli.parse_versioned<Command>("stand_ins", "", std.os.args())?)? }
+        provide { host.system.System.Native, host.macos.Api, host.windows.Api, stand_ins.console.Api } { run(cli.parse_versioned<Command>("stand_ins", "", std.os.args())?)? }
     } catch {
         core.Problem { why } => { std.sys.Stdio.eprintln("the scene is broken: $why"); BROKEN_SCENE }
         usage => { let _ = cli.report(usage); BROKEN_SCENE }

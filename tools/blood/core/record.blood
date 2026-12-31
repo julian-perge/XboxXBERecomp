@@ -93,9 +93,29 @@ pub struct Start {
     pub icons: Option<IconsSeen> = .None
     pub measured: Option<Measured> = .None
     pub uncapped_after: Option<f64> = .None
+    pub ran: Option<Vec<FilesOfTheApp>> = .None
+    pub loaded: Option<Vec<FilesOfTheApp>> = .None
     pub sent: Option<Vec<PadSent>> = .None
     pub ended_at: Option<str> = .None
+    /// The visit ended because of what ran beside it or lay over its window, so that it takes no counted walk for nothing.
+    pub ended_beside: Option<bool> = .None
+    pub covered: Option<Vec<Covered>> = .None
 }
+
+/// Other windows lay over the window of the game while it had to be above all others. `by` has their classes. With a
+/// `picture`, the check wanted a picture of the screen then and took none, because it would show those windows.
+@derive(Eq, Show, std.Json)
+pub struct Covered { pub at: f64, pub by: Vec<str>, pub picture: Option<str> = .None }
+
+pub fn Covered.text(c: Covered) -> str { "the window of the game was not above all others: ${std.text.join(c.by, ", ")} lay over it" }
+
+pub fn Start.was_covered(s: Start) -> Option<str> {
+    for one in s.covered ?? [] { if one.picture.is_none() { return .Some("${one.text()} at ${std.text.fmt_f64_fixed(one.at, 0)} s") } }
+    .None
+}
+
+@derive(Eq, Show, std.Json)
+pub struct FilesOfTheApp { pub when: str, pub app: str, pub looks: u64, pub files: Vec<str> }
 
 /// A state of the virtual pad that the check wrote. The times count from the start of the game, and `log_line` is the length of the log then.
 @derive(Eq, Show, std.Json)
@@ -119,13 +139,17 @@ pub struct IconsSeen { pub has_small: bool, pub has_big: bool }
 pub struct TurnSeen { pub logged_after: f64 }
 
 @derive(Eq, Show, std.Json)
-pub struct HiddenFolder { pub path: str, pub is_there: bool, pub names_that_the_app_sees: Option<u64> }
+pub struct HiddenFolder { pub path: str, pub is_there: bool, pub names_that_the_app_sees: Option<u64>, pub refusal: Option<str> = .None }
 
 @derive(Copy, Eq, Show, std.Json)
 pub struct StepSeen { pub step: values.ReleaseStep, pub exit: u64 }
 
 @derive(Eq, Show, std.Json)
-pub struct WindowsSeen { pub when: str, pub is_running: bool, pub sizes: Vec<values.Size> }
+pub struct WindowsSeen { pub when: str, pub is_running: bool, pub sizes: Vec<values.Size>, pub classes: Option<Vec<str>> = .None }
+
+/// `time` counts nanoseconds since 1970.
+@derive(Eq, Show, std.Json)
+pub struct ObjectSeen { pub name: str, pub time: i64 }
 
 @derive(Eq, Show, std.Json)
 pub struct FilesSeen {
@@ -139,6 +163,9 @@ pub struct FilesSeen {
     pub library_time: Option<i64> = .None
     /// The SHA-256 of the file of the stamp.
     pub stamp: Option<str> = .None
+    pub compiled: Option<Vec<ObjectSeen>> = .None
+    /// The sources that the translator of the game code wrote.
+    pub sources: Option<u64> = .None
 }
 
 @derive(Eq, Show, std.Json)
@@ -233,7 +260,7 @@ pub struct Camera { pub measured: Vec<CameraAtCap>, pub interruptions: Option<u6
 pub struct CameraAtCap { pub setting: u64, pub fps: f64, pub zoom: f64, pub turn: f64, pub menu_moves: f64, pub menu_held: Option<f64> }
 
 @derive(Eq, Show, std.Json)
-pub struct Disturbance { pub at: f64, pub load: Option<f64>, pub programs: Vec<str> }
+pub struct Disturbance { pub at: f64, pub load: Option<f64>, pub programs: Vec<str>, pub pids: Option<Vec<u64>> = .None }
 
 pub fn Record.text(r: Record) -> str { std.json.encode(r) }
 
@@ -253,7 +280,10 @@ priv fn only<T: std.Clone>(found: Vec<T>, what: str) -> T fails { core.evidence.
 
 pub fn Record.start(r: Record, name: str) -> Start fails { core.evidence.Absent } { only([one.clone() for one in r.starts if one.name == name], "start `$name`")? }
 
-pub fn Start.picture(s: Start, name: str) -> Picture fails { core.evidence.Absent } { only([one.clone() for one in s.pictures if one.name == name], "picture `$name`")? }
+pub fn Start.picture(s: Start, name: str) -> Picture fails { core.evidence.Absent } {
+    for one in s.covered ?? [] { if one.picture is .Some(wanted) && wanted == name { fail core.evidence.Absent { field: "picture `$name`: ${one.text()}" } } }
+    only([one.clone() for one in s.pictures if one.name == name], "picture `$name`")?
+}
 
 pub fn Start.mark(s: Start, name: str) -> Mark fails { core.evidence.Absent } {
     only([one.clone() for one in needed(s.marks, "marks of a walk")? if one.name == name], "mark `$name`")?
