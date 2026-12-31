@@ -1,0 +1,80 @@
+namespace recomp.check_mode
+
+@derive(cli.Command)
+pub struct Options {
+    /// Judge this record, or the folder that an old check left, and start no game
+    @cli.Command(value_name: "FOLDER")
+    replay: Option<str>
+    /// Run the mode although it has passed on this commit, for this reason
+    @cli.Command(value_name: "REASON")
+    again: Option<str>
+    /// Write the record into this folder
+    @cli.Command(value_name: "FOLDER")
+    evidence: Option<str>
+    /// Take the program of this unpacked release package and not the built one
+    @cli.Command(value_name: "FOLDER")
+    package: Option<str>
+}
+
+pub struct Place { pub checkout: str, pub program: str, pub stage: host.stage.Stage, pub folder: str, pub round: host.walker.Round }
+
+pub fn check_of(mode: values.Mode) -> values.Check fails { cli.Usage } {
+    let here = values.System.here()
+    let modes = std.text.join([check.mode.name() for check in game.GAME.checks.on(here)], ", ")
+    let .Some(check) = core.criteria.find(game.GAME, mode, here) else { fail cli.refuse("${game.GAME.program} has no mode ${mode.name()} on ${here.name()}. It has ${if modes.is_empty() { "none" } else { modes }}") }
+    let missing = core.criteria.not_ported(check)
+    if !missing.is_empty() { fail cli.refuse("the mode ${mode.name()} is not in Blood yet: ${missing.len()} of its criteria have no judge") }
+    check
+}
+
+pub fn run(mode: values.Mode, options: Options) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, core.Problem, core.run.Interrupted } {
+    let check = check_of(mode)?
+    if options.replay is .Some(folder) { return .Judged(replay(mode, folder)?) }
+    let checkout = host.sdk.game_folder()?
+    match host.ledger.plan(checkout, mode, words_of(options), options.again)? {
+        .Proven(pass) => { recomp.say("${pass.verdict} (from the ledger, ${pass.date})")?; return .Ended(0) }
+        .Run | .RunAgain { .. } => {}
+    }
+    let turn = host.turn.take(mode.name())?
+    let judged: Result<core.Report, core.run.Broken> = try { .Ok(in_turn(check, checkout, options)?) } catch {
+        core.Problem { why } => .Err(.Problem(why)),
+        core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
+    }
+    turn.release()
+    match judged { .Ok(report) => .Judged(report), .Err(broken) => broken.raise()? }
+}
+
+pub fn replay(mode: values.Mode, folder: str) -> core.Report needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let stored = host.evidence.load(folder)?
+    let root = folder.clone()
+    let judged = provide { host.evidence.Folder(move root) } {
+        let record = stored ?? core.old_evidence.record(game.GAME, mode, values.System.here())?
+        core.judge.record(game.GAME, record)?
+    }
+    for line in judged.told { recomp.say(line)? }
+    judged.report
+}
+
+pub fn in_turn(check: values.Check, checkout: str, options: Options) -> core.Report needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+    let place = place(check, checkout, options)?
+    let record = drive(check, place, options)?
+    host.evidence.save(place.folder, record)?
+    let report = replay(check.mode, place.folder)?
+    if record.made is .Some(made) {
+        if core.ledger.Pass.of(made, record, place.folder, report, options.again) is .Some(pass) { host.ledger.add(pass)? }
+    }
+    report
+}
+
+priv fn drive(check: values.Check, place: Place, options: Options) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+    match check.mode {
+        .Build => recomp.check_build.drive(check, place)?,
+        .Household | .Scene => recomp.check_scene.drive(check, place)?,
+        .Speed => recomp.check_speed.drive(check, place, options)?,
+        _ => fail core.Problem { why: "no part of the port has written the mode ${check.mode.name()} yet" },
+    }
+}
+
+priv fn words_of(options: Options) -> Vec<str> { if options.package is .Some(folder) { ["--package", folder.clone()] } else { [] } }
+
+priv fn place(check: values.Check, checkout: str, options: Options) -> Place needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } { core.unwritten("P12") }

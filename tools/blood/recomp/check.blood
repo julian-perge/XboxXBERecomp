@@ -2,6 +2,23 @@ namespace recomp.check
 
 @derive(cli.Command)
 pub enum Command {
+    @cli.Command(root: true)
+    Modes {
+        /// Print the modes that this game has on this computer
+        list: bool
+    }
+    /// The build, and what the built program holds and needs
+    Build(recomp.check_mode.Options)
+    /// A new family up to its loaded household
+    Household(recomp.check_mode.Options)
+    /// A new game up to its first room
+    Scene(recomp.check_mode.Options)
+    /// The rate of the game, of its sound and of its camera at each frame limit
+    Speed(recomp.check_mode.Options)
+    /// How far the camera and the menus of a running game move in a fixed time
+    Camera(recomp.check_speed.Camera)
+    /// Each mode of a round, one after the other
+    All(recomp.check_mode.Options)
     /// How the program ends without a disc, without graphics and without game code. It never runs the XBE.
     ExitCodes {
         /// The built program
@@ -13,13 +30,32 @@ pub enum Command {
     }
 }
 
-pub fn run(command: Command) -> core.Report needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
-    match command {
-        .ExitCodes { program, assets } => {
-            let place = live.place.Place.of(host.sdk.folder()?, "check-exit-codes")
-            let (criteria, lines) = live.start.exit_codes(host.files.absolute(program)?, assets, mut place)?
-            recomp.say(place.log)?
-            core.Report.of(game.GAME.program, criteria, lines)
+pub fn run(command: Command) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, core.Problem } {
+    try {
+        match command {
+            .Modes(list) => if list { modes()? } else { .Judged(recomp.check_all.run(recomp.check_mode.Options { replay: .None, again: .None, evidence: .None, package: .None })?) },
+            .Build(options) => recomp.check_mode.run(.Build, options)?,
+            .Household(options) => recomp.check_mode.run(.Household, options)?,
+            .Scene(options) => recomp.check_mode.run(.Scene, options)?,
+            .Speed(options) => recomp.check_mode.run(.Speed, options)?,
+            .Camera(options) => .Judged(recomp.check_speed.camera(options)?),
+            .All(options) => .Judged(recomp.check_all.run(options)?),
+            .ExitCodes { program, assets } => .Judged(exit_codes(program, assets)?),
         }
+    } catch {
+        core.run.Interrupted { signal } => .Ended(core.run.Interrupted { signal }.exit_code()),
+        e => fail e,
     }
+}
+
+priv fn modes() -> recomp.Done needs { std.sys.Stdio } fails { core.Problem } {
+    for check in game.GAME.checks.on(.here()) { recomp.say(check.mode.name())? }
+    .Data
+}
+
+priv fn exit_codes(program: str, assets: str) -> core.Report needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let place = live.place.Place.of(host.sdk.folder()?, "check-exit-codes")
+    let (criteria, lines) = live.start.exit_codes(host.files.absolute(program)?, assets, mut place)?
+    recomp.say(place.log)?
+    core.Report.of(game.GAME.program, criteria, lines)
 }
