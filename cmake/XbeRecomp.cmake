@@ -175,8 +175,8 @@ set(XBE_COMPILER_DIR ${CMAKE_BINARY_DIR}/compiler)
 get_filename_component(XBE_LLVM_BIN ${CMAKE_CXX_COMPILER} DIRECTORY)
 # A Windows host and a cross build (cmake/XbeWindowsCross.cmake) differ in the xbe_recomp the build runs, the program
 # that makes code.lib and the source of the compiler folder's programs. A cross build also puts the Visual C++ runtime
-# DLLs beside the executables and in the compiler folder. On a Windows host release.bat adds them in both places when
-# it packs the zip.
+# DLLs beside the executables and in the compiler folder. On a Windows host `recomp release pack windows` adds them in
+# both places when it packs the zip.
 if(WIN32 AND CMAKE_HOST_WIN32)
     set(XBE_RECOMP_RUN xbe_recomp)
     set(XBE_RECOMP_RUN_DEPENDS xbe_recomp)
