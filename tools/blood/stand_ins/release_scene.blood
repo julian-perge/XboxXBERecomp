@@ -29,10 +29,11 @@ pub struct Options {
 
 const FAULTS_OF_A_PACKAGE: Vec<str> = [
     "glibc", "glibcxx", "cxxabi", "import", "needed", "minos", "homebrew", "one-more", "one-less", "mode", "link-out", "no-manifest", "other-version", "other-xbe", "game-code", "no-option", "game-file",
-    "compiler-imports", "compiler-imports-missing",
+    "compiler-imports", "compiler-imports-missing", "compiler-circle",
 ]
 const FAULTS_OF_THE_CHECKOUT: Vec<str> = [
     "changes", "other-head", "tag-there", "tag-pushed", "no-notes", "gh-has-the-release", "gh-is-broken", "gh-fails", "build-fails", "no-image", "not-the-game", "not-ported", "speed-fails", "compiler-fails",
+    "head-moves", "stopped", "newer-glibc",
 ]
 
 const TAG: str = "v1.2.3-jp.4"
@@ -48,7 +49,8 @@ const BIN: str = "out/bin"
 const LIBRARIES: str = "out/libraries"
 const APP: str = "out/ready/app"
 const GIVEN: str = "given"
-const TOOLS: [str; 8] = ["cmake", "ldd", "ditto", "podman", "gh", "git", "uv", "blood"]
+const WENT_ON: str = "out/went-on"
+const TOOLS: [str; 9] = ["cmake", "ldd", "ditto", "podman", "gh", "git", "uv", "blood", "getconf"]
 
 const TOOL: str = r#"#!/bin/bash
 set -e
@@ -73,13 +75,20 @@ case "$name" in
         note
         case "$1" in
             image) if fails no-image; then exit 1; fi ;;
-            run) while [ "$1" != bash ]; do shift; done; "$@" ;;
+            run)
+                while [ "$1" != bash ]; do shift; done
+                if fails stopped; then kill -TERM "$(ps -o ppid= -p "$PPID" | tr -d ' ')"; sleep 3; echo "it went on" > out/went-on; exit 1; fi
+                "$@" ;;
         esac ;;
+    getconf)
+        if [ "$1" != GNU_LIBC_VERSION ]; then exec /usr/bin/getconf "$@"; fi
+        if fails newer-glibc; then echo "glibc 2.43"; else echo "glibc 2.35"; fi ;;
     gh)
         note
         case "$1 $2" in
             "release view")
                 if fails gh-has-the-release; then exit 0; fi
+                if fails head-moves; then "$REAL_GIT" -c user.name=a -c user.email=a@example.com commit --quiet --allow-empty --message "one more"; fi
                 if fails gh-is-broken; then echo "HTTP 502: Bad Gateway" >&2; else echo "release not found" >&2; fi
                 exit 1 ;;
             *) if fails gh-fails; then exit 1; fi; echo "https://github.com/made/up" ;;
@@ -187,6 +196,7 @@ priv fn Scene.items(s: Scene, system: core.release.System, version: str) -> Vec<
     if s.has("game-file") { out.push(host.archive.Item.file("${top}assets/default.xbe", std.bytes.of_str("a game\n"))) }
     if s.has("no-manifest") { out = [item.clone() for item in out if !item.path.ends_with(core.launcher_file.MANIFEST)] }
     if s.has("mode") { out = [host.archive.Item { mode: if item.path.ends_with("compiler/clang") { 0o644 } else { item.mode }, ..item.clone() } for item in out] }
+    if s.has("compiler-circle") { out = [if item.path.ends_with("compiler/clang") { host.archive.Item { path: item.path.clone(), mode: 0o755, content: .Link("clang") } } else { item.clone() } for item in out] }
     if s.has("link-out") { out = [if item.path.ends_with("THIRD_PARTY.txt") { host.archive.Item { path: item.path.clone(), mode: 0o755, content: .Link("../../../../../outside.txt") } } else { item.clone() } for item in out] }
     out
 }
@@ -377,6 +387,7 @@ pub fn run(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
         bytes.push(std.text.join([host.files.sha256(package)? for package in packages()?], " "))
         if options.times > 1 { stand_ins.say(if bytes[0] == bytes[bytes.len() - 1] && !bytes[0].is_empty() { "the packages have the bytes of the first run\n" } else { "the packages have other bytes than in the first run\n" })? }
     }
+    if host.files.is_file(WENT_ON)? { stand_ins.say("the build went on after the stop\n")? }
     if host.files.is_file(CALLS)? { stand_ins.say("calls:\n${host.files.read_text(CALLS)?.replace(here, "{game}")}")? }
 
     for (name, content) in lists_before {
