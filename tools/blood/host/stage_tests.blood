@@ -137,6 +137,26 @@ test "a new checkout and an app start with the shaders of the game, and the firs
     }
 }
 
+test "a shader cache of a game that is no real folder is refused by its path, and nothing is written behind it" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        provide { std.sys.Env.Overlay(state_in(root)?) } {
+            let contents = built(root)?
+            let other = shader_cache_of("Another", "$root/built")?
+            let folder = host.files.parent(other)
+            host.system.System.link_folder("$folder/Game", other)?
+            host.files.write("$folder/AFile", "no folder")?
+            let stage = Stage.of("$root/checkout", "household")?
+            assert (try stage.fill(contents, .OfTheBuild)) is .Err(core.Problem { why }) && why.starts_with("$folder/Game is no real folder. ")
+            assert host.files.names(other)?.is_empty()
+            assert (try shader_cache_of("AFile", "$root/built")) is .Err(core.Problem { why }) && why.starts_with("$folder/AFile is no real folder. ")
+        }
+    }
+}
+
 test "a game that writes in its stage changes no save and no compiler behind a link" {
     provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
         let dir = std.r#test.TempDir.new()?
