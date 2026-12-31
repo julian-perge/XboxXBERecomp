@@ -146,6 +146,7 @@ priv fn digest(case: core.compare.Case, places: Places, files: Vec<Input>) -> st
 }
 
 priv fn verdict(tool: core.compare.Tool, case: core.compare.Case, places: Places, record: bool) -> core.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if case.other_system(std.os.target()) is .Some(why) { return .NotRun(why.clone()) }
     if case.needs_game() && places.kept.is_none() { return .NotRun(core.compare.NO_GAME) }
     if case.disk.reason() is .Some(why) && host.files.has_case(places.root)? != (case.disk == .WithCase) { return .NotRun(why) }
     let files = inputs(case, places)?
@@ -226,15 +227,22 @@ priv fn setting(case: core.compare.Case, places: Places, files: Vec<Input>, belo
     for file in files { host.files.write(std.path.join(folder, file.path), file.bytes)? }
     let (start, game) = if case.start_in is .Game { (folder.clone(), ".") } else { (places.root.clone(), below.clone()) }
     if !case.prepare.is_empty() { let _ = host.program.must(filled(own_words(case.prepare)?, places, game), start, TERMINAL)? }
-    Setting { game: folder, start, line: filled(words, places, game) }
+    Setting { game: folder, start, line: filled(through(case, words), places, game) }
 }
 
 priv fn filled(words: Vec<str>, places: Places, game: str) -> Vec<str> {
     [word.replace("{game}", game).replace("{sdk}", places.sdk).replace("{repo}", places.root).replace("{records}", places.kept ?? "{records}") for word in words]
 }
 
+priv fn through(case: core.compare.Case, words: Vec<str>) -> Vec<str> {
+    let out = case.through.clone()
+    out.append_cloned(words)
+    out
+}
+
 /// Runs both sides in turn, each time in a new copy of the game folder.
 priv fn timed(case: core.compare.Case, places: Places) -> core.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    if case.other_system(std.os.target()) is .Some(why) { return .NotRun(why.clone()) }
     if case.needs_game() && places.kept.is_none() { return .NotRun(core.compare.NO_GAME) }
     let files = inputs(case, places)?
     let words = own_words(case.new)?
