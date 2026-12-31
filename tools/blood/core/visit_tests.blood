@@ -84,17 +84,15 @@ priv fn record_of(start: core.record.Start) -> core.record.Record {
     core.record.Record { version: core.record.VERSION, writer: .Driver, mode: .Household, system: .Linux, game: "Game", options: [], made: .None, build: .None, starts: [start.clone()] }
 }
 
-priv fn told_of(record: core.record.Record, wanted: values.Judge, log: Option<str>) -> str { told_from(.AFolder, record, wanted, log) }
-
-priv fn input_of(from: core.judge.From, record: core.record.Record, log: Option<str>) -> core.judge.Input {
+priv fn input_of(record: core.record.Record, log: Option<str>) -> core.judge.Input {
     let game = game_with([])
     let start = if record.starts.is_empty() { core.record.Start.with_nothing("first") } else { record.starts[0].clone() }
     let lines: Option<Vec<core.log.Line>> = if log is .Some(text) { .Some(core.log.lines(text)) } else { .None }
-    core.judge.Input { game: game.clone(), check: game.checks.linux[0].clone(), run: run(), record: record.clone(), start, log: lines, from }
+    core.judge.Input { game: game.clone(), check: game.checks.linux[0].clone(), run: run(), record: record.clone(), start, log: lines }
 }
 
-priv fn told_from(from: core.judge.From, record: core.record.Record, wanted: values.Judge, log: Option<str>) -> str {
-    let input = input_of(from, record, log)
+priv fn told_of(record: core.record.Record, wanted: values.Judge, log: Option<str>) -> str {
+    let input = input_of(record, log)
     let verdict = try { judge(wanted, input)? } catch { core.Problem { why } => .CouldNotJudge(why.clone()), core.evidence.Absent { field } => .CouldNotJudge("no $field") }
     match verdict.must_say() { .Pass(_) => "pass", .Fail(why) => "FAIL $why", .NotRun(why) => "not run: $why", .CouldNotJudge(why) => "open: $why" }
 }
@@ -115,7 +113,7 @@ test "a run in which each criterion holds passes each" {
 }
 
 test "a pass says what it saw, and a value stands beside its limit" {
-    let input = input_of(.AFolder, record_of(whole_start()), .Some(GOOD_LOG))
+    let input = input_of(record_of(whole_start()), .Some(GOOD_LOG))
     let cases: Vec<(values.Judge, str)> = [
         (.Host, "the log is of Linux")
         (.StageReady, "a stage in out/check, with the library of the game code")
@@ -144,7 +142,7 @@ test "a walk says the time and the presses of each state that it reached, and no
         call(0.0, "status", "{}"), call(1.0, "press start --frames 8 --until title", "{}"), call(1.5, "wait --until title --frames 50", "{}"), call(10.0, "press start --frames 8 --until title", "{}"),
         call(11.0, "press up --frames 8", "{}"), call(12.0, "wait --until ready --frames 60", "{}"), call(20.0, "press b --frames 8 --until title", "{}"),
     ]
-    let input = input_of(.AFolder, record_of(core.record.Start { calls: .Some(calls), walks: .Some([end_of("to the title", 3), end_of("back", 1)]), ..whole_start() }), .None)
+    let input = input_of(record_of(core.record.Start { calls: .Some(calls), walks: .Some([end_of("to the title", 3), end_of("back", 1)]), ..whole_start() }), .None)
     input.check = values.Check { visit: .Some(values.Visit { settings: "", switches: [], acts: [.Walk(walks[0].clone()), .Walk(walks[1].clone())] }), ..input.check.clone() }
     assert judge(.Walk("to the title"), input)?.text() == "3 steps, title 9.5 s (2 presses), ready 0.5 s"
     assert judge(.Walk("back"), input)?.text() == "1 step, title 0.5 s (1 press)"
@@ -165,14 +163,17 @@ test "the log names the system of the record" {
     assert told_with_log(.Host, "[ 0.1] a") == "open: no the line `OS: ...` of the log"
 }
 
-test "only the build that ran just now needs no line of its system" {
-    let here = values.System.here()
-    let other: values.System = if here is .Linux { .Macos } else { .Linux }
-    let of_a_build = core.record.Record { mode: .Build, system: here, starts: [], ..record_of(whole_start()) }
-    assert told_from(.ThisRun, of_a_build, .Host, .None) == "pass"
-    assert told_from(.ThisRun, core.record.Record { system: other, ..of_a_build.clone() }, .Host, .None) == "FAIL the build ran on ${here.name()}, and the record is of ${other.name()}"
-    assert told_from(.AFolder, of_a_build, .Host, .None) == "open: no the log of the game"
-    assert told_from(.ThisRun, core.record.Record { mode: .Household, ..of_a_build }, .Host, .None) == "open: no the log of the game"
+priv fn host_of_a_build(ran_on: Option<str>) -> str {
+    let build = core.record.Build { exit: .Some(0), xbe_sha1: .None, program: .None, ran_on: ran_on.clone() }
+    told_of(core.record.Record { mode: .Build, build: .Some(build), starts: [], ..record_of(whole_start()) }, .Host, .None)
+}
+
+test "a record of a build passes on the system that the build wrote down, and only on that one" {
+    assert host_of_a_build(.Some("Linux 7.0.0")) == "pass"
+    assert host_of_a_build(.Some("macOS 26.1")) == "FAIL the build ran on macOS, and the record is of Linux"
+    assert host_of_a_build(.Some("Windows_NT")) == "FAIL the build ran on Windows, and the record is of Linux"
+    assert host_of_a_build(.None) == "open: no the system that the build ran on"
+    assert host_of_a_build(.Some("")) == "open: no the name of the system that the build ran on"
 }
 
 priv fn in_folder(folder: str, has_library: Option<bool>) -> core.record.Start { core.record.Start { stage: .Some(core.record.Staged { folder: folder.clone(), has_library }), ..whole_start() } }
@@ -294,7 +295,7 @@ priv fn row(id: str, judge: values.Judge) -> values.Row { values.Row { id: id.cl
 priv fn seen(of_game: values.Game, grey: u8, count: u64) -> Vec<str> fails { core.Problem } {
     let start = whole_start()
     start.pictures[0].draw_count = .Some(count)
-    let report = provide { OnePicture(grey) } { core.judge.record(of_game, record_of(start), .ThisRun)?.report }
+    let report = provide { OnePicture(grey) } { core.judge.record(of_game, record_of(start))?.report }
     ["${one.word} ${one.criterion}: ${one.text}" for one in report.record().outcomes if one.word != "PASS"]
 }
 
@@ -302,20 +303,21 @@ priv fn seen_after(after: Option<f64>) -> Vec<str> fails { core.Problem } {
     let start = whole_start()
     start.pictures[0].seen_after = after
     let in_time = game_with([row("household.host", .Host), row("household.in_time", .PictureInTime { picture: "household", within: limit(10.0, .AtMost) })])
-    let report = provide { OnePicture(200) } { core.judge.record(in_time, record_of(start), .ThisRun)?.report }
+    let report = provide { OnePicture(200) } { core.judge.record(in_time, record_of(start))?.report }
     ["${one.word} ${one.criterion}: ${one.text}" for one in report.record().outcomes]
 }
 
 test "a picture that came after its time fails, and one without its time is not judged" {
     let host = "PASS household.host: the log is of Linux"
     assert seen_after(.Some(10.0))? == [host.clone(), "PASS household.in_time: 10.00 s (at most 10 s)"]
-    assert seen_after(.Some(10.1))? == [host.clone(), "FAIL household.in_time: the picture `household` was seen after 10.10 s (at most 10 s)"]
+    assert seen_after(.Some(10.001))? == [host.clone(), "FAIL household.in_time: the picture `household` was seen after 10.001 s (at most 10 s)"]
+    assert seen_after(.Some(10.1))?== [host.clone(), "FAIL household.in_time: the picture `household` was seen after 10.10 s (at most 10 s)"]
     assert seen_after(.None)? == [host, "COULD NOT JUDGE household.in_time: the record has no time at which the picture `household` was seen"]
 }
 
 test "a whole run of another system than its log fails" {
     let of_a_mac = core.record.Record { system: .Macos, ..record_of(whole_start()) }
-    let report = provide { OnePicture(200) } { core.judge.record(game_with([row("household.host", .Host)]), of_a_mac, .ThisRun)?.report }
+    let report = provide { OnePicture(200) } { core.judge.record(game_with([row("household.host", .Host)]), of_a_mac)?.report }
     assert report.record().outcomes[0].text == "the log is of Linux, and the record of macOS"
 }
 
