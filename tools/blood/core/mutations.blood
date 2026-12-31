@@ -66,36 +66,25 @@ pub fn Mutation.planted(m: Mutation, source: str) -> str fails { core.Problem } 
     source.replace(search, replace)
 }
 
-pub struct Outcome { pub criterion: str, pub word: str, pub text: str }
+pub enum Run { Ended { outcomes: Vec<core.Outcome> }, NotPlanted { why: str }, DoesNotCompile { why: str }, NoReport { why: str } }
 
-pub enum Run { Ended { outcomes: Vec<Outcome> }, NotPlanted { why: str }, DoesNotCompile { why: str }, NoReport { why: str } }
+pub struct Process { pub exit: u64, pub output: str, pub record: Option<str> }
 
-const WORDS: [str; 4] = ["PASS", "FAIL", "NOT RUN", "COULD NOT JUDGE"]
-
-pub fn outcomes_in(output: str, program: str) -> Run {
-    let outcomes: Vec<Outcome> = []
-    let has_verdict = false
-    for line in output.lines() {
-        if line.starts_with("VERDICT ") { has_verdict = true }
-        for word in WORDS {
-            let head = "$word $program "
-            if !line.starts_with(head) { continue }
-            let colon = line.find_from(": ", head.len()) catch { NotFound { .. } => continue }
-            let criterion = line[head.len()..colon].clone()
-            let text = line[colon + 2..].clone()
-            outcomes.push(Outcome { criterion, word: word.clone(), text })
-        }
-    }
-    if has_verdict { return .Ended(outcomes) }
-    let lines = output.trim().lines()
-    .NoReport(if lines.is_empty() { "it printed nothing" } else { "its last line is `${lines[lines.len() - 1]}`" })
+pub fn Process.judged(p: Process, program: str) -> Run {
+    let lines = p.output.trim().lines()
+    let last = if lines.is_empty() { "it printed nothing" } else { "its last line is `${lines[lines.len() - 1]}`" }
+    let .Some(text) = p.record else { return .NoReport(last) }
+    let record = std.json.decode<core.Record>(text) catch { std.json.Bad { .. } => return .NoReport("its record is cut, and $last") }
+    if record.program != program { return .NoReport("the record is of ${record.program}, not of $program") }
+    if record.exit != p.exit { return .NoReport("it ended with ${p.exit}, and its record says ${record.exit}") }
+    .Ended(record.outcomes.clone())
 }
 
 pub fn Mutation.criterion(m: Mutation) -> str {
     match m.check { .Command { criterion, .. } => criterion.clone(), .UnitTest(name) => name.clone() }
 }
 
-priv fn outcome_of(run: Vec<Outcome>, criterion: str) -> Option<Outcome> {
+priv fn outcome_of(run: Vec<core.Outcome>, criterion: str) -> Option<core.Outcome> {
     for outcome in run { if outcome.criterion == criterion { return .Some(outcome.clone()) } }
     .None
 }
@@ -110,7 +99,7 @@ pub fn Mutation.not_run_here(m: Mutation, clean: Run) -> Option<str> {
     if mine.word == "NOT RUN" { .Some(mine.text) } else { .None }
 }
 
-priv fn passing(m: Mutation, clean: Run) -> Vec<Outcome> fails { core.Problem } {
+priv fn passing(m: Mutation, clean: Run) -> Vec<core.Outcome> fails { core.Problem } {
     let outcomes = match clean {
         .Ended(outcomes) => outcomes.clone(),
         .DoesNotCompile(why) | .NoReport(why) | .NotPlanted(why) => fail core.Problem { why: "without the fault, its check gives no report: $why" },

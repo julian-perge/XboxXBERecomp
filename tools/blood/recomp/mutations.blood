@@ -48,8 +48,8 @@ priv fn take_fault_out(w: Workspace, m: core.mutations.Mutation, folder: str) ne
     host.files.remove(std.path.join(folder, "out"))?
 }
 
-priv fn ended(words: Vec<str>, folder: str, built: str) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
-    let call = host.program.Call { words: words.clone(), folder: folder.clone(), env: [(live.place.BUILT, built.clone())], limit_s: LIMIT_S }
+priv fn ended(words: Vec<str>, folder: str, env: Vec<(str, str)>) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let call = host.program.Call { words: words.clone(), folder: folder.clone(), env: env.clone(), limit_s: LIMIT_S }
     match host.program.start(call)? {
         .NotStarted(why) => fail core.Problem { why: why.clone() },
         .Ended(ended) => ended.clone(),
@@ -61,19 +61,21 @@ priv fn first_line(text: str) -> str { text.trim().lines().get(0) ?? "it says no
 @derive(std.Json)
 priv struct Observation { stop: str, detail: str }
 
-priv fn unit_outcomes(json: str) -> core.mutations.Run fails { std.json.Bad } {
+priv fn unit_outcomes(json: str, exit: u64) -> core.mutations.Run fails { std.json.Bad } {
     let answer = std.json.Cursor.new(json)
     let refusals = answer.field("refusals")?
     if refusals.next_elem()? is .Some(refusal) { return .DoesNotCompile(first_line(refusal.field("why")?.as_str()?)) }
-    let outcomes: Vec<core.mutations.Outcome> = []
+    let outcomes: Vec<core.Outcome> = []
     let choices = answer.field("choices")?
     while choices.next_elem()? is .Some(choice) {
         let refusal = choice.field("refusal")?.as_str()?
         if !refusal.is_empty() { return .DoesNotCompile(first_line(refusal)) }
         let seen = choice.field("observation")?
         let word = if seen.field("stop")?.as_str()? == "Complete" { "PASS" } else { "FAIL" }
-        outcomes.push(core.mutations.Outcome { criterion: choice.field("name")?.as_str()?, word, text: seen.field("detail")?.as_str()?.replace("\n", " ") })
+        outcomes.push(core.Outcome { criterion: choice.field("name")?.as_str()?, word, text: seen.field("detail")?.as_str()?.replace("\n", " ") })
     }
+    let all_pass = ![outcome.word == "PASS" for outcome in outcomes].contains(false)
+    if all_pass != (exit == 0) { return .NoReport("blood test ended with $exit, and its tests say another thing") }
     .Ended(outcomes)
 }
 
@@ -85,18 +87,21 @@ priv fn unit_tests(names: Vec<str>, folder: str, built: str) -> core.mutations.R
 priv fn unit_tests_with(engine: str, names: Vec<str>, folder: str, built: str) -> core.mutations.Run needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     let words: Vec<str> = ["blood", "--frozen", "--json", "test", "--engine", engine.clone()]
     words.append_cloned(names)
-    let done = ended(words, folder, built)?
-    unit_outcomes(done.stdout) catch { std.json.Bad { .. } => .NoReport("blood test gives no JSON: ${first_line(done.stderr)}") }
+    let done = ended(words, folder, [(live.place.BUILT, built.clone())])?
+    unit_outcomes(done.stdout, done.exit) catch { std.json.Bad { .. } => .NoReport("blood test gives no JSON: ${first_line(done.stderr)}") }
 }
 
-priv fn check(m: core.mutations.Mutation, folder: str, program: str, built: str) -> core.mutations.Run needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+priv fn check(m: core.mutations.Mutation, folder: str, program: str, built: str) -> core.mutations.Run needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     match m.check {
         .UnitTest(name) => unit_tests([name.clone()], folder, built)?,
         .Command { words, .. } => {
             let line: Vec<str> = [program.clone()]
             line.append_cloned(words)
-            let done = ended(line, folder, built)?
-            core.mutations.outcomes_in("${done.stdout}${done.stderr}", game.GAME.program)
+            let record_file = std.path.join(folder, "out/record.json")
+            host.files.remove_file(record_file)?
+            let done = ended(line, folder, [(live.place.BUILT, built.clone()), (host.program.RECORD_TO, record_file.clone())])?
+            let record: Option<str> = if host.files.is_there(record_file)? { .Some(host.files.read_text(record_file)?) } else { .None }
+            core.mutations.Process { exit: done.exit, output: "${done.stdout}${done.stderr}", record }.judged(game.GAME.program)
         }
     }
 }
@@ -115,7 +120,7 @@ priv fn stage(w: Workspace, c: Check, folder: str) -> Staged needs { std.sys.Env
     if !changes_program(m) { return .Ready(live.place.recomp()?) }
     let faulty = std.path.join(folder, if std.os.target() is .Windows { "out/faulty.exe" } else { "out/faulty" })
     host.files.make_folder(std.path.join(folder, "out"))?
-    let build = ended(["blood", "--frozen", "build", "recomp.main", "--dev", "-o", faulty.clone()], folder, w.sdk)?
+    let build = ended(["blood", "--frozen", "build", "recomp.main", "--dev", "-o", faulty.clone()], folder, [(live.place.BUILT, w.sdk.clone())])?
     if build.exit != 0 { .Over(.DoesNotCompile(first_line("${build.stderr}${build.stdout}"))) } else { .Ready(faulty) }
 }
 
@@ -193,7 +198,7 @@ priv fn beside_each_other(w: Workspace, jobs: Vec<Job>) -> Vec<Ran> needs { std.
     out
 }
 
-priv fn run_in_quiet(w: Workspace, first: Ran) -> Ran needs { std.sys.Clock, std.sys.Process } {
+priv fn run_in_quiet(w: Workspace, first: Ran) -> Ran needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let .WaitsForQuiet { folder, program } = first.result else { return first.clone() }
     let start = std.sys.Clock.now()
     let run = provide { std.sys.Env.Fixed(w.vars.clone()) } {

@@ -11,7 +11,21 @@ const FILE: str = """
 
 priv fn mutation() -> Mutation fails { core.Problem } { Mutation.parse("border", FILE)? }
 
-priv fn report(lines: Vec<str>) -> Run { outcomes_in("a log\n${std.text.join(lines, "\n")}\nVERDICT whatever\n", "Game") }
+const PRINTED: str = "FAIL Game rules.calls: a.cpp:3\nVERDICT fail: 0 passed, 1 failed, 0 could not be judged, 0 not run\n"
+
+priv fn outcome(line: str) -> core.Outcome {
+    let (program, colon) = (line.find(" Game ") ?? 0, line.find(": ") ?? 0)
+    core.Outcome { word: line[..program].clone(), criterion: line[program + 6..colon].clone(), text: line[colon + 2..].clone() }
+}
+
+priv fn record(program: str, exit: u64, lines: Vec<str>) -> str {
+    std.json.encode(core.Record { program: program.clone(), exit, outcomes: [outcome(line) for line in lines] })
+}
+
+priv fn report(lines: Vec<str>) -> Run {
+    let exit: u64 = if [line.starts_with("FAIL ") for line in lines].contains(true) { 1 } else { 0 }
+    Process { exit, output: PRINTED, record: .Some(record("Game", exit, lines)) }.judged("Game")
+}
 
 priv fn both_pass() -> Run { report(["PASS Game rules.calls: 1 compared", "PASS Game rules.fixes: 1 compared"]) }
 
@@ -38,7 +52,23 @@ test "a failure of another criterion has not caught the fault, with the named on
 test "a fault that does not compile, or that ends the program, is not caught" {
     assert refusal(both_pass(), .DoesNotCompile("a.cpp:3: syntax error"))? == "not caught, because the changed file does not compile: a.cpp:3: syntax error"
     assert refusal(both_pass(), report(["FAIL Game rules.calls: its build: clang++ a.cpp:3 ended with 1", "PASS Game rules.fixes: 1 compared"]))?.starts_with("not caught, because the changed file does not compile")
-    assert refusal(both_pass(), outcomes_in("FAIL Game rules.calls: a.cpp:3\n", "Game"))?.starts_with("not caught, because the changed program gives no report")
+    assert refusal(both_pass(), Process { exit: 1, output: "a trap\n", record: .None }.judged("Game"))? == "not caught, because the changed program gives no report: its last line is `a trap`"
+}
+
+test "a printed failure is not one of the check, whatever the program or a child of it prints" {
+    assert refusal(both_pass(), both_pass())?.starts_with("not caught: rules.calls is still PASS")
+    let fails: Vec<str> = ["FAIL Game rules.calls: a.cpp:3", "PASS Game rules.fixes: 1 compared"]
+    let refused: Vec<(u64, Option<str>, str)> = [
+        (1, .None, "its last line is `VERDICT fail: 0 passed, 1 failed, 0 could not be judged, 0 not run`"),
+        (1, .Some(record("Other", 1, fails)), "the record is of Other, not of Game"),
+        (0, .Some(record("Game", 1, fails)), "it ended with 0, and its record says 1"),
+        (2, .Some(record("Game", 1, fails)), "it ended with 2, and its record says 1"),
+        (1, .Some(PRINTED), "its record is cut, and its last line is `VERDICT fail: 0 passed, 1 failed, 0 could not be judged, 0 not run`"),
+        (1, .Some("${record("Game", 1, fails)}${record("Game", 1, fails)}"), "its record is cut, and its last line is `VERDICT fail: 0 passed, 1 failed, 0 could not be judged, 0 not run`"),
+    ]
+    for (exit, record, why) in refused {
+        assert refusal(both_pass(), Process { exit, output: PRINTED, record: record.clone() }.judged("Game"))? == "not caught, because the changed program gives no report: $why"
+    }
 }
 
 test "a check that fails without the fault proves nothing" {
