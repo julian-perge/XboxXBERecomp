@@ -4,7 +4,6 @@ const SECOND: u64 = 1000000000
 const WAIT_S: u64 = 20
 const SIGTERM: i32 = 15
 const LAST_PRESS_BESIDE_THE_COMPILER: str = "pad: press 4"
-const CHECKER: str = "recomp_of_the_game"
 const COMMANDS: Vec<str> = ["open", "close", "open", "close", "quit"]
 const BUILD_FILES: str = """
     rule library
@@ -29,24 +28,10 @@ priv fn states() -> str {
 
 pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     live.cxx.compile(mut place, "host", ["-pthread"], ["tests/visit/host.cpp", "runtime/bridge/bridge.cpp"])?
-    build_the_tools_as_a_game_does(mut place)?
+    tools().build(place.sdk)?
 }
 
-priv fn build_the_tools_as_a_game_does(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    let one_place_for_a_warm_build = std.path.join(std.sys.Env.var_non_empty(live.place.BUILT) ?? place.sdk, "out/tools-of-a-game")
-    host.files.make_folder(one_place_for_a_warm_build)?
-    let lock = std.sys.Fs.lock_path(std.path.join(one_place_for_a_warm_build, "build")) catch { std.sys.IoError { path, .. } => fail core.Problem { why: "$path: no lock for the build of the tools" } }
-    defer std.sys.Fs.Lock.release(move lock)
-    let game = std.path.join(one_place_for_a_warm_build, "game")
-    host.files.remove(game)?
-    let walks = host.files.read_text("${place.sdk}/tools/blood/stand_ins/walks.blood")?
-    host.files.write("$game/tools/game/walks.blood", walks.replace("namespace stand_ins.walks", "namespace game.walks"))?
-    for (from_path, to_path) in [("templates/game/workspace.blood", "workspace.blood"), ("templates/game/tools/game/package.blood", "tools/game/package.blood"), ("tests/visit/values.blood", "tools/game/values.blood"), ("package.lock", "package.lock")] {
-        host.files.copy("${place.sdk}/$from_path", "$game/$to_path")?
-    }
-    host.files.copy_folder("${place.sdk}/tools/blood", "$game/sdk/tools/blood", "")?
-    place.must(host.program.Call { words: ["blood", "--frozen", "build", "recomp.main", "-o", live.cxx.program(place, CHECKER)], folder: game })?
-}
+priv fn tools() -> live.blood_program.Program { live.blood_program.of_a_game("visit", [("tests/visit/values.blood", "tools/game/values.blood")]) }
 
 priv struct Scene { folder: str, checkout: str, checker: str }
 
@@ -61,7 +46,7 @@ priv fn Scene.of(place: live.place.Place, name: str) -> Scene needs { std.sys.En
     host.program.must(["git", "init", "--quiet", "."], checkout, [])?
     host.program.must(["git", "add", "--all", "."], checkout, [])?
     host.program.must(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "--quiet", "--message", "a game"], checkout, [])?
-    Scene { folder, checkout, checker: live.cxx.program(place, CHECKER) }
+    Scene { folder, checkout, checker: tools().path(place.sdk) }
 }
 
 priv fn Scene.evidence(s: Scene) -> str { "${s.folder}/evidence" }
@@ -180,11 +165,11 @@ priv fn a_driver_that_gets_sigterm(place: live.place.Place, mut c: live.checks.C
 }
 
 pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    a_whole_visit(place, mut c, "household", 22)?
-    a_whole_visit(place, mut c, "scene", 20)?
-    a_game_that(place, mut c, "ends", "the game exited with code 3")?
-    a_game_that(place, mut c, "crashes", "the game log reports a crash: guest trap at 0x00012340")?
-    a_walk_too_many(place, mut c)?
-    a_driver_that_gets_sigterm(place, mut c)?
-    a_compiler_beside_the_walk(place, mut c)?
+    if c.starts("a household") { a_whole_visit(place, mut c, "household", 22)? }
+    if c.starts("a scene") { a_whole_visit(place, mut c, "scene", 20)? }
+    if c.starts("a game that ends") { a_game_that(place, mut c, "ends", "the game exited with code 3")? }
+    if c.starts("a game that crashes") { a_game_that(place, mut c, "crashes", "the game log reports a crash: guest trap at 0x00012340")? }
+    if c.starts("a walk too many") { a_walk_too_many(place, mut c)? }
+    if c.starts("a check that gets SIGTERM") { a_driver_that_gets_sigterm(place, mut c)? }
+    if c.starts("a compiler beside the walk") { a_compiler_beside_the_walk(place, mut c)? }
 }

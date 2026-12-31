@@ -6,28 +6,25 @@ const NOT_COMPILED: [str; 4] = [".md", ".py", ".json", ".pyc"]
 
 pub struct Product { pub command: Vec<str>, pub folder: str, pub names: Vec<str>, pub other_sources: Vec<str> = [] }
 
-pub struct Tree { priv files: Vec<(str, str)> }
+pub struct Tree { priv sources: Vec<live.sources.Source>, priv compiler: str }
 
-pub fn Tree.of(place: live.place.Place) -> Tree needs { std.sys.Fs } fails { core.Problem } {
-    let files: Vec<(str, str)> = []
+priv fn is_compiled(path: str) -> bool {
+    for start in NO_SOURCES { if path.starts_with(start) { return false } }
+    for end in NOT_COMPILED { if path.ends_with(end) { return false } }
+    true
+}
+
+pub fn Tree.of(place: live.place.Place) -> Tree needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let paths: Vec<str> = []
     for folder in SOURCES {
-        for name in host.files.below(std.path.join(place.sdk, folder))? {
-            let path = "$folder/$name"
-            let is_other = false
-            for start in NO_SOURCES { if path.starts_with(start) { is_other = true } }
-            for end in NOT_COMPILED { if path.ends_with(end) { is_other = true } }
-            if is_other { continue }
-            files.push((path.clone(), std.enc.hex_str(std.crypto.sha256(host.files.read(std.path.join(place.sdk, path))?))))
-        }
+        for name in host.files.below(std.path.join(place.sdk, folder))? { if is_compiled("$folder/$name") { paths.push("$folder/$name") } }
     }
-    Tree { files }
+    Tree { sources: live.sources.hashed(place.sdk, paths)?, compiler: live.sources.version_of("clang++", place.sdk)? }
 }
 
 priv fn key(place: live.place.Place, tree: Tree, product: Product) -> str {
-    let all = std.crypto.Sha256.new()
-    all.update(std.text.join(product.command, "\n").replace(place.sdk, "{sdk}"))
-    for (path, sha256) in tree.files { if !product.other_sources.contains(path) { all.update("\n$path $sha256") } }
-    std.enc.hex_str(all.finish())
+    let command = std.text.join(product.command, "\n").replace(place.sdk, "{sdk}")
+    live.sources.key(command, tree.compiler, [source.clone() for source in tree.sources if !product.other_sources.contains(source.path)])
 }
 
 priv fn key_file(product: Product) -> str { std.path.join(product.folder, "${std.text.join(product.names, "-")}.key") }

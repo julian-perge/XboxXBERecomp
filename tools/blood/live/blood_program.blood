@@ -1,0 +1,89 @@
+namespace live.blood_program
+
+const KEY_FILE: str = "sources.key"
+const WALKS: str = "tools/blood/stand_ins/walks.blood"
+const FILES_OF_A_GAME: [(str, str); 4] = [
+    ("package.lock", "package.lock"),
+    ("templates/game/workspace.blood", "workspace.blood"),
+    ("templates/game/tools/game/package.blood", "tools/game/package.blood"),
+    ("tools/blood", "sdk/tools/blood"),
+]
+
+pub struct Program {
+    pub entry: str
+    pub name: str
+    pub folder: str
+    pub files: Vec<(str, str)>
+    pub has_the_walks_of_a_game: bool = false
+}
+
+pub fn of_a_game(name: str, values: Vec<(str, str)>) -> Program {
+    let files = FILES_OF_A_GAME.to_vec()
+    files.append_cloned(values)
+    Program { entry: "recomp.main", name: "recomp_of_the_game", folder: "out/tools-of-a-game/$name", files, has_the_walks_of_a_game: true }
+}
+
+pub fn Program.path(p: Program, sdk: str) -> str { std.path.join(sdk, "${p.folder}/${live.cxx.file_name(p.name)}") }
+
+priv fn Program.words(p: Program) -> Vec<str> { ["blood", "--frozen", "build", p.entry.clone(), "--dev"] }
+
+pub fn Program.build(p: Program, sdk: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = std.path.join(sdk, p.folder)
+    let built = std.sys.Env.var_non_empty(live.place.BUILT)
+    let one_place_for_a_warm_build = std.path.join(built ?? sdk, p.folder)
+    host.files.make_folder(folder)?
+    host.files.make_folder(one_place_for_a_warm_build)?
+    let lock = std.sys.Fs.lock_path(std.path.join(one_place_for_a_warm_build, "build")) catch { std.sys.IoError { path, .. } => fail core.Problem { why: "$path: no lock for the build of ${p.entry}" } }
+    defer std.sys.Fs.Lock.release(move lock)
+    let key = p.key(live.sources.version_of("blood", sdk)?, live.sources.hashed(sdk, p.sources(sdk)?)?)
+    if p.is_taken(sdk, built, key)? { return }
+    host.files.remove_file(std.path.join(folder, KEY_FILE))?
+    let workspace = std.path.join(one_place_for_a_warm_build, "workspace")
+    p.lay_out(sdk, workspace)?
+    let words = p.words()
+    words.append_cloned(["-o", p.path(sdk)])
+    match host.program.run(words, workspace, [])? {
+        .NoExitCode(why) => fail core.Problem { why: why.clone() },
+        .Ended(e) if e.exit != 0 => fail core.Problem { why: "${p.entry} does not build: ${core.output.errors_and_end("${e.stdout}${e.stderr}")}" },
+        .Ended(_) => {}
+    }
+    host.files.write(std.path.join(folder, KEY_FILE), key)?
+}
+
+pub fn Program.is_taken(p: Program, sdk: str, built: Option<str>, key: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    if p.is_kept(sdk, key)? { return true }
+    let .Some(there) = built else { return false }
+    if !p.is_kept(there, key)? { return false }
+    host.files.copy(p.path(there), p.path(sdk))?
+    host.files.write(std.path.join(sdk, "${p.folder}/$KEY_FILE"), key)?
+    true
+}
+
+priv fn Program.is_kept(p: Program, sdk: str, key: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    let file = std.path.join(sdk, "${p.folder}/$KEY_FILE")
+    host.files.is_there(file)? && host.files.read_text(file)? == key && host.files.is_there(p.path(sdk))?
+}
+
+pub fn Program.key(p: Program, blood: str, sources: Vec<live.sources.Source>) -> str { live.sources.key(std.text.join(p.words(), " "), blood, sources) }
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } { host.files.stat(path)?.kind is .Dir }
+
+pub fn Program.sources(p: Program, sdk: str) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
+    let out: Vec<str> = []
+    for (source, _) in p.files {
+        let path = std.path.join(sdk, source)
+        if is_folder(path)? { for name in host.files.below(path)? { out.push("$source/$name") } } else { out.push(source.clone()) }
+    }
+    out
+}
+
+priv fn Program.lay_out(p: Program, sdk: str, workspace: str) needs { std.sys.Fs } fails { core.Problem } {
+    host.files.remove(workspace)?
+    for (from_path, to_path) in p.files {
+        let (source, target) = (std.path.join(sdk, from_path), "$workspace/$to_path")
+        if is_folder(source)? { host.files.copy_folder(source, target, "")? } else { host.files.copy(source, target)? }
+    }
+    if !p.has_the_walks_of_a_game { return }
+    let walks = host.files.read_text(std.path.join(sdk, WALKS))?
+    host.files.write("$workspace/tools/game/walks.blood", walks.replace("namespace stand_ins.walks", "namespace game.walks"))?
+}

@@ -5,8 +5,11 @@ const WAIT_S: u64 = 20
 const ENDS_WITHIN_S: u64 = 5
 const SIGTERM: i32 = 15
 const FROM_THE_LEDGER: str = "(from the ledger, "
+const WHOLE: str = "whole rounds"
 
-pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { live.speed_game.build(mut place, "bustinout")? }
+pub fn build(mut place: live.place.Place, case: Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    live.speed_game.build(mut place, .Bustinout, case, WHOLE)?
+}
 
 priv fn heads(ended: host.program.Ended) -> str { std.text.join([line.clone() for line in ended.stdout.lines() if line.starts_with("=== ")], " ") }
 
@@ -70,10 +73,14 @@ priv fn a_camera_whose_menu_changes(scene: live.speed_game.Scene, place: live.pl
 }
 
 pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    let scene = live.speed_game.Scene.of(place, "round")?
-    a_mode_that_fails_in_the_middle(scene, place, mut c)?
-    a_walk_too_many(scene, place, mut c)?
-    a_round_that_passes(scene, place, mut c)?
-    a_round_that_gets_sigterm(scene, mut c)?
-    a_camera_whose_menu_changes(scene, place, mut c)?
+    let (all, few) = (live.speed_game.tools(.Bustinout, .All), live.speed_game.tools(.Bustinout, .Few))
+    if c.starts(WHOLE) {
+        let scene = live.speed_game.Scene.of(place, "rounds", all)?
+        a_mode_that_fails_in_the_middle(scene, place, mut c)?
+        a_walk_too_many(scene, place, mut c)?
+        a_round_that_passes(scene, place, mut c)?
+    }
+    if c.starts_only_by_its_name("a round with two limits") { a_mode_that_fails_in_the_middle(live.speed_game.Scene.of(place, "two-limits", few)?, place, mut c)? }
+    if c.starts("a round that gets SIGTERM") { a_round_that_gets_sigterm(live.speed_game.Scene.of(place, "sigterm", few)?, mut c)? }
+    if c.starts("a camera whose menu changes") { a_camera_whose_menu_changes(live.speed_game.Scene.of(place, "camera", few)?, place, mut c)? }
 }

@@ -2,7 +2,6 @@ namespace live.speed_game
 
 const SECOND: u64 = 1000000000
 const WAIT_S: u64 = 20
-const CHECKER: str = "recomp_of_the_game"
 const PAD_IS_THERE: str = "input: virtual pad attached"
 const BUILD_FILES: str = """
     rule library
@@ -16,16 +15,26 @@ const BUILD_FILES: str = """
 
 pub struct Scene { pub folder: str, pub checkout: str, pub checker: str }
 
-pub fn build(mut place: live.place.Place, game: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+@derive(Copy)
+pub enum Values { Urbz, Bustinout }
+
+@derive(Copy)
+pub enum FrameLimits { All, Few }
+
+pub fn tools(game: Values, limits: FrameLimits) -> live.blood_program.Program {
+    let name = match game { .Urbz => "urbz", .Bustinout => "bustinout" }
+    let of_the_limits = match limits { .All => "all_frame_limits", .Few => "few_frame_limits" }
+    live.blood_program.of_a_game("speed-$name-$of_the_limits", [
+        ("tests/speed/$name.blood", "tools/game/values.blood"),
+        ("tests/speed/parts.blood", "tools/game/parts.blood"),
+        ("tests/speed/$of_the_limits.blood", "tools/game/frame_limits.blood"),
+    ])
+}
+
+pub fn build(mut place: live.place.Place, game: Values, case: Option<str>, case_with_all_limits: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     live.cxx.compile(mut place, "host", ["-pthread"], ["tests/speed/host.cpp", "runtime/bridge/bridge.cpp"])?
-    let folder = place.new_folder("game")?
-    let walks = host.files.read_text("${place.sdk}/tools/blood/stand_ins/walks.blood")?
-    host.files.write("$folder/tools/game/walks.blood", walks.replace("namespace stand_ins.walks", "namespace game.walks"))?
-    for (from_path, to_path) in [("templates/game/workspace.blood", "workspace.blood"), ("templates/game/tools/game/package.blood", "tools/game/package.blood"), ("tests/speed/$game.blood", "tools/game/values.blood"), ("tests/speed/parts.blood", "tools/game/parts.blood"), ("package.lock", "package.lock")] {
-        host.files.copy("${place.sdk}/$from_path", "$folder/$to_path")?
-    }
-    host.files.copy_folder("${place.sdk}/tools/blood", "$folder/sdk/tools/blood", "")?
-    place.must(host.program.Call { words: ["blood", "--frozen", "build", "recomp.main", "-o", live.cxx.program(place, CHECKER)], folder })?
+    let limits: Vec<FrameLimits> = if case is .Some(only) { [if only == case_with_all_limits { .All } else { .Few }] } else { [.All, .Few] }
+    for one in limits { tools(game, one).build(place.sdk)? }
 }
 
 priv fn state(name: str, op: str, address: str, value: u64) -> str { "[$name]\ntype = \"u32\"\naddress = $address\nop = \"$op\"\nvalue = $value\n" }
@@ -50,7 +59,7 @@ priv fn commit_of(folder: str) -> str needs { std.sys.Env, std.sys.Process } fai
     git(folder, ["rev-parse", "HEAD"])?
 }
 
-pub fn Scene.of(place: live.place.Place, name: str) -> Scene needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+pub fn Scene.of(place: live.place.Place, name: str, tools: live.blood_program.Program) -> Scene needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let folder = place.new_folder(name)?
     let checkout = "$folder/checkout"
     for (file, text) in [("sdk/sdk.cpp", "the sdk"), ("assets/default.xbe", "a made-up XBE"), ("tools/states.toml", states()), ("workspace.blood", ""), ("tools/game/values.blood", ""), (".gitignore", "/out/\n")] {
@@ -65,7 +74,7 @@ pub fn Scene.of(place: live.place.Place, name: str) -> Scene needs { std.sys.Env
     let files: Vec<str> = []
     for file in ["Game", "Game.so"] { files.push("built ${host.files.sha256("$built/$file")?} $file\n") }
     host.files.write("$built/${core.ledger.NOTE}", "a compiler\nbuilt from commit $commit with sdk $sdk\nbuilt from a checkout without changes\n${std.text.join(files, "")}")?
-    Scene { folder, checkout, checker: live.cxx.program(place, CHECKER) }
+    Scene { folder, checkout, checker: tools.path(place.sdk) }
 }
 
 pub fn Scene.program(s: Scene) -> str { "${host.ledger.build_folder(s.checkout)}/Game" }

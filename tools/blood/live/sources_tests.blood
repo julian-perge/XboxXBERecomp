@@ -1,0 +1,29 @@
+namespace live.sources
+
+test "each file has the hash of its bytes, also when git needs more than one call and when the line ends are of Windows" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let paths: Vec<str> = []
+        for i in 0..FILES_OF_ONE_CALL + 1 { paths.push("file $i.txt") }
+        for path in paths { host.files.write("$root/$path", "a\n")? }
+        host.files.write("$root/file 1.txt", "a\r\n")?
+        let _ = host.program.must(["git", "init", "-q"], root, [])?
+        host.files.write("$root/.gitattributes", "* text=auto\n")?
+        let sources = hashed(root, paths)?
+        assert [source.path.clone() for source in sources] == paths
+        assert sources[0].hash == sources[FILES_OF_ONE_CALL].hash
+        assert sources[0].hash != sources[1].hash
+    }
+}
+
+test "a key names the command, the compiler and each source" {
+    let sources: Vec<Source> = [Source { path: "a.cpp", hash: "1" }]
+    let one = key("clang++ a.cpp", "clang 18", sources)
+    assert key("clang++ a.cpp", "clang 18", sources) == one
+    assert key("clang++ -g a.cpp", "clang 18", sources) != one
+    assert key("clang++ a.cpp", "clang 19", sources) != one
+    assert key("clang++ a.cpp", "clang 18", [Source { path: "a.cpp", hash: "2" }]) != one
+    assert key("clang++ a.cpp", "clang 18", [Source { path: "b.cpp", hash: "1" }]) != one
+}
