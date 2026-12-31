@@ -79,6 +79,7 @@ priv fn NewLines.with_names(n: NewLines, names: i64, last_of_files: str) -> NewL
 
 priv fn NewLines.all(n: NewLines) -> Vec<core.compare.Difference> {
     let out: Vec<core.compare.Difference> = [
+        after("== ${n.package} (${n.system.name()})", n.name, NAME_IS_CHECKED),
         if n.modes.is_empty() { after(n.last_of_files, n.links, LINKS_ARE_CHECKED) } else { after(n.last_of_files, "${n.modes}\n${n.links}", MODES_ARE_CHECKED) },
     ]
     out
@@ -209,6 +210,7 @@ pub fn release_bustinout() -> core.compare.Tool {
     ]
     cases.append_move(faults)
     cases.append_move(checks_of_modes_and_links(r))
+    cases.append_move(checks_of_the_name(r))
     cases.append_move(builds(r))
     cases.append_move(publishes(r))
     core.compare.Tool { name: "release_bustinout", game: .Some("bustinout-recomp"), commit: BUSTINOUT_RELEASE, cases }
@@ -226,6 +228,12 @@ priv fn checks_of_modes_and_links(r: ReleaseOf) -> Vec<core.compare.Case> {
         r.check("link_leading_out", .Linux, ["link-out"], link_on_linux),
         r.check("macos_link_leading_out", .Macos, ["link-out"], NewLines { links: "FAIL: SimsBustinOut.app/Contents/Resources/licenses/THIRD_PARTY.txt $out_of_it", ..macos }.refused()),
     ]
+}
+
+priv fn checks_of_the_name(r: ReleaseOf) -> Vec<core.compare.Case> {
+    let package = "SimsBustinOut-v9banana-windows-x64.zip"
+    let name = "FAIL: $package has no tag v<x>.<y>.<z>-jp.<n> in its name, and `release pack` gives no package this name"
+    [r.python("check_wrong_tag", ["--given", "windows=$package"], "check", "check", ["given/$package"], NewLines { package: package.clone(), name, ..r.new_lines(.Windows) }.refused())]
 }
 
 const LINK_IS_NAMED: str = "the old check ended when `launcher check-file` could not read the tarball. The new one names the link and goes on"
