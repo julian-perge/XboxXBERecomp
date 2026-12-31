@@ -1,0 +1,44 @@
+namespace core.disc
+
+test "sizes read as the old tool wrote them" {
+    let sizes: Vec<(u64, str)> = [
+        (0, "0 B"), (1023, "1023 B"), (1024, "1.0 KiB"), (1075, "1.0 KiB"), (1076, "1.1 KiB"), (1280, "1.2 KiB"), (1792, "1.8 KiB"),
+        (1048524, "1023.9 KiB"), (1048525, "1024.0 KiB"), (1048576, "1.0 MiB"), (1310720, "1.2 MiB"), (2104138128, "2.0 GiB"),
+        (1099511627776, "1024.0 GiB"),
+    ]
+    for (bytes, text) in sizes { assert human(bytes) == text }
+}
+
+test "a path of the disc stays below its folder on Windows" {
+    let at: fn(str) -> Option<str> = { path => place(.Windows, "C:/games/out", path) }
+    assert at("data/a.txt") == .Some("C:\\games\\out\\data\\a.txt")
+    assert at("data/../a.txt") == .Some("C:\\games\\out\\a.txt")
+    for path in ["../a.txt", "..\\a.txt", "data\\..\\..\\a.txt", "..\\out2\\a.txt", "C:\\a.txt", "D:\\a.txt", "D:a.txt", "\\a.txt", "\\\\server\\share\\a.txt"] {
+        assert at(path) == .None
+    }
+}
+
+test "a path of the disc stays below its folder on the other systems" {
+    let at: fn(str) -> Option<str> = { path => place(.Posix, "/games/out", path) }
+    assert at("data/a.txt") == .Some("/games/out/data/a.txt")
+    assert at("/a.txt") == .Some("/games/out/a.txt")
+    assert at("..\\a.txt") == .Some("/games/out/..\\a.txt")
+    for path in ["../a.txt", "data/../../a.txt", "../out2/a.txt", ".."] { assert at(path) == .None }
+}
+
+priv fn files(paths: Vec<str>) -> Vec<Entry> { [Entry { path: path.clone(), at: Table { sector: 0, size: 0 }, is_folder: false } for path in paths] }
+
+test "two names that differ only in case are found, also in a folder and with an accent" {
+    assert same_without_case(files(["a.txt", "b/a.txt", "b/c.txt"])) == .None
+    assert same_without_case(files(["b/A.txt", "b/a.txt"])) == .Some(("b/A.txt", "b/a.txt"))
+    assert same_without_case(files(["Data/a.txt", "data/b.txt"])) == .Some(("Data", "data"))
+    assert same_without_case(files(["\u{c9}t\u{e9}.txt", "\u{e9}t\u{e9}.txt"])) == .Some(("\u{c9}t\u{e9}.txt", "\u{e9}t\u{e9}.txt"))
+}
+
+test "a descriptor has the magic at both places" {
+    let image = core.disc_write.build([], 0)
+    let sector = std.bytes.Bytes.from_vec(image.slice(DESCRIPTOR * SECTOR, image.len()))
+    assert is_descriptor(sector) && !is_descriptor(image[..SECTOR])
+    sector.copy_from_slice(SECOND_MAGIC, "m", 0, 1)
+    assert !is_descriptor(sector)
+}

@@ -1,0 +1,211 @@
+/// The client of a running game, for a person and for the scripts of a game.
+namespace recomp.bridge
+
+@derive(cli.Command)
+pub enum Command {
+    /// The game, its process, uptime, frames, renderer, mouse cursor and log file
+    ///
+    /// `cursor` is true while SDL shows the mouse cursor and false while SDL hides it. It is null before the video of SDL
+    /// starts, and always on Windows, where the window of the game is not the one of SDL.
+    Status {
+        /// Only a game with this name, which is the start of its log lines
+        @cli.Command(last_wins: true)
+        game: Option<str>
+        /// Only the game with this process number
+        @cli.Command(last_wins: true)
+        pid: Option<i64>
+    }
+    /// The log lines after a sequence number
+    Log {
+        /// The field `next` of the previous reply
+        @cli.Command(last_wins: true)
+        since: i64 = 0
+        /// Only a game with this name, which is the start of its log lines
+        @cli.Command(last_wins: true)
+        game: Option<str>
+        /// Only the game with this process number
+        @cli.Command(last_wins: true)
+        pid: Option<i64>
+    }
+    /// Bytes of the memory of the game
+    Read {
+        /// The hex address
+        @cli.Command(positional: true)
+        address: str
+        /// 1 to 4096
+        @cli.Command(positional: true, allow_hyphen_values: true)
+        size: i64
+        /// Only a game with this name, which is the start of its log lines
+        @cli.Command(last_wins: true)
+        game: Option<str>
+        /// Only the game with this process number
+        @cli.Command(last_wins: true)
+        pid: Option<i64>
+    }
+    /// Hold buttons for frames of the game, or until a condition holds
+    ///
+    /// The reply gives the frames that the buttons were held, whether the condition matched and its last value. A
+    /// condition that is true before the first frame still holds the buttons for one frame.
+    Press {
+        /// none, or a comma list of a, b, x, y, black, white, lt, rt, up, down, left, right, start, back, ls and rs
+        @cli.Command(positional: true)
+        buttons: str
+        /// 1 to 36000
+        @cli.Command(allow_hyphen_values: true, last_wins: true)
+        frames: i64 = 1
+        /// Stop at the first frame at which this holds: TYPE@ADDRESS OP NUMBER, value:NAME OP NUMBER or the name of a state. TYPE is u8, u16, u32, i32 or f32, OP is == != < <= > or >=, and ADDRESS is hex or a chain of at most 8 reads, such as u32@[[0x321ca4]+0x4]+0x4570==9
+        ///
+        /// [X] is the u32 at X, and +HEX adds an offset after the read. A read that gives 0 or is outside the memory matches
+        /// nothing on that frame, and the press goes on. A state is a table of states.toml with type, address and value, and
+        /// optionally op and offsets, a list of hex offsets that each follow a read.
+        @cli.Command(last_wins: true)
+        until: Option<str>
+        /// The file that names the states. Without it, tools/states.toml of the start folder or of a folder above it
+        @cli.Command(last_wins: true)
+        states: Option<str>
+        /// Only a game with this name, which is the start of its log lines
+        @cli.Command(last_wins: true)
+        game: Option<str>
+        /// Only the game with this process number
+        @cli.Command(last_wins: true)
+        pid: Option<i64>
+    }
+    /// Hold no button until a condition holds, or for frames of the game
+    Wait {
+        /// The condition, as for press
+        @cli.Command(last_wins: true)
+        until: str
+        /// 1 to 36000
+        @cli.Command(allow_hyphen_values: true, last_wins: true)
+        frames: i64 = 1800
+        /// The file that names the states. Without it, tools/states.toml of the start folder or of a folder above it
+        @cli.Command(last_wins: true)
+        states: Option<str>
+        /// Only a game with this name, which is the start of its log lines
+        @cli.Command(last_wins: true)
+        game: Option<str>
+        /// Only the game with this process number
+        @cli.Command(last_wins: true)
+        pid: Option<i64>
+    }
+    /// The next picture that the game presents, as a PNG file
+    ///
+    /// It has the pixels of the front buffer at the height of the console, without the gamma ramp, the crop and the
+    /// scaling of the window. A game that presents no picture for 10 seconds gives the error "no frames" and no file.
+    Frame {
+        /// The file to write
+        @cli.Command(positional: true, value_name: "out.png")
+        out: str
+        /// Only a game with this name, which is the start of its log lines
+        @cli.Command(last_wins: true)
+        game: Option<str>
+        /// Only the game with this process number
+        @cli.Command(last_wins: true)
+        pid: Option<i64>
+    }
+}
+
+/// JSON in ASCII, with the spaces that the scripts of the games have in their logs.
+priv fn push_json(mut out: std.bytes.Bytes, v: std.json.Value) {
+    match v {
+        .Str(text) => std.json.push_str_with(mut out, text, std.json.PutStrOptions { escape_del: true, escape_non_ascii: true }),
+        .List(items) => {
+            out.push_str("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push_str(", ") }
+                push_json(mut out, items[i])
+            }
+            out.push_str("]")
+        }
+        .Object { keys, values } => {
+            out.push_str("{")
+            for i in 0..keys.len() {
+                if i > 0 { out.push_str(", ") }
+                std.json.push_str_with(mut out, keys[i], std.json.PutStrOptions { escape_del: true, escape_non_ascii: true })
+                out.push_str(": ")
+                push_json(mut out, values[i])
+            }
+            out.push_str("}")
+        }
+        .Null | .Bool { .. } | .Number { .. } => out.push_str(v.encode()),
+    }
+}
+
+/// One object with these fields, and with the field `stale` when there are paths for it.
+priv fn json(fields: Vec<(str, std.json.Value)>, stale: Vec<str>) -> str {
+    let ascii = std.json.PutStrOptions { escape_del: true, escape_non_ascii: true }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{")
+    for (key, value) in fields {
+        if out.len() > 1 { out.push_str(", ") }
+        std.json.push_str_with(mut out, key, ascii)
+        out.push_str(": ")
+        push_json(mut out, value)
+    }
+    for i in 0..stale.len() {
+        out.push_str(if i == 0 { ", \"stale\": [" } else { ", " })
+        std.json.push_str_with(mut out, stale[i], ascii)
+    }
+    out.push_str(if stale.is_empty() { "}" } else { "]}" })
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn text(value: str) -> std.json.Value { .Str(value.clone()) }
+
+/// The error as an object, for stderr.
+priv fn failure(r: host.bridge.Refusal) -> str {
+    let fields: Vec<(str, std.json.Value)> = [("error", text(r.why))]
+    fields.append_cloned(r.fields)
+    json(fields, r.stale)
+}
+
+/// A wrong command line as the same object, in one line.
+pub fn refusal(usage: cli.Usage) -> str {
+    let first = usage.message.split("\n\n")[0].replace("error: ", "")
+    let words = [line.trim() for line in first.lines()]
+    json([("error", text("${std.text.join(words, " ")} (${usage.usage.trim()})"))], [])
+}
+
+priv fn condition(until: str, states: Option<str>) -> str needs { std.sys.Fs } fails { host.bridge.Refusal } {
+    let written = std.text.join(until.split_whitespace(), "")
+    for sign in ["=", "!", "<", ">"] { if written.contains(sign) { return written } }
+    let path = match states { .Some(path) => path.clone(), .None => host.bridge.states_file()? }
+    host.bridge.Condition.state(written, path)?.text()
+}
+
+priv struct Request { words: Vec<str>, out: Option<str> = .None, game: Option<str>, pid: Option<i64> }
+
+priv fn request(command: Command) -> Request needs { std.sys.Fs } fails { host.bridge.Refusal } {
+    match command {
+        .Status { game, pid } => Request { words: ["status"], game: game.clone(), pid },
+        .Log { since, game, pid } => Request { words: ["log", "$since"], game: game.clone(), pid },
+        .Read { address, size, game, pid } => Request { words: ["read", address.clone(), "$size"], game: game.clone(), pid },
+        .Press { buttons, frames, until, states, game, pid } => {
+            let words: Vec<str> = ["press", buttons.clone(), "$frames"]
+            if until is .Some(c) { words.append_move(["until", condition(c, states)?]) }
+            Request { words, game: game.clone(), pid }
+        }
+        .Wait { until, frames, states, game, pid } => Request { words: ["wait", "$frames", "until", condition(until, states)?], game: game.clone(), pid },
+        .Frame { out, game, pid } => Request { words: ["frame"], out: .Some(out.clone()), game: game.clone(), pid },
+    }
+}
+
+priv fn answer(command: Command) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { host.bridge.Refusal } {
+    let r = request(command)?
+    let found = host.bridge.find(r.game, r.pid)?
+    let fields: Vec<(str, std.json.Value)> = []
+    try {
+        if r.out is .Some(out) {
+            let picture = found.session.frame(out)?
+            fields.append_move([("path", text(picture.path)), ("width", .from_u64(picture.width)), ("height", .from_u64(picture.height))])
+        } else if found.session.ask(r.words)? is .Object { keys, values } {
+            for i in 0..keys.len() { fields.push((keys[i].clone(), values[i].clone())) }
+        }
+    } catch { refused => fail host.bridge.Refusal { stale: found.stale.clone(), ..refused } }
+    json(fields, found.stale)
+}
+
+/// Prints the answer of the game. A failure is an object with `error` on stderr, and the exit code 1.
+pub fn run(command: Command) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    recomp.say(answer(command) catch { refused => fail core.Problem { why: failure(refused) } })?
+}

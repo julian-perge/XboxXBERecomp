@@ -8,8 +8,12 @@ namespace recomp
 pub enum Command {
     /// The XBE of a game
     Xbe(recomp.xbe.Command)
+    /// The disc image of a game
+    Disc(recomp.disc.Command)
     /// A built game
     Check(recomp.check.Command)
+    /// A running game that was started with XBE_BRIDGE=1
+    Bridge(recomp.bridge.Command)
     /// Run old tools beside their Blood ports, on the cases of tools/blood/recomp/cases
     Compare(recomp.compare.Options)
     /// Run the tests that start real programs
@@ -20,8 +24,12 @@ pub enum Command {
     Facts(recomp.facts.Options)
     /// Check that the game builds its tools as the SDK of its pin does
     Pins(recomp.pins.Options)
+    /// Check the documents: their links, a README in ASCII, and a row for each replaced function
+    Docs(recomp.docs.Options)
     /// Check the rules of AGENTS.md in the source and in the commits of the branch
     Rules(recomp.rules.Options)
+    /// The checks of a commit that only a computer of the owner can run
+    Status(recomp.status.Command)
 }
 
 /// What a command leaves behind.
@@ -34,16 +42,20 @@ pub enum Done {
     No
 }
 
-priv fn run(command: Command) -> Done needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
+priv fn run(command: Command) -> Done needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
     match command {
         .Xbe(inner) => recomp.xbe.run(inner)?,
+        .Disc(inner) => recomp.disc.run(inner)?,
         .Check(inner) => .Judged(recomp.check.run(inner)?),
+        .Bridge(inner) => { recomp.bridge.run(inner)?; .Data }
         .Compare(options) => .Judged(recomp.compare.run(options)?),
         .Test(options) => .Judged(recomp.runner.run(options)?),
         .Mutations(options) => .Judged(recomp.mutations.run(options)?),
         .Facts(options) => .Judged(recomp.facts.run(options)?),
         .Pins(options) => .Judged(recomp.pins.run(options)?),
+        .Docs(options) => .Judged(recomp.docs.run(options)?),
         .Rules(options) => .Judged(recomp.rules.run(options)?),
+        .Status(inner) => .Judged(recomp.status.run(inner)?),
     }
 }
 
@@ -55,9 +67,10 @@ pub fn print(text: str) needs { std.sys.Stdio } fails { core.Problem } {
     std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => fail core.Problem { why: "stdout cannot be written" } }
 }
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
     try {
-        match provide { live.pipe.Kernel, std.tasks.PoolTasks } { run(cli.parse_versioned<Command>("recomp", "", std.os.args())?)? } {
+        match provide { live.pipe.Kernel, std.tasks.PoolTasks } { run(cli.parse_versioned<Command>("recomp", "", args)?)? } {
             .Data => 0,
             .No => 1,
             .Judged(report) => {
@@ -68,6 +81,11 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
     } catch {
         core.Problem { why } => { std.sys.Stdio.eprintln(why); 1 }
         std.sys.IoError { .. } => 1,
-        usage => cli.report(usage),
+        // `bridge` ends with 1 for every failure, and gives each one as an object.
+        usage => {
+            if usage.code == 0 || args.is_empty() || args[0] != "bridge" { return cli.report(usage) }
+            std.sys.Stdio.eprintln(recomp.bridge.refusal(usage))
+            1
+        }
     }
 }

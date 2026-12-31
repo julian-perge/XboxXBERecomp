@@ -1,0 +1,34 @@
+/// Asks other sites, with the program `curl`: the TLS of Blood has no version below 1.3, and some sites have no 1.3.
+namespace host.web
+
+/// How long a site may take, with its redirects.
+const LIMIT_S: u64 = 20
+const AT_ONCE: u64 = 8
+
+/// Asks for one address. It follows redirects and reads no body.
+pub fn call(url: str, limit_s: u64) -> host.program.Call {
+    let nowhere = if std.os.target() is .Windows { "NUL" } else { "/dev/null" }
+    // -q leaves out the settings of the user, and --globoff takes brackets in an address as they are.
+    let words: Vec<str> = [
+        "curl", "-q", "--globoff", "--silent", "--show-error", "--location", "--max-redirs", "10", "--max-time", "$limit_s",
+        "--max-filesize", "1", "--user-agent", "link-check", "--output", nowhere, "--write-out", "%{http_code}", "--", url.clone(),
+    ]
+    // The curl of MSYS2 expands braces and `*` in its words without this: https://cygwin.com/cygwin-ug-net/using-cygwinenv.html
+    host.program.Call { words, env: [("MSYS", "noglob")] }
+}
+
+/// The answer of each address, in their order.
+pub fn ask(urls: Vec<str>) -> Vec<core.docs.Answer> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let commands = [host.program.command(call(url, LIMIT_S))? for url in urls]
+    let outputs = std.sys.run_batch(commands, AT_ONCE) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail core.Problem { why: "curl is not on PATH" },
+        std.sys.IoError { .. } => fail core.Problem { why: "curl does not start" },
+    }
+    [
+        match output.status {
+            .Code(code) => core.docs.answer_of(code.to_u64(), output.stdout, output.stderr),
+            _ => core.docs.Answer.None { why: "curl was stopped by a signal" },
+        }
+        for output in outputs
+    ]
+}

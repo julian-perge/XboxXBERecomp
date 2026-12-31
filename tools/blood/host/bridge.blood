@@ -1,0 +1,340 @@
+/// The client of the bridge that a game started with XBE_BRIDGE=1 opens (runtime/bridge). It asks for the state of the
+/// game and holds its pad.
+namespace host.bridge
+
+const SECOND: u64 = 1000000000
+/// How long the game may stay silent before its answer counts as lost.
+const ANSWER_S: u64 = 5
+/// The time on top of the frames of a press, and on top of the wait for a picture. The game gives up before it.
+const GRACE_S: u64 = 20
+const PICTURE_S: u64 = 10
+/// The slowest game that a press waits for.
+const FRAMES_PER_S: u64 = 30
+const MAX_FRAMES: i64 = 36000
+/// The frames of one request of a wait that has its limit in seconds.
+const SLICE: Frames = Frames { count: 30 }
+
+const TYPES: Vec<str> = ["u8", "u16", "u32", "i32", "f32"]
+const OPERATORS: Vec<str> = ["==", "!=", "<", "<=", ">", ">="]
+
+/// Why the game gave no answer that a caller can use.
+pub struct Refusal {
+    pub why: str
+    /// The other fields of the error that the game answered, such as `frames`.
+    pub fields: Vec<(str, std.json.Value)> = []
+    /// The session files of games that are gone.
+    pub stale: Vec<str> = []
+}
+
+/// The names that the game knows.
+@derive(Copy, Eq)
+pub enum Button { A, B, X, Y, Black, White, Lt, Rt, Up, Down, Left, Right, Start, Back, Ls, Rs }
+
+pub fn Button.name(b: Button) -> str {
+    match b {
+        .A => "a", .B => "b", .X => "x", .Y => "y", .Black => "black", .White => "white", .Lt => "lt", .Rt => "rt",
+        .Up => "up", .Down => "down", .Left => "left", .Right => "right", .Start => "start", .Back => "back", .Ls => "ls", .Rs => "rs",
+    }
+}
+
+/// The frames that one request can hold.
+pub type FrameCount = u64 where self >= 1 && self <= 36000
+
+/// A time that the game counts in its own frames. A faster game ends it sooner.
+@derive(Copy)
+pub struct Frames { pub count: FrameCount }
+
+/// A time of the clock.
+@derive(Copy)
+pub struct Seconds { pub count: f64 }
+
+/// What the game compares at the end of each frame.
+pub struct Condition { priv text: str }
+
+/// How a press or a wait ended.
+@derive(Copy, Eq, Show)
+pub struct Held { pub frames: u64, pub matched: bool, pub value: Option<f64> }
+
+/// A game that runs, from its session file.
+pub struct Session { priv game: str, priv pid: i64, pub port: u16, pub token: str }
+
+pub struct Found {
+    pub session: Session
+    pub stale: Vec<str>
+}
+
+pub struct Picture { pub path: str, pub width: u64, pub height: u64 }
+
+priv fn refuse(why: str) -> Refusal { Refusal { why: why.clone() } }
+
+/// What the system says about a failure, after the name of the file or the address.
+priv fn reason(e: std.sys.IoError) -> str {
+    match e.kind {
+        .NotFound => "no such file or folder",
+        .Denied | .NotPermitted => "permission denied",
+        .IsDir => "is a folder",
+        .NotDir => "is not a folder",
+        .TimedOut => "timed out",
+        .BrokenPipe => "the game closed the connection",
+        .Other(code) if code == std.os.ECONNREFUSED => "connection refused",
+        .Other(code) if code == std.os.ECONNRESET => "the game closed the connection",
+        .Other(code) => "error $code of the system",
+        _ => "cannot be read or written",
+    }
+}
+
+priv fn join(folder: str, name: str) -> str { std.path.join_in(std.path.host_flavor(), folder, name) }
+
+/// The path below the start folder, as this system writes it.
+pub fn from_start(path: str) -> str needs { std.sys.Fs } fails { Refusal } {
+    if std.path.is_abs_in(std.path.host_flavor(), path) { return path.clone() }
+    join(std.sys.Fs.resolve(".") catch { e => fail refuse("the start folder: ${reason(e)}") }, path)
+}
+
+pub fn sessions_folder() -> str needs { std.sys.Env } fails { Refusal } {
+    let is_windows = std.os.target() is .Windows
+    let name = if is_windows { "LOCALAPPDATA" } else { "HOME" }
+    let .Some(base) = std.sys.Env.var_non_empty(name) else { fail refuse("$name is not set") }
+    join(join(base, if is_windows { "xbe-drive" } else { ".xbe-drive" }), "sessions")
+}
+
+/// The session in a file, when it has every field with its type.
+pub fn parse_session(text: str) -> Option<Session> {
+    let v = std.json.Value.parse(text) catch { std.json.Bad { .. } => return .None }
+    let .Some(game) = v.get_view("game") else { return .None }
+    let .Some(pid) = v.get_view("pid") else { return .None }
+    let .Some(port) = v.get_view("port") else { return .None }
+    let .Some(token) = v.get_view("token") else { return .None }
+    let .Some(game) = game.as_str() else { return .None }
+    let .Some(pid) = pid.as_i64() else { return .None }
+    let .Some(port) = port.as_u64() else { return .None }
+    let .Some(token) = token.as_str() else { return .None }
+    if port > 65535 { return .None }
+    .Some(Session { game, pid, port: port.to_u16(), token })
+}
+
+/// Whether no process has the number of the session. Windows takes 2 seconds to refuse a closed port, so it is asked for
+/// the process first. Elsewhere the port alone decides, because the game can run in a sandbox with numbers of its own.
+priv fn is_gone(s: Session) -> bool needs { std.sys.Process } {
+    if !(std.os.target() is .Windows) { return false }
+    if s.pid <= 0 { return true }
+    (try std.sys.Process.kill(s.pid.to_u64(), 0)) is .Err(e) && e.code == std.os.ESRCH
+}
+
+/// Opens a connection to a game of this computer. The caller closes it.
+pub fn connect(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: ANSWER_S.to_i64(), nsec: 0 }))?
+}
+
+priv fn listens(s: Session) -> bool needs { std.sys.Net, std.sys.Process } {
+    if is_gone(s) { return false }
+    let fd = connect(s.port) catch { std.sys.IoError { .. } => return false }
+    std.sys.Net.close_quiet(move fd)
+    true
+}
+
+/// The one game that runs, with this name and this process number when they are given.
+pub fn find(game: Option<str>, pid: Option<i64>) -> Found needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { Refusal } {
+    let folder = sessions_folder()?
+    let live: Vec<Session> = []
+    let stale: Vec<str> = []
+    for name in host.files.names(folder) catch { core.Problem { why } => fail refuse(why) } {
+        if !name.ends_with(".json") { continue }
+        let path = join(folder, name)
+        let text = std.sys.Fs.read_text(path) ?? ""
+        let .Some(session) = parse_session(text) else { stale.push(path); continue }
+        if game is .Some(want) && want != session.game { continue }
+        if pid is .Some(want) && want != session.pid { continue }
+        if listens(session) { live.push(session) } else { stale.push(path) }
+    }
+    if live.is_empty() { fail Refusal { why: "no running game in $folder", stale } }
+    if live.len() > 1 {
+        let names = std.text.join([s.name() for s in live], ", ")
+        fail Refusal { why: "${live.len()} running games ($names): pass --game or --pid", stale }
+    }
+    Found { session: live[0].clone(), stale }
+}
+
+pub fn Session.name(s: Session) -> str { "${s.game} pid ${s.pid}" }
+
+/// A condition as the game reads it, such as `u8@0x12000==1` or `value:fps>30`. The game refuses a wrong one.
+pub fn Condition.written(text: str) -> Condition { Condition { text: text.clone() } }
+
+/// The file that names the states of a game: tools/states.toml of the start folder or of the first folder above it.
+pub fn states_file() -> str needs { std.sys.Fs } fails { Refusal } {
+    let start = from_start(".")?
+    let flavor = std.path.host_flavor()
+    let start = std.path.normalize_in(flavor, start)
+    let at = start.clone()
+    loop {
+        let path = join(join(at, "tools"), "states.toml")
+        if std.sys.Fs.exists(path) ?? false { return path }
+        let up = std.path.parent_in(flavor, at) ?? at
+        if up == at { fail refuse("no tools/states.toml in $start or above it: pass --states") }
+        at = up
+    }
+}
+
+priv fn address(v: toml.Value) -> Option<u64> {
+    let .Int(n) = v else { return .None }
+    if n < 0 || n > 0xFFFFFFFF { return .None }
+    .Some(n.to_u64())
+}
+
+/// The condition of a table of states.toml, or `.None` when a field is wrong.
+priv fn condition_of(state: toml.Value) -> Option<Condition> {
+    let .Some(.Str(kind)) = state.get("type") else { return .None }
+    let .Some(first) = state.get("address") else { return .None }
+    let .Some(start) = address(first) else { return .None }
+    let op = match state.get("op") { .None => "==", .Some(.Str(op)) => op.clone(), _ => return .None }
+    if !TYPES.contains(kind) || !OPERATORS.contains(op) { return .None }
+    let number = match state.get("value") { .Some(.Int(n)) => "$n", .Some(.Float(x)) => "$x", _ => return .None }
+    let offsets: Vec<toml.Value> = match state.get("offsets") { .None => [], .Some(.Array(items)) => items.clone(), _ => return .None }
+    let chain = "0x${std.text.fmt_hex_u64(start, 8)}"
+    for item in offsets {
+        let .Some(offset) = address(item) else { return .None }
+        chain = "[$chain]+0x${std.text.fmt_hex_u64(offset, 1)}"
+    }
+    .Some(Condition { text: "$kind@$chain$op$number" })
+}
+
+/// The condition of a state in the text of a states.toml. `path` is for the message.
+pub fn Condition.of_state(name: str, text: str, path: str) -> Condition fails { Refusal } {
+    let states = toml.parse(text) catch { toml.Error { line, msg, .. } => fail refuse("cannot read $path: line $line: $msg") }
+    let known: Vec<str> = []
+    if states is .Table(entries) { for entry in entries { known.push(entry.key.clone()) } }
+    known.sort()
+    let .Some(.Table(_)) = states.get(name) else { fail refuse("no state $name in $path, known: ${std.text.join(known, ", ")}") }
+    let .Some(found) = condition_of(states.get(name) ?? states) else {
+        fail refuse("state $name in $path needs type (${std.text.join(TYPES, ", ")}), address, value and optionally op (${std.text.join(OPERATORS, " ")}) and offsets (a list of hex offsets)")
+    }
+    found
+}
+
+/// The condition of a state in a states.toml.
+pub fn Condition.state(name: str, path: str) -> Condition needs { std.sys.Fs } fails { Refusal } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.Malformed { at } => fail refuse("cannot read $path: byte $at is not UTF-8"),
+        std.sys.IoError { path: at, kind } => fail refuse("cannot read $path: ${reason(std.sys.IoError { path: at.clone(), kind })}"),
+    }
+    Condition.of_state(name, text, path)?
+}
+
+pub fn Condition.text(c: Condition) -> str { c.text.clone() }
+
+/// Reads what the game answers until it closes the connection.
+pub fn answer_on(fd: std.os.Fd, silence_ns: u64) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(fd, true)?
+    let answer = std.bytes.Bytes.new()
+    let end = std.sys.Clock.now() + silence_ns
+    loop {
+        let got = std.sys.Net.recv(fd, mut answer) catch {
+            std.sys.IoError { kind: .WouldBlock, path } => {
+                if std.sys.Clock.now() >= end { fail std.sys.IoError { kind: .TimedOut, path: path.clone() } }
+                std.sys.Clock.sleep(std.time.millis(1))
+                continue
+            }
+            e => fail e,
+        }
+        if got == 0 { return answer }
+        end = std.sys.Clock.now() + silence_ns
+    }
+}
+
+/// How long the game may stay silent on a request.
+priv fn silence_s(words: [str]) -> u64 {
+    if words[0] == "frame" { return PICTURE_S + GRACE_S }
+    let at: u64 = if words[0] == "press" { 2 } else if words[0] == "wait" { 1 } else { return ANSWER_S }
+    let frames = if words.len() > at { std.num.parse_i64(words[at]) ?? 0 } else { 0 }
+    std.num.clamp(frames, 0, MAX_FRAMES).to_u64() / FRAMES_PER_S + GRACE_S
+}
+
+/// Sends the words of one request as they are, and gives the object that the game answers. The functions below make the
+/// words from types. This one is for words that a person typed: the game says what is wrong with them.
+pub fn Session.ask(s: Session, words: [str]) -> std.json.Value needs { std.sys.Clock, std.sys.Net } fails { Refusal } {
+    let who = s.name()
+    let request = "${s.token} ${std.text.join(words.to_vec(), " ")}\n"
+    let answer = try {
+        let fd = connect(s.port)?
+        defer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.send(fd, request)?
+        answer_on(fd, silence_s(words) * SECOND)?
+    } catch { e => fail refuse("$who did not answer: ${reason(e)}") }
+    if answer.is_empty() { fail refuse("$who closed the connection without an answer") }
+    let reply = std.json.Value.parse_bytes(answer) catch { e => fail refuse("$who answered something that is not JSON: $e") }
+    let .Object { keys, values } = reply else { fail refuse("$who answered something that is not a JSON object") }
+    let .Some(error) = reply.get_view("error") else { return reply.clone() }
+    let fields: Vec<(str, std.json.Value)> = []
+    for i in 0..keys.len() { if keys[i] != "error" { fields.push((keys[i].clone(), values[i].clone())) } }
+    fail Refusal { why: "$who: ${error.as_str() ?? error.encode()}", fields }
+}
+
+/// The state that the game reports.
+pub fn Session.status(s: Session) -> std.json.Value needs { std.sys.Clock, std.sys.Net } fails { Refusal } { s.ask(["status"])? }
+
+priv fn Session.hold(s: Session, words: [str]) -> Held needs { std.sys.Clock, std.sys.Net } fails { Refusal } {
+    let reply = s.ask(words)?
+    let frames: Option<u64> = if reply.get_view("frames") is .Some(n) { n.as_u64() } else { .None }
+    let matched: Option<bool> = if reply.get_view("matched") is .Some(b) { b.as_bool() } else { .None }
+    let value: Option<f64> = if reply.get_view("value") is .Some(x) { x.as_f64() } else { .None }
+    let (.Some(frames), .Some(matched)) = (frames, matched) else { fail refuse("${s.name()} answered without frames and matched: ${reply.encode()}") }
+    Held { frames, matched, value }
+}
+
+/// Holds the buttons, or none, until the condition holds at the end of a frame or the frames are over. Without a
+/// condition it holds them for all of the frames.
+pub fn Session.press(s: Session, buttons: [Button], hold: Frames, until: Option<Condition>) -> Held needs { std.sys.Clock, std.sys.Net } fails { Refusal } {
+    let names = if buttons.is_empty() { "none" } else { std.text.join([b.name() for b in buttons], ",") }
+    let count: u64 = hold.count
+    let words: Vec<str> = ["press", names, "$count"]
+    if until is .Some(c) { words.append_move(["until", c.text.clone()]) }
+    s.hold(words)?
+}
+
+/// Waits with no button until the condition holds, for at most this many frames.
+pub fn Session.wait_frames(s: Session, until: Condition, limit: Frames) -> Held needs { std.sys.Clock, std.sys.Net } fails { Refusal } {
+    let count: u64 = limit.count
+    s.hold(["wait", "$count", "until", until.text.clone()])?
+}
+
+/// The same with a limit of the clock, so that a fast game waits as long as a slow one. It asks at least once.
+pub fn Session.wait_seconds(s: Session, until: Condition, limit: Seconds) -> Held needs { std.sys.Clock, std.sys.Net } fails { Refusal } {
+    let start = std.sys.Clock.now()
+    let frames: u64 = 0
+    loop {
+        let held = s.wait_frames(until, SLICE)?
+        frames += held.frames
+        let seconds = (std.sys.Clock.now() - start).to_f64() / SECOND.to_f64()
+        if held.matched || !(seconds < limit.count) { return Held { frames, ..held } }
+    }
+}
+
+/// The picture in the answer to `frame`, as a PNG with its width and height.
+pub fn png_of(reply: std.json.Value) -> (Vec<u8>, u64, u64) fails { Refusal } {
+    let wrong = "the frame in the reply does not match its width and height"
+    let (.Some(width), .Some(height), .Some(text)) = (reply.get_view("width"), reply.get_view("height"), reply.get_view("bgra")) else { fail refuse(wrong) }
+    let (.Some(width), .Some(height)) = (width.as_u64(), height.as_u64()) else { fail refuse(wrong) }
+    let pixels = std.enc.base64_decode_vec(std.bytes.of_str(text.as_str() ?? ""), .Standard) catch { std.Malformed { .. } => fail refuse(wrong) }
+    if width == 0 || height == 0 || width > 65535 || height > 65535 || pixels.len() != width * height * 4 { fail refuse(wrong) }
+    for i in 0..width * height {
+        let blue = pixels[i * 4]
+        pixels[i * 4] = pixels[i * 4 + 2]
+        pixels[i * 4 + 2] = blue
+        // The renderers leave any value in the fourth byte.
+        pixels[i * 4 + 3] = 255
+    }
+    let png = image.png_encode(image.Image { w: width.to_u32(), h: height.to_u32(), pixels }) catch { _ => fail refuse(wrong) }
+    (png, width, height)
+}
+
+/// Writes the next picture that the game presents to a PNG file. Without a picture it writes no file.
+pub fn Session.frame(s: Session, out: str) -> Picture needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { Refusal } {
+    let path = from_start(out)?
+    let (png, width, height) = png_of(s.ask(["frame"])?)?
+    try {
+        let file = std.sys.Fs.open(path, .Truncate)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.write_all(file, png)?
+    } catch { e => fail refuse("cannot write $path: ${reason(e)}") }
+    Picture { path, width, height }
+}

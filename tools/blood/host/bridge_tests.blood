@@ -1,0 +1,64 @@
+namespace host.bridge
+
+priv fn why_not(r: Result<Condition, Refusal>) -> str { match r { .Ok(c) => c.text(), .Err(e) => e.why.clone() } }
+
+test "a session file needs each field with its type" {
+    let .Some(s) = parse_session(r#"{"game":"one","pid":7,"port":65535,"token":"t","started":1}"#) else { assert false; return }
+    assert s.name() == "one pid 7" && s.port == 65535 && s.token == "t"
+    for text in [
+        "", "[]", r#"{"game":"one","pid":7,"port":1}"#, r#"{"game":1,"pid":7,"port":1,"token":"t"}"#,
+        r#"{"game":"one","pid":"7","port":1,"token":"t"}"#, r#"{"game":"one","pid":7.0,"port":1,"token":"t"}"#,
+        r#"{"game":"one","pid":7,"port":65536,"token":"t"}"#, r#"{"game":"one","pid":7,"port":-1,"token":"t"}"#,
+        r#"{"game":"one","pid":7,"port":1,"token":null}"#,
+    ] { assert parse_session(text).is_none() }
+}
+
+test "a state becomes the condition that the game reads" {
+    let states = """
+        [plain]
+        type = "u8"
+        address = 0x12000
+        value = 1
+        [chain]
+        type = "f32"
+        address = 0x321ca4
+        offsets = [0x4, 0x4570]
+        op = "<="
+        value = -1.5
+        [list]
+        type = "u8"
+        address = 1
+        value = 1
+        offsets = [1.0]
+        """
+    assert why_not(try Condition.of_state("plain", states, "s.toml")) == "u8@0x00012000==1"
+    assert why_not(try Condition.of_state("chain", states, "s.toml")) == "f32@[[0x00321ca4]+0x4]+0x4570<=-1.5"
+    assert why_not(try Condition.of_state("list", states, "s.toml")).starts_with("state list in s.toml needs type (u8, u16, u32, i32, f32), address, value")
+    assert why_not(try Condition.of_state("gone", states, "s.toml")) == "no state gone in s.toml, known: chain, list, plain"
+    assert why_not(try Condition.of_state("plain", "[", "s.toml")).starts_with("cannot read s.toml: line 1: ")
+}
+
+test "the client waits longer than the slowest game holds a press" {
+    let rows: Vec<(Vec<str>, u64)> = [
+        (["status"], 5), (["log", "9000"], 5), (["read", "0", "4096"], 5), (["frame"], 30),
+        (["press", "a", "600"], 40), (["press", "a", "36001"], 1220), (["press", "a", "-5"], 20), (["wait", "600", "until", "x"], 40),
+    ]
+    for (words, seconds) in rows { assert silence_s(words) == seconds }
+}
+
+test "a picture that does not fit its size gives no file" {
+    for text in [
+        r#"{"width":1,"height":1,"bgra":"AAAA"}"#, r#"{"width":1,"height":1,"bgra":"????????"}"#, r#"{"width":0,"height":0,"bgra":""}"#,
+        r#"{"width":"1","height":1,"bgra":"AQIDBA=="}"#, r#"{"width":1,"height":1,"bgra":7}"#, r#"{"height":1,"bgra":"AQIDBA=="}"#,
+    ] { assert (try png_of(std.json.Value.parse(text)?)).is_err() }
+    let (png, width, height) = png_of(std.json.Value.parse(r#"{"width":1,"height":1,"bgra":"AQIDBA=="}"#)?)?
+    assert width == 1 && height == 1
+    assert image.png_decode(png, image.Caps {}, .Libpng)?.pixels == [3, 2, 1, 255]
+}
+
+test "a session folder needs the variable of the system" {
+    provide { std.sys.Env.Test } {
+        let .Err(e) = (try sessions_folder()) else { assert false; return }
+        assert e.why.ends_with(" is not set")
+    }
+}

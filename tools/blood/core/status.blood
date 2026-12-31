@@ -1,0 +1,115 @@
+namespace core.status
+
+pub struct Step {
+    pub name: str
+    pub words: Vec<str>
+}
+
+pub const GAMES: [str; 2] = ["bustinout-recomp", "urbz-recomp"]
+pub const TEMPLATE: str = "template"
+
+priv fn step(name: str, line: str) -> Step { Step { name: name.clone(), words: line.split(" ") } }
+
+pub fn in_game() -> Vec<Step> {
+    [
+        step("tools-test", "blood --frozen test"),
+        step("facts", "blood --frozen run recomp.main -- facts --check"),
+        step("pins", "blood --frozen run recomp.main -- pins"),
+    ]
+}
+
+pub fn fetch() -> Step { step("blood-fetch", "blood pkg fetch") }
+
+pub fn in_sdk() -> Vec<Step> {
+    [
+        step("blood-check", "blood --frozen check"),
+        step("blood-lint", "blood --frozen lint"),
+        step("blood-test", "blood --frozen test"),
+        step("blood-build", "blood --frozen build recomp.main -o out/recomp"),
+        step("rules", "blood --frozen run recomp.main -- rules"),
+        step("facts", "blood --frozen run recomp.main -- facts --check"),
+        step("pins", "blood --frozen run recomp.main -- pins"),
+        step("compare", "blood --frozen run recomp.main -- compare"),
+        step("tests", "blood --frozen run recomp.main -- test"),
+        step("mutations", "blood --frozen run recomp.main -- mutations"),
+    ]
+}
+
+pub fn copy_of(game: str) -> str { "$game-copy" }
+
+pub fn tool_of(game: str, tool: Step) -> str { "$game-${tool.name}" }
+
+priv fn steps() -> Vec<str> {
+    let out: Vec<str> = []
+    let folders = GAMES.to_vec()
+    folders.push(TEMPLATE.clone())
+    for folder in folders {
+        if folder != TEMPLATE { out.push(folder.clone()) }
+        out.push(copy_of(folder))
+        for tool in in_game() { out.push(tool_of(folder, tool)) }
+    }
+    out.push(fetch().name.clone())
+    for own in in_sdk() { out.push(own.name.clone()) }
+    out
+}
+
+const NO_VALUES: str = "this game has no Blood values yet"
+const AFTER_FAILURE: str = "an earlier step failed"
+
+pub struct Run {
+    priv lines: Vec<core.Line> = []
+    priv failed: Option<str> = .None
+    priv without_values: Vec<str> = []
+}
+
+pub fn Run.new() -> Run { Run {} }
+
+pub fn Run.goes_on(r: Run) -> bool { r.failed.is_none() }
+
+priv fn id_of(step: str) -> str { "status.$step" }
+
+pub fn Run.add(mut r: Run, part: str, step: str, verdict: core.Verdict) {
+    if verdict is .Fail(_) && r.failed.is_none() { r.failed = .Some(part.clone()) }
+    r.lines.push(core.Line { criterion: id_of(step), verdict: verdict.clone() })
+}
+
+pub fn Run.has_no_values(mut r: Run, game: str) {
+    let steps: Vec<str> = [copy_of(game)]
+    for tool in in_game() { steps.push(tool_of(game, tool)) }
+    for step in steps {
+        r.without_values.push(id_of(step))
+        r.lines.push(core.Line { criterion: id_of(step), verdict: .NotRun(NO_VALUES) })
+    }
+}
+
+pub fn Run.report(r: Run, program: str) -> core.Report {
+    let lines = r.lines.clone()
+    let done = [line.criterion.clone() for line in lines]
+    let criteria: Vec<core.Criterion> = []
+    for step in steps() {
+        let id = id_of(step)
+        let is_after_failure = !r.goes_on() && !done.contains(id)
+        if is_after_failure { lines.push(core.Line { criterion: id.clone(), verdict: .NotRun(AFTER_FAILURE) }) }
+        let may_skip: Option<str> = if is_after_failure { .Some(AFTER_FAILURE) } else if r.without_values.contains(id) { .Some(NO_VALUES) } else { .None }
+        criteria.push(core.Criterion { id, may_skip })
+    }
+    core.Report.of(program, criteria, lines)
+}
+
+@derive(Eq, Show)
+pub struct Status { pub state: str, pub description: str }
+
+pub fn Run.status(r: Run) -> Status {
+    if r.report("").exit_code() == 0 { return Status { state: "success", description: "Both games from the real XBE, and the tests" } }
+    Status { state: "failure", description: "FAIL in ${r.failed ?? "the report"}" }
+}
+
+pub fn commands_in(workflow: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in workflow.replace("\r\n", "\n").lines() {
+        let text = line.trim()
+        let command = if text.starts_with("- run: ") { text["- run: ".len()..].clone() } else { text }
+        if command.starts_with("blood ") { out.push(command) }
+    }
+    out
+}
