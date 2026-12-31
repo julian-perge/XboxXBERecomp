@@ -113,6 +113,24 @@ test "what a criterion needs must come from the visit" {
     for (judge, what) in cases { assert faults_of(with_row(row("scene.new", judge))) == ["Linux scene: scene.new needs $what, and nothing in the visit gives it"] }
 }
 
+test "a camera that does not say when the pause menu is open is a fault" {
+    let number = values.GuestNumber { kind: .U32, base: 0 }
+    let camera = values.Camera {
+        caps: [60], ready: [], distance: number.clone(), nearest: number.clone(), yaw: number.clone(), free: [], target: .None, menu_is_open: [], menu: .Falls { number: number.clone(), button: .Down }
+        zoom: second(), turn: second(), menu_time: second(), holds: 5, neutral: .Seconds(second())
+    }
+    let with: fn(values.Camera) -> values.Check = { camera =>
+        let visit = scene().visit ?? values.Visit { settings: "", switches: [], acts: [] }
+        visit.acts.push(.Measure(values.Speed {
+            caps: [], hud: .Waited { hour: values.GuestNumber { kind: .U16, base: 0 }, minute: values.GuestNumber { kind: .U16, base: 2 } }, hud_runs: second(), hud_within: second(), hud_stands_still: second()
+            message: .State("message"), sound: values.GuestNumber { kind: .U32, base: 4 }, averages: .Means, applied: .LogLine(second()), camera: .Some(camera.clone())
+        }))
+        values.Check { visit: .Some(visit), ..scene() }
+    }
+    assert faults_of(with(camera)) == ["Linux scene: the camera does not say when the pause menu is open"]
+    assert faults_of(with(values.Camera { menu_is_open: [values.MemoryTest { number, is: .Not(0) }], ..camera })) == []
+}
+
 test "the limits of a mode are those of its criteria and of its visit" {
     let texts = [limit.limits.clone() for limit in limits(scene())]
     assert texts == ["draws", "light", "colours", "rate", "frames", "frames", "seconds", "seconds", "seconds", "draws"]
