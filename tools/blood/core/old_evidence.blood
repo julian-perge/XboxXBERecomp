@@ -561,7 +561,10 @@ priv fn pictures(files: Files, all: Vec<Files>, names: Vec<str>, acts: Vec<value
         let list: Option<str> = if is_from_a_capture(name, acts) { list_of(path, names) } else { .None }
         out.push(core.record.Picture { taken_as: source, name, file: path.clone(), draws: list, draw_count: draws_of(list), shown: of_this_picture.get_cloned(0), captured_at: time_of(list, shots) })
     }
-    if [act is .Turns(_) for act in acts].contains(true) { out.append_move(frames_of_the_turns(out, shots, log)) }
+    if [act is .Turns(_) for act in acts].contains(true) {
+        let frames = frames_of_the_turns(mut out, shots, log)
+        out.append_move(frames)
+    }
     for picture in from_a_capture(acts) {
         if [one.name.clone() for one in out].contains(picture) { continue }
         if last_finished_but_one(names, log) is .Some(folder) {
@@ -579,9 +582,13 @@ priv fn time_of(list: Option<str>, shots: Vec<core.old_captures.Shot>) -> Option
     .None
 }
 
-priv fn frames_of_the_turns(known: Vec<core.record.Picture>, shots: Vec<core.old_captures.Shot>, log: [core.log.Line]) -> Vec<core.record.Picture> needs { core.evidence.Evidence } {
+priv fn frames_of_the_turns(mut known: Vec<core.record.Picture>, shots: Vec<core.old_captures.Shot>, log: [core.log.Line]) -> Vec<core.record.Picture> needs { core.evidence.Evidence } {
     let names = [one.name.clone() for one in known]
     let out: Vec<core.record.Picture> = []
+    for picture in mut known {
+        if picture.captured_at.is_some() { continue }
+        for frame in core.old_labels.frames(core.old_captures.logged(log), log) { if frame.name == picture.name { picture.captured_at = .Some(frame.shot.at) } }
+    }
     for frame in core.old_labels.frames(shots, log) {
         if names.contains(frame.name) { continue }
         let list = "${frame.shot.folder}/$DRAW_LIST"

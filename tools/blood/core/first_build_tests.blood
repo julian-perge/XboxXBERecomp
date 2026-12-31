@@ -45,18 +45,19 @@ test "the stage has one compiled file for each file that the log names" {
     assert each_compiled(0, log.replace("66", "0"))? == .Fail("the game compiles no file") && each_compiled(66, "")? == .Fail("the log does not say how many files the game compiles")
 }
 
-priv fn since(is: values.LibrarySince, time: Option<str>, stamp: Option<str>) -> str {
-    let with: fn(Option<str>, Option<str>) -> core.record.Start = { library_time, stamp => core.record.Start { files: .Some([core.record.FilesSeen { library_time: library_time.clone(), stamp: stamp.clone(), ..BUILT }]), ..NOTHING } }
-    let got = judge_library_since(is, "after the build", with(time, stamp), with(.Some("1"), .Some("a"))) catch { core.evidence.Absent { field } => return "absent: $field" }
+priv fn since(is: values.LibrarySince, time: Option<i64>, stamp: Option<str>) -> str {
+    let with: fn(Option<i64>, Option<str>) -> core.record.Start = { library_time, stamp => core.record.Start { files: .Some([core.record.FilesSeen { library_time, stamp: stamp.clone(), ..BUILT }]), ..NOTHING } }
+    let got = judge_library_since(is, "after the build", with(time, stamp), with(.Some(1), .Some("a"))) catch { core.evidence.Absent { field } => return "absent: $field" }
     if got is .Pass(_) { "pass" } else { got.text() }
 }
 
 test "a start keeps the library of the start before it, or links a new one" {
-    assert since(.Same, .Some("1"), .Some("a")) == "pass" && since(.Newer, .Some("2"), .Some("a")) == "pass" && since(.NewerWithANewStamp, .Some("2"), .Some("b")) == "pass"
-    assert since(.Same, .Some("2"), .Some("a")) == "the library is another one than in the start `first`" && since(.Same, .Some("1"), .Some("b")).starts_with("the library is another one")
-    assert since(.Newer, .Some("1"), .Some("b")) == "the library is still the one of the start `first`"
-    assert since(.NewerWithANewStamp, .Some("2"), .Some("a")) == "the stamp is still the one of the start `first`" && since(.NewerWithANewStamp, .Some("1"), .Some("b")) == "the library is still the one of the start `first`"
-    assert since(.Same, .None, .Some("a")) == "absent: the time of the library" && since(.Same, .Some("1"), .None) == "absent: the stamp of the library"
+    assert since(.Same, .Some(1), .Some("a")) == "pass" && since(.Newer, .Some(2), .Some("a")) == "pass" && since(.NewerWithANewStamp, .Some(2), .Some("b")) == "pass"
+    assert since(.Same, .Some(2), .Some("a")) == "the library is another one than in the start `first`" && since(.Same, .Some(1), .Some("b")).starts_with("the library is another one")
+    assert since(.Newer, .Some(1), .Some("b")) == "the library is still the one of the start `first`"
+    assert since(.NewerWithANewStamp, .Some(2), .Some("a")) == "the stamp is still the one of the start `first`" && since(.NewerWithANewStamp, .Some(1), .Some("b")) == "the library is still the one of the start `first`"
+    for is in [values.LibrarySince.Same, .Newer, .NewerWithANewStamp] { assert since(is, .Some(0), .Some("b")) == "the library is older than the one of the start `first`" }
+    assert since(.Same, .None, .Some("a")) == "absent: the time of the library" && since(.Same, .Some(1), .None) == "absent: the stamp of the library"
 }
 
 test "files that nobody looked at cannot be judged" {

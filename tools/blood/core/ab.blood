@@ -209,6 +209,25 @@ priv fn scaled_medians(r: Run, options: Vec<str>) -> core.Verdict fails { core.e
 
 priv fn frames(input: core.judge.Input, turns: u64) -> Vec<core.record.Picture> fails { core.evidence.Absent } { [input.start.picture("$FRAMES$i")? for i in 0..=turns] }
 
+priv fn reads_frames(part: values.AbPart) -> bool {
+    match part { .LastFrame { .. } | .LastFrameDraws(_) | .StillPixels(_) | .StillDrawLines => true, _ => false }
+}
+
+priv fn frame_of_another_turn(r: Run, all: Vec<core.record.Picture>) -> Option<str> fails { core.evidence.Absent } {
+    for i in 0..r.seen.len() {
+        let picture = all[i + 1].clone()
+        let measured = r.seen[i].samples.clone()
+        let at = core.record.needed(picture.captured_at, "the time at which `${picture.name}` was captured")?
+        let end = core.record.needed(measured[measured.len() - 1].at, "the time of a measured second")?
+        let shown = "`${picture.name}` was captured at ${std.text.fmt_f64_fixed(at, 1)} s"
+        if at <= end { return .Some("$shown, before the end of turn ${i + 1} at ${std.text.fmt_f64_fixed(end, 1)} s") }
+        if i + 1 == r.seen.len() { continue }
+        let next = core.record.needed(r.log[r.seen[i + 1].line].at, "the time of turn ${i + 2}")?
+        if at >= next { return .Some("$shown, behind the start of turn ${i + 2} at ${std.text.fmt_f64_fixed(next, 1)} s") }
+    }
+    .None
+}
+
 priv fn pixels(picture: core.record.Picture) -> image.Image needs { core.evidence.Evidence } fails { core.evidence.Absent } { core.evidence.Evidence.picture(picture.file)? }
 
 pub fn changed_pixels(a: view image.Image, b: view image.Image) -> f64 {
@@ -296,6 +315,7 @@ priv fn judge_turns(part: values.AbPart, input: core.judge.Input, log: Vec<core.
     let r = match run(input, log)? { .Ok(r) => r, .Err(why) => return if part is .Switched { .Fail(why) } else { .CouldNotJudge(why) } }
     if part is .Switched { return core.Verdict.passed(r.seen.len()).saw("${r.seen.len()} turns, old and new code by turns: ${std.text.join(r.turns.switches, ", ")}") }
     if r.short() is .Some(why) { return if part is .Seconds { .Fail(why) } else { .CouldNotJudge(why) } }
+    if reads_frames(part) && frame_of_another_turn(r, frames(input, r.seen.len())?)? is .Some(why) { return .Fail(why) }
     match part {
         .Switched | .SwitchedInTime(_) => .passed(0),
         .Seconds => core.Verdict.passed(r.every().len()).saw("${r.seen.len()} turns of ${r.turns.seconds} s"),

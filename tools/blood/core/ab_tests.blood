@@ -39,7 +39,7 @@ priv fn grey(light: u8, changed: u64) -> image.Image {
 
 const LIST: str = "0001 draw a\n0002 clear b\n0003 set c\n0004 draw d  \n"
 
-priv fn frame(i: u64) -> core.record.Picture { core.record.Picture { name: "frame $i", file: "$i.png", taken_as: .Capture, draws: .Some("$i.txt"), draw_count: .Some(2000), shown: .None } }
+priv fn frame(i: u64) -> core.record.Picture { core.record.Picture { name: "frame $i", file: "$i.png", taken_as: .Capture, draws: .Some("$i.txt"), draw_count: .Some(2000), shown: .None, captured_at: .Some(13.5 + 10.0 * (i.to_f64() - 1.0)) } }
 
 priv fn input(options: Vec<str>, start: core.record.Start, turns: values.Turns) -> core.judge.Input {
     let check = values.Check { mode: .Ab, rows: [], visit: .Some(values.Visit { settings: "", switches: [], acts: [.Cursor, .Turns(turns.clone())] }) }
@@ -129,14 +129,33 @@ test "the turns without the frame limit are judged apart from the ones before th
 
 test "the frames and the times without the frame limit are those behind the first turns" {
     let turns: Vec<core.record.TurnSeen> = [core.record.TurnSeen { logged_after: 0.4 }, core.record.TurnSeen { logged_after: 10.0 }, core.record.TurnSeen { logged_after: 0.5 }, core.record.TurnSeen { logged_after: 10.1 }]
-    let uncapped: fn(u64, u64) -> core.record.Picture = { i, file => core.record.Picture { name: "$UNCAPPED_FRAMES$i", ..frame(file) } }
+    let uncapped: fn(u64, u64) -> core.record.Picture = { i, file => core.record.Picture { name: "$UNCAPPED_FRAMES$i", captured_at: .Some(23.5 + 10.0 * i.to_f64()), ..frame(file) } }
     let start = core.record.Start { pictures: [frame(0), frame(1), uncapped(1, 0), uncapped(2, 3)], turns: .Some(turns), ..START }
+    let early = core.record.Start { pictures: [frame(0), frame(1), core.record.Picture { captured_at: .Some(33.0), ..uncapped(1, 0) }, uncapped(2, 3)], ..start.clone() }
     let seen = Seen { log: BOTH, options: AGAIN, start }
     let ten = values.AbPart.SwitchedInTime { within: limit(10.0, .AtMost) }
     assert told(ten, seen) == "PASS turn 1: 0.40 s, turn 2: 10.00 s (each at most 10 s)" && told_uncapped(ten, seen) == "FAIL the log named the switches too late: turn 2: 10.10 s (at most 10 s)"
     let still = values.AbPart.StillPixels { limit: limit(0.005, .AtMost) }
     assert told_uncapped(still, seen) == "PASS frame 1 0.00 %, frame 2 0.50 % (each at most 0.50 %) of the pixels changed" && told_uncapped(still, Seen { changed: 6, ..seen }).starts_with("FAIL the scene moved: frame 2 0.60 %")
     assert told_uncapped(still, Seen { log: BOTH, options: AGAIN }) == "absent: picture `frame 1`"
+    assert told_uncapped(still, Seen { log: BOTH, options: AGAIN, start: early }) == "FAIL `frame 1` was captured at 33.0 s, before the end of turn 1 at 33.0 s"
+}
+
+priv fn at(number: u64, time: Option<f64>) -> core.record.Start {
+    let pictures: Vec<core.record.Picture> = [frame(0), frame(1), frame(2)]
+    pictures[number].captured_at = time
+    core.record.Start { pictures, ..START }
+}
+
+test "a frame of a turn is captured behind its measured seconds and before the next turn" {
+    let still = values.AbPart.StillPixels { limit: limit(0.005, .AtMost) }
+    for part in [still, values.AbPart.StillDrawLines, .LastFrameDraws(limit(3.0, .AtLeast)), .LastFrame { rule: PICTURE, screen: .None }] {
+        assert told(part, Seen { start: at(1, .Some(13.0)) }) == "FAIL `frame 1` was captured at 13.0 s, before the end of turn 1 at 13.0 s"
+        assert told(part, Seen { start: at(1, .Some(13.1)) }).starts_with("PASS ") && told(part, Seen { start: at(1, .Some(19.9)) }).starts_with("PASS ")
+        assert told(part, Seen { start: at(1, .Some(20.0)) }) == "FAIL `frame 1` was captured at 20.0 s, behind the start of turn 2 at 20.0 s"
+        assert told(part, Seen { start: at(2, .Some(23.0)) }) == "FAIL `frame 2` was captured at 23.0 s, before the end of turn 2 at 23.0 s"
+        assert told(part, Seen { start: at(2, .None) }) == "absent: the time at which `frame 2` was captured"
+    }
 }
 
 test "another renderer than Vulkan does not turn the code that only Vulkan has" {
