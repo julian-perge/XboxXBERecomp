@@ -1,3 +1,71 @@
 namespace host.display
 
-pub fn rows(display: values.Display, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } { core.unwritten("P17") }
+const LOOKS_AT_A_BOX: u64 = 4
+const ROWS_OF_THE_PANEL: str = "overlay: the settings panel draws the rows "
+const UNTIL_THE_SETTINGS_ARE_SAVED: values.Seconds = values.Seconds { count: 0.5 }
+const SETTINGS: str = "settings.toml"
+const FOLDER: str = "display"
+
+pub fn rows(display: values.Display, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let rows = Rows.of(tools.check, display)?
+    let steps = core.display.steps(display)?
+    rows.measure(steps[0], tools, mut running, mut start)?
+    let goes_on = open_the_panel(display, rows, mut tools, mut running, mut start)?
+    for step in steps[1..] {
+        if step.change is .Some(change) && goes_on {
+            goes_on = host.visit.send(["open", core.display.text(change), "apply", "close"], mut tools, mut running, mut start)?
+            if goes_on { rows.measure(step, tools, mut running, mut start)? }
+        }
+    }
+    if goes_on && host.visit.send(["open", "save", "close"], mut tools, mut running, mut start)? { keep_the_settings(display.saved_as, mut running, mut start)? }
+    running.why_it_stopped()?.is_none()
+}
+
+priv struct Rows { rule: values.BoxRule, box_within: values.Seconds, rows_within: values.Seconds }
+
+priv fn Rows.of(check: values.Check, display: values.Display) -> Rows fails { core.Problem } {
+    let rule: Option<values.BoxRule> = .None
+    let rows_within: Option<values.Seconds> = .None
+    for judge in values.parts_of(check.rows) {
+        if judge is .Boxes(one) { rule = .Some(one.clone()) }
+        if judge is .PanelRows { within, .. } { rows_within = .Some(values.Seconds { count: within.value }) }
+    }
+    let (.Some(rule), .Some(rows_within)) = (rule, rows_within) else { fail core.Problem { why: "the mode ${check.mode.name()} changes the display rows, and no row of it judges the boxes or the rows of the panel" } }
+    let of_the_panel = core.criteria.deadline(check, .Picture(display.panel_picture.clone()))?
+    Rows { rule: rule.clone(), box_within: values.Seconds { count: of_the_panel.value }, rows_within }
+}
+
+priv fn open_the_panel(display: values.Display, rows: Rows, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let from_line = running.log()?.len()
+    if !host.visit.send(display.opens_with, mut tools, mut running, mut start)? { return false }
+    let _ = running.wait(.Text(ROWS_OF_THE_PANEL), from_line, rows.rows_within)?
+    host.visit.keep_the_panel(display.panel_picture, tools, mut running, mut start)?
+    true
+}
+
+priv fn Rows.measure(r: Rows, step: core.display.Step, tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let file = "$FOLDER/${std.text.strip_prefix(step.picture, core.display.BOX_PICTURE) ?? step.picture}.png"
+    let seen_after: Option<f64> = .None
+    for _ in 0..LOOKS_AT_A_BOX {
+        let .Some(presented) = host.visit.next_presented(tools, mut running, r.box_within)? else { break }
+        host.visit.save_as_png(presented.bmp, std.path.join(tools.folder, file))?
+        seen_after = .Some(presented.seen_after)
+        if !r.wants_another_look(step, presented.bmp)? { break }
+    }
+    if seen_after.is_none() { return }
+    let shown = core.record.Shown { window: step.window, frame: .None, renderer: start.renderer.clone() ?? "", settings: [values.Setting { key: core.display.SHAPE.clone(), value: step.aspect_ratio.clone() }] }
+    start.pictures.push(core.record.Picture { name: step.picture.clone(), file, taken_as: .Present, draws: .None, draw_count: .None, shown: .Some(shown), seen_after })
+}
+
+priv fn Rows.wants_another_look(r: Rows, step: core.display.Step, bmp: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    let picture = image.decode(host.files.read(bmp)?, image.Caps.default()) catch { _ => fail core.Problem { why: "the picture $bmp cannot be read" } }
+    let size = core.picture.size_of(picture)
+    size == step.window && !(core.picture.judge_box(core.picture.lit_box(picture), core.aspect.box_of_setting(step.aspect_ratio, size), r.rule) is .Pass(_))
+}
+
+priv fn keep_the_settings(when: str, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let _ = running.wait_for_end(UNTIL_THE_SETTINGS_ARE_SAVED)?
+    let saved = start.saved_settings.clone() ?? []
+    saved.push(core.record.SavedSettings { when: when.clone(), text: host.files.read_text(std.path.join(running.stage().data(), SETTINGS))? })
+    start.saved_settings = .Some(saved)
+}

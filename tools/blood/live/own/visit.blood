@@ -40,7 +40,8 @@ priv fn Scene.of(place: live.place.Place, name: str) -> Scene needs { std.sys.En
     let checkout = "$folder/checkout"
     let built = host.ledger.build_folder(checkout)
     host.files.copy(live.cxx.program(place, "host"), "$built/Game")?
-    for (file, text) in [("$built/Game.so", "a library"), ("$built/build.ninja", BUILD_FILES), ("$checkout/assets/default.xbe", "a made-up XBE"), ("$checkout/tools/states.toml", states()), ("$checkout/workspace.blood", ""), ("$checkout/tools/game/values.blood", ""), ("$checkout/.gitignore", "/out/\n")] {
+    let library = if std.os.target() is .MacOs { "Game.dylib" } else { "Game.so" }
+    for (file, text) in [("$built/$library", "a library"), ("$built/build.ninja", BUILD_FILES), ("$checkout/assets/default.xbe", "a made-up XBE"), ("$checkout/tools/states.toml", states()), ("$checkout/workspace.blood", ""), ("$checkout/tools/game/values.blood", ""), ("$checkout/.gitignore", "/out/\n")] {
         host.files.write(file, text)?
     }
     host.program.must(["git", "init", "--quiet", "."], checkout, [])?
@@ -97,6 +98,43 @@ priv fn a_whole_visit(place: live.place.Place, mut c: live.checks.Checks, mode: 
     c.that(has_ordered_times(start.calls ?? []), "$mode: a call of the bridge begins before the one before it ended")
     c.that(!host.files.is_there("${scene.stage(mode)}/game.pid")?, "$mode: the pid of the game is left")
     c.that(start.disturbed == .Some([]), "$mode: the record does not say that nothing ran beside the game")
+}
+
+const COMMANDS_OF_THE_DISPLAY_ROWS: Vec<str> = [
+    "open", "fps_cap=1", "apply", "close", "open",
+    "open", "aspect_ratio=4:3", "apply", "close", "open", "aspect_ratio=16:10", "apply", "close", "open", "aspect_ratio=16:9", "apply", "close",
+    "open", "aspect_ratio=32:9", "apply", "close", "open", "ultrawide=1", "apply", "close", "open", "aspect_ratio=auto", "apply", "close",
+    "open", "resolution=420x180", "apply", "close", "open", "ultrawide=0", "apply", "close", "open", "aspect_ratio=4:3", "apply", "close",
+    "open", "aspect_ratio=21:9", "apply", "close", "open", "resolution=320x240", "apply", "close", "open", "aspect_ratio=auto", "apply", "close",
+    "open", "aspect_ratio=16:9", "apply", "close", "open", "aspect_ratio=4:3", "apply", "close",
+    "open", "save", "close",
+    "close", "open", "close", "quit",
+]
+const BOXES: Vec<str> = [
+    "display/01-start.png", "display/03-aspect_ratio-4x3.png", "display/04-aspect_ratio-16x10.png", "display/05-aspect_ratio-16x9.png", "display/06-aspect_ratio-32x9.png",
+    "display/07-ultrawide-1.png", "display/08-aspect_ratio-auto.png", "display/09-resolution-420x180.png", "display/10-ultrawide-0.png", "display/11-aspect_ratio-4x3.png",
+    "display/12-aspect_ratio-21x9.png", "display/13-resolution-320x240.png", "display/14-aspect_ratio-auto.png", "display/15-aspect_ratio-16x9.png", "display/16-aspect_ratio-4x3.png",
+]
+
+pub fn the_display_rows(place: live.place.Place, mut c: live.checks.Checks, mode: str, rows: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "rows-of-$mode")?
+    let ended = place.ended(scene.call(mode, []))?
+    let failed = [line.clone() for line in ended.stdout.lines() if line.starts_with("FAIL ") || line.starts_with("COULD NOT JUDGE ")]
+    c.that(ended.exit == 0 && ended.stdout.contains("VERDICT pass: $rows passed, 0 failed, 0 could not be judged"), "the display rows of $mode ended with ${ended.exit}, and not with $rows rows that pass: ${std.text.join(failed, "; ")} ${ended.stderr}")
+    let commands = commands_in(host.files.read_text("${scene.evidence()}/run.log")?)
+    c.equal("$mode: the panel commands", std.text.join(commands, " "), std.text.join(COMMANDS_OF_THE_DISPLAY_ROWS, " "))
+    let start = scene.record()?
+    let boxes = [picture.file.clone() for picture in start.pictures if picture.name.starts_with(core.display.BOX_PICTURE)]
+    c.equal("$mode: the pictures of the boxes", std.text.join(boxes, " "), std.text.join(BOXES, " "))
+    for file in boxes { c.that(host.files.is_file("${scene.evidence()}/$file")?, "$mode: the evidence has no $file") }
+    c.that(!host.files.is_there("${scene.stage(mode)}/game.pid")?, "$mode: the pid of the game is left")
+}
+
+priv fn a_wrong_box(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "wrong-box")?
+    let ended = place.ended(scene.call("display", [("STAND_IN_FAULT", "stretches-4x3")]))?
+    c.that(ended.exit == 1 && ended.stdout.contains("VERDICT fail: 14 passed, 1 failed, 0 could not be judged"), "a game that stretches 4:3: the check ended with ${ended.exit}: ${shown(ended)}")
+    for name in ["box 03-aspect_ratio-4x3", "box 11-aspect_ratio-4x3", "box 16-aspect_ratio-4x3"] { c.that(has_line(ended, "FAIL Game display.boxes: ", "$name: aspect_ratio 4:3: "), "a game that stretches 4:3: the check does not name $name: ${shown(ended)}") }
 }
 
 priv fn beside_a_compiler_in_the_walk(place: live.place.Place, scene: Scene, more: Vec<(str, str)>) -> host.program.Ended needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -182,4 +220,6 @@ pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.C
     if c.starts("a check that gets SIGTERM") { a_driver_that_gets_sigterm(place, mut c)? }
     if c.starts("a compiler beside the walk") { a_compiler_beside_the_walk(place, mut c)? }
     if c.starts("a room that draws late") { a_room_that_draws_late(place, mut c)? }
+    if c.starts("the display rows") { the_display_rows(place, mut c, "display", 15)? }
+    if c.starts("a wrong box") { a_wrong_box(place, mut c)? }
 }

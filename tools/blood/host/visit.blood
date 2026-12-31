@@ -137,12 +137,12 @@ priv fn ask_state(name: str, state: str, tools: Tools, mut running: host.run.Run
     start.states = .Some(states)
 }
 
-priv fn save_as_png(bmp: str, png: str) needs { std.sys.Fs } fails { core.Problem } {
+pub fn save_as_png(bmp: str, png: str) needs { std.sys.Fs } fails { core.Problem } {
     let picture = image.decode(host.files.read(bmp)?, image.Caps.default()) catch { _ => fail core.Problem { why: "the picture $bmp cannot be read" } }
     host.files.write(png, image.png_encode(picture) catch { _ => fail core.Problem { why: "the picture $bmp cannot be written as $png" } })?
 }
 
-priv fn Tools.time_for(t: Tools, what: core.criteria.Timed) -> values.Seconds fails { core.Problem } { values.Seconds { count: core.criteria.deadline(t.check, what)?.value } }
+pub fn Tools.time_for(t: Tools, what: core.criteria.Timed) -> values.Seconds fails { core.Problem } { values.Seconds { count: core.criteria.deadline(t.check, what)?.value } }
 
 priv fn keep(capture: host.captures.Capture, name: str, seen_after: Option<f64>, folder: str, mut start: core.record.Start) needs { std.sys.Fs } fails { core.Problem } {
     let (file, list) = ("$name.png", "$name.txt")
@@ -175,7 +175,7 @@ priv fn wait_for_draws(name: str, limits: Vec<values.Limit>, tools: Tools, mut r
     }
 }
 
-priv fn send(commands: Vec<str>, mut tools: Tools, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+pub fn send(commands: Vec<str>, mut tools: Tools, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let call = tools.panel.send(commands, mut running, tools.time_for(.Panel)?)?
     let calls = start.panel.clone() ?? []
     calls.push(call.clone())
@@ -184,24 +184,31 @@ priv fn send(commands: Vec<str>, mut tools: Tools, mut running: host.run.Running
 }
 
 priv fn panel_picture(name: str, mut tools: Tools, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
-    if !send(["open"], mut tools, mut running, mut start)? { return }
+    if send(["open"], mut tools, mut running, mut start)? { keep_the_panel(name, tools, mut running, mut start)? }
+}
+
+pub fn keep_the_panel(name: str, tools: Tools, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let .Some(presented) = next_presented(tools, mut running, tools.time_for(.Picture(name.clone()))?)? else { return }
+    save_as_png(presented.bmp, std.path.join(tools.folder, "$name.png"))?
+    start.pictures.push(core.record.Picture { name: name.clone(), file: "$name.png", taken_as: .Present, draws: .None, draw_count: .None, shown: .None, seen_after: .Some(presented.seen_after) })
+}
+
+pub struct Presented { pub bmp: str, pub seen_after: f64 }
+
+pub fn next_presented(tools: Tools, mut running: host.run.Running, within: values.Seconds) -> Option<Presented> needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let folder = running.stage().captures()
     let before = [one.folder.clone() for one in host.captures.begun(folder)?]
     let began = tools.hands.now()
-    let until = began + tools.time_for(.Picture(name.clone()))?.count
+    let until = began + within.count
     loop {
         let is_late = tools.hands.now() >= until
-        let new = [one.clone() for one in host.captures.finished(folder, .All)? if !before.contains(one.folder)]
+        let new = [one.clone() for one in host.captures.finished(folder, tools.run.kept_captures.on(.here()))? if !before.contains(one.folder)]
         let seen_after = tools.hands.now() - began
         if new.len() >= CAPTURES_WITH_THE_PANEL {
-            let presented = std.path.join(new[1].folder, PRESENTED)
-            if host.files.is_file(presented)? {
-                save_as_png(presented, std.path.join(tools.folder, "$name.png"))?
-                start.pictures.push(core.record.Picture { name: name.clone(), file: "$name.png", taken_as: .Present, draws: .None, draw_count: .None, shown: .None, seen_after: .Some(seen_after) })
-                return
-            }
+            let bmp = std.path.join(new[1].folder, PRESENTED)
+            if host.files.is_file(bmp)? { return .Some(Presented { bmp, seen_after }) }
         }
-        if is_late || running.wait_for_end(BETWEEN_TWO_CAPTURES)? is .Ended(_) { return }
+        if is_late || running.wait_for_end(BETWEEN_TWO_CAPTURES)? is .Ended(_) { return .None }
     }
 }
 

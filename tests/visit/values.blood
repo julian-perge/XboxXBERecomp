@@ -27,7 +27,101 @@ const BORDERS: values.FrameBorders = values.FrameBorders {
     span: limit(60.0, .AtLeast, "frames that are counted together")
 }
 
-const CHECKS: Vec<values.Check> = [
+const PANEL_ROWS_S: values.Limit = limit(5.0, .AtMost, "seconds until the panel draws its rows")
+const BOX_OFFSET_PX: values.Limit = limit(2.0, .AtMost, "pixels by which the picture starts late")
+const BOX_SMALLER_PX: values.Limit = limit(4.0, .AtMost, "pixels by which the picture is smaller")
+const NO_WAITS: values.Limit = limit(0.0, .AtMost, "waits for a pipeline")
+const LATE_IN_60: values.Limit = limit(5.0, .Below, "late frames in any 60")
+const OLD_SETTINGS: str = "aspect_ratio = \"21:9\"\nultrawide = false\nwidth = 320\nheight = 180\nfps_cap = 60\nhdr = \"on\"\nhdr_paper_white = 250\nhdr_peak = 600\n"
+const SAVED_SETTINGS: str = "aspect_ratio = '4:3'\nultrawide = false\nwidth = 320\nheight = 240\nfps_cap = 1\nhdr = 'on'\nhdr_paper_white = 250\nhdr_peak = 600\n"
+
+const DISPLAY: values.Display = values.Display {
+    at_start: [setting("aspect_ratio", "21:9"), setting("ultrawide", "0"), setting("width", "320"), setting("height", "180")]
+    opens_with: ["open", "fps_cap=1", "apply", "close", "open"]
+    panel_picture: "panel"
+    changes: [
+        setting("aspect_ratio", "4:3"), setting("aspect_ratio", "16:10"), setting("aspect_ratio", "16:9"), setting("aspect_ratio", "32:9"), setting("ultrawide", "1"),
+        setting("aspect_ratio", "auto"), setting("resolution", "420x180"), setting("ultrawide", "0"), setting("aspect_ratio", "4:3"), setting("aspect_ratio", "21:9"),
+        setting("resolution", "320x240"), setting("aspect_ratio", "auto"), setting("aspect_ratio", "16:9"), setting("aspect_ratio", "4:3"),
+    ]
+    saved_as: "display"
+}
+
+priv fn setting(key: str, value: str) -> values.Setting { values.Setting { key: key.clone(), value: value.clone() } }
+
+priv fn of_the_display_rows(mode: str) -> Vec<values.Row> {
+    [
+        row("$mode.settings_loaded", .SettingsLoaded(["aspect_ratio = '21:9'", "ultrawide = false", "hdr = 'on'", "hdr_paper_white = 250", "hdr_peak = 600"])),
+        row("$mode.hdr_no_effect", .Logged(values.LogLine { pattern: "^vulkan: hdr = on has no effect" })),
+        row("$mode.boxes", .Boxes(values.BoxRule { offset: BOX_OFFSET_PX, smaller: BOX_SMALLER_PX })),
+        row("$mode.panel_rows", .PanelRows { wanted: ["Aspect ratio", "Ultrawide"], never: ["HDR", "Paper white", "Peak brightness"], within: PANEL_ROWS_S }),
+        row("$mode.panel_cap_label", .PanelCapLabel("Your display's rate")),
+        row("$mode.panel_picture", .PictureExists("panel")),
+        row("$mode.panel_picture_in_time", .PictureInTime { picture: "panel", within: PANEL_PICTURE_S }),
+        row("$mode.panel_commands", .PanelTook(PANEL_S)),
+        row("$mode.settings_saved", .SettingsSaved { when: "display", lines: SAVED_SETTINGS }),
+        row("$mode.scene_draws", .Draws { picture: "$mode-scene", limits: [ROOM_DRAWS] }),
+        row("$mode.no_crash", .NoCrash),
+        row("$mode.cursor", .Cursor(CURSOR_S)),
+        row("$mode.quit", .All([.Quit(.Time(QUIT_S)), .Quit(.Code), .Quit(.Log)])),
+    ]
+}
+
+priv fn joined(parts: Vec<Vec<values.Row>>) -> Vec<values.Row> {
+    let all: Vec<values.Row> = []
+    for part in parts { all.append_cloned(part) }
+    all
+}
+
+const DISPLAY_ONLY: values.Check = values.Check {
+    mode: .Display
+    rows: joined([[row("display.host", .Host), row("display.bridge", .BridgeAnswers(BRIDGE_S))], of_the_display_rows("display")])
+    visit: .Some(values.Visit {
+        settings: OLD_SETTINGS
+        switches: [("XBE_BRIDGE", "1"), ("URBZ_PANEL", "panel.txt"), ("XBE_CAPTURE_PRESENT", "1")]
+        acts: [.PauseCaptures(true), .Capture("display-scene"), .PauseCaptures(false), .DisplayRows(DISPLAY), .Cursor, .Quit]
+    })
+}
+
+const HOUSEHOLD_ON_MACOS: values.Check = values.Check {
+    mode: .Household
+    rows: joined([
+        [
+            row("household.host", .Host),
+            row("household.xbe_sha1", .Xbe),
+            row("household.program", .All([.Program(.MachO), .Program(.ExecutableBit), .Program(.HoldsSha1), .Program(.NoGameSymbols), .Program(.NoHomebrew)])),
+            row("household.prerequisites", .StageReady),
+            row("household.bridge", .BridgeAnswers(BRIDGE_S)),
+            row("household.walk", .Walk("new_family")),
+            row("household.message_picture", .Picture { picture: "household", rule: EVERY_PIXEL, part: .Whole }),
+            row("household.message_closed", .All([.RanWithoutButton { walk: "close_message", frames: HOUSEHOLD_FRAMES }, .StateAt { name: "after_the_message", holds: false }])),
+            row("household.icon", .Icon),
+            row("household.frames_menus", .LateFrames { part: .Menus, limits: values.FrameLimits { late_in_span: .Some(LATE_IN_60), late: .None, longest_ms: .None, warn_from_ms: 66.7 }, borders: BORDERS }),
+            row("household.late_frames_logged", .LateFramesLogged(BORDERS)),
+            row("household.waits", .Waits { limit: NO_WAITS, borders: BORDERS }),
+            row("household.state_marks", .StateMarks),
+        ],
+        of_the_display_rows("household"),
+    ])
+    visit: .Some(values.Visit {
+        settings: OLD_SETTINGS
+        switches: [("XBE_BRIDGE", "1"), ("XBE_PERF", "1"), ("XBE_STATE_VERIFY", "1"), ("SIMSBO_PANEL", "panel.txt"), ("XBE_CAPTURE_PRESENT", "1")]
+        acts: [
+            .PauseCaptures(true),
+            .Walk(game.walks.NEW_FAMILY),
+            .Frame("household"),
+            .Walk(game.walks.CLOSE_MESSAGE),
+            .AskState { name: "after_the_message", state: "live_dialogue" },
+            .Capture("household-scene"),
+            .PauseCaptures(false),
+            .DisplayRows(DISPLAY),
+            .Cursor,
+            .Quit,
+        ]
+    })
+}
+
+const CHECKS_ON_LINUX: Vec<values.Check> = [
     values.Check {
         mode: .Household
         rows: [
@@ -112,6 +206,7 @@ const CHECKS: Vec<values.Check> = [
             ]
         })
     },
+    DISPLAY_ONLY,
 ]
 
 pub const GAME: values.Game = values.Game {
@@ -126,7 +221,7 @@ pub const GAME: values.Game = values.Game {
     limits: []
     places: []
     run: .Some(RUN)
-    checks: values.PerSystem { macos: [], windows: [], linux: CHECKS }
+    checks: values.PerSystem { macos: [HOUSEHOLD_ON_MACOS, DISPLAY_ONLY], windows: [], linux: CHECKS_ON_LINUX }
 }
 
 const RUN: values.Run = values.Run {

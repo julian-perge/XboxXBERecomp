@@ -1,5 +1,7 @@
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -7,6 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -26,6 +29,13 @@ const int kDraws = 585, kDrawsOfTheCity = 1170;
 const auto kBetweenTheLastTwoLooks = std::chrono::milliseconds(700);
 const auto kFrame = std::chrono::milliseconds(1);
 const auto kCapture = std::chrono::milliseconds(60);
+const auto kAutoIsShownAfter = std::chrono::milliseconds(300);
+const auto kPerformanceEvery = std::chrono::milliseconds(200);
+#ifdef __APPLE__
+const char kSystem[] = "OS: macOS 27.3 (kernel 27.3.0 arm64)", kLibrary[] = ".dylib";
+#else
+const char kSystem[] = "OS: a made-up Linux", kLibrary[] = ".so";
+#endif
 const auto g_start = std::chrono::steady_clock::now();
 
 const char g_made_from[] = "made from 509866399ae1623d7f363994627acf47ea60affc";
@@ -36,6 +46,29 @@ std::atomic<bool> g_cursor(false), g_hangs(false);
 std::atomic<std::chrono::steady_clock::rep> g_frame_given(0);
 bool g_was_pressed = false;
 std::string g_fault;
+
+struct View {
+    int width = int(kWidth), height = int(kHeight);
+    std::string aspect = "auto";
+};
+
+std::mutex g_views;
+View g_draft, g_shown, g_before;
+std::string g_cap = "60";
+std::chrono::steady_clock::time_point g_applied;
+std::map<std::string, std::string> g_settings;
+std::atomic<bool> g_panel_draws_its_rows(false);
+
+View Shown() {
+    std::lock_guard<std::mutex> lock(g_views);
+    bool is_late = g_shown.aspect == "auto" && g_shown.width == g_before.width && std::chrono::steady_clock::now() - g_applied < kAutoIsShownAfter;
+    return is_late ? g_before : g_shown;
+}
+
+std::string NameOfTheCap() {
+    std::lock_guard<std::mutex> lock(g_views);
+    return g_cap == "1" ? "Your display's rate" : g_cap;
+}
 
 double Uptime() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - g_start).count(); }
 
@@ -77,32 +110,51 @@ void SetPad(const bridge::PadState& pad) {
     }
 }
 
+void AddPixel(std::vector<unsigned char>& bgra, uint32_t i) {
+    bgra.push_back(static_cast<unsigned char>(100 + i % 100));
+    bgra.push_back(static_cast<unsigned char>(100 + i / 100 % 100));
+    bgra.push_back(static_cast<unsigned char>(100 + i % 60));
+    bgra.push_back(255);
+}
+
 std::vector<unsigned char> Picture() {
     std::vector<unsigned char> bgra;
-    for (uint32_t i = 0; i < kWidth * kHeight; i++) {
-        bgra.push_back(static_cast<unsigned char>(100 + i % 100));
-        bgra.push_back(static_cast<unsigned char>(100 + i / 100 % 100));
-        bgra.push_back(static_cast<unsigned char>(100 + i % 60));
-        bgra.push_back(255);
-    }
+    for (uint32_t i = 0; i < kWidth * kHeight; i++) AddPixel(bgra, i);
     return bgra;
 }
 
-void WriteBmp(const fs::path& path) {
-    std::vector<unsigned char> pixels = Picture();
+bool IsWide(const View& view) {
+    if (g_fault == "stretches-4x3" || (view.aspect != "auto" && view.aspect != "4:3")) return true;
+    return view.aspect == "auto" && view.width * 2 >= view.height * 3;
+}
+
+std::vector<unsigned char> Window(const View& view) {
+    const double shape = IsWide(view) ? 16.0 / 9 : 4.0 / 3;
+    const double width = std::min(double(view.width), view.height * shape), height = width / shape;
+    const long left = std::lround((view.width - width) / 2), top = std::lround((view.height - height) / 2);
+    std::vector<unsigned char> bgra;
+    for (int y = 0; y < view.height; y++)
+        for (int x = 0; x < view.width; x++) {
+            if (x >= left && x < left + std::lround(width) && y >= top && y < top + std::lround(height)) AddPixel(bgra, uint32_t(y * view.width + x));
+            else bgra.insert(bgra.end(), {0, 0, 0, 255});
+        }
+    return bgra;
+}
+
+void WriteBmp(const fs::path& path, const std::vector<unsigned char>& pixels, uint32_t width, uint32_t height) {
     unsigned char head[54] = {'B', 'M'};
     auto put = [&](int at, uint32_t value) { std::memcpy(head + at, &value, 4); };
     put(2, sizeof head + uint32_t(pixels.size()));
     put(10, sizeof head);
     put(14, 40);
-    put(18, kWidth);
-    put(22, uint32_t(-int32_t(kHeight)));
+    put(18, width);
+    put(22, uint32_t(-int32_t(height)));
     head[26] = 1;
     head[28] = 32;
     put(34, uint32_t(pixels.size()));
     std::ofstream file(path, std::ios::binary);
     file.write(reinterpret_cast<char*>(head), sizeof head);
-    file.write(reinterpret_cast<char*>(pixels.data()), std::streamsize(pixels.size()));
+    file.write(reinterpret_cast<const char*>(pixels.data()), std::streamsize(pixels.size()));
 }
 
 int Draws() {
@@ -124,8 +176,11 @@ void Captures() {
         std::ofstream list(capture / "frame.txt");
         for (int i = 0, draws = Draws(); i < draws; i++) list << i << " draw a\n";
         list.close();
-        if (std::getenv("XBE_CAPTURE_PRESENT")) WriteBmp(capture / "present.bmp");
-        WriteBmp(capture / "final.bmp");
+        if (std::getenv("XBE_CAPTURE_PRESENT")) {
+            View view = Shown();
+            WriteBmp(capture / "present.bmp", Window(view), uint32_t(view.width), uint32_t(view.height));
+        }
+        WriteBmp(capture / "final.bmp", Picture(), kWidth, kHeight);
         Log("vulkan: frame captured to " + capture.string());
     }
 }
@@ -139,13 +194,72 @@ void Frames() {
             bridge::DeliverFrame(Picture(), kWidth, kHeight);
         }
         bridge::OnFrame();
+        if (g_panel_draws_its_rows.exchange(false)) {
+            Log("overlay: the Frame rate cap row says: " + NameOfTheCap());
+            Log("overlay: the settings panel draws the rows Display mode, Resolution, Aspect ratio, Ultrawide, Vertical sync, Frame rate cap");
+        }
     }
 }
 
+void Performance() {
+    Log("perf: late frame 2: guest 0.0 ms, present 73.9 ms");
+    for (;;) {
+        std::this_thread::sleep_for(kPerformanceEvery);
+        Log("perf: per frame 289 draws (289 raw) 40k verts 2.0 MB upload 0.0 overflow | 0 shaders 0 psos this second, 0 stand-in draws 0 waits");
+    }
+}
+
+void LoadSettings() {
+    std::ifstream file("settings.toml");
+    Log("Settings:");
+    for (std::string line; std::getline(file, line);) {
+        size_t between = line.find(" = ");
+        if (between == std::string::npos) continue;
+        std::string value = line.substr(between + 3);
+        std::replace(value.begin(), value.end(), '"', '\'');
+        g_settings[line.substr(0, between)] = value;
+    }
+    for (const auto& [key, value] : g_settings) Log("  " + key + " = " + value);
+    if (g_settings["hdr"] == "'on'") Log("vulkan: hdr = on has no effect: HDR output is on Windows only");
+    if (!g_settings["width"].empty()) g_draft = {std::stoi(g_settings["width"]), std::stoi(g_settings["height"]), "auto"};
+    std::string aspect = g_settings["aspect_ratio"];
+    if (aspect.size() > 2) g_draft.aspect = aspect.substr(1, aspect.size() - 2);
+    g_shown = g_draft;
+}
+
+void Apply() {
+    std::lock_guard<std::mutex> lock(g_views);
+    g_before = g_shown;
+    g_shown = g_draft;
+    g_applied = std::chrono::steady_clock::now();
+}
+
+void Save() {
+    g_settings["width"] = std::to_string(g_draft.width);
+    g_settings["height"] = std::to_string(g_draft.height);
+    g_settings["aspect_ratio"] = "'" + g_draft.aspect + "'";
+    g_settings["fps_cap"] = g_cap;
+    std::ofstream file("settings.toml");
+    for (const auto& [key, value] : g_settings)
+        if (!value.empty()) file << key << " = " << value << "\n";
+}
+
 void Take(const std::string& command) {
+    static bool is_open = false;
     Log("overlay: panel command " + command);
-    if (command == "open") g_cursor = true;
-    if (command == "close") g_cursor = false;
+    std::string value = command.substr(command.find('=') + 1);
+    if (command == "open" && !is_open) g_panel_draws_its_rows = true;
+    if (command == "open") g_cursor = is_open = true;
+    if (command == "close") g_cursor = is_open = false;
+    if (command.rfind("aspect_ratio=", 0) == 0) g_draft.aspect = value;
+    if (command.rfind("ultrawide=", 0) == 0) g_settings["ultrawide"] = value == "1" ? "true" : "false";
+    if (command.rfind("resolution=", 0) == 0) std::sscanf(value.c_str(), "%dx%d", &g_draft.width, &g_draft.height);
+    if (command.rfind("fps_cap=", 0) == 0) {
+        std::lock_guard<std::mutex> lock(g_views);
+        g_cap = value;
+    }
+    if (command == "apply" || command == "save") Apply();
+    if (command == "save") Save();
     if (command == "quit") Leave(0);
 }
 
@@ -166,9 +280,11 @@ int main(int count, char** words) {
     for (int number : {SIGTERM, SIGINT}) std::signal(number, [](int) { Leave(0); });
     std::fprintf(stderr, "%s\n", g_made_from);
     Log("Path: " + fs::current_path().string());
-    Log("OS: a made-up Linux");
+    Log(kSystem);
+    LoadSettings();
+    if (std::getenv("XBE_STATE_VERIFY")) Log("render thread: XBE_STATE_VERIFY, all draw state compared on every command, a change that no mark covered is logged");
     Log("icon: title image 128x128");
-    fs::remove(std::string(words[0]) + ".so");
+    fs::remove(std::string(words[0]) + kLibrary);
     std::string panel;
     for (const char* name : {"SIMSBO_PANEL", "URBZ_PANEL"})
         if (const char* file = std::getenv(name)) panel = file;
@@ -176,6 +292,7 @@ int main(int count, char** words) {
     if (!bridge::Start(config)) return 1;
     std::thread(Frames).detach();
     std::thread(Captures).detach();
+    if (std::getenv("XBE_PERF")) std::thread(Performance).detach();
     std::streamoff read = 0;
     for (;;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
