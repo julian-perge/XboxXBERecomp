@@ -13,6 +13,7 @@ const VS_CMAKE: str = "$VISUAL_STUDIO/Common7/IDE/CommonExtensions/Microsoft/CMa
 const VS_LLVM: str = "$VISUAL_STUDIO/VC/Tools/Llvm/x64/bin"
 const LIBRARY_HEADER: str = "$VISUAL_STUDIO/VC/Tools/MSVC/14.44.35207/include/yvals_core.h"
 const CLANG_OF_SCOOP: str = "scoop/clang.txt"
+const NOBODY: (str, str) = ("CI", "")
 
 priv fn wants(version: str) -> str { "#if __clang_major__ < 22\n_EMIT_STL_ERROR(STL1000, \"Unexpected compiler version, expected Clang $version or newer.\");\n#endif\n" }
 
@@ -46,7 +47,8 @@ priv fn did(run: live.build_scripts.Run, case: live.build_scripts.Case, script: 
         ("STAND_IN_PROGRAM_FILES", "$folder\\programs"), ("STAND_IN", live.place.native(run.stand_in)), ("STAND_IN_LOG", "$folder\\game\\calls.txt"),
         ("STAND_IN_SDK", "$folder\\game\\sdk"), ("STAND_IN_VS", live.place.native("${run.folder}/$VISUAL_STUDIO")),
     ]
-    let words: Vec<str> = [std.sys.Env.var("ComSpec") ?? "cmd.exe", "/d", "/c", if case.from_elsewhere { "$folder\\game\\build.bat" } else { ".\\build.bat" }]
+    let input = if case.env.contains(NOBODY) { " <NUL" } else { "" }
+    let words: Vec<str> = [std.sys.Env.var("ComSpec") ?? "cmd.exe", "/d", "/c", if case.from_elsewhere { "$folder\\game\\build.bat" } else { ".\\build.bat$input" }]
     live.build_scripts.start(run, case, words, env)?
 }
 
@@ -104,6 +106,17 @@ pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.s
     let agent_shell = live.build_scripts.Case { env: [("NoDefaultCurrentDirectoryInExePath", "1")], ..plain("a shell that does not look for programs in the current folder") }
     takes(mut c, run, agent_shell, new, VS_LLVM, "22.1.3")?
     stops(mut c, run, live.build_scripts.Case { without: ["game/sdk"], ..plain("no SDK") }, new, "git submodule update --init\n")?
+    asks_nobody(mut c, run, live.build_scripts.Case { env: [NOBODY], ..plain("nobody at the computer") }, new, 0, "Play now?", " built.\n")?
+    let no_clang = live.build_scripts.Case { env: [NOBODY], without: ["$VS_LLVM/clang++.exe", "scoop/clang++.exe", "msys2/clang++.exe"], ..plain("nobody at the computer, and no clang") }
+    asks_nobody(mut c, run, no_clang, new, 1, "install the missing components?", "Install by hand")?
+}
+
+priv fn asks_nobody(mut c: live.checks.Checks, run: live.build_scripts.Run, case: live.build_scripts.Case, new: str, exit: u64, question: str, said: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let name = "build.bat: ${case.name}"
+    if !c.starts(name) { return }
+    let got = did(run, case, new)?
+    c.that(!got.stdout.contains(question), "$name: it asks `$question`")
+    c.that(got.exit == exit && got.stdout.contains(said), "$name: it ends with ${got.exit} and prints ${std.text.fmt_quoted(got.stdout)}")
 }
 
 priv fn stops(mut c: live.checks.Checks, run: live.build_scripts.Run, case: live.build_scripts.Case, new: str, said: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
