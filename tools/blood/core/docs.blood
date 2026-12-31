@@ -25,6 +25,7 @@ priv struct Reader {
     line: u64
     level: u64
     level_of_history: Option<u64>
+    quotes: u64
 }
 
 priv fn Reader.is_in_history(r: Reader) -> bool { r.level_of_history.is_some() }
@@ -32,6 +33,22 @@ priv fn Reader.is_in_history(r: Reader) -> bool { r.level_of_history.is_some() }
 priv fn Reader.open(mut r: Reader, level: u64) {
     r.level = level
     if r.level_of_history is .Some(of_history) && level <= of_history { r.level_of_history = .None }
+}
+
+priv fn Reader.add_lines(mut r: Reader, block: str, first: u64) {
+    let lines = block.lines()
+    for i in 0..lines.len() { r.codes.push(Code { line: first + i, text: lines[i].clone(), is_history: r.is_in_history() }) }
+}
+
+priv fn without_tags(html: str) -> str {
+    let out = ""
+    let from_byte: u64 = 0
+    loop {
+        let start = html.find_from("<", from_byte) ?? html.len()
+        out.push(html[from_byte..start])
+        let end = html.find_from(">", start) catch { NotFound { .. } => return out }
+        from_byte = end + 1
+    }
 }
 
 priv fn Reader.start(mut r: Reader, block: [u8], line: u64) {
@@ -80,14 +97,14 @@ priv fn slug(heading: str) -> str {
 priv fn line_of(content: str, span: md.Span) -> u64 { 1 + std.bytes.count_byte(content[..span.start], '\n') }
 
 pub fn Doc.parse(path: str, content: str) -> Doc {
-    let r = Reader { links: [], codes: [], heading: "", block: "", at: 0, line: 1, level: 1, level_of_history: .None }
+    let r = Reader { links: [], codes: [], heading: "", block: "", at: 0, line: 1, level: 1, level_of_history: .None, quotes: 0 }
     let anchors: Vec<str> = []
     md.parse_events(content, .Gfm) { batch, mut inlines =>
         for block in batch.events {
             match block {
                 .Heading { text: span, .. } | .Para { text: span, .. } => {
                     if block is .Heading { level, .. } { r.open(level) }
-                    else if text(span.slice(batch.text)).starts_with(HISTORY) { r.level_of_history = .Some(r.level) }
+                    else if r.quotes > 0 && text(span.slice(batch.text)).starts_with(HISTORY) { r.level_of_history = .Some(r.level) }
                     r.start(span.slice(batch.text), line_of(content, batch.source_span(span)))
                     inlines.parse(span.slice(batch.text)) { event => read_inline(event, mut r) }
                     if !(block is .Heading { .. }) { continue }
@@ -114,10 +131,12 @@ pub fn Doc.parse(path: str, content: str) -> Doc {
                         row += 1
                     }
                 }
-                .Code { text: span, .. } => {
-                    let first = line_of(content, batch.source_span(span))
-                    let lines = text(span.slice(batch.text)).lines()
-                    for i in 0..lines.len() { r.codes.push(Code { line: first + i, text: lines[i].clone(), is_history: r.is_in_history() }) }
+                .Quote(count) => r.quotes += count,
+                .EndQuote(count) => r.quotes -= count,
+                .Code { text: span, .. } => r.add_lines(text(span.slice(batch.text)), line_of(content, batch.source_span(span))),
+                .Raw { text: span } => {
+                    let html = text(span.slice(batch.text))
+                    if html.contains("<pre") || html.contains("<code") { r.add_lines(without_tags(html), line_of(content, batch.source_span(span))) }
                 }
                 _ => {}
             }

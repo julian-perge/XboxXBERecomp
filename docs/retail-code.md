@@ -6,14 +6,16 @@ A sentence about what the original code does is a guess until you have read that
 
 There are two ways:
 
-- The loader [ghidra-xbe](https://github.com/XboxDev/ghidra-xbe) reads the XBE itself. Its release fits one version of Ghidra, so build it for yours.
-- `recomp` writes a flat PE file at the same addresses, with the translated functions and the names of your config as exports. Every Ghidra opens it:
+- The loader [ghidra-xbe](https://github.com/XboxDev/ghidra-xbe) reads the XBE itself. The name of [its release file](https://github.com/XboxDev/ghidra-xbe/releases) says for which version of Ghidra it was built, such as `ghidra_12.1.4_PUBLIC`. For another version, build it from its source.
+- `recomp` writes a flat PE file at the same addresses, with the translated functions and the names of your config as exports. Ghidra opens it without another loader:
 
 ```
 blood run recomp.main -- xbe to-pe config/game.toml game.exe
 ```
 
 Both files come from the game, so neither goes into a repository. Let the analysis finish before you trust a list of callers.
+
+For a first look at one function you need no Ghidra. After a build, the folder `generated/game` has the translated code, and each instruction of the XBE stands there as a comment. Search for the address, such as `00054320`.
 
 ## Questions and answers
 
@@ -36,4 +38,12 @@ Both files come from the game, so neither goes into a repository. Let the analys
 - `X86_FUNC(sub_XXXXXXXX)` in `src/game` replaces the function at that address, and `__imp__sub_XXXXXXXX` calls the original. [hooks.cpp](../templates/game/src/game/hooks.cpp) of the template shows one.
 - `[[hook]]` in `config/game.toml` calls a function of yours at one instruction.
 - `[[function]]`, `[[switch]]` and `data_ranges` correct what the translation got wrong. The placeholder [game.toml](../templates/game/config/game.toml) of the template describes each.
-- `docs/deviations.md` of your game gets a row for each function that you replace: its name, what it does in the original and what it does now. `recomp docs` fails while a name is missing there. The template has no such file, so the first row makes it.
+- `docs/deviations.md` of your game gets a row for each function that you replace. `recomp docs` fails while a name is missing there, and it cannot judge the words. The template has no such file, so write it with the first row:
+
+```
+# Where the port changes the original game
+
+| Function | What it does in the original | What it does here, and why |
+| --- | --- | --- |
+| `sub_00054320` | Asks the DVD drive whether the disc is genuine | Says yes, because no computer has that drive |
+```

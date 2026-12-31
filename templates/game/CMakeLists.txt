@@ -1,4 +1,4 @@
-# Game Title (original Xbox), statically recompiled
+# A game of the original Xbox, statically recompiled. tools/game/values.blood has its names.
 
 cmake_minimum_required(VERSION 3.25)
 # The oldest macOS the build runs on. project() reads it, so it is set first. Without it the build runs only on the

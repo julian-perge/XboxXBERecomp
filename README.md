@@ -73,7 +73,7 @@ A game repository can also build for Windows with MinGW in MSYS2's UCRT64 shell,
 - macOS: the game's `CMakeLists.txt` sets `CMAKE_OSX_DEPLOYMENT_TARGET` before `project()`. The build needs CMake 3.28.
 - A cross build (`CMAKE_CROSSCOMPILING`) runs an `xbe_recomp` that is built for the host (`cmake/XbeHostTools.cmake`), as the Windows cross build does.
 
-A new XDK build needs `xdk/<build>/layout.toml` and signatures made from titles whose configs are complete: `xbe_symbols --sign config/a.toml [config/b.toml] --out sdk/xdk/<build>/signatures.toml`. Signatures are lengths and hashes of the functions with addresses masked, never library code.
+A new XDK build needs `xdk/<build>/layout.toml` and signatures made from titles whose configs are complete: `xbe_symbols --sign <game>/config/game.toml [<game>/config/game.toml] --out sdk/xdk/<build>/signatures.toml`. Signatures are lengths and hashes of the functions with addresses masked, never library code.
 
 ### Tools
 

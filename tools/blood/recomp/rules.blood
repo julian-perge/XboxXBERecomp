@@ -79,17 +79,16 @@ priv fn kept(root: str) -> Option<core.rules.Found> needs { std.sys.Fs } fails {
 
 priv fn private_names(root: str, branch: core.rules.Branch, list: Option<str>) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
     let .Some(file) = list else { return core.rules.Found { wrong: [], count: 0 } }
-    let names = core.private.names_in(host.files.read_text(file)?)?
+    let text = host.files.read_text(file) catch { core.Problem { .. } => fail core.Problem { why: "the file that ${core.private.LIST} names cannot be read as text" } }
+    let names = core.private.names_in(text)?
     let sources: Vec<core.rules.Source> = []
     for path in host.history.tracked(root)? {
         let at = std.path.join(root, path)
-        let text = if host.files.is_file(at)? { std.text.from_utf8_lossy(host.files.read(at)?) } else { "" }
+        let text = if host.files.link_target(at) is .Some(target) { target.clone() } else if host.files.is_file(at)? { std.text.from_utf8_lossy(host.files.read(at)?) } else { "" }
         sources.push(core.rules.Source { path: path.clone(), text })
     }
-    for commit in branch.commits_without_merges {
-        sources.push(core.rules.Source { path: "the message of ${commit.short_sha}", text: commit.message.clone() })
-        for change in commit.changes { if core.private.added(change) is .Some(text) { sources.push(core.rules.Source { path: "${commit.short_sha}:${change.path}", text: text.clone() }) } }
-    }
+    for commit in branch.commits_without_merges { sources.append_move(core.private.of_a_commit(commit)) }
+    for commit in branch.merges { sources.append_move(core.private.of_a_commit(commit)) }
     core.private.find(names, sources)
 }
 
@@ -107,7 +106,7 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Env, std.sys.Fs, std
     let limits = limits(root, branch)?
     let nothing = core.rules.Found { wrong: [], count: 0 }
     let named = recomp.named.find(root)?
-    let list_of_private_names =std.sys.Env.var_non_empty(core.private.LIST)
+    let list_of_private_names = std.sys.Env.var_non_empty(core.private.LIST)
     let rules: Vec<(str, Option<str>, core.rules.Found)> = [
         ("calls", no_runtime, core.rules.calls(sources)?),
         ("fixes", no_commits.clone(), if is_game { nothing.clone() } else { core.rules.fixes(branch)? }),

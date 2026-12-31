@@ -40,6 +40,8 @@ Set them as environment variables. A game reads each one once, at its start.
 | `XBE_D3D12_DEBUG=1` | Turns the debug layer of Direct3D 12 on |
 | `XBE_DEVELOPER_DIR=<folder>` | macOS: the first start looks for Apple's tools in this folder alone |
 | `XBE_LAUNCHER_SCRIPT=<file>`, `XBE_LAUNCHER_SHOTS=<folder>` | The test mode of the launcher. The [README](../README.md#launcher) lists its commands |
+| `RECOMPLAUNCHER_DATA=<folder>` | The data folder, as above. RecompLauncher sets it |
+| `RECOMPLAUNCHER_MODE=bigpicture` | The window has no border, whatever `display_mode` says. RecompLauncher sets it for a controller |
 
 A line of the file of a virtual gamepad sets its whole state, and counts when its `seq` is a new number:
 
@@ -53,7 +55,7 @@ The buttons have the names of SDL, with a comma between two. A stick goes from -
 
 A capture is a folder with the date and the time as its name. It holds:
 
-- `frame.txt`, with one line for each draw of the frame: its targets, shaders, blending and constants. The number of these lines tells screens apart. A movie has a few draws, a menu has some dozens, and a 3D scene has hundreds.
+- `frame.txt`, with one line for each draw of the frame: its targets, shaders, blending and constants. The number of these lines tells screens apart. In The Urbz, a movie has at most 6 draws, the main menu at least 50, and the first room 570 to 599.
 - `final.bmp`, the frame of the game before it is cut and scaled for the window.
 - `present.bmp`, with `XBE_CAPTURE_PRESENT=1`.
 - The generated shaders of the frame, as HLSL.
@@ -80,11 +82,11 @@ blood run recomp.main -- bridge wait --until "u32@0x00321CA4!=0" --frames 600
 
 A condition compares a number in the memory of the game. `blood run recomp.main -- bridge press --help` describes it. A condition that you need more than once gets a name in `tools/states.toml` of your game, and `--until <name>` then takes the name.
 
-Count in frames of the game and not in seconds, because a loading screen takes another time on each computer. A state that holds is not always a finished screen: many menus take no button in their first frames.
+Count in frames of the game and not in seconds, because a loading screen takes another time on each computer. A state that holds is not always a finished screen. In The Urbz, a dialog lost a button that came in its first 20 frames.
 
 ## Measure
 
 - Measure in a release build. A debug build measures its own log.
 - Leave captures out of the time that you measure. A capture costs time.
-- The first start after a build compiles shaders. Drop it from a series. An empty `shadercache` is not a cold start on macOS, because Metal keeps its own cache.
+- The first start after a build compiles shaders. Drop it from a series. An empty `shadercache` is not a cold start on macOS, because Metal keeps a cache of its own. The same route had 11 late frames with `shadercache` empty, and 56 with both caches cold ([#88](https://github.com/julian-perge/XboxXBERecomp/issues/88)).
 - Another compiler or another game on the computer changes the result. `recomp check` says so and judges nothing then.

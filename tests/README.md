@@ -159,11 +159,15 @@ file = "tests/compare/<tool>/<name>"
 command = "<the command that made the file>"
 ```
 
-- `rules.named`: each Markdown file outside `third_party` names only what is there. The rule reads the text between backticks and the lines of code blocks. In them it looks for commands of `recomp` with their options, for switches that start with `XBE_`, `RECOMP_`, `RECOMPLAUNCHER_` or the prefix of the game, and for paths below a folder of the repository or of its SDK. A bare file name counts only for a tool, such as `check.blood`. In a game, a mode behind `recomp check` must be one of that game. Three things are left out:
+- `rules.named`: each Markdown file outside `third_party` names only what is there. The rule reads the text between backticks, the lines of code blocks and blocks of HTML with code. In them it looks for three things:
+  - Each command of `recomp` in the line, with its options. A placeholder such as `<mode>` stands for every command there, and one of them must take the options behind it. In a game, a mode behind `recomp check` must be one of that game.
+  - Switches that start with `XBE_`, `RECOMP_`, `RECOMPLAUNCHER_` or the prefix of the game. A source must read them, and a test, a stand-in or `tools/game` does not count.
+  - Paths below a folder of the repository or of its SDK, and other paths with the ending of a source or a document. A bare file name counts only for a tool, such as `check.blood`. `<commit>:tools/a.sh`, a file as Git names it in an older commit, must be in the history.
+
+  Two things are left out:
   - `<game>/tools/a.sh`, or any other path that starts with a placeholder.
-  - `<commit>:tools/a.sh`, a file as Git names it in an older commit.
   - The text below a quote that starts with `> **History.**`, up to the next heading of the same level. Below the title of a document, that is the whole document.
-- `rules.private`: no tracked file, no file name and no commit of the branch holds a name of the list that `RECOMP_PRIVATE_NAMES` names. The list has one name for each line, in any case of letters, and stays outside the repository. A finding gives the place and the line of the list, and not the name, so that its output can be shown. Without the variable the rule is `not run`.
+- `rules.private`: no tracked file, no file name and no target of a symbolic link holds a name of the list that `RECOMP_PRIVATE_NAMES` names. Neither does a commit of the branch, with its message, its author, its committer and the lines that it adds. A merge counts too. The list has one name for each line, in any case of letters, and stays outside the repository. It is a text in UTF-8. A name can stand over the end of a line. A finding gives the place and the line of the list, and `***` for a name, so that its output can be shown. A list that cannot be read ends the command with 1, and without the variable the rule is `not run`.
 - `rules.limits`: a commit that changes or removes a `values.Limit` in `tools/game` needs a new quote in the record, and a line `Accepted: <place>, <date>` in its message that names the quote. A limit is a `pub const` of its own with its acceptance in it. Code that takes a `values.Limit` compares with no bare number but 0 and 1.
 
 ## The values of a game
@@ -176,7 +180,7 @@ blood run recomp.main -- pins
 ```
 
 - `facts --check` fails when a place says something else, when a place is gone, and when the game lists no place. A text in a comment is no place. One that stands more than once needs its number in `times`. `--write` puts the values into the places first. With the real XBE in `assets`, it also takes the hashes from the file.
-- `is_stand_in: true` in the values says that the SHA-1 is the one of the stand-in, as in the template. Then `facts.xbe` makes the stand-in again from `config` and `src`, and compares it and the file in `assets` with the SHA-1. So a changed config fails without a file of a game. When you change the template or `tools/blood/core/stand_in.blood` on purpose, write the SHA-1 of the failure into `templates/game/tools/game/values.blood`. A new folder in `xdk` with a higher build changes it too.
+- `is_stand_in: true` in the values says that the SHA-1 is the one of the stand-in, as in the template. Then `facts.xbe` makes the stand-in again from `config` and `src`, and compares it and the file in `assets` with the SHA-1. So another address in the config fails without a file of a game. A value without an address, such as `partitions`, `out` or `data_ranges`, does not change the stand-in, and only the build sees it. When you change the template or `tools/blood/core/stand_in.blood` on purpose, write the SHA-1 of the failure into `templates/game/tools/game/values.blood`. A new folder in `xdk` with a higher build changes it too.
 - `test template` copies the template, and expects both `facts --check` and `check build` to fail after a change of the config. GitHub also runs `check build` on the built template.
 - `pins` fails when `workspace.blood` or `package.lock` of the game is not the one of its SDK. A game that moves its `sdk` pin copies `sdk/templates/game/workspace.blood` and `sdk/package.lock`. In this repository it compares the workspace of the template with the one in the root, so a new grant goes into both.
 - `pins --copy <game folder>` gives a game the two files of this SDK. The action `build-game` and `recomp status macos` do that with the default branch of each game, because its files can be older than the SDK of the pull request.
