@@ -29,7 +29,6 @@ if not defined VSDIR (
     echo       Install Visual Studio Community and tick "Desktop development with C++".
     goto :fail
 )
-set "LLVM=%VSDIR%\VC\Tools\Llvm\x64\bin"
 call :setuptools
 if not defined TOOLS_OK if defined CI goto :byhand
 if not defined TOOLS_OK (
@@ -43,20 +42,18 @@ if not defined TOOLS_OK (
     call :setuptools
     if not defined TOOLS_OK goto :byhand
 )
-for /f "tokens=*" %%v in ('clang++ --version ^| findstr /i version') do echo       %%v
-set "CLANG_DIR="
-set "CLANG_TARGET="
-for /f "tokens=1*" %%a in ('clang++ --version') do (
-    if "%%a"=="InstalledDir:" set "CLANG_DIR=%%b"
-    if "%%a"=="Target:" set "CLANG_TARGET=%%b"
-)
-if /i not "%CLANG_DIR%"=="%LLVM%" goto :not_of_visual_studio
-if not "%CLANG_TARGET%"=="x86_64-pc-windows-msvc" goto :not_of_visual_studio
+echo       clang version %CLANG_VERSION%: %CLANG%
+call :read_wanted_clang
+if not defined WANTED_CLANG goto :symbols
+if not defined CLANG_MAJOR goto :symbols
+if %CLANG_MAJOR% lss %WANTED_CLANG% goto :old_clang
 
+:symbols
 echo [2/3] XDK symbols
 set "FRESH_AFTER_ANOTHER_COMPILER="
 for /d %%d in (out\build\release\CMakeFiles\*) do if exist "%%d\CMakeCXXCompiler.cmake" (
-    findstr /i /l /c:"%LLVM:\=/%/clang++.exe" "%%d\CMakeCXXCompiler.cmake" >nul || set "FRESH_AFTER_ANOTHER_COMPILER=--fresh"
+    findstr /i /l /c:"%CLANG:\=/%" "%%d\CMakeCXXCompiler.cmake" >nul || set "FRESH_AFTER_ANOTHER_COMPILER=--fresh"
+    findstr /l /c:"CMAKE_CXX_COMPILER_VERSION \"%CLANG_VERSION%\"" "%%d\CMakeCXXCompiler.cmake" >nul || set "FRESH_AFTER_ANOTHER_COMPILER=--fresh"
 )
 if defined FRESH_AFTER_ANOTHER_COMPILER echo       the last build had another compiler, so all of it is built again
 cmake --preset release %FRESH_AFTER_ANOTHER_COMPILER% >nul || goto :fail
@@ -84,8 +81,11 @@ set TOOLS_OK=
 set MISSING=
 call "%VSDIR%\Common7\Tools\VsDevCmd.bat" -arch=amd64 -host_arch=amd64 >nul
 set "VSCMAKE=%VSDIR%\Common7\IDE\CommonExtensions\Microsoft\CMake"
-set "PATH=%LLVM%;%VSCMAKE%\CMake\bin;%VSCMAKE%\Ninja;%PATH%"
-if not exist "%LLVM%\clang++.exe" set MISSING=%MISSING% clang++
+set "CLANG="
+call :take_clang_for_msvc "%VSDIR%\VC\Tools\Llvm\x64\bin\clang++.exe"
+for /f "delims=" %%c in ('where $PATH:clang++.exe 2^>nul') do call :take_clang_for_msvc "%%c"
+set "PATH=%VSCMAKE%\CMake\bin;%VSCMAKE%\Ninja;%CLANG_DIR%;%PATH%"
+if not defined CLANG set MISSING=%MISSING% clang++
 where cmake   >nul 2>nul || set MISSING=%MISSING% cmake
 where ninja   >nul 2>nul || set MISSING=%MISSING% ninja
 where git     >nul 2>nul || set MISSING=%MISSING% git
@@ -94,6 +94,33 @@ if defined MISSING (
     exit /b 0
 )
 set TOOLS_OK=1
+exit /b 0
+
+:take_clang_for_msvc
+if defined CLANG exit /b 0
+if not exist "%~1" exit /b 0
+set "CLANG_VERSION="
+set "CLANG_MAJOR="
+set "CLANG_TARGET="
+for /f "tokens=1-3" %%a in ('"%~f1" --version') do (
+    if "%%a"=="Target:" set "CLANG_TARGET=%%b"
+    if "%%a %%b"=="clang version" for /f "delims=-+abcdefghijklmnopqrstuvwxyz" %%v in ("%%c") do set "CLANG_VERSION=%%v"
+)
+if not "%CLANG_TARGET%"=="x86_64-pc-windows-msvc" exit /b 0
+for /f "delims=." %%m in ("%CLANG_VERSION%") do set "CLANG_MAJOR=%%m"
+set "CLANG=%~f1"
+set "CLANG_DIR=%~dp1"
+set "CLANG_DIR=%CLANG_DIR:~0,-1%"
+exit /b 0
+
+:read_wanted_clang
+set "WANTED_CLANG="
+for /f "delims=" %%l in ('findstr /l /c:"expected Clang " "%VCToolsInstallDir%include\yvals_core.h" 2^>nul') do set "WANTED_CLANG=%%l"
+if not defined WANTED_CLANG exit /b 0
+set "WANTED_CLANG=%WANTED_CLANG:"=%"
+set "WANTED_CLANG=%WANTED_CLANG:*expected Clang =%"
+for /f "delims=. " %%m in ("%WANTED_CLANG%") do set "WANTED_CLANG=%%m"
+for /f "delims=0123456789" %%x in ("%WANTED_CLANG%") do set "WANTED_CLANG="
 exit /b 0
 
 :byhand
@@ -105,12 +132,12 @@ echo                                     and "C++ CMake tools for Windows"
 echo         git                      -  https://git-scm.com/download/win
 goto :fail
 
-:not_of_visual_studio
-echo       This clang++ is not the one of Visual Studio:
-echo         folder "%CLANG_DIR%", target "%CLANG_TARGET%"
-echo       Visual Studio has its own in
-echo         "%LLVM%"
-echo       Repair "C++ Clang tools for Windows" in the Visual Studio Installer, then run this again.
+:old_clang
+echo       This clang++ is too old: it is version %CLANG_VERSION%, and the C++ library
+echo       of Visual Studio wants Clang %WANTED_CLANG% or newer. The library is in
+echo         %VCToolsInstallDir%
+echo       Update this clang++, or add "C++ Clang tools for Windows" in the Visual
+echo       Studio Installer. Then run this again.
 goto :fail
 
 :nogame

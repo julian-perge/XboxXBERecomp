@@ -72,10 +72,12 @@ int WriteConfigAsXbeSymbolsDoes(const std::vector<std::string>& args) {
     return 0;
 }
 
-int PrintClangVersion() {
-    const std::string folder = Var("STAND_IN_CLANG_DIR"), target = Var("STAND_IN_TARGET");
-    return Print("clang version 1.2.3\nTarget: " + (target.empty() ? "x86_64-pc-windows-msvc" : target) + "\nThread model: posix\nInstalledDir: " +
-                 (folder.empty() ? FirstFolderOnPathWithClang().string() : folder));
+int PrintClangVersion(const fs::path& program) {
+    const fs::path folder = program.has_parent_path() ? program.parent_path() : FirstFolderOnPathWithClang();
+    std::string version = "1.2.3", target = "x86_64-pc-windows-msvc";
+    std::ifstream(folder / "clang.txt") >> version >> target;
+    return Print("clang version " + version + " (https://github.com/llvm/llvm-project 0123456789ab)\nTarget: " + target +
+                 "\nThread model: posix\nInstalledDir: " + folder.string());
 }
 
 void LogCall(const std::string& name, const std::string& line) {
@@ -94,7 +96,7 @@ int main(int argc, char** argv) {
     if (name == "uname") return Print(Var("STAND_IN_UNAME"));
     if (name == "brew") return Print(Var("STAND_IN_BREW"));
     if (name == "vswhere") return Var("STAND_IN_VS").empty() ? 0 : Print(Var("STAND_IN_VS"));
-    if (name == "clang++") return PrintClangVersion();
+    if (name == "clang++") return PrintClangVersion(argv[0]);
     if (name != "cmake" && name != "xbe_symbols") {
         std::fprintf(stderr, "no build script starts %s\n", name.c_str());
         return kNoStandInForThis;
