@@ -24,6 +24,15 @@ blood run recomp.main -- test stand_in_xbe
 It checks that `xbe_recomp` translates the file that `recomp xbe stand-in` writes for a made-up game, with a function at each address that a config or a source file names.
 Run it before you merge a change in `tools/blood/core/stand_in.blood` or in the config that `xbe_recomp` reads. It needs `blood`, `clang`, `cmake` and `ninja` on PATH.
 
+## A long chain of configs
+
+```
+blood run recomp.main -- test config_chain
+```
+
+It checks that `recomp xbe to-pe` reads 2000 configs that each include the next with at most 500 MB of memory. It runs on Linux only, where `ulimit -v` limits the memory of a program.
+Run it before you merge a change in how `tools/blood/recomp/xbe.blood` reads includes.
+
 ## XDK signatures
 
 ```
