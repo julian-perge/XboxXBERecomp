@@ -49,18 +49,22 @@ priv fn processes(folder: str) -> Map<u64, str> needs { std.sys.Env, std.sys.Pro
     out
 }
 
-priv enum Then { Kill { after_ms: u64 }, Fill { file: str } }
+priv enum Then { Nothing, Kill { after_ms: u64 }, Fill { file: str } }
 
 priv struct Run {
     game: str
     disc: str
     data: Option<str>
     by_variable: bool = false
-    at: str = ""
-    then: Option<Then> = .None
+    when: When = .Never
+    then: Then = .Nothing
 }
 
-priv struct Done { exit: i64, lines: Vec<str>, stderr: str, seconds: f64, build: str, program: str }
+priv enum When { Never, Prints { line: str }, RemovesTheOldBuild }
+
+priv struct Done { exit: i64, lines: Vec<str>, stderr: str, came_to_it: bool, seconds: f64, build: str, program: str }
+
+priv struct Followed { exit: i64, lines: Vec<str>, stderr: str, came_to_it: bool }
 
 priv fn Done.last(d: Done) -> str { if d.lines.is_empty() { "" } else { d.lines[d.lines.len() - 1].clone() } }
 
@@ -81,15 +85,27 @@ priv fn program_of(game: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Pr
 }
 
 priv fn stop(pid: u64) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
-    let words: Vec<str> = if is_windows() { ["taskkill", "/F", "/PID", "$pid"] } else { ["kill", "-KILL", "--", "-$pid"] }
-    let _ = host.program.run(words, ".", [])?
+    std.sys.Process.kill(pid, std.sys.SIGKILL) catch { std.os.Errno { .. } => return }
+    if !is_windows() { let _ = host.program.run(["kill", "-KILL", "--", "-$pid"], ".", [])? }
 }
 
-priv fn follow(mut child: std.sys.IoChild, run: Run) -> (i64, Vec<str>, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+priv fn Then.act(t: Then, pid: u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    match t {
+        .Nothing => {}
+        .Kill { after_ms } => { std.sys.Clock.sleep(std.time.millis(after_ms.to_i64())); stop(pid)? }
+        .Fill(file) => fill(file)?,
+    }
+}
+
+priv fn has_a_build(build: str, program: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    host.files.is_taken(library_in(build, program))? || (host.files.is_there(build)? && !endings(build, "_built.txt")?.is_empty())
+}
+
+priv fn follow(mut child: std.sys.IoChild, run: Run, build: str, program: str) -> Followed needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let pid = child.pid().to_u64()
     let began = std.sys.Clock.now()
     let (out, err) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
-    let (lines, waits): (Vec<str>, bool) = ([], run.then.is_some())
+    let (lines, came_to_it): (Vec<str>, bool) = ([], false)
     let ended: Option<(i64, u64)> = .None
     let (out_ended, err_ended) = (false, false)
     loop {
@@ -106,19 +122,14 @@ priv fn follow(mut child: std.sys.IoChild, run: Run) -> (i64, Vec<str>, str) nee
         for i in lines.len()..all.len() - 1 {
             let line = std.text.strip_suffix(all[i], "\r") ?? all[i].clone()
             lines.push(line.clone())
-            if !waits || !core.launcher_setup.fits(line, run.at)? { continue }
-            waits = false
-            match run.then {
-                .Some(.Kill { after_ms }) => { std.sys.Clock.sleep(std.time.millis(after_ms.to_i64())); stop(pid)? }
-                .Some(.Fill(file)) => fill(file)?,
-                .None => {}
-            }
+            if !came_to_it && run.when is .Prints(wanted) && core.launcher_setup.fits(line, wanted)? { came_to_it = true; run.then.act(pid)? }
         }
+        if !came_to_it && run.when is .RemovesTheOldBuild && ended.is_none() && !has_a_build(build, program)? { came_to_it = true; run.then.act(pid)? }
         if ended is .Some((code, since)) {
             if (out_ended && err_ended) || std.sys.Clock.now() - since > LEFT_AFTER_MS * SECOND / 1000 {
                 let rest = all[all.len() - 1]
                 if !rest.is_empty() { lines.push(rest.clone()) }
-                return (code, lines, std.text.from_utf8_lossy(err))
+                return Followed { exit: code, lines, stderr: std.text.from_utf8_lossy(err), came_to_it }
             }
             continue
         }
@@ -139,11 +150,16 @@ priv fn setup(run: Run) -> Done needs { std.sys.Clock, std.sys.Env, std.sys.Fs, 
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true, detached: true }
     let start = std.sys.Clock.now()
     let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail problem("$program does not start") }
-    let followed = try follow(mut child, run)
-    host.program.leave(move child)
-    let (exit, lines, stderr) = followed?
     let build = match run.data { .Some(data) => "$data/build", .None => folder }
-    Done { exit, lines, stderr, seconds: (std.sys.Clock.now() - start).to_f64() / SECOND.to_f64(), build, program }
+    let followed = try follow(mut child, run, build, program)
+    host.program.leave(move child)
+    let Followed { exit, lines, stderr, came_to_it } = followed?
+    Done { exit, lines, stderr, came_to_it, seconds: (std.sys.Clock.now() - start).to_f64() / SECOND.to_f64(), build, program }
+}
+
+priv fn library_in(build: str, program: str) -> str {
+    let stem = std.path.file_name_in(std.path.host_flavor(), program) ?? ""
+    "$build/${std.text.strip_suffix(stem, ".exe") ?? stem}${library_ending()}"
 }
 
 priv struct Bench {
@@ -219,12 +235,13 @@ priv fn Bench.last_seen(b: Bench, folder: str) -> (str, Vec<u64>) needs { std.sy
     }
 }
 
-priv fn Bench.killed(mut b: Bench, name: str, at: str, stage: str, after_ms: u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+priv fn Bench.killed(mut b: Bench, name: str, when: When, stage: str, after_ms: u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let data = b.data(name)?
-    let done = setup(Run { game: b.game.clone(), disc: b.disc.clone(), data: .Some(data.clone()), at: at.clone(), then: .Some(.Kill { after_ms }) })?
+    if when is .RemovesTheOldBuild { host.files.write(library_in("$data/build", program_of(b.game)?), "a library of the build before")? }
+    let done = setup(Run { game: b.game.clone(), disc: b.disc.clone(), data: .Some(data.clone()), when: when.clone(), then: .Kill { after_ms } })?
     recomp.say("     killed: exit ${done.exit}, ${seconds(done)}, ${done.last()}")?
     b.check(done.exit != 0, "killed: it had finished before the kill")
-    b.check(done.last().contains(stage), "killed: not in the step ${std.text.fmt_quoted(stage)}: ${done.last()}")
+    b.check(done.came_to_it && (when is .RemovesTheOldBuild || done.last().contains(stage)), "killed: not in the step ${std.text.fmt_quoted(stage)}: ${done.last()}")
     let left = b.left_behind(data)?
     b.check(left.is_empty(), "killed: still running: $left")
     let _ = b.run("run after the kill", b.disc, data, 0)?
@@ -259,17 +276,15 @@ priv fn Bench.kill_update(mut b: Bench) needs { std.sys.Clock, std.sys.Env, std.
     let (game, second) = b.updated(data, install)?
     for (label, folder) in [("with --data", Option<str>.Some(data)), ("without --data", second)] {
         let by_variable = folder == .Some(install.clone())
-        let run = Run { game: game.clone(), disc: b.disc.clone(), data: folder.clone(), by_variable, at: "Linking", then: .Some(.Kill { after_ms: 0 }) }
+        let run = Run { game: game.clone(), disc: b.disc.clone(), data: folder.clone(), by_variable, when: .RemovesTheOldBuild, then: .Kill { after_ms: 0 } }
         let done = setup(run)?
         recomp.say("     $label: exit ${done.exit}, ${done.last()}")?
-        b.check(done.exit != 0 && done.last().contains("Linking"), "$label: did not kill the link")
+        b.check(done.exit != 0 && done.came_to_it, "$label: did not kill the link")
         let left = b.left_behind(b.work)?
         b.check(left.is_empty(), "$label: process left after kill")
         b.check(endings(done.build, "_built.txt")?.is_empty(), "$label: stamp survived")
-        let stem = std.path.file_name_in(std.path.host_flavor(), done.program) ?? ""
-        let library = "${done.build}/${std.text.strip_suffix(stem, ".exe") ?? stem}${library_ending()}"
-        b.check(!host.files.is_taken(library)?, "$label: library survived")
-        let again = setup(Run { at: "", then: .None, ..run })?
+        b.check(!host.files.is_taken(library_in(done.build, done.program))?, "$label: library survived")
+        let again = setup(Run { when: .Never, then: .Nothing, ..run })?
         b.report("retry $label", again, 0)?
         b.check(again.last() == "progress 1.000 Ready to play", "$label: no rebuild")
     }
@@ -317,7 +332,7 @@ priv fn Bench.read_only(mut b: Bench) needs { std.sys.Clock, std.sys.Env, std.sy
 
 priv fn Bench.on_drive(mut b: Bench, drive: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let (filler, data) = ("$drive/filler", "$drive/data")
-    let done = setup(Run { game: b.game.clone(), disc: b.disc.clone(), data: .Some(data.clone()), at: "Compiling", then: .Some(.Fill(filler.clone())) })?
+    let done = setup(Run { game: b.game.clone(), disc: b.disc.clone(), data: .Some(data.clone()), when: .Prints("Compiling"), then: .Fill(filler.clone()) })?
     b.report("full drive", done, 5)?
     b.check(host.files.is_there(filler)?, "full drive: the setup ended before the drive was filled")
     host.files.remove_file(filler)?
@@ -357,9 +372,9 @@ priv fn Bench.case(mut b: Bench, name: str) needs { std.sys.Clock, std.sys.Env, 
             let done = b.run("second setup", b.disc, b.first()?, 0)?
             b.check(done.lines == ["progress 1.000 Already built"], "second setup: it printed ${listed(done.lines)}")
         }
-        "kill-translate" => b.killed(name, "Translating", "Translating", 200)?,
-        "kill-compile" => b.killed(name, ", file [2-4][0-9] of ", "Compiling", 0)?,
-        "kill-link" => b.killed(name, "Linking", "Linking", 0)?,
+        "kill-translate" => b.killed(name, .Prints("Translating"), "Translating", 200)?,
+        "kill-compile" => b.killed(name, .Prints(", file [2-4][0-9] of "), "Compiling", 0)?,
+        "kill-link" => b.killed(name, .RemovesTheOldBuild, "Linking", 0)?,
         "kill-update" => b.kill_update()?,
         "two-at-once" => b.two_at_once()?,
         "wrong-disc" => match b.other.clone() { .Some(other) => b.wrong(name, other)?, .None => b.check(false, "it needs --other") },
