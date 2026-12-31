@@ -39,6 +39,7 @@ pub fn compile(mut place: live.place.Place, name: str, more: [str], sources: [st
 pub fn compile_with(mut place: live.place.Place, name: str, more: [str], sources: [str], toolchain: Toolchain) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     host.files.make_folder(place.out)?
     let env: Option<Vec<(str, str)>> = .None
+    let tree = live.built.Tree.of(place)?
     let clang: Vec<str> = ["clang++"]
     for word in FLAGS { clang.push(word.clone()) }
     for word in more { clang.push(word.clone()) }
@@ -51,9 +52,9 @@ pub fn compile_with(mut place: live.place.Place, name: str, more: [str], sources
         compile.append_move(["-c", source.clone(), "-o", std.path.join(place.out, object)])
         link.push(std.path.join(place.out, object))
         let others = [other.clone() for other in sources if other != source]
-        made(mut place, live.built.Product { command: compile, folder: place.out.clone(), names: [object], other_sources: others }, mut env, toolchain)?
+        made(mut place, tree, live.built.Product { command: compile, folder: place.out.clone(), names: [object], other_sources: others }, mut env, toolchain)?
     }
-    made(mut place, live.built.Product { command: link, folder: place.out.clone(), names: [file_name(name)] }, mut env, toolchain)?
+    made(mut place, tree, live.built.Product { command: link, folder: place.out.clone(), names: [file_name(name)] }, mut env, toolchain)?
 }
 
 /// The variables of a prompt of Visual Studio, because the program is built for its C++ library, as the games are.
@@ -73,20 +74,21 @@ priv fn visual_studio() -> Vec<(str, str)> needs { std.sys.Env, std.sys.Process 
     out
 }
 
-priv fn made(mut place: live.place.Place, product: live.built.Product, mut env: Option<Vec<(str, str)>>, toolchain: Toolchain) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    if live.built.take(place, product)? { return }
+priv fn made(mut place: live.place.Place, tree: live.built.Tree, product: live.built.Product, mut env: Option<Vec<(str, str)>>, toolchain: Toolchain) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if live.built.take(place, tree, product)? { return }
     if env is .None { env = .Some(match toolchain { .OnPath => [], .VisualStudio => visual_studio()? }) }
     let variables = if env is .Some(known) { known.clone() } else { Vec.new<(str, str)>() }
     place.must(host.program.Call { words: product.command.clone(), folder: place.sdk.clone(), env: variables })?
-    live.built.keep(place, product)?
+    live.built.keep(place, tree, product)?
 }
 
 /// Builds targets of tests/<name>/CMakeLists.txt. Without a target it builds all of them.
 pub fn cmake(mut place: live.place.Place, name: str, targets: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let configure: Vec<str> = ["cmake", "-S", "tests/$name", "-B", place.out.clone(), "-G", "Ninja", "-DCMAKE_CXX_COMPILER=clang++"]
     let programs = if targets.is_empty() { Vec.filled(1, "host") } else { targets.to_vec() }
+    let tree = live.built.Tree.of(place)?
     let product = live.built.Product { command: configure.clone(), folder: place.out.clone(), names: [file_name(program) for program in programs] }
-    if live.built.take(place, product)? { return }
+    if live.built.take(place, tree, product)? { return }
     configure.append_cloned(live.built.downloads(place)?)
     place.must(host.program.Call { words: configure, folder: place.sdk.clone() })?
     let build: Vec<str> = ["cmake", "--build", place.out.clone()]
@@ -95,7 +97,7 @@ pub fn cmake(mut place: live.place.Place, name: str, targets: [str]) needs { std
     place.must(host.program.Call { words: build, folder: place.sdk.clone() })?
     let install: Vec<str> = ["cmake", "--install", place.out.clone(), "--prefix", std.path.join(place.out, "installed")]
     place.must(host.program.Call { words: install, folder: place.sdk.clone() })?
-    live.built.keep(place, product)?
+    live.built.keep(place, tree, product)?
 }
 
 pub fn build(host: Host, name: str, mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
