@@ -22,7 +22,7 @@ pub enum Compared {
     NotRun { why: str }
 }
 
-pub struct Row { pub id: str, pub compared: Compared }
+pub struct Row { pub id: str, pub compared: Compared, pub says: str }
 
 pub fn Row.of(old: core.old_evidence.Result, run: str, new: core.Verdict) -> Row {
     let compared: Compared = if wanted_failure(old.id) is .Some(text) {
@@ -35,7 +35,7 @@ pub fn Row.of(old: core.old_evidence.Result, run: str, new: core.Verdict) -> Row
             .CouldNotJudge(why) => .Open(why.clone()),
         }
     }
-    Row { id: old.id.clone(), compared }
+    Row { id: old.id.clone(), compared, says: new.text() }
 }
 
 priv fn wanted_failure(id: str) -> Option<str> {
@@ -45,8 +45,8 @@ priv fn wanted_failure(id: str) -> Option<str> {
 
 pub fn Row.text(r: Row) -> str {
     let text = match r.compared {
-        .Agrees => "agree",
-        .AgreesWithALineOfAnotherRun => "agree, but the old line is of another run",
+        .Agrees => "agree: ${r.says}",
+        .AgreesWithALineOfAnotherRun => "agree, but the old line is of another run: ${r.says}",
         .Differs(why) => "disagree: $why",
         .FailsAsWanted(why) => "fails, and that is wanted, because the run is older than the rule: $why",
         .Open(why) => "could not judge: $why",
@@ -133,7 +133,7 @@ priv fn seen_of(seen: Vec<Seen>, run: str) -> Seen {
 priv fn verdict_in(outcomes: Vec<core.Outcome>, id: str) -> core.Verdict {
     for one in outcomes {
         if one.criterion != id { continue }
-        return match one.word { "PASS" => core.Verdict.passed(1), "FAIL" => .Fail(one.text.clone()), "NOT RUN" => .NotRun(one.text.clone()), _ => .CouldNotJudge(one.text.clone()) }
+        return match one.word { "PASS" => core.Verdict.passed(1).saw(one.text), "FAIL" => .Fail(one.text.clone()), "NOT RUN" => .NotRun(one.text.clone()), _ => .CouldNotJudge(one.text.clone()) }
     }
     .Fail("the judge gave it no line")
 }
