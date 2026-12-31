@@ -2,6 +2,30 @@ namespace host.macos
 
 const LOCALE_THAT_KEEPS_EVERY_LETTER: str = "en_US.UTF-8"
 
+@derive(Copy)
+@repr(transparent)
+pub struct Ref { priv raw: u64 }
+
+@repr(C)
+@derive(Copy)
+pub struct Rect { x: f64, y: f64, width: f64, height: f64 }
+
+pub extern service Api {
+    fn list_windows(which: u32, beside: u32) -> Option<Ref> = "CGWindowListCopyWindowInfo"
+    fn rect_in(dictionary: Ref, mut rect: Rect) -> bool = "CGRectMakeWithDictionaryRepresentation"
+    fn count(array: Ref) -> i64 = "CFArrayGetCount"
+    fn at(array: Ref, i: i64) -> Ref = "CFArrayGetValueAtIndex"
+    fn value(dictionary: Ref, key: Ref) -> Option<Ref> = "CFDictionaryGetValue"
+    fn number(number: Ref, kind: i64, mut out: i64) -> bool = "CFNumberGetValue"
+    fn text(allocator: Option<Ref>, text: std.ffi.CStr, encoding: u32) -> Option<Ref> = "CFStringCreateWithCString"
+    fn release(one: Ref) = "CFRelease"
+}
+
+const ALL_WINDOWS: u32 = 0
+const WINDOWS_ON_THE_SCREEN: u32 = 1
+const UTF8: u32 = 0x08000100
+const SIGNED_64_BITS: i64 = 4
+
 pub fn ask_to_end(pid: u64, how: values.Stop) needs { std.sys.Process } fails { core.Problem } { host.posix.ask_to_end(pid, how)? }
 
 pub fn exit_code(mut child: std.sys.IoChild) -> Option<u64> fails { core.Problem } { host.posix.exit_code_of(mut child)? }
@@ -27,7 +51,43 @@ pub fn os() -> Option<str> needs { std.sys.Env, std.sys.Process } {
     .Some("macOS ${version.trim()}")
 }
 
-pub fn windows(pid: u64) -> host.system.Windows fails { core.Problem } { core.unwritten("P17") }
+priv fn value_of(dictionary: Ref, key: std.ffi.CStr) -> Option<Ref> needs { Api } {
+    let name = Api.text(.None, key, UTF8)?
+    let value = Api.value(dictionary, name)
+    Api.release(name)
+    value
+}
+
+priv fn number_of(dictionary: Ref, key: std.ffi.CStr) -> Option<i64> needs { Api } {
+    let out: i64 = 0
+    if Api.number(value_of(dictionary, key)?, SIGNED_64_BITS, mut out) { .Some(out) } else { .None }
+}
+
+priv fn window_in(dictionary: Ref, is_on_screen: bool) -> Option<host.system.Window> needs { Api } {
+    let rect = Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }
+    if !Api.rect_in(value_of(dictionary, c"kCGWindowBounds")?, mut rect) { return .None }
+    let box = values.Box { x: rect.x.to_i64(), y: rect.y.to_i64(), width: rect.width.to_i64(), height: rect.height.to_i64() }
+    .Some(host.system.Window { id: number_of(dictionary, c"kCGWindowNumber")?.to_u64(), box, is_on_screen })
+}
+
+priv fn listed(which: u32, pid: u64) -> Option<Vec<host.system.Window>> needs { Api } {
+    let list = Api.list_windows(which, 0)?
+    let out: Vec<host.system.Window> = []
+    for i in 0i64..Api.count(list) {
+        let one = Api.at(list, i)
+        if number_of(one, c"kCGWindowOwnerPID") != .Some(pid.to_i64()) { continue }
+        if window_in(one, which == WINDOWS_ON_THE_SCREEN) is .Some(window) { out.push(window) }
+    }
+    Api.release(list)
+    .Some(out)
+}
+
+pub fn windows(pid: u64) -> host.system.Windows needs { Api } {
+    let (.Some(out), .Some(all)) = (listed(WINDOWS_ON_THE_SCREEN, pid), listed(ALL_WINDOWS, pid)) else { return .CannotTell("this session may not ask macOS for its windows") }
+    let on_screen = [window.id for window in out]
+    for window in all { if !on_screen.contains(window.id) { out.push(window) } }
+    .Listed(out)
+}
 
 pub fn keep_awake(pid: u64) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     host.program.leave(host.program.in_background(host.program.Call { words: ["caffeinate", "-dimsu", "-w", "$pid"] }, "/dev/null")?)
