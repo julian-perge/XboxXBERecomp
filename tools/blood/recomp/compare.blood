@@ -130,7 +130,7 @@ priv fn inputs(case: core.compare.Case, places: Places) -> Vec<Input> needs { st
     [Input { path: path.clone(), bytes: files.get(path) ?? [] } for path in paths]
 }
 
-priv fn digest(case: core.compare.Case, files: Vec<Input>) -> str {
+priv fn digest(case: core.compare.Case, places: Places, files: Vec<Input>) -> str needs { std.sys.Fs } fails { core.Problem } {
     let all = std.crypto.Sha256.new()
     if !case.history.is_empty() { all.update(std.json.encode(case.history)) }
     for file in files {
@@ -139,13 +139,18 @@ priv fn digest(case: core.compare.Case, files: Vec<Input>) -> str {
         all.update("${file.path}\n${file.bytes.len()}\n")
         all.update(file.bytes)
     }
+    for path in case.kept_in_place() {
+        all.update("$path\n${host.files.sha256(std.path.join(places.kept ?? "", path))?}\n")
+    }
     std.enc.hex_str(all.finish())
 }
 
 priv fn verdict(tool: core.compare.Tool, case: core.compare.Case, places: Places, record: bool) -> core.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if case.other_system(std.os.target()) is .Some(why) { return .NotRun(why.clone()) }
     if case.needs_game() && places.kept.is_none() { return .NotRun(core.compare.NO_GAME) }
+    if case.disk.reason() is .Some(why) && host.files.has_case(places.root)? != (case.disk == .WithCase) { return .NotRun(why) }
     let files = inputs(case, places)?
-    let input = digest(case, files)
+    let input = digest(case, places, files)?
     let old = side(case, places, files, "old", case.old)?
     let new = side(case, places, files, "new", own_words(case.new)?)?
 
@@ -226,15 +231,22 @@ priv fn setting(case: core.compare.Case, places: Places, files: Vec<Input>, belo
     for file in files { host.files.write(std.path.join(folder, file.path), file.bytes)? }
     let (start, game) = if case.start_in is .Game { (folder.clone(), ".") } else { (places.root.clone(), below.clone()) }
     if !case.prepare.is_empty() { let _ = host.program.must(filled(own_words(case.prepare)?, places, game), start, TERMINAL)? }
-    Setting { game: folder, start, line: filled(words, places, game) }
+    Setting { game: folder, start, line: filled(through(case, words), places, game) }
 }
 
 priv fn filled(words: Vec<str>, places: Places, game: str) -> Vec<str> {
-    [word.replace("{game}", game).replace("{sdk}", places.sdk).replace("{repo}", places.root) for word in words]
+    [word.replace("{game}", game).replace("{sdk}", places.sdk).replace("{repo}", places.root).replace("{records}", places.kept ?? "{records}") for word in words]
+}
+
+priv fn through(case: core.compare.Case, words: Vec<str>) -> Vec<str> {
+    let out = case.through.clone()
+    out.append_cloned(words)
+    out
 }
 
 /// Runs both sides in turn, each time in a new copy of the game folder.
 priv fn timed(case: core.compare.Case, places: Places) -> core.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    if case.other_system(std.os.target()) is .Some(why) { return .NotRun(why.clone()) }
     if case.needs_game() && places.kept.is_none() { return .NotRun(core.compare.NO_GAME) }
     let files = inputs(case, places)?
     let words = own_words(case.new)?
@@ -291,8 +303,12 @@ priv fn ran(ended: host.program.Ended, places: Places, game: str, written: Vec<c
 /// The output without what differs between two computers and between the two sides.
 priv fn plain_text(text: str, places: Places, game: str) -> str {
     let slashes = slashes_on(std.os.target(), text)
+    let slashes = if places.kept is .Some(kept) { slashes.replace(kept, "{records}") } else { slashes }
     slashes.replace("${places.root}/$game", "{game}").replace(places.sdk, "{sdk}").replace(places.root, "{repo}").replace(game, "{game}")
 }
+
+/// What Python says on Windows for a file that is not there, and what it says elsewhere.
+const NOT_THERE: (str, str) = ("[WinError 2] The system cannot find the file specified", "[Errno 2] No such file or directory")
 
 /// A traceback of Python on stderr as its last line, which names the error. The lines before it name files of the
 /// computer. The same words inside a line are no traceback, and what follows them stays.
@@ -302,5 +318,5 @@ priv fn without_frames(text: str) -> str {
         1 + (text.find("\n$first") catch { NotFound { .. } => return text.clone() })
     }
     let lines = text.trim().lines()
-    "${text[..start]}{traceback} ${lines[lines.len() - 1]}\n"
+    "${text[..start]}{traceback} ${lines[lines.len() - 1].replace(NOT_THERE.0, NOT_THERE.1)}\n"
 }

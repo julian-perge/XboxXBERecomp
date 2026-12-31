@@ -12,7 +12,8 @@ pub struct Tool {
 }
 
 /// One call of the old tool with the call of the new one that must do the same. In each word, `{game}` is the folder with
-/// the input, `{sdk}` is the SDK beside the old tool, and `{repo}` is the root of the game at `Tool.commit`.
+/// the input, `{sdk}` is the SDK beside the old tool, `{repo}` is the root of the game at `Tool.commit`, and `{records}` is
+/// the folder that RECOMP_RECORDS names, for a file that is too large to copy.
 pub struct Case {
     pub name: str
     /// What the game folder holds before the first run. Each side has a copy.
@@ -23,6 +24,8 @@ pub struct Case {
     /// The words after `recomp` for a command that makes more of the input. This program runs it for both sides.
     pub prepare: Vec<str> = []
     pub start_in: Folder = .Sdk
+    pub through: Vec<str> = []
+    pub systems: Vec<std.os.Os> = []
     pub old: Vec<str>
     /// The words after `recomp`.
     pub new: Vec<str>
@@ -33,7 +36,12 @@ pub struct Case {
     pub texts: Vec<str> = []
     /// Whether `compare --time` times it. Both sides must end with the same exit code.
     pub timed: bool = false
+    pub disk: Disk = .Any
 }
+
+@derive(Copy, Eq)
+/// The disk that a case is about: whether `a` and `A` are two names on it.
+pub enum Disk { Any, WithoutCase, WithCase }
 
 pub enum Input {
     Empty
@@ -109,21 +117,43 @@ pub struct Record {
 /// The record that the old side gives now.
 pub fn Record.of(tool: Tool, case: Case, input_sha256: str, ran: Ran) -> Record {
     let system = match std.os.target() { .MacOs => "macos", .Linux => "linux", .Windows => "windows", .Wasm => "wasm" }
-    let command = std.text.join(case.old, " ")
+    let words = case.through.clone()
+    words.append_cloned(case.old)
+    let command = std.text.join(words, " ")
     Record { commit: tool.commit.clone(), command, input_sha256: input_sha256.clone(), system, ran: ran.clone() }
 }
 
 /// Whether the case has a file that comes from a game.
 pub fn Case.needs_game(c: Case) -> bool {
     for file in c.files { if file.content is .Kept(_) { return true } }
-    false
+    !c.kept_in_place().is_empty()
+}
+
+const KEPT: str = "{records}/"
+
+/// The files that the case uses where they are, as paths below RECOMP_RECORDS.
+pub fn Case.kept_in_place(c: Case) -> Vec<str> { [word[KEPT.len()..].clone() for word in c.old if word.starts_with(KEPT)] }
+
+pub fn Case.other_system(c: Case, system: std.os.Os) -> Option<str> {
+    if c.systems.is_empty() || c.systems.contains(system) { .None } else { .Some("it does not run on this system") }
 }
 
 /// A case with a file from a game does not run where RECOMP_RECORDS is not set.
 pub const NO_GAME: str = "needs the game, and RECOMP_RECORDS is not set"
 
+/// Why a case is not run on a disk of the other kind.
+pub fn Disk.reason(d: Disk) -> Option<str> {
+    match d {
+        .Any => .None,
+        .WithoutCase => .Some("needs a disk on which `a` and `A` are one name"),
+        .WithCase => .Some("needs a disk on which `a` and `A` are two names"),
+    }
+}
+
 pub fn criterion(tool: Tool, case: Case) -> core.Criterion {
-    core.Criterion { id: "${tool.name}.${case.name}", may_skip: if case.needs_game() { .Some(NO_GAME) } else { .None } }
+    let other = case.other_system(std.os.target())
+    let may_skip = if other.is_some() { other } else if case.needs_game() { Option.Some(NO_GAME) } else { case.disk.reason() }
+    core.Criterion { id: "${tool.name}.${case.name}", may_skip }
 }
 
 priv fn text_of(ran: Ran, part: Part) -> str {
@@ -165,7 +195,6 @@ priv fn with_line(text: str, d: Difference) -> str fails { core.Problem } {
     let lines = text.split("\n")
     let count = [line.clone() for line in lines if line == d.old].len()
     if count != 1 { fail core.Problem { why: "the old line of a wanted difference stands $count times in ${name_of(d.part)}: `${d.old}`" } }
-    if d.old == d.new { fail core.Problem { why: "a wanted difference of ${name_of(d.part)} has the same text twice" } }
     std.text.join([if line == d.old { d.new.clone() } else { line.clone() } for line in lines], "\n")
 }
 
@@ -175,6 +204,7 @@ priv fn wanted(case: Case, record: Ran) -> Vec<str> fails { core.Problem } {
     for d in case.wanted {
         for i in 0..PARTS.len() {
             if PARTS[i] == d.part {
+                if d.old == d.new { fail core.Problem { why: "a wanted difference of ${name_of(d.part)} has the same text twice" } }
                 if d.one_line {
                     out[i] = with_line(out[i], d)?
                     continue
@@ -182,7 +212,6 @@ priv fn wanted(case: Case, record: Ran) -> Vec<str> fails { core.Problem } {
                 if out[i] != d.old {
                     fail core.Problem { why: "the old text of a wanted difference is not the record: ${name_of(d.part)}: ${first_difference(out[i], d.old)}" }
                 }
-                if d.old == d.new { fail core.Problem { why: "a wanted difference of ${name_of(d.part)} has the same text twice" } }
                 out[i] = d.new.clone()
             }
         }

@@ -52,7 +52,8 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 
 - The output of the old tool must be the record `tests/compare/<tool>/<case>.json`. The new tool must give that record too, except for the differences that the case lists with their old text, new text and reason.
 - `--record` writes the record of a case that has none. A record does not change after that: a changed one fails, because the old tool does not give it.
-- A case with a file from a game needs `RECOMP_RECORDS`, a folder outside the repository that holds the file and the record. It is `not run` when the variable is not set.
+- A case with a file from a game needs `RECOMP_RECORDS`, a folder outside the repository that holds the file and the record. It is `not run` when the variable is not set. A file that is too large to copy stays there, and the words of the case name it as `{records}/<path>`.
+- A case with `disk` needs a disk on which `a` and `A` are one name, or one on which they are two. `compare` asks the disk, and the case is `not run` on the other kind.
 - `--time` runs each side of the cases with `timed: true` 5 times in turn. It fails when the median of the new tool is above the one of the old tool, or when the two did not both run.
 - A tool of a game names it in `game`. Its checkout is that game with the SDK that the commit pins in `sdk`.
 - `prepare` is a command of `recomp` that both sides run first in their folder, such as `xbe stand-in {game}`.
@@ -60,6 +61,20 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - A wanted difference with `one_line` names one line of the output, which must stand there exactly once. The rest must be equal.
 - `history` makes the game folder a Git repository, from commits that the case lists.
 - A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
+
+## The macOS status
+
+```
+blood run recomp.main -- status macos [--games DIR] [--no-status]
+```
+
+It builds both games at their default branch with this commit, runs the tools in each game and in the template, runs the steps of the jobs `tests` and `mutations` of `system.yml`, and posts `recomp-build/macos` for the commit. The report has a line for each step, and a step that did not run fails it.
+
+- It needs the files of the games in `DIR/bustinout-recomp/assets` and `DIR/urbz-recomp/assets`. `DIR` is by default the folder that holds the primary checkout of this repository.
+- The commit must be on GitHub, the checkout must have no changes, and `gh` must be logged in. With `--no-status` it needs none of the three and posts nothing.
+- It clones the games into `out/games`, where a second run is incremental. The log of a step is `out/<step>.log`.
+- It posts nothing when the checkout changed during the run, and when a game folder cannot be prepared.
+- The steps are in `tools/blood/core/status.blood`. A step that only the workflow or only that file has fails `blood test`.
 
 ## Rules
 
@@ -97,7 +112,7 @@ blood run recomp.main -- pins
 
 - `facts --check` fails when a place says something else, when a place is gone, and when the game lists no place. `--write` puts the values into the places first. With the real XBE in `assets`, it also takes the hashes from the file.
 - `pins` fails when `workspace.blood` or `package.lock` of the game is not the one of its SDK. A game that moves its `sdk` pin copies `sdk/templates/game/workspace.blood` and `sdk/package.lock`. In this repository it compares the workspace of the template with the one in the root, so a new grant goes into both.
-- `pins --copy <game folder>` gives a game the two files of this SDK. The action `build-game` and `tools/post_macos.py` do that with the default branch of each game, because its files can be older than the SDK of the pull request.
+- `pins --copy <game folder>` gives a game the two files of this SDK. The action `build-game` and `recomp status macos` do that with the default branch of each game, because its files can be older than the SDK of the pull request.
 
 ## Planted faults
 

@@ -1,0 +1,67 @@
+namespace core.status
+
+priv fn run_with(verdict_of: str -> core.Verdict) -> Run {
+    let run = Run.new()
+    for step in steps() { if run.goes_on() { run.add(step, step, verdict_of(step)) } }
+    run
+}
+
+test "a run in which every step passed is a success" {
+    let run = run_with { _ => core.Verdict.passed(1) }
+    assert run.report("Game").exit_code() == 0
+    assert run.status() == Status { state: "success", description: "Both games from the real XBE, and the tests" }
+}
+
+test "a run without steps, and one that lacks its last step, are no success" {
+    assert Run.new().status() == Status { state: "failure", description: "FAIL in the report" }
+    let run = Run.new()
+    for step in steps() { if step != "mutations" { run.add(step, step, core.Verdict.passed(1)) } }
+    assert run.goes_on()
+    assert run.status().state == "failure"
+    assert run.report("Game").text().contains("FAIL Game status.mutations: it has no line in the report\n")
+}
+
+test "the first failure ends the run, gives the status its name and leaves the later steps not run" {
+    let run = Run.new()
+    run.add("bustinout-recomp", "bustinout-recomp", core.Verdict.passed(1))
+    run.add("bustinout-recomp", "bustinout-recomp-copy", .Fail("it ended with 1"))
+    run.add("rules", "rules", .Fail("later"))
+    assert !run.goes_on()
+    assert run.status() == Status { state: "failure", description: "FAIL in bustinout-recomp" }
+    let text = run.report("Game").text()
+    assert text.contains("NOT RUN Game status.mutations: an earlier step failed\n")
+    assert run.report("Game").exit_code() == 1
+}
+
+test "a game without Blood values has no tools to run, and its build must still pass" {
+    let run = Run.new()
+    for step in steps() { if !step.contains("-recomp-") && step != "urbz-recomp" { run.add(step, step, core.Verdict.passed(1)) } }
+    for game in GAMES { run.has_no_values(game) }
+    assert run.report("Game").text().contains("NOT RUN Game status.urbz-recomp-pins: this game has no Blood values yet\n")
+    assert run.status().state == "failure"
+    run.add("urbz-recomp", "urbz-recomp", core.Verdict.passed(1))
+    assert run.status().state == "success"
+}
+
+const WORKFLOW: str = """
+    jobs:
+      game:
+        steps:
+          - run: blood of the game
+      tests:
+        steps:
+          - run: blood --frozen check
+          - uses: blood
+          - run: |
+              blood in a block
+              echo blood
+      more:
+        steps:
+          - run: blood of another job
+    """
+
+test "the commands of a workflow are the ones of every job, also in a block" {
+    let commands = ["blood of the game", "blood --frozen check", "blood in a block", "blood of another job"]
+    assert commands_in(WORKFLOW) == commands
+    assert commands_in(WORKFLOW.replace("\n", "\r\n")) == commands
+}

@@ -76,7 +76,7 @@ priv fn pe_of(name: str, xbe: Vec<u8>, wanted: Vec<core.compare.Difference>) -> 
     core.compare.Case { wanted: wanted.clone(), ..pe_case(name, pe_files(xbe, PE_CONFIG), [THE_CONFIG, PE]) }
 }
 
-priv fn refused(written: str, new: str, why: str) -> Vec<core.compare.Difference> {
+priv fn no_pe_any_more(written: str, new: str, why: str) -> Vec<core.compare.Difference> {
     [
         differs(.Exit, "0", "1", why),
         differs(.Stdout, "$PE 0 exports\n", "", why),
@@ -106,12 +106,12 @@ pub fn xbe_to_pe() -> core.compare.Tool {
         pe_of("no_name", mapped([]), []),
         pe_of("debug_build", mapped([(0x128, u32s([0x10000 ^ 0x94859D4B]))]), []),
         pe_of("chihiro_build", mapped([(0x128, u32s([0x10000 ^ 0x40B5C16E]))]), [differs(.Written, "out.exe 24576 a4aed31852c1906e6f0cc9c98f8076b123157a4fc54a470385b81c20db1972a1", "out.exe 24576 $PE_OF_THE_RETAIL_BUILD", "the old tool did not know the key of a Chihiro build and wrote a wrong entry point")]),
-        pe_of("entry_outside", mapped([(0x128, u32s([0]))]), refused("out.exe 24576 7b5b47a6cfc735919dd7559c53ef357ee30deae63d23752b1439ecc99b19739c", "no known key gives the XBE an entry point in its image", "the old tool wrote an entry point outside the image")),
+        pe_of("entry_outside", mapped([(0x128, u32s([0]))]), no_pe_any_more("out.exe 24576 7b5b47a6cfc735919dd7559c53ef357ee30deae63d23752b1439ecc99b19739c", "no known key gives the XBE an entry point in its image", "the old tool wrote an entry point outside the image")),
         pe_of("raw_size_above_the_size", mapped([(SECTIONS + 8, u32s([2]))]), []),
         pe_of("image_ends_inside_a_page", mapped([(0x10C, u32s([0x4321]))]), []),
-        pe_of("cut_in_a_section", mapped([])[..core.xbe_write.HEADER + 6].to_vec(), refused("out.exe 24570 439c70104fab8fd81b0e28932f04bd0525e0dc499d3ac4a04010536f2e166069", "the file ends inside section .data", NO_BROKEN_PE)),
-        pe_of("section_outside_the_image", mapped([(0x10C, u32s([0x2000]))]), refused("out.exe 12296 fc5e297a532fc45918797bc569ff852b54640e42cc292e0bb570339862f91504", "section .data is outside the image", NO_BROKEN_PE)),
-        pe_of("section_below_the_image", mapped([(SECTIONS + 4, u32s([0x8000]))]), refused("out.exe 24580 d9a99e80b664fac1b6472e85495b4cc9c831a75ac10a44a645b021a88d854f54", "section .text is outside the image", NO_BROKEN_PE)),
+        pe_of("cut_in_a_section", mapped([])[..core.xbe_write.HEADER + 6].to_vec(), no_pe_any_more("out.exe 24570 439c70104fab8fd81b0e28932f04bd0525e0dc499d3ac4a04010536f2e166069", "the file ends inside section .data", NO_BROKEN_PE)),
+        pe_of("section_outside_the_image", mapped([(0x10C, u32s([0x2000]))]), no_pe_any_more("out.exe 12296 fc5e297a532fc45918797bc569ff852b54640e42cc292e0bb570339862f91504", "section .data is outside the image", NO_BROKEN_PE)),
+        pe_of("section_below_the_image", mapped([(SECTIONS + 4, u32s([0x8000]))]), no_pe_any_more("out.exe 24580 d9a99e80b664fac1b6472e85495b4cc9c831a75ac10a44a645b021a88d854f54", "section .text is outside the image", NO_BROKEN_PE)),
         pe_of("header_above_the_image", mapped([(0x10C, u32s([0x800]))]), says("{traceback} struct.error: 'I' format requires 0 <= number <= 4294967295\n", "the header of the XBE does not fit in its image", NO_NAME_OF_PYTHON)),
         pe_of("not_an_xbe", b"MZ", says("{traceback} struct.error: unpack_from requires a buffer of at least 264 bytes for unpacking 4 bytes at offset 260 (actual buffer size is 2)\n", "{game}/assets/default.xbe: not an XBE (magic b'MZ')", NO_NAME_OF_PYTHON)),
         core.compare.Case { wanted: says("{traceback} struct.error: 'I' format requires 0 <= number <= 4294967295\n", "0xF000 is below the image", NO_NAME_OF_PYTHON), ..pe_case("function_below_the_image", pe_files(mapped([]), "$PE_CONFIG[functions]\n\"0xF000\" = \"\"\n"), [THE_CONFIG, PE]) },
