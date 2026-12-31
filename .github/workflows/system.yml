@@ -9,16 +9,10 @@ permissions:
   contents: read
 jobs:
   heap:
-    name: heap ${{ matrix.end }}
+    name: heap
     if: startsWith(inputs.runner, 'windows')
-    strategy:
-      fail-fast: false
-      matrix:
-        end: [as_it_is, terminate]
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 40
-    env:
-      HOST_END: ${{ matrix.end }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/blood
@@ -28,31 +22,19 @@ jobs:
         uses: ./.github/actions/compilers
       - if: steps.first.outcome == 'failure'
         uses: ./.github/actions/compilers
-      - shell: pwsh
-        run: |
-          & "C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe" -y "srv*C:\symbols*https://msdl.microsoft.com/download/symbols" -c ".reload /f; k; q" cmd.exe /c exit | Select-Object -Last 5
-          Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting" -ErrorAction SilentlyContinue | Format-List
-          Get-Service WerSvc | Format-List Name, Status, StartType
-          Get-MpComputerStatus -ErrorAction SilentlyContinue | Format-List RealTimeProtectionEnabled
       - shell: bash
         run: |
-          export HOST_TIMES="$(cygpath -w "$PWD/out/times.txt")" RECOMP_BUILT="$(cygpath -m "$PWD")"
-          out/recomp.exe test log | tail -3 || true
-          : > out/times.txt
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File .github/watch-heap.ps1 -Times out/times.txt -Out out/watch -Stop out/stop &
-          watcher=$!
-          sleep 3
           set +e
-          runs() { for i in $(seq "$1"); do out/recomp.exe test log > out/run.txt; grep -E '^FAIL [a-z]' out/run.txt || echo pass; done | sort | uniq -c; }
+          RECOMP_BUILT="$(cygpath -m "$PWD")"
+          export RECOMP_BUILT
+          out/recomp.exe test log | tail -3
+          runs() { for i in $(seq "$1"); do out/recomp.exe test log > out/run.txt; grep -E '^FAIL [a-z]' out/run.txt || echo "pass, $(grep -cE '^ok .*then heap:' out/run.txt) heap cases"; done | sort | uniq -c; }
           echo "== quiet, from $(date -u +%T)"; runs 150
-          echo "== with 4 busy programs, from $(date -u +%T)"
           burners=()
           for i in 1 2 3 4; do (while :; do :; done) & burners+=($!); done
-          runs 60
+          echo "== with 4 busy programs, from $(date -u +%T)"; runs 100
+          for i in 5 6 7 8 9 10 11 12; do (while :; do :; done) & burners+=($!); done
+          echo "== with 12 busy programs, from $(date -u +%T)"; runs 60
           kill "${burners[@]}"
-          touch out/stop
-          wait $watcher || true
           echo "== until $(date -u +%T)"
-      - if: always()
-        shell: powershell
-        run: .github/show-heap.ps1 -Times out/times.txt -Out out/watch
+          exit 0
