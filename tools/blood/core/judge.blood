@@ -1,0 +1,44 @@
+namespace core.judge
+
+pub struct Judged { pub report: core.Report, pub told: Vec<str> }
+
+pub struct Input {
+    pub game: values.Game
+    pub check: values.Check
+    pub run: values.Run
+    pub record: core.record.Record
+    pub start: core.record.Start
+    pub log: Option<Vec<core.log.Line>>
+}
+
+pub const NO_LIMIT_HERE: str = "no limit is accepted for the late frames on this system"
+
+pub fn record(game: values.Game, record: core.record.Record) -> Judged needs { core.evidence.Evidence } fails { core.Problem } { core.unwritten("P14") }
+
+pub fn row(judge: values.Judge, input: Input) -> core.Verdict needs { core.evidence.Evidence } fails { core.Problem, core.evidence.Absent } {
+    match judge {
+        .Host | .BuildExit | .StageReady | .BridgeAnswers { .. } | .Walk { .. } | .RanWithoutButton { .. } | .StateAt { .. } | .NoCrash
+        | .PanelTook { .. } | .Cursor { .. } | .Icon | .Quit { .. } => core.visit.judge(judge, input)?,
+        .Xbe => core.program.judge_xbe(core.record.needed(build(input)?.xbe_sha1, "the SHA-1 of the XBE")?, input.game.xbe),
+        .Program(fact) => core.program.judge(fact, core.record.needed(build(input)?.program, "the program")?, input.game.xbe),
+        .Picture { picture, rule, part } => core.picture.judge(core.picture.look(pixels(input, picture)?, rule)?, rule, part),
+        .PictureExists(picture) => { let _ = pixels(input, picture)?; core.Verdict.passed(1) }
+        .Draws { picture, limits } => core.picture.judge_draws(core.record.needed(input.start.picture(picture)?.draw_count, "the draws of $picture")?, limits),
+        .Boxes { rule, boxes } => core.aspect.judge_boxes(input.start, rule, boxes)?,
+        .LateFrames { part, limits, borders } => core.frames.judge(core.frames.late(input.start, log(input)?, borders)?, part, limits, borders.span),
+        .LateFramesLogged(borders) => core.frames.judge_logged(core.frames.late(input.start, log(input)?, borders)?),
+        .LateFramesToldOnly { .. } => .NotRun(NO_LIMIT_HERE),
+        .Waits { limit, borders } => core.frames.judge_waits(input.start, log(input)?, limit, borders)?,
+        .StateMarks => core.frames.judge_state_marks(log(input)?),
+        .Speed(part) => core.rates.judge(part, core.rates.speed_of(input.check)?, input.start, log(input)?)?,
+        .Later(limit) => .CouldNotJudge("no judge is written yet for: $limit"),
+    }
+}
+
+priv fn log(input: Input) -> Vec<core.log.Line> fails { core.evidence.Absent } { core.record.needed(input.log, "the log of the game")? }
+
+priv fn build(input: Input) -> core.record.Build fails { core.evidence.Absent } { core.record.needed(input.record.build, "the build")? }
+
+priv fn pixels(input: Input, picture: str) -> image.Image needs { core.evidence.Evidence } fails { core.evidence.Absent } {
+    core.evidence.Evidence.picture(input.start.picture(picture)?.file)?
+}
