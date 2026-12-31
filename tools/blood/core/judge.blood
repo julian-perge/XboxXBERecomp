@@ -38,26 +38,26 @@ priv fn lines_of(file: str) -> Vec<core.log.Line> needs { core.evidence.Evidence
 priv fn lacks(field: str) -> str { "the record has no ${std.text.strip_prefix(field, "the ") ?? field}" }
 
 priv fn in_start(judge: values.Judge, one: Seen) -> core.Verdict needs { core.evidence.Evidence } {
-    try { row(judge, one.input)? } catch {
+    let verdict = try { row(judge, one.input)? } catch {
         core.evidence.Absent { field } => .CouldNotJudge(if one.has_start { lacks(field) } else { lacks("start `${one.name}`") }),
         core.Problem { why } => .CouldNotJudge(why.clone()),
     }
+    core.rates.undisturbed(one.input.start, verdict)
 }
 
-priv fn weight(verdict: core.Verdict) -> u64 { match verdict { .Pass(_) => 0, .NotRun(_) => 1, .CouldNotJudge(_) => 2, .Fail(_) => 3 } }
-
 priv fn in_each_start(row: values.Row, seen: Vec<Seen>) -> core.Verdict needs { core.evidence.Evidence } {
-    let worst = core.Verdict.passed(0)
-    let count: u64 = 0
-    let is_first = true
+    let all: Vec<core.Verdict> = []
     for one in seen {
         if !row.starts.contains(one.name) { continue }
         let verdict = in_start(row.judge, one)
-        if verdict is .Pass(compared) { count += compared.count }
-        if is_first || weight(verdict) > weight(worst) { worst = if row.starts.len() == 1 { verdict } else { verdict.of_start(one.name) } }
-        is_first = false
+        all.push(if row.starts.len() == 1 { verdict } else { verdict.of_start(one.name) })
     }
-    if worst is .Pass(_) { .passed(count) } else { worst }
+    for one in all { if one is .Fail(_) { return one.clone() } }
+    for one in all { if one is .CouldNotJudge(_) { return one.clone() } }
+    for one in all { if one is .NotRun(_) { return one.clone() } }
+    let count: u64 = 0
+    for one in all { if one is .Pass(compared) { count += compared.count } }
+    core.Verdict.passed(count)
 }
 
 priv fn core.Verdict.of_start(v: core.Verdict, name: str) -> core.Verdict {
