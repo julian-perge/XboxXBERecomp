@@ -44,7 +44,7 @@ struct View {
     bool fills_the_display = false;
 };
 
-std::mutex g_mutex;
+std::mutex g_mutex, g_panel;
 std::map<std::string, std::string> g_settings;
 View g_draft, g_shown;
 std::string g_faults;
@@ -298,6 +298,7 @@ void Frames() {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (bridge::FrameWanted()) bridge::DeliverFrame(Picture(), kWidth, kHeight);
         bridge::OnFrame();
+        std::lock_guard<std::mutex> no_command_is_taken_meanwhile(g_panel);
         if (!g_panel_draws_its_rows.exchange(false)) continue;
         Log("overlay: the HDR row says: " + HdrRow());
         Log("overlay: the settings panel draws the rows Display mode, Resolution, Aspect ratio, HDR, Paper white, Peak brightness");
@@ -344,6 +345,7 @@ void LoadSettings() {
 }
 
 void Take(const std::string& command) {
+    std::lock_guard<std::mutex> no_row_is_drawn_meanwhile(g_panel);
     Log("overlay: panel command " + command);
     const size_t between = command.find('=');
     const std::string key = command.substr(0, between), value = between == std::string::npos ? "" : command.substr(between + 1);
