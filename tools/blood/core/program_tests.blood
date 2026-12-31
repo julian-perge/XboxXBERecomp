@@ -19,7 +19,7 @@ priv fn mac() -> core.record.Program { core.record.Program { kind: "Mach-O 64-bi
 priv fn why(fact: values.ProgramFact, program: core.record.Program) -> str { why_with([], fact, program) }
 
 priv fn why_with(options: Vec<str>, fact: values.ProgramFact, program: core.record.Program) -> str {
-    match judge(fact, program, xbe(), options) { .Pass { .. } => "passed", .Fail(why) => why.clone(), .NotRun(why) => "not run: $why", .CouldNotJudge(why) => "could not: $why" }
+    match judge(fact, program, xbe(), options).must_say() { .Pass { .. } => "passed", .Fail(why) => why.clone(), .NotRun(why) => "not run: $why", .CouldNotJudge(why) => "could not: $why" }
 }
 
 test "each fact passes for a good program" {
@@ -28,7 +28,10 @@ test "each fact passes for a good program" {
     let facts_of_a_mac: Vec<values.ProgramFact> = [.MachO, .MacosFloor(limit(12.0, .Exactly))]
     for fact in facts_of_a_mac { assert why(fact, mac()) == "passed" }
     assert why(.MachO, core.record.Program { kind: "Mach-O universal binary with 1 architecture: [arm64:Mach-O 64-bit executable arm64]", ..good() }) == "passed"
-    assert judge(.NoGameObjects, good(), xbe(), []) == .passed(64)
+    assert judge(.NoGameObjects, good(), xbe(), []) == core.Verdict.passed(64).saw("linked with none of the 64 files of the game's translated code")
+    assert judge(.Elf, good(), xbe(), []).text() == "ELF 64-bit LSB pie executable, x86-64, version 1 (SYSV)"
+    assert judge(.Size(limit(101.0, .Below)), good(), xbe(), []).text() == "100 bytes (below 101)"
+    assert judge(.MacosFloor(limit(12.0, .Exactly)), mac(), xbe(), []).text() == "12.0 (exactly 12)"
 }
 
 test "a program of another kind fails" {
@@ -45,7 +48,7 @@ test "a program of another XBE fails, also of a patched one" {
     assert why(.HoldsSha1, core.record.Program { sha1_texts: [OTHER], ..good() }) == "it was not built from the XBE with SHA-1 $SHA1"
     let nothing = values.Xbe { sha1: "", also_accepted: [] }
     assert judge(.HoldsSha1, core.record.Program { sha1_texts: [""], ..good() }, nothing, []) is .Fail { .. }
-    assert judge_xbe(SHA1, xbe()) == .passed(1)
+    assert judge_xbe(SHA1, xbe()) == core.Verdict.passed(1).saw("SHA-1 $SHA1")
     assert judge_xbe(OTHER, xbe()) == .Fail("the XBE has SHA-1 $OTHER, expected $SHA1")
     assert judge_xbe("", nothing) is .Fail { .. }
 }
@@ -62,7 +65,7 @@ test "a program with code of the game fails" {
     let linked: fn(u64, u64) -> core.record.Program = { in_library, in_program => core.record.Program { objects: .Some(core.record.LinkedObjects { in_library, in_program }), ..good() } }
     assert why(.NoGameObjects, linked(64, 2)) == "it is linked with 2 files of the game's translated code"
     assert why(.NoGameObjects, linked(0, 0)) == "the build files name no game code in its library, so they prove nothing about the program"
-    assert why(.Size(limit(100.0, .Below)), good()) == "it is 100 bytes, too large for an executable without the game's code: the limit is 100"
+    assert why(.Size(limit(100.0, .Below)), good()) == "it is 100 bytes (below 100), too large for an executable without the game's code"
 }
 
 test "a library from Homebrew fails, and no library at all proves nothing" {
@@ -74,9 +77,10 @@ test "a library from Homebrew fails, and no library at all proves nothing" {
 
 test "a program for another macOS fails, also for an older one" {
     let exactly = values.ProgramFact.MacosFloor { limit: limit(12.0, .Exactly) }
-    for floor in ["11.0", "12.3", "14.0", "12.0.1"] {
-        assert why(exactly,core.record.Program { macos_floor: .Some(floor.clone()), ..mac() }) == "it is built for macOS $floor, expected 12"
+    for floor in ["11.0", "12.3", "14.0"] {
+        assert why(exactly,core.record.Program { macos_floor: .Some(floor.clone()), ..mac() }) == "it is built for macOS $floor (exactly 12)"
     }
+    assert why(exactly,core.record.Program { macos_floor: .Some("12.0.1"), ..mac() }) == "it is built for macOS 12.0.1, expected exactly 12"
     assert why(exactly,core.record.Program { macos_floor: .None, ..mac() }) == "it does not say for which macOS it is built"
 }
 

@@ -86,13 +86,17 @@ priv fn record_of(start: core.record.Start) -> core.record.Record {
 
 priv fn told_of(record: core.record.Record, wanted: values.Judge, log: Option<str>) -> str { told_from(.AFolder, record, wanted, log) }
 
-priv fn told_from(from: core.judge.From, record: core.record.Record, wanted: values.Judge, log: Option<str>) -> str {
+priv fn input_of(from: core.judge.From, record: core.record.Record, log: Option<str>) -> core.judge.Input {
     let game = game_with([])
     let start = if record.starts.is_empty() { core.record.Start.with_nothing("first") } else { record.starts[0].clone() }
     let lines: Option<Vec<core.log.Line>> = if log is .Some(text) { .Some(core.log.lines(text)) } else { .None }
-    let input = core.judge.Input { game: game.clone(), check: game.checks.linux[0].clone(), run: run(), record: record.clone(), start, log: lines, from }
+    core.judge.Input { game: game.clone(), check: game.checks.linux[0].clone(), run: run(), record: record.clone(), start, log: lines, from }
+}
+
+priv fn told_from(from: core.judge.From, record: core.record.Record, wanted: values.Judge, log: Option<str>) -> str {
+    let input = input_of(from, record, log)
     let verdict = try { judge(wanted, input)? } catch { core.Problem { why } => .CouldNotJudge(why.clone()), core.evidence.Absent { field } => .CouldNotJudge("no $field") }
-    match verdict { .Pass(_) => "pass", .Fail(why) => "FAIL $why", .NotRun(why) => "not run: $why", .CouldNotJudge(why) => "open: $why" }
+    match verdict.must_say() { .Pass(_) => "pass", .Fail(why) => "FAIL $why", .NotRun(why) => "not run: $why", .CouldNotJudge(why) => "open: $why" }
 }
 
 priv fn told(wanted: values.Judge, start: core.record.Start) -> str { told_of(record_of(start), wanted, .Some(GOOD_LOG)) }
@@ -108,6 +112,42 @@ test "a run in which each criterion holds passes each" {
     for wanted in [values.Judge.Host, .StageReady, .BridgeAnswers(limit(120.0, .AtMost)), .Walk("family"), SETTLED.clone(), MESSAGE_GONE.clone(), .NoCrash, .PanelTook(limit(10.0, .AtMost)), WITHIN_5_S.clone(), .Icon, ENDS_IN_TIME.clone(), .Quit(.Code), .Quit(.Log)] {
         assert told(wanted, whole_start()) == "pass"
     }
+}
+
+test "a pass says what it saw, and a value stands beside its limit" {
+    let input = input_of(.AFolder, record_of(whole_start()), .Some(GOOD_LOG))
+    let cases: Vec<(values.Judge, str)> = [
+        (.Host, "the log is of Linux")
+        (.StageReady, "a stage in out/check, with the library of the game code")
+        (.BridgeAnswers(limit(120.0, .AtMost)), "1.50 s (at most 120 s)")
+        (.Walk("family"), "2 steps")
+        (SETTLED.clone(), "1200 frames (at least 1200)")
+        (MESSAGE_GONE.clone(), "the state message does not hold")
+        (.NoCrash, "no crash in 3 lines of the log")
+        (.PanelTook(limit(10.0, .AtMost)), "open 0.20 s (at most 10 s)")
+        (WITHIN_5_S.clone(), "hidden after close 0.10 s, shown after open 0.10 s, hidden after close 0.10 s (each at most 5 s)")
+        (.Icon, TITLE_IMAGE)
+        (ENDS_IN_TIME.clone(), "0.40 s (at most 8 s)")
+        (.Quit(.Code), "exit code 0")
+        (.Quit(.Log), "the log has `Exit (0)`")
+    ]
+    for (wanted, saw) in cases { assert judge(wanted, input)?.text() == saw }
+}
+
+test "a walk says the time and the presses of each state that it reached, and not those of another walk" {
+    let second = seconds(1.0)
+    let walks = [
+        values.Walk { name: "to the title", steps: [.Press { button: .Start, until: "title", again: second, limit: second }, .Tap { button: .Up, times: 1 }, .Wait { until: "ready", limit: second }] },
+        values.Walk { name: "back", steps: [.Press { button: .B, until: "title", again: second, limit: second }] },
+    ]
+    let calls: Vec<core.record.Call> = [
+        call(0.0, "status", "{}"), call(1.0, "press start --frames 8 --until title", "{}"), call(1.5, "wait --until title --frames 50", "{}"), call(10.0, "press start --frames 8 --until title", "{}"),
+        call(11.0, "press up --frames 8", "{}"), call(12.0, "wait --until ready --frames 60", "{}"), call(20.0, "press b --frames 8 --until title", "{}"),
+    ]
+    let input = input_of(.AFolder, record_of(core.record.Start { calls: .Some(calls), walks: .Some([end_of("to the title", 3), end_of("back", 1)]), ..whole_start() }), .None)
+    input.check = values.Check { visit: .Some(values.Visit { settings: "", switches: [], acts: [.Walk(walks[0].clone()), .Walk(walks[1].clone())] }), ..input.check.clone() }
+    assert judge(.Walk("to the title"), input)?.text() == "3 steps, title 9.5 s (2 presses), ready 0.5 s"
+    assert judge(.Walk("back"), input)?.text() == "1 steps, title 0.5 s (1 press)"
 }
 
 test "a record without the field of a criterion is not judged" {
@@ -147,9 +187,9 @@ test "a game outside its stage, or without its library, fails" {
 priv fn with_calls(calls: Vec<core.record.Call>) -> str { told(.BridgeAnswers(limit(120.0, .AtMost)), core.record.Start { calls: .Some(calls.clone()), ..whole_start() }) }
 
 test "a bridge that answers late or never fails" {
-    assert with_calls([call(119.5, "status", "{}")]) == "pass" && with_calls([call(120.0, "status", "{}")]) == "FAIL the bridge answered after 120.5 s, and it must within 120 s"
-    assert with_calls([]) == "FAIL the bridge did not answer within 120 s"
-    assert with_calls([core.record.Call { is_answer: false, ..call(1.0, "status", "") }, call(2.0, "press a", "{}")]) == "FAIL the bridge did not answer within 120 s"
+    assert with_calls([call(119.5, "status", "{}")]) == "pass" && with_calls([call(120.0, "status", "{}")]) == "FAIL the bridge answered after 120.50 s (at most 120 s)"
+    assert with_calls([]) == "FAIL the bridge did not answer (at most 120 s)"
+    assert with_calls([core.record.Call { is_answer: false, ..call(1.0, "status", "") }, call(2.0, "press a", "{}")]) == "FAIL the bridge did not answer (at most 120 s)"
 }
 
 priv fn with_ends(ends: Vec<core.record.WalkEnd>) -> core.record.Start { core.record.Start { walks: .Some(ends.clone()), ..whole_start() } }
@@ -167,7 +207,7 @@ test "a walk that missed a step, or ended before its last one, fails" {
 test "fewer than 1200 frames after the message fail, also with the gaps around them and a longer hold before it" {
     let calls = whole_calls()
     calls[5] = call(82.0, "press none --frames 1200", "{\"frames\": 1199}")
-    assert told(SETTLED, core.record.Start { calls: .Some(calls), ..whole_start() }) == "FAIL the game ran 1199 frames without a button after the last press, and it must run 1200"
+    assert told(SETTLED, core.record.Start { calls: .Some(calls), ..whole_start() }) == "FAIL after the last press the game ran 1199 frames (at least 1200) without a button"
 }
 
 priv fn with_states(states: Vec<core.record.StateSeen>) -> core.record.Start { core.record.Start { states: .Some(states.clone()), ..whole_start() } }
@@ -190,8 +230,8 @@ test "a crash word fails also when nobody knows how the game ended, and so does 
 priv fn with_answer(after: Option<f64>) -> str { told(.PanelTook(limit(10.0, .AtMost)), core.record.Start { panel: .Some([core.record.PanelCall { at: 1.0, commands: ["open", "close"], answered_after: after }]), ..whole_start() }) }
 
 test "a panel command that the game took late or not fails, and the quit has its own rows" {
-    assert with_answer(.Some(10.0)) == "pass" && with_answer(.Some(10.5)) == "FAIL the game took the panel command open, close after 10.5 s, and it must within 10 s"
-    assert with_answer(.None) == "FAIL the game did not take the panel command open, close within 10 s"
+    assert with_answer(.Some(10.0)) == "pass" && with_answer(.Some(10.5)) == "FAIL the game took a panel command too late: open, close 10.50 s (at most 10 s)"
+    assert with_answer(.None) == "FAIL the game did not take the panel command open, close (at most 10 s)"
     assert told(.PanelTook(limit(10.0, .AtMost)), core.record.Start { panel: .Some([core.record.PanelCall { at: 1.0, commands: ["quit"], answered_after: .Some(0.1) }]), ..whole_start() }) == "FAIL it compared nothing"
 }
 
@@ -199,7 +239,7 @@ priv fn followed(shown: (Option<bool>, Option<bool>, Option<bool>), after: f64) 
 
 test "the cursor shows only with the panel" {
     assert followed((.Some(false), .Some(true), .Some(false)), 5.0) == "pass"
-    assert followed((.Some(false), .Some(true), .Some(false)), 5.1) == "FAIL the mouse cursor was hidden 5.1 s after the panel command close, and it must be within 5 s"
+    assert followed((.Some(false), .Some(true), .Some(false)), 5.1) == "FAIL the mouse cursor was late: hidden after close 5.10 s (at most 5 s), shown after open 5.10 s (at most 5 s), hidden after close 5.10 s (at most 5 s)"
 }
 
 test "a cursor that never changes fails" {
@@ -245,7 +285,7 @@ test "an exit that is not clean fails" {
 }
 
 test "a game that goes on after quit fails, also when a kill then writes a clean exit" {
-    assert told(ENDS_IN_TIME, left_with(.Some(9.0), .Some(0))) == "FAIL the game ended 9 s after the panel command quit, and it must within 8 s"
+    assert told(ENDS_IN_TIME, left_with(.Some(9.0), .Some(0))) == "FAIL the game ended 9.00 s (at most 8 s) after the panel command quit"
     for wanted in [ENDS_IN_TIME.clone(), .Quit(.Code), .Quit(.Log)] { assert told(wanted, left_with(.None, .Some(0))) == "FAIL the game did not end after the panel command quit" }
 }
 
@@ -267,9 +307,9 @@ priv fn seen_after(after: Option<f64>) -> Vec<str> fails { core.Problem } {
 }
 
 test "a picture that came after its time fails, and one without its time is not judged" {
-    let host = "PASS household.host: 1 compared"
-    assert seen_after(.Some(10.0))? == [host.clone(), "PASS household.in_time: 1 compared"]
-    assert seen_after(.Some(10.1))? == [host.clone(), "FAIL household.in_time: the picture `household` was seen after 10.1 s, and it must be within 10 s"]
+    let host = "PASS household.host: the log is of Linux"
+    assert seen_after(.Some(10.0))? == [host.clone(), "PASS household.in_time: 10.00 s (at most 10 s)"]
+    assert seen_after(.Some(10.1))? == [host.clone(), "FAIL household.in_time: the picture `household` was seen after 10.10 s (at most 10 s)"]
     assert seen_after(.None)? == [host, "COULD NOT JUDGE household.in_time: the record has no time at which the picture `household` was seen"]
 }
 
@@ -284,7 +324,7 @@ test "a black frame and a scene with a third or too many of its draws fail the w
     let household = game_with([row("household.no_crash", .NoCrash), row("household.lit", .Picture { picture: "household", rule, part: .Lit }), row("household.draws", .Draws { picture: "household", limits: [limit(1800.0, .AtLeast)] })])
     let room = game_with([row("household.draws", .Draws { picture: "household", limits: [limit(550.0, .AtLeast), limit(700.0, .Below)] })])
     assert seen(household, 200, 2030)?.is_empty() && seen(room, 200, 699)?.is_empty()
-    assert seen(household, 0, 2030)? == ["FAIL household.lit: black frame (64x48, lit 0.00, mean luma 0.0, 1 colours; lit must be at least 0.5)"]
-    assert seen(household, 200, 676)? == ["FAIL household.draws: 676 draws, and there must be at least 1800"]
-    assert seen(room, 200, 700)? == ["FAIL household.draws: 700 draws, and there must be less than 700"]
+    assert seen(household, 0, 2030)? == ["FAIL household.lit: black frame (64x48, lit 0.00, mean luma 0.0, 1 colours): lit 0.00 (at least 0.50)"]
+    assert seen(household, 200, 676)? == ["FAIL household.draws: 676 draws (at least 1800)"]
+    assert seen(room, 200, 700)? == ["FAIL household.draws: 700 draws (at least 550, below 700)"]
 }

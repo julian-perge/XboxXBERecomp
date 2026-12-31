@@ -91,9 +91,8 @@ priv fn good_start() -> core.record.Start {
 }
 
 priv fn told_with(part: values.SpeedPart, speed: values.Speed, start: core.record.Start, log: str) -> str {
-    match judge(part, speed, start, core.log.lines(log)) catch { core.evidence.Absent { field } => return "no $field" } {
-        .Pass(_) => "pass", .Fail(why) => why, .NotRun(why) | .CouldNotJudge(why) => "not judged: $why",
-    }
+    let verdict = judge(part, speed, start, core.log.lines(log)) catch { core.evidence.Absent { field } => return "no $field" }
+    match verdict.must_say() { .Pass(_) => "pass", .Fail(why) => why, .NotRun(why) | .CouldNotJudge(why) => "not judged: $why" }
 }
 
 priv fn with_caps(caps: Vec<core.record.AtCap>) -> core.record.Start {
@@ -141,12 +140,40 @@ test "a good run of either game passes each rule, also at the border of its limi
     for speed in [bustin_out(), urbz()] { for part in every_part() { assert told_with(part, speed, read_as_it_reads(speed, good_start()), good_log()) == "pass" } }
 }
 
+test "each part of the speed says its values beside the limit" {
+    let cases: Vec<(values.SpeedPart, str)> = [
+        (.CapRate(within(0.01)), "60: 0.00 %, 30: 0.00 %, 120: 0.00 %, 144: 0.00 %, 240: 0.00 % (each within 1 %) off the limit that was set")
+        (.HudRate(within(0.05)), "30: 3.13 %, 120: 0.00 %, 144: 0.00 %, 240: 0.00 %, display: 0.00 %, unlimited: 0.00 % (each within 5 %) off the 0.8000 at 60")
+        (.GameSpeed(within(0.01)), "60: 1.00 %, 30: 1.00 %, 120: 1.00 %, 144: 1.00 %, 240: 1.00 %, display: 1.00 %, unlimited: 1.00 % (each within 1 %) off 1 game second per second")
+        (.SoundRate(within(0.06)), "60: 0.00 %, 30: 0.00 %, 120: 0.00 %, 144: 0.00 %, 240: 0.00 %, display: 0.00 %, unlimited: 0.00 % (each within 6 %) off the console")
+        (.TripShots, "limit 60: 5 new shots; limit 240: 5 new shots")
+        (.TripCamera(within(0.05)), "limit 60: 5.00 %, limit 240: 5.00 % (each within 5 %) off the 60 ticks/s of the console")
+        (.TripArrives, "the vehicle arrived")
+        (.TripGap(limit(0.025, .AtMost)), "0.0250 (at most 0.0250) units short")
+        (.CameraSteps, "measured at the limits 60, 144, 240")
+        (.CameraInterruptions(limit(11.0, .AtMost)), "10 interrupted holds of the camera (at most 11)")
+        (.MenuHoldTime(limit(1.2, .AtMost)), "60: 1.10 s, 144: 1.10 s, 240: 1.10 s (each at most 1.20 s)")
+        (.CameraMotion, "limit 60: zoom 9.00, turn 60.00, 7 menu moves; limit 144: zoom 10.25, turn 62.00, 6 menu moves; limit 240: zoom 7.75, turn 58.00, 8 menu moves")
+        (.CameraZoom(within(1.0)), "limit 144: zoom: 10.25 at 144 fps, 9.00 at 60 fps, one step is 1.25, 1.00 (within 1) steps apart; limit 240: zoom: 7.75 at 240 fps, 9.00 at 60 fps, one step is 1.25, 1.00 (within 1) steps apart")
+    ]
+    for (part, saw) in cases { assert judge(part, bustin_out(), good_start(), core.log.lines(good_log()))?.text() == saw }
+}
+
+test "the table has one line for each frame limit, with the numbers that the rows judge" {
+    let got = table(bustin_out(), good_start(), core.log.lines(good_log()))
+    assert got.len() == CAPS.len() + 1 && got[0] == HEAD_OF_THE_TABLE
+    assert got[2] == "30 | 30.0 | 0.8250 | 0.990 to 1.010 | 30.0" && got[4] == "144 | 144.0 | 0.8000 | 0.990 to 1.010 | 60.0"
+    let bare = core.record.AtCap { hud: .None, sound: .None, log_from: 0, log_to: 0, ..good_caps()[3].clone() }
+    assert table(bustin_out(), with_cap(3, bare), core.log.lines(good_log()))[4] == "144 | - | - | - | -"
+    assert table(bustin_out(), core.record.Start.with_nothing("first"), []) == []
+}
+
 test "the row 144 | 119.8 fails" {
     let slow = good_log().replace("at 144.0 fps", "at 119.8 fps")
     for speed in [bustin_out(), urbz()] {
-        assert told_with(.CapRate(within(0.01)), speed, good_start(), slow) == "144 | 119.8: the game does not run at its limit"
+        assert told_with(.CapRate(within(0.01)), speed, good_start(), slow) == "144: 119.8 fps, 16.81 % (within 1 %) off the limit that was set"
         assert told_with(.CapRate(within(0.01)), speed, good_start(), good_log().replace("at 144.0 fps", "at 145.0 fps")) == "pass"
-        assert told_with(.CapRate(within(0.01)), speed, good_start(), good_log().replace("at 144.0 fps", "at 142.5 fps")) == "144 | 142.5: the game does not run at its limit"
+        assert told_with(.CapRate(within(0.01)), speed, good_start(), good_log().replace("at 144.0 fps", "at 142.5 fps")) == "144: 142.5 fps, 1.04 % (within 1 %) off the limit that was set"
     }
 }
 
@@ -155,24 +182,24 @@ priv fn told_at_rate(speed: values.Speed, cap: str, fps: str) -> str {
 }
 
 test "a rate at the border of 1% passes, and one tenth of a frame more or less fails, at each frame limit" {
-    let borders: Vec<(str, Vec<str>, Vec<str>)> = [
-        ("30", ["29.7", "30.0", "30.3"], ["29.6", "30.4"])
-        ("60", ["59.4", "60.0", "60.6"], ["59.3", "60.7"])
-        ("120", ["118.8", "120.0", "121.2"], ["118.7", "121.3"])
-        ("144", ["142.6", "144.0", "145.4"], ["142.5", "145.5"])
-        ("240", ["237.6", "240.0", "242.4"], ["237.5", "242.5"])
+    let borders: Vec<(str, Vec<str>, Vec<str>, str)> = [
+        ("30", ["29.7", "30.0", "30.3"], ["29.6", "30.4"], "1.33")
+        ("60", ["59.4", "60.0", "60.6"], ["59.3", "60.7"], "1.17")
+        ("120", ["118.8", "120.0", "121.2"], ["118.7", "121.3"], "1.08")
+        ("144", ["142.6", "144.0", "145.4"], ["142.5", "145.5"], "1.04")
+        ("240", ["237.6", "240.0", "242.4"], ["237.5", "242.5"], "1.04")
     ]
     for speed in [bustin_out(), urbz()] {
-        for (cap, right, wrong) in borders {
+        for (cap, right, wrong, off) in borders {
             for fps in right { assert told_at_rate(speed, cap, fps) == "pass" }
-            for fps in wrong { assert told_at_rate(speed, cap, fps) == "$cap | $fps: the game does not run at its limit" }
+            for fps in wrong { assert told_at_rate(speed, cap, fps) == "$cap: $fps fps, $off % (within 1 %) off the limit that was set" }
         }
     }
 }
 
 test "the rate of the HUD clock is within 5% of the one at the first limit" {
     let slow = core.record.AtCap { hud: .Some(core.record.HudRun { minutes: 30.0, seconds: 40.0, fault: .None }), ..good_caps()[4].clone() }
-    assert told_with(.HudRate(within(0.05)), urbz(), with_cap(4, slow), good_log()) == "240: 0.7500 HUD minutes/s, and 0.8000 at 60"
+    assert told_with(.HudRate(within(0.05)), urbz(), with_cap(4, slow), good_log()) == "240: 0.7500 HUD minutes/s, 6.25 % (within 5 %) off the 0.8000 at 60"
     let still = core.record.AtCap { hud: .Some(core.record.HudRun { minutes: 0.0, seconds: 40.0, fault: .None }), ..good_caps()[0].clone() }
     assert told_with(.HudRate(within(0.05)), urbz(), with_cap(0, still), good_log()) == "60: the HUD clock did not run"
 }
@@ -186,8 +213,8 @@ test "the HUD clock runs for the whole time at each limit" {
 
 test "each interval of the game speed counts, but for the first of a limit" {
     let log = good_log()
-    assert told_with(.GameSpeed(within(0.01)), bustin_out(), good_start(), log.replace("1.010 game seconds per second at 30.0", "1.011 game seconds per second at 30.0")) == "30: 1.011 game seconds per second"
-    assert told_with(.GameSpeed(within(0.01)), bustin_out(), good_start(), log.replace("0.990 game seconds per second at 240.0", "0.989 game seconds per second at 240.0")) == "240: 0.989 game seconds per second"
+    assert told_with(.GameSpeed(within(0.01)), bustin_out(), good_start(), log.replace("1.010 game seconds per second at 30.0", "1.011 game seconds per second at 30.0")) == "30: 0.990 to 1.011 game seconds per second, 1.10 % (within 1 %) off 1 game second per second"
+    assert told_with(.GameSpeed(within(0.01)), bustin_out(), good_start(), log.replace("0.990 game seconds per second at 240.0", "0.989 game seconds per second at 240.0")) == "240: 0.989 to 1.010 game seconds per second, 1.10 % (within 1 %) off 1 game second per second"
 }
 
 test "a limit without a whole interval fails, and so does a log without any" {
@@ -199,8 +226,8 @@ test "a limit without a whole interval fails, and so does a log without any" {
 test "the sound clock follows the frames, up to those of the console" {
     let at_one_time = [core.record.Counted { at: 1.0, value: one.value } for one in ticks(60.0)]
     for speed in [bustin_out(), urbz()] {
-        assert sound_told(speed, 5, ticks(75.0)) == "display: 75.0 steps of the sound scripts per second, and the console has 60.0"
-        assert sound_told(speed, 1, ticks(28.0)) == "30: 28.0 steps of the sound scripts per second, and the console has 30.0"
+        assert sound_told(speed, 5, ticks(75.0)) == "display: 75.0 steps of the sound scripts per second, and the console has 60.0, 25.00 % (within 5 %) off the console"
+        assert sound_told(speed, 1, ticks(28.0)) == "30: 28.0 steps of the sound scripts per second, and the console has 30.0, 6.67 % (within 5 %) off the console"
         assert sound_told(speed, 0, at_one_time) == "60: no rate of the sound clock"
     }
 }
@@ -209,7 +236,7 @@ test "one late second of the sound clock counts in a mean and not in a median" {
     let late = ticks(60.0)
     late[5] = core.record.Counted { at: 5.0, value: late[4].value }
     assert sound_told(bustin_out(), 0, late) == "pass"
-    assert sound_told(urbz(), 0, late) == "60: 48.0 steps of the sound scripts per second, and the console has 60.0"
+    assert sound_told(urbz(), 0, late) == "60: 48.0 steps of the sound scripts per second, and the console has 60.0, 20.00 % (within 5 %) off the console"
 }
 
 test "a reading of the sound clock without a value leaves its limit without a rate, at each limit" {
@@ -250,12 +277,12 @@ test "a limit that the panel did not set fails" {
 
 test "the vehicle trip: its shots, its camera, its arrival and its gap" {
     let slow = core.record.Trip { shots: [core.record.ShotsAtCap { setting: 60, shots: shots(60.0) }, core.record.ShotsAtCap { setting: 240, shots: shots(56.9) }], ..good_trip() }
-    assert told_with(.TripCamera(within(0.05)), bustin_out(), with_trip(slow), "") == "limit 240: the shot of the trip camera has 56.9 ticks/s"
+    assert told_with(.TripCamera(within(0.05)), bustin_out(), with_trip(slow), "") == "limit 240: the shot of the trip camera has 56.9 ticks/s, 5.17 % (within 5 %) off the 60 ticks/s of the console"
     let one_limit = core.record.Trip { shots: [core.record.ShotsAtCap { setting: 60, shots: shots(60.0) }], ..good_trip() }
     assert told_with(.TripShots, bustin_out(), with_trip(one_limit), "") == "limit 240: 0 new shots of the trip camera, not 5"
     assert told_with(.TripCamera(within(0.05)), bustin_out(), with_trip(one_limit), "") == "limit 240: no shot of the trip camera"
     assert told_with(.TripArrives, bustin_out(), with_trip(core.record.Trip { arrived: false, ..good_trip() }), "") == "the vehicle of the trip did not arrive"
-    let gaps: Vec<(f64, str)> = [(0.52, "the vehicle arrived 0.0260 units short"), (-0.1, "the vehicle arrived -0.0050 units short")]
+    let gaps: Vec<(f64, str)> = [(0.52, "the vehicle arrived 0.0260 (at most 0.0250) units short"), (-0.1, "the vehicle went 0.0050 units too far")]
     for (part_left, told) in gaps {
         assert told_with(.TripGap(limit(0.025, .AtMost)), bustin_out(), with_trip(core.record.Trip { part_left: .Some(part_left), ..good_trip() }), "") == told
     }
@@ -265,18 +292,18 @@ test "the camera: its steps, its holds and its motion" {
     let camera = good_camera()
     assert told_with(.CameraSteps, urbz(), with_camera(core.record.Camera { fault: .Some("START did not open the pause menu"), ..camera.clone() }), "") == "START did not open the pause menu"
     assert told_with(.CameraSteps, urbz(), with_camera(core.record.Camera { measured: [camera.measured[0], camera.measured[1]], ..camera.clone() }), "") == "the camera was not measured once at each of the limits 240"
-    assert told_with(.CameraInterruptions(limit(10.0, .AtMost)), urbz(), with_camera(core.record.Camera { interruptions: .Some(11), ..camera.clone() }), "") == "11 holds of the camera were interrupted"
+    assert told_with(.CameraInterruptions(limit(10.0, .AtMost)), urbz(), with_camera(core.record.Camera { interruptions: .Some(11), ..camera.clone() }), "") == "11 interrupted holds of the camera (at most 10)"
     let held = core.record.CameraAtCap { menu_held: .Some(1.11), ..camera.measured[2] }
-    assert told_with(.MenuHoldTime(limit(1.1, .AtMost)), urbz(), with_camera(core.record.Camera { measured: [camera.measured[0], camera.measured[1], held], ..camera.clone() }), "") == "limit 240: DOWN was held for 1.11 s"
+    assert told_with(.MenuHoldTime(limit(1.1, .AtMost)), urbz(), with_camera(core.record.Camera { measured: [camera.measured[0], camera.measured[1], held], ..camera.clone() }), "") == "DOWN was held too long at the limit 240: 1.11 s (at most 1.10 s)"
     assert told_with(.CameraMotion, urbz(), with_camera(core.record.Camera { measured: [camera_at(60, 60.0, 9.0, 0.0, 7.0)], ..camera }), "") == "limit 60: no motion: zoom 9.00, turn 0.00, 7 menu moves"
 }
 
 test "the camera moves as far at each limit, within one frame of the slower run" {
     let base = camera_at(60, 60.0, 9.0, 60.0, 7.0)
     let far = core.record.Camera { measured: [base, camera_at(144, 144.0, 10.3, 62.1, 9.0), camera_at(240, 240.0, 9.0, 60.0, 7.0)], ..good_camera() }
-    assert told_with(.CameraZoom(within(1.0)), urbz(), with_camera(far), "") == "limit 144: zoom: 10.30 at 144 fps, 9.00 at 60 fps, one step is 1.25"
-    assert told_with(.CameraTurn(within(1.0)), urbz(), with_camera(far), "") == "limit 144: turn: 62.10 at 144 fps, 60.00 at 60 fps, one step is 2.00"
-    assert told_with(.CameraMenu(within(1.0)), urbz(), with_camera(far), "") == "limit 144: menu moves: 9.00 at 144 fps, 7.00 at 60 fps, one step is 1.00"
+    assert told_with(.CameraZoom(within(1.0)), urbz(), with_camera(far), "") == "limit 144: zoom: 10.30 at 144 fps, 9.00 at 60 fps, one step is 1.25, 1.04 (within 1) steps apart"
+    assert told_with(.CameraTurn(within(1.0)), urbz(), with_camera(far), "") == "limit 144: turn: 62.10 at 144 fps, 60.00 at 60 fps, one step is 2.00, 1.05 (within 1) steps apart"
+    assert told_with(.CameraMenu(within(1.0)), urbz(), with_camera(far), "") == "limit 144: menu moves: 9.00 at 144 fps, 7.00 at 60 fps, one step is 1.00, 2.00 (within 1) steps apart"
     assert told_with(.CameraZoom(within(1.0)), urbz(), with_camera(core.record.Camera { measured: [base], ..far }), "") == "the camera was not measured once at each of the limits 144, 240"
 }
 

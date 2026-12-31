@@ -33,10 +33,10 @@ test "a black picture fails each rule, and each criterion of the rule" {
     let black = drawn(64, 48) { _, _ => BLACK }
     for rule in the_rules() {
         assert why(verdict(black, rule, .Whole)?).starts_with("black frame (64x48, lit 0.00, ")
-        assert why(verdict(black, rule, .Lit)?).ends_with("; lit must be at least 0.5)")
-        assert why(verdict(black, rule, .Colours)?).ends_with(", 1 colours; it must be at least 1000 colours)")
+        assert why(verdict(black, rule, .Lit)?).ends_with("): lit 0.00 (at least 0.50)")
+        assert why(verdict(black, rule, .Colours)?).ends_with(", 1 colours): 1 colours (at least 1000)")
     }
-    assert why(verdict(black, every_pixel(), .Luma)?) == "dark frame (64x48, lit 0.00, mean luma 0.0, 1 colours; mean luma must be at least 20)"
+    assert why(verdict(black, every_pixel(), .Luma)?) == "dark frame (64x48, lit 0.00, mean luma 0.0, 1 colours): mean luma 0.0 (at least 20)"
 }
 
 test "one lit pixel under the half fails, and the half passes" {
@@ -44,7 +44,7 @@ test "one lit pixel under the half fails, and the half passes" {
         let under = first_pixels(9599) { i => (200, i, i / 256) }
         let half = first_pixels(9600) { i => (200, i, i / 256) }
         assert why(verdict(under, rule, .Whole)?).starts_with("black frame (160x120, lit 0.50, ")
-        assert verdict(half, rule, .Whole)? == core.Verdict.passed(19200)
+        assert verdict(half, rule, .Whole)?.text().starts_with("lit 0.50 (at least 0.50), ") && verdict(half, rule, .Lit)?.text() == "0.50 (at least 0.50)"
     }
 }
 
@@ -52,8 +52,8 @@ test "a mean luma just under 20 fails, and 20 passes" {
     let exact = first_pixels(9600) { _ => (40, 40, 40) }
     let under = first_pixels(9600) { i => if i == 0 { (39, 39, 39) } else { (40, 40, 40) } }
     assert look(exact, every_pixel())?.luma == .Some(20.0)
-    assert verdict(exact, every_pixel(), .Luma)? == core.Verdict.passed(19200)
-    assert why(verdict(under, every_pixel(), .Luma)?).starts_with("dark frame (160x120, lit 0.50, mean luma 20.0, 3 colours; ")
+    assert verdict(exact, every_pixel(), .Luma)? == core.Verdict.passed(19200).saw("20.0 (at least 20)")
+    assert why(verdict(under, every_pixel(), .Luma)?).starts_with("dark frame (160x120, lit 0.50, mean luma 20.0, 3 colours): mean luma 19.99")
 }
 
 test "999 colours fail, and 1000 pass" {
@@ -62,7 +62,7 @@ test "999 colours fail, and 1000 pass" {
             let picture = drawn(160, 120) { x, y => { let i = (y / 2 * 80 + x / 2) % count; (200, i, i / 256) } }
             assert look(picture, rule)?.colours == count
             let found = verdict(picture, rule, .Whole)?
-            assert if passes { found == core.Verdict.passed(19200) } else { why(found).starts_with("flat frame (160x120, ") }
+            assert if passes { found is .Pass(_) && found.text().ends_with(", 1000 colours (at least 1000)") } else { why(found).starts_with("flat frame (160x120, ") }
         }
     }
 }
@@ -148,13 +148,13 @@ test "a list of draws counts the lines that begin with a number and the word dra
 
 test "a third of the draws fails the floor, and one draw too many fails the ceiling" {
     let room: Vec<values.Limit> = [limit(550.0, .AtLeast), limit(700.0, .Below)]
-    assert judge_draws(585, room) == core.Verdict.passed(585)
-    assert why(judge_draws(585 / 3, room)) == "195 draws, and there must be at least 550"
-    assert why(judge_draws(549, room)) == "549 draws, and there must be at least 550"
-    assert judge_draws(550, room) == core.Verdict.passed(550) && judge_draws(699, room) == core.Verdict.passed(699)
-    assert why(judge_draws(700, room)) == "700 draws, and there must be less than 700"
-    assert judge_draws(700, [limit(700.0, .AtMost)]) == core.Verdict.passed(700)
-    assert why(judge_draws(701, [limit(700.0, .AtMost)])) == "701 draws, and there must be at most 700"
+    assert judge_draws(585, room) == core.Verdict.passed(585).saw("585 draws (at least 550, below 700)")
+    assert why(judge_draws(585 / 3, room)) == "195 draws (at least 550, below 700)"
+    assert why(judge_draws(549, room)) == "549 draws (at least 550, below 700)"
+    for draws in [550u64, 699] { assert judge_draws(draws, room) == core.Verdict.passed(draws).saw("$draws draws (at least 550, below 700)") }
+    assert why(judge_draws(700, room)) == "700 draws (at least 550, below 700)"
+    assert judge_draws(700, [limit(700.0, .AtMost)]) == core.Verdict.passed(700).saw("700 draws (at most 700)")
+    assert why(judge_draws(701, [limit(700.0, .AtMost)])) == "701 draws (at most 700)"
 }
 
 test "a frame without draws, or draws without a limit, compared nothing" {
@@ -175,15 +175,16 @@ test "the lit box holds each pixel over a grey of 24, up to the edges" {
 test "a box fails when it is over a limit or on the wrong side" {
     let rule = values.BoxRule { offset: limit(2.0, .AtMost), smaller: limit(4.0, .AtMost) }
     let expected = box(160, 100, 960, 720)
-    for good in [expected, box(162, 102, 956, 716)] { assert judge_box(.Some(good), expected, rule) == core.Verdict.passed(4) }
+    assert judge_box(.Some(expected), expected, rule) is .Pass(_)
     for (wrong, words) in [
-        (box(163, 100, 957, 720), "its x is after the expected one by 3 pixels, allowed are 0 to 2"),
-        (box(159, 100, 960, 720), "its x is after the expected one by -1 pixels, allowed are 0 to 2"),
-        (box(160, 103, 960, 717), "its y is after the expected one by 3 pixels, allowed are 0 to 2"),
-        (box(160, 100, 955, 720), "its width is smaller than the expected one by 5 pixels, allowed are 0 to 4"),
-        (box(160, 100, 961, 720), "its width is smaller than the expected one by -1 pixels, allowed are 0 to 4"),
-        (box(160, 100, 960, 715), "its height is smaller than the expected one by 5 pixels, allowed are 0 to 4"),
+        (box(163, 100, 957, 720), "its x is after the expected one by 3 pixels (at most 2), and less than 0 fails too"),
+        (box(159, 100, 960, 720), "its x is after the expected one by -1 pixels (at most 2), and less than 0 fails too"),
+        (box(160, 103, 960, 717), "its y is after the expected one by 3 pixels (at most 2), and less than 0 fails too"),
+        (box(160, 100, 955, 720), "its width is smaller than the expected one by 5 pixels (at most 4), and less than 0 fails too"),
+        (box(160, 100, 961, 720), "its width is smaller than the expected one by -1 pixels (at most 4), and less than 0 fails too"),
+        (box(160, 100, 960, 715), "its height is smaller than the expected one by 5 pixels (at most 4), and less than 0 fails too"),
     ] { assert why(judge_box(.Some(wrong), expected, rule)).ends_with(words) }
+    assert judge_box(.Some(box(162, 101, 956, 717)), expected, rule).text() == "x 2 pixels (at most 2), y 1 pixels (at most 2), width 4 pixels (at most 4), height 3 pixels (at most 4)"
     assert why(judge_box(.None, expected, rule)) == "the window is black, expected a picture of 960x720 at x=160 y=100"
 }
 

@@ -7,7 +7,7 @@ const LOAD_COMMAND_WITH_FLOOR: str = "LC_BUILD_VERSION"
 const HOMEBREW: Vec<str> = ["/opt/homebrew", "/usr/local"]
 const SHOWN: u64 = 3
 
-priv fn held(yes: bool, why: str) -> core.Verdict { if yes { .passed(1) } else { .Fail(why.clone()) } }
+priv fn held(yes: bool, saw: str, why: str) -> core.Verdict { if yes { core.Verdict.passed(1).saw(saw) } else { .Fail(why.clone()) } }
 
 priv fn is_an_executable(kind: str, words: [str]) -> bool {
     let from: u64 = 0
@@ -15,6 +15,11 @@ priv fn is_an_executable(kind: str, words: [str]) -> bool {
         from = (kind.find_from(word, from) catch { NotFound { .. } => return false }) + word.len()
     }
     true
+}
+
+priv fn start_of(kind: str) -> str {
+    let parts = kind.split(", ")
+    std.text.join([parts[i].clone() for i in 0..std.num.min(parts.len(), SHOWN)], ", ")
 }
 
 priv fn some_of(names: Vec<str>) -> str {
@@ -29,39 +34,43 @@ pub fn judge(fact: values.ProgramFact, program: core.record.Program, xbe: values
     match fact {
         .Elf => {
             if !program.kind.starts_with("ELF 64-bit") || !is_an_executable(program.kind, ["ELF 64-bit", "executable", "x86-64"]) { return .Fail("it is not an x86-64 ELF executable: ${program.kind}") }
-            held(program.is_executable, "it is not executable")
+            held(program.is_executable, start_of(program.kind), "it is not executable")
         }
-        .MachO => held(is_an_executable(program.kind, ["Mach-O", "executable"]), "it is not a Mach-O executable: ${program.kind}"),
-        .ExecutableBit => held(program.is_executable, "it is not executable"),
-        .HoldsSha1 => held(!xbe.sha1.is_empty() && program.sha1_texts.contains(xbe.sha1), "it was not built from the XBE with SHA-1 ${xbe.sha1}"),
-        .NoGameSymbols => held(program.game_symbols.is_empty(), "it holds ${program.game_symbols.len()} sub_ symbols of the game's translated code: ${some_of(program.game_symbols)}"),
+        .MachO => held(is_an_executable(program.kind, ["Mach-O", "executable"]), start_of(program.kind), "it is not a Mach-O executable: ${program.kind}"),
+        .ExecutableBit => held(program.is_executable, "it is executable", "it is not executable"),
+        .HoldsSha1 => held(!xbe.sha1.is_empty() && program.sha1_texts.contains(xbe.sha1), "it names the XBE with SHA-1 ${xbe.sha1}", "it was not built from the XBE with SHA-1 ${xbe.sha1}"),
+        .NoGameSymbols => held(program.game_symbols.is_empty(), "no sub_ symbol", "it holds ${program.game_symbols.len()} sub_ symbols of the game's translated code: ${some_of(program.game_symbols)}"),
         .NoGameObjects => {
             let .Some(objects) = program.objects else {
                 return if options.contains(FROM_A_PACKAGE) { .NotRun(values.Reason.NoBuildFilesInAPackage.text()) } else { .CouldNotJudge(NO_BUILD_FILES.clone()) }
             }
             if objects.in_library == 0 { return .Fail("the build files name no game code in its library, so they prove nothing about the program") }
             if objects.in_program > 0 { return .Fail("it is linked with ${objects.in_program} files of the game's translated code") }
-            core.Verdict.passed(objects.in_library)
+            core.Verdict.passed(objects.in_library).saw("linked with none of the ${objects.in_library} files of the game's translated code")
         }
         .NoHomebrew => {
             let foreign: Vec<str> = []
             for library in program.libraries { for place in HOMEBREW { if library.contains(place) { foreign.push(library.clone()) } } }
             if !foreign.is_empty() { return .Fail("it loads a library from Homebrew: ${some_of(foreign)}") }
-            core.Verdict.passed(program.libraries.len())
+            core.Verdict.passed(program.libraries.len()).saw("none of its ${program.libraries.len()} libraries is from Homebrew")
         }
-        .LibraryBeside => held(!program.beside.is_empty(), "the library with the game code is not beside it"),
-        .Size(limit) => held(limit.allows(program.bytes.to_f64()), "it is ${program.bytes} bytes, too large for an executable without the game's code: the limit is ${limit.text()}"),
+        .LibraryBeside => held(!program.beside.is_empty(), "${std.text.join(program.beside, ", ")} beside it", "the library with the game code is not beside it"),
+        .Size(limit) => {
+            let size = core.measured.one(program.bytes.to_f64(), .Count("bytes"), [limit.clone()])
+            size.or("it is ${size.text}, too large for an executable without the game's code")
+        }
         .MacosFloor(limit) => {
             let .Some(floor) = program.macos_floor else { return .Fail("it does not say for which macOS it is built") }
-            let number = std.num.parse_f64(floor) catch { std.Malformed { .. } => return .Fail("it is built for macOS $floor, expected ${limit.text()}") }
-            held(limit.allows(number), "it is built for macOS $floor, expected ${limit.text()}")
+            let number = std.num.parse_f64(floor) catch { std.Malformed { .. } => return .Fail("it is built for macOS $floor, expected ${core.measured.wanted(limit, .Number(1))}") }
+            let oldest = core.measured.one(number, .Number(1), [limit.clone()])
+            oldest.or("it is built for macOS ${oldest.text}")
         }
     }
 }
 
-pub fn judge_xbe(sha1: str, xbe: values.Xbe) -> core.Verdict { held(!xbe.sha1.is_empty() && sha1 == xbe.sha1, "the XBE has SHA-1 $sha1, expected ${xbe.sha1}") }
+pub fn judge_xbe(sha1: str, xbe: values.Xbe) -> core.Verdict { held(!xbe.sha1.is_empty() && sha1 == xbe.sha1, "SHA-1 $sha1", "the XBE has SHA-1 $sha1, expected ${xbe.sha1}") }
 
-pub fn judge_exit(exit: u64) -> core.Verdict { held(exit == 0, "./build.sh exited $exit") }
+pub fn judge_exit(exit: u64) -> core.Verdict { held(exit == 0, "exit code $exit", "./build.sh exited $exit") }
 
 priv fn found(pattern: str, lines: Vec<str>) -> Vec<str> fails { core.Problem } {
     let matcher = core.rules.matcher(pattern)?

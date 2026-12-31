@@ -33,7 +33,7 @@ pub fn record(game: values.Game, record: core.record.Record, from: From) -> Judg
     }
     let lines = [core.Line { criterion: row.id.clone(), verdict: in_each_start(row, seen) } for row in check.rows]
     let told: Vec<str> = []
-    for one in seen { told.append_move(frames_told([row.clone() for row in check.rows if row.starts.contains(one.name)], one)) }
+    for one in seen { told.append_move(speed_told(check, one)); told.append_move(frames_told([row.clone() for row in check.rows if row.starts.contains(one.name)], one)) }
     Judged { report: core.Report.of(game.program, core.criteria.of(check), lines), told }
 }
 
@@ -42,7 +42,7 @@ priv fn lines_of(file: str) -> Vec<core.log.Line> needs { core.evidence.Evidence
 priv fn lacks(field: str) -> str { "the record has no ${std.text.strip_prefix(field, "the ") ?? field}" }
 
 priv fn in_start(judge: values.Judge, one: Seen) -> core.Verdict needs { core.evidence.Evidence } {
-    let verdict = try { row(judge, one.input)? } catch {
+    let verdict = try { row(judge, one.input)?.must_say() } catch {
         core.evidence.Absent { field } => .CouldNotJudge(if one.has_start { lacks(field) } else { lacks("start `${one.name}`") }),
         core.Problem { why } => .CouldNotJudge(why.clone()),
     }
@@ -61,11 +61,17 @@ priv fn in_each_start(row: values.Row, seen: Vec<Seen>) -> core.Verdict needs { 
     for one in all { if one is .NotRun(_) { return one.clone() } }
     let count: u64 = 0
     for one in all { if one is .Pass(compared) { count += compared.count } }
-    core.Verdict.passed(count)
+    core.Verdict.passed(count).saw(std.text.join([one.text() for one in all], "; "))
 }
 
 priv fn core.Verdict.of_start(v: core.Verdict, name: str) -> core.Verdict {
-    match v { .Fail(why) => .Fail("start $name: $why"), .CouldNotJudge(why) => .CouldNotJudge("start $name: $why"), .Pass(_) | .NotRun(_) => v.clone() }
+    let text = "start $name: ${v.text()}"
+    match v { .Fail(_) => .Fail(text), .CouldNotJudge(_) => .CouldNotJudge(text), .Pass(_) => v.saw(text), .NotRun(_) => v.clone() }
+}
+
+priv fn speed_told(check: values.Check, one: Seen) -> Vec<str> {
+    let rows = [row.id.clone() for row in check.rows if row.judge is .Speed(_) && row.starts.contains(one.name)]
+    if !rows.is_empty() && one.input.log is .Some(log) && (try core.rates.speed_of(check)) is .Ok(speed) { core.rates.table(speed, one.input.start, log) } else { [] }
 }
 
 priv fn frames_told(rows: Vec<values.Row>, one: Seen) -> Vec<str> {
@@ -91,7 +97,10 @@ pub fn row(judge: values.Judge, input: Input) -> core.Verdict needs { core.evide
         .Xbe => core.program.judge_xbe(core.record.needed(build(input)?.xbe_sha1, "the SHA-1 of the XBE")?, input.game.xbe),
         .Program(fact) => core.program.judge(fact, core.record.needed(build(input)?.program, "the program")?, input.game.xbe, input.record.options),
         .Picture { picture, rule, part } => core.picture.judge(core.picture.look(pixels(input, picture)?, rule)?, rule, part),
-        .PictureExists(picture) => { let _ = pixels(input, picture)?; core.Verdict.passed(1) }
+        .PictureExists(picture) => {
+            let size = core.picture.size_of(pixels(input, picture)?)
+            core.Verdict.passed(1).saw("a picture of ${size.width}x${size.height}")
+        }
         .PictureInTime { picture, within } => in_time(picture, core.record.needed(input.start.picture(picture)?.seen_after, "the time at which the picture `$picture` was seen")?, within),
         .Draws { picture, limits } => core.picture.judge_draws(core.record.needed(input.start.picture(picture)?.draw_count, "the draws of $picture")?, limits),
         .Boxes { rule, boxes } => core.aspect.judge_boxes(input.start, rule, boxes)?,
@@ -106,7 +115,8 @@ pub fn row(judge: values.Judge, input: Input) -> core.Verdict needs { core.evide
 }
 
 priv fn in_time(picture: str, after: f64, within: values.Limit) -> core.Verdict {
-    if within.allows(after) { core.Verdict.passed(1) } else { .Fail("the picture `$picture` was seen after ${values.number_text(after)} s, and it must be within ${within.text()} s") }
+    let time = core.measured.one(after, .Seconds, [within.clone()])
+    time.or("the picture `$picture` was seen after ${time.text}")
 }
 
 priv fn log(input: Input) -> Vec<core.log.Line> fails { core.evidence.Absent } { core.record.needed(input.log, "the log of the game")? }

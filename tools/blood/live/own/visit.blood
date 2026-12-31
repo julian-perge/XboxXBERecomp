@@ -102,6 +102,8 @@ priv fn a_whole_visit(place: live.place.Place, mut c: live.checks.Checks, mode: 
     let ended = place.ended(scene.call(mode, []))?
     let failed = [line.clone() for line in ended.stdout.lines() if line.starts_with("FAIL ") || line.starts_with("COULD NOT JUDGE ")]
     c.that(ended.exit == 0 && ended.stdout.contains("VERDICT pass: $rows passed, 0 failed, 0 could not be judged"), "a whole visit of $mode ended with ${ended.exit}, and not with $rows rows that pass: ${std.text.join(failed, "; ")} ${ended.stderr}")
+    c.that(![line.contains(" compared") for line in ended.stdout.lines() if line.starts_with("PASS ")].contains(true), "$mode: a pass says how many things it compared, and not what it measured: ${shown(ended)}")
+    c.that(has_line(ended, "PASS Game $mode.walk: ", " steps, title ") && has_line(ended, "PASS Game $mode.quit_time: ", " s (at most 8 s)"), "$mode: a pass does not show its values: ${shown(ended)}")
     let start = scene.record()?
     let log = host.files.read_text("${scene.evidence()}/run.log")?
     c.that(commands_in(log) == COMMANDS, "$mode: the game got the panel commands ${std.text.join(commands_in(log), ", ")}, not ${std.text.join(COMMANDS, ", ")}")
@@ -139,7 +141,7 @@ priv fn a_game_that(place: live.place.Place, mut c: live.checks.Checks, fault: s
     let ended = place.ended(scene.call("household", [("STAND_IN_FAULT", fault.clone())]))?
     c.that(ended.exit == 1, "a game that $fault: the check ended with ${ended.exit}, not 1")
     for row in ["household.walk: the walk `new_family` missed step 4 of 13: ", "household.no_crash: "] { c.that(has_line(ended, "FAIL Game $row", why), "a game that $fault: ${row}does not fail with `$why`: ${shown(ended)}") }
-    for row in ["household.bridge", "household.prerequisites"] { c.that(has_line(ended, "PASS Game $row", "compared"), "a game that $fault: $row does not pass: ${shown(ended)}") }
+    for (row, saw) in [("household.bridge", " s (at most 120 s)"), ("household.prerequisites", "a stage in out/check, with the library")] { c.that(has_line(ended, "PASS Game $row: ", saw),"a game that $fault: $row does not pass: ${shown(ended)}") }
     let start = scene.record()?
     c.that((start.calls ?? []).len() > 4 && start.log.is_some() && start.quit.is_none(), "a game that $fault: the record does not hold what came before the end")
 }
@@ -147,8 +149,8 @@ priv fn a_game_that(place: live.place.Place, mut c: live.checks.Checks, fault: s
 priv fn a_room_that_draws_late(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let scene = Scene.of(place, "late")?
     let ended = place.ended(scene.call("scene", [("STAND_IN_FAULT", "draws-its-room-late")]))?
-    c.that(has_line(ended, "PASS Game scene.draws: ", "compared"), "a room that draws late: the last look does not find its draws: ${shown(ended)}")
-    c.that(ended.exit == 1 && has_line(ended, "FAIL Game scene.draws_in_time: the picture `room` was seen after 1", "s, and it must be within 1 s"), "a room that draws late: the check ended with ${ended.exit}, not 1: ${shown(ended)}")
+    c.that(has_line(ended, "PASS Game scene.draws: ", " draws (at least 550, below 700)"), "a room that draws late: the last look does not find its draws: ${shown(ended)}")
+    c.that(ended.exit == 1 && has_line(ended, "FAIL Game scene.draws_in_time: the picture `room` was seen after 1", " s (at most 1 s)"), "a room that draws late: the check ended with ${ended.exit}, not 1: ${shown(ended)}")
 }
 
 priv fn a_walk_too_many(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {

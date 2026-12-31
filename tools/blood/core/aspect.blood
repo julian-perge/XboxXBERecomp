@@ -44,7 +44,7 @@ pub fn box_of_setting(aspect_ratio: str, window: values.Size) -> values.Box {
 }
 
 pub fn judge_boxes(start: core.record.Start, rule: values.BoxRule, boxes: u64) -> core.Verdict needs { core.evidence.Evidence } fails { core.evidence.Absent } {
-    let wrong: Vec<str> = []
+    let (right, wrong): (Vec<str>, Vec<str>) = ([], [])
     let count: u64 = 0
     for picture in start.pictures {
         if !picture.name.starts_with(BOX_PICTURE) { continue }
@@ -56,13 +56,14 @@ pub fn judge_boxes(start: core.record.Start, rule: values.BoxRule, boxes: u64) -
         let size = core.picture.size_of(pixels)
         if size != shown.window {
             wrong.push("${picture.name}: the picture is ${size.width}x${size.height}, the window was set to ${shown.window.width}x${shown.window.height}")
-        } else if core.picture.judge_box(core.picture.lit_box(pixels), box_of_setting(settings[0], size), rule) is .Fail(why) {
-            wrong.push("${picture.name}: $SETTING ${settings[0]}: $why")
+        } else {
+            let verdict = core.picture.judge_box(core.picture.lit_box(pixels), box_of_setting(settings[0], size), rule)
+            if verdict is .Fail(why) { wrong.push("${picture.name}: $SETTING ${settings[0]}: $why") } else { right.push("${settings[0]}: ${verdict.text()}") }
         }
     }
     if count == 0 { fail core.evidence.Absent { field: "a picture for each display setting" } }
     if count != boxes { wrong.push("$count pictures of display settings, expected $boxes") }
-    if wrong.is_empty() { core.Verdict.passed(count) } else { .Fail(std.text.join(wrong, "; ")) }
+    if wrong.is_empty() { core.Verdict.passed(count).saw(std.text.join(right, "; ")) } else { .Fail(std.text.join(wrong, "; ")) }
 }
 
 /// The pictures get the height of the lowest one, so none is enlarged.
