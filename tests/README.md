@@ -126,7 +126,7 @@ The action `build-game` runs it in the Linux job of each pull request of a game,
 ## Planted faults
 
 ```
-blood run recomp.main -- mutations [NAME...]
+blood run recomp.main -- mutations [NAME...] [--part K/N]
 ```
 
 Each file `tests/mutations/<name>.toml` plants one fault that its check must catch:

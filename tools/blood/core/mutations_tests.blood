@@ -79,6 +79,44 @@ test "a file with a missing, an empty or an unknown key is refused, and so is on
     }
 }
 
+priv fn numbered(count: u64) -> Vec<Mutation> fails { core.Problem } {
+    let checks: Vec<str> = ["unit.a.a name", "test.log", "compare.disc.list", "test.gpu", "rules.calls"]
+    [Mutation.parse("fault-$i", FILE.replace("rules.calls", checks[i * 7 % 5]))? for i in 0..count]
+}
+
+test "the parts of any number of faults together hold each fault once, in shares that differ by one at most" {
+    for count in 0..140 {
+        let all = numbered(count)?
+        for of_all in 1..=6 {
+            let seen: Vec<str> = []
+            for number in 1..=of_all {
+                let part = Part.parse("$number/$of_all")?.of(all)
+                assert part.len() == count / of_all || part.len() == count / of_all + 1
+                for m in part { seen.push(m.name.clone()) }
+            }
+            seen.sort()
+            let names = [m.name.clone() for m in all]
+            names.sort()
+            assert seen == names
+        }
+    }
+}
+
+test "each part has its share of the faults that start a test, because those take the longest" {
+    let all = numbered(100)?
+    for part in ["1/3", "2/3", "3/3"] {
+        let tests = [m.name.clone() for m in Part.parse(part)?.of(all) if m.runs("test")].len()
+        assert tests == 13 || tests == 14
+    }
+}
+
+test "a part that is none of its number is refused" {
+    for text in ["0/2", "3/2", "1/0", "1", "1/2/3", "a/2", "", "-1/2"] {
+        let parsed = try Part.parse(text)
+        assert parsed is .Err(_)
+    }
+}
+
 test "a check that needs another system is not run" {
     let clean = report(["NOT RUN Game rules.calls: needs Windows"])
     assert mutation()?.not_run_here(clean) == .Some("needs Windows")

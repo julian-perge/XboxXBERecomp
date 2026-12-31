@@ -7,11 +7,26 @@ test "the Mac status and the workflow of GitHub run the same commands of blood" 
         let github = std.path.join(host.sdk.folder()?, ".github")
 
         let workflow = host.files.read_text(std.path.join(github, "workflows/system.yml"))?
-        assert core.status.commands_in(workflow) == lines_of(core.status.in_sdk())
+        assert [command.replace(PART, "") for command in core.status.commands_in(workflow)] == lines_of(core.status.in_sdk())
 
         let action = host.files.read_text(std.path.join(github, "actions/build-game/action.yml"))?
         let only_on_github = ["xbe stand-in", "-- rules", "-- docs", "check exit-codes"]
         let shared = [line.clone() for line in core.status.commands_in(action) if ![line.contains(word) for word in only_on_github].contains(true)]
         assert shared == lines_of(core.status.in_game())
+    }
+}
+
+const PART: str = r" --part ${{ matrix.part }}/${{ strategy.job-total }}"
+
+test "the jobs of GitHub plant every part of the faults, and count no other matrix as a part" {
+    provide { std.sys.Host } {
+        let workflow = host.files.read_text(std.path.join(host.sdk.folder()?, ".github/workflows/system.yml"))?.replace("\r\n", "\n")
+        let job = workflow[workflow.find("  mutations:\n")?..].clone()
+        let start = "\n      matrix:\n        part: ["
+        let list = job[job.find(start)? + start.len()..].clone()
+        let end = "]\n    runs-on:"
+        let parts = list[..list.find(end)?].clone().split(", ")
+        assert parts == ["$i" for i in 1..=parts.len()]
+        assert [command.clone() for command in core.status.commands_in(job)] == ["blood --frozen run recomp.main -- mutations$PART"]
     }
 }
