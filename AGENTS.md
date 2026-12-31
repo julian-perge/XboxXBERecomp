@@ -10,6 +10,7 @@ These mistakes happened more than once. Each rule names what stops the mistake. 
 | A test fails when it compared nothing. | A command of `recomp` cannot make a pass from a count of 0 (`Verdict.passed` in `tools/blood/core/verdict.blood`). In `tests/stand_in`, `Finish` fails a group in which a shader never ran for a vertex or nothing was drawn. In another test: nothing. |
 | A new tool or test is Blood, in `tools/blood`. A commit adds no `.py`, `.sh`, `.bat` or `.ps1` file under `tools` or `tests`. | `recomp rules` fails on the commit that adds one, also under a new name or in a merge commit. |
 | A limit of a check is the number that the owner accepted. Its record in `tools/game` of the game quotes who accepted it, when and where, or says `.NotAccepted`. | `recomp rules` fails on a changed or removed limit without a new quote that the commit message names. A person decides in the review whether the quote is true. |
+| A criterion leaves a table of checks in `tools/game` of the game only when the owner accepted that. | `recomp rules` fails on a removed or renamed row without a line `Accepted: <place>, <date>: <id>` in the commit message. A person decides in the review whether the line is true. |
 | A test of the table comes with a fault that it catches, in `tests/mutations`. A test that also passes with its bug put back proves nothing. | `recomp rules` fails on a C++ program or a Blood test of the table without such a file, and `recomp mutations` plants each fault. |
 | `tools/windows_round.py` calls only modes that `tools/check_windows.sh` of the game has. | `problems()` in `tools/windows_round.py` stops the round before it builds. `tests/windows_round/run.py` checks that. |
 | A cause in an issue or a pull request names the run that showed it, or says that it is a guess. A timed run that failed says what else ran on the computer at that time. | Nothing. |
@@ -26,3 +27,17 @@ A stand-in does not show a fault that only the bytes of a real game trigger in `
 Merge with `gh pr merge <number> --auto --merge --match-head-commit <SHA>` and the SHA that was verified. The command fails when the head is another commit by then. After it, wait with one background command, `gh pr checks <number> --watch --fail-fast`, and end the turn. It ends at the first red check or when all are green.
 
 When the owner corrects a mistake, fix it and add its rule here. Enforce the rule with a type, one shared function or a check when that is possible, and drop the rule once the mistake cannot happen.
+
+## Code Review Rules
+
+Report only what a user or a later check would meet, with the file, the line and the input that shows it. Report these as high priority:
+
+- **A check that compared nothing.** A test, a judge or a command that passes with an empty list, a missing file, a skipped system or a count of 0. The same holds for a check that is `not run` where its table says that it runs.
+- **A loosened test, limit or guard.** A larger tolerance, a longer wait, one more try, a wider match, a deleted case or a deleted fault. It needs the cause that a run showed, in the commit message or the pull request.
+- **A limit without words of the owner.** A new or changed limit needs a quote with who, when and where, or `.NotAccepted`. Say when the quoted text does not name the number.
+- **A fix without its test.** The test must fail when the fix is taken out. A planted fault in `tests/mutations` shows that.
+- **A private name or path.** A home folder, a computer, an account, a token, or a file of a game or made from one. The repository is public.
+- **A claim without its command.** "Tested", "faster" or a cause in the pull request or a commit, without the command or the run that showed it. A guess must say that it is one.
+- **An error that a caller cannot see.** A swallowed failure, an exit code of 0 after one, or a message that names another cause than the real one.
+
+Do not report style, names or missing comments.

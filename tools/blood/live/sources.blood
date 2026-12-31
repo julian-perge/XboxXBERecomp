@@ -1,0 +1,29 @@
+namespace live.sources
+
+const FILES_OF_ONE_CALL: u64 = 200
+
+pub struct Source { pub path: str, pub hash: str }
+
+pub fn hashed(sdk: str, paths: Vec<str>) -> Vec<Source> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let out: Vec<Source> = []
+    while out.len() < paths.len() {
+        let part = paths[out.len()..std.num.min(out.len() + FILES_OF_ONE_CALL, paths.len())].to_vec()
+        let words: Vec<str> = ["git", "hash-object", "--no-filters", "--"]
+        words.append_cloned(part)
+        let hashes = host.program.must(words, sdk, [])?.lines()
+        if hashes.len() != part.len() { fail core.Problem { why: "git gives ${hashes.len()} hashes for ${part.len()} files of $sdk" } }
+        for i in 0..part.len() { out.push(Source { path: part[i].clone(), hash: hashes[i].clone() }) }
+    }
+    out
+}
+
+pub fn version_of(program: str, folder: str) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    host.program.must([program.clone(), "--version"], folder, [])?
+}
+
+pub fn key(command: str, compiler: str, sources: Vec<Source>) -> str {
+    let all = std.crypto.Sha256.new()
+    all.update("$command\n$compiler")
+    for source in sources { all.update("\n${source.path} ${source.hash}") }
+    std.enc.hex_str(all.finish())
+}

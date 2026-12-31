@@ -1,0 +1,45 @@
+namespace recomp.replay
+
+priv fn old(id: str, left: core.old_evidence.Left, line: str) -> core.old_evidence.Result { core.old_evidence.Result { game: "ub", id: id.clone(), left, run: "ub/speed/1", line: line.clone() } }
+
+priv fn of_the_run(was: core.old_evidence.Result, new: core.Verdict) -> Row { Row.of(was, "ub/speed/1", new) }
+
+priv fn agreed() -> Row { of_the_run(old("scene.host", .Files, "a.log"), core.Verdict.passed(1).saw("the log is of Linux")) }
+
+priv fn open() -> Row { of_the_run(old("scene.quit", .Files, "a.log"), .CouldNotJudge("the record has no quit")) }
+
+priv fn printed() -> Row { of_the_run(old("scene.walk", .PrintedLine, "\"PASS: a\""), .passed(1)) }
+
+test "a replay counts only the rows that agree on the files of one run" {
+    let of_another_run = Row.of(old("scene.draws", .Files, "a.log"), "ub/speed/2", core.Verdict.passed(585).saw("585 draws (at least 570)"))
+    let new = of_the_run(old("scene.new", .Nothing, ""), .passed(1))
+    assert verdict([agreed(), open(), printed(), of_another_run.clone(), new.clone()]) == .passed(1)
+    assert [one.text() for one in [agreed(), open(), printed(), of_another_run, new]] == [
+        "  scene.host: agree: the log is of Linux", "  scene.quit: could not judge: the record has no quit", "  scene.walk: agree, but the old line is of another run: 1 compared",
+        "  scene.draws: agree, but the old line is of another run: 585 draws (at least 570)", "  scene.new: not run: no old result is left",
+    ]
+}
+
+test "a replay that agreed on no row fails" {
+    let cases: Vec<Vec<Row>> = [[], [open()], [open(), printed()]]
+    for rows in cases { assert verdict(rows) == .Fail("the replay agreed with no old result, so it proves nothing") }
+}
+
+test "one row that contradicts the old check fails the replay, also one of which only a line is left" {
+    let wrong = "scene.walk: the old check passed it in ub/speed/1, and the new judge fails it: no walk"
+    for left in [core.old_evidence.Left.Files, .PrintedLine] { assert verdict([agreed(), of_the_run(old("scene.walk", left, "a.log"), .Fail("no walk"))]) == .Fail(wrong.clone()) }
+}
+
+test "a run that is older than a rule must fail it, and with the reason that is known" {
+    let icon = old("scene.icon", .PrintedLine, "\"PASS: a\"")
+    let fails = of_the_run(icon, .Fail("the log says nothing: it has no icon line, so the SDK is too old"))
+    assert fails.compared is .FailsAsWanted(_) && verdict([agreed(), fails]) == .passed(1)
+    for new in [core.Verdict.passed(1), .Fail("it says `icon: none`"), .CouldNotJudge("the record has no log")] { assert of_the_run(icon, new).compared is .Differs(_) }
+}
+
+test "a program is judged only when the table names it for the run" {
+    assert program_folder([old("build.elf", .Files, "program/Urbz")], "ub/speed/1") == .Some("ub/speed/1/program")
+    assert program_folder([old("speed.elf", .Files, "ub/build/2/program/Urbz: the text is in it")], "ub/speed/1") == .Some("ub/build/2/program")
+    assert program_folder([old("speed.elf", .PrintedLine, "ub/build/2/program/Urbz")], "ub/speed/1").is_none() && program_folder([old("speed.elf", .Files, "program/Urbz")], "ub/speed/2").is_none()
+    assert program_folder([old("speed.walk", .Files, "evidence/speed-walk.log")], "ub/speed/1").is_none()
+}

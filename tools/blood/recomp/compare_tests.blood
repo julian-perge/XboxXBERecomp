@@ -2,6 +2,18 @@ namespace recomp.compare
 
 priv fn in_sdk() -> Places { Places { records: "", kept: .None, commits: "", game_folders: RUN, root: "/sdk", sdk: "/sdk" } }
 
+test "no two cases that run beside each other share a folder" {
+    let seen: Set<str> = Set.new()
+    let cases: u64 = 0
+    for tool in recomp.cases.all() {
+        for case in tool.cases {
+            seen.insert("${tool.game ?? "sdk"} ${tool.commit} ${folder_of(case, Places { game_folders: folders_of(tool, RUN), ..in_sdk() })}")
+            cases += 1
+        }
+    }
+    assert cases > 500 && seen.len() == cases
+}
+
 test "a traceback becomes its last line, and a text without one stays" {
     let text = "a warning\nTraceback (most recent call last):\n  File \"/somewhere/tool.py\", line 1\nValueError: wrong\n"
     assert without_frames(text) == "a warning\n{traceback} ValueError: wrong\n"
@@ -65,7 +77,7 @@ test "the line ends of a written text count, but for the ones that Python writes
 }
 
 test "a commit that cannot be fetched fails each case of its tool, and the report ends with the verdict" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test, NoFetch, std.sys.Net.Live, std.tasks.Tasks.Deterministic } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test, NoFetch, std.sys.Net.Live, std.tasks.Tasks.Deterministic, host.windows.Api, host.system.System.Native } {
         host.files.write("xdk/5849/signatures.toml", "")?
         let report = run(Options { tool: .Some("stand_in_xbe"), case: .None, record: false, time: false })?
         let text = report.text()

@@ -1,0 +1,223 @@
+namespace core.ledger
+
+const A: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+const B: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+const SDK: str = "5555555555555555555555555555555555555555"
+const COMPILERS: str = "/usr/bin/clang\nclang version 22.1.3\n/usr/bin/clang++\nclang version 22.1.3"
+const PROGRAM: str = "1111111111111111111111111111111111111111111111111111111111111111"
+const LIBRARY: str = "abababababababababababababababababababababababababababababababab"
+
+priv fn note(commit: str, sdk: str, changes: str) -> str { "$COMPILERS\nbuilt from commit $commit with sdk $sdk\nbuilt from a checkout $changes\nbuilt $PROGRAM Game\nbuilt $LIBRARY Game.so\n" }
+
+priv fn on_disk(name: str, sha256: Option<str>) -> FileOnDisk { FileOnDisk { name: name.clone(), sha256: sha256.clone() } }
+
+priv fn program_with(note: str) -> Program {
+    Program { is_in_build_folder: true, note: .Some(Note.parse(note)), files: [on_disk("Game", .Some(PROGRAM)), on_disk("Game.so", .Some(LIBRARY))] }
+}
+
+priv fn good_program() -> Program { program_with(note(A, SDK, "without changes")) }
+
+priv fn clean_checkout() -> Checkout { Checkout { commit: A, sdk: SDK, has_changes: false } }
+
+priv fn why(checkout: Checkout, program: Program) -> str {
+    match built(checkout, program, []) { .FromTheCommit => "it counts", .Unproven(why) => why }
+}
+
+priv fn made_at(commit: str) -> core.record.Made {
+    core.record.Made { computer: "this one", commit: commit.clone(), sdk: SDK, has_changes: false, compiler: COMPILERS, date: "2026-12-31T12:00:00Z", built: .Some(.FromTheCommit) }
+}
+
+priv fn now_at(commit: str) -> Now { Now { game: "Game", options: [], system: .Linux, made: made_at(commit), same_but_for_documents: [] } }
+
+priv fn record(mode: values.Mode) -> core.record.Record {
+    core.record.Record { version: core.record.VERSION, writer: .Driver, mode, system: .Linux, game: "Game", options: [], made: .None, build: .None, starts: [] }
+}
+
+priv fn report(verdict: core.Verdict) -> core.Report {
+    core.Report.of("Game", [core.Criterion { id: "speed.walk" }], [core.Line { criterion: "speed.walk", verdict: verdict.clone() }])
+}
+
+priv fn pass_of(mode: values.Mode, made: core.record.Made) -> Pass {
+    let verdict = report(.passed(3)).text().trim().lines()[1].clone()
+    Pass { key: Now { made: made.clone(), ..now_at(A) }.key(mode), date: made.date.clone(), record: "out/evidence/run", verdict, again: .None }
+}
+
+priv fn passed(mode: values.Mode, made: core.record.Made) -> Entry { .Passed(pass_of(mode, made)) }
+
+priv fn withdrawn(entries: Vec<Entry>, now: Now) -> Vec<Entry> {
+    let out = entries.clone()
+    for withdrawal in withdrawals(entries, now, .Speed, "out/evidence/again", "VERDICT fail", .Some("a doubt")) { out.push(.Withdrawn(withdrawal.clone())) }
+    out
+}
+
+priv fn is_proven(entries: Vec<Entry>, now: Now) -> bool { plan(entries, now, .Speed, .None) is .Proven(_) }
+
+test "the note of a build with the line ends of either system" {
+    let files: Vec<BuiltFile> = [BuiltFile { name: "Game", sha256: PROGRAM }, BuiltFile { name: "Game.so", sha256: LIBRARY }]
+    for text in [note(A, SDK, "without changes"), note(A, SDK, "without changes").replace("\n", "\r\n"), note(A, SDK, "without changes").replace(LIBRARY, std.text.ascii_upper_str(LIBRARY))] {
+        assert Note.parse(text) == (Note { compiler: COMPILERS, source: .Some(Source { commit: A, sdk: SDK, has_changes: false }), files: files.clone() })
+    }
+    assert Note.parse("$COMPILERS\n") == (Note { compiler: COMPILERS, source: .None })
+    assert Note.parse(note(A, SDK, "without changes").replace(PROGRAM, "").replace(LIBRARY, "cut")).files.is_empty()
+}
+
+test "a program of the commit counts" {
+    assert why(clean_checkout(), good_program()) == "it counts"
+    assert why(Checkout { sdk: "", ..clean_checkout() }, program_with(note(A, A, "without changes"))) == "it counts"
+}
+
+test "a program does not count without a note" {
+    assert why(clean_checkout(), Program { note: .None, ..good_program() }) == "no built_with.txt stands beside the program"
+}
+
+test "a program does not count after a build that failed" {
+    assert why(clean_checkout(), program_with(COMPILERS)) == "built_with.txt names no commit, so its last build did not succeed or had no Git checkout"
+}
+
+test "a program does not count when its build had changes, or does not say so" {
+    for changes in ["with changes", "with", ""] { assert why(clean_checkout(), program_with(note(A, SDK, changes))) == "the program was built from a checkout with changes" }
+}
+
+test "a program does not count in a checkout with changes" {
+    assert why(Checkout { has_changes: true, ..clean_checkout() }, good_program()) == "the checkout has changes that no commit holds"
+}
+
+test "a program of another commit counts only when documents alone differ" {
+    let at_b = Checkout { commit: B, ..clean_checkout() }
+    assert why(at_b, good_program()) == "the program was built from commit aaaaaaaaaaaa, and the checkout is at bbbbbbbbbbbb"
+    assert built(at_b, good_program(), [A]) == .FromTheCommit
+}
+
+test "a program does not count with another sdk" {
+    assert why(Checkout { sdk: B, ..clean_checkout() }, good_program()) == "the program was built with sdk 555555555555, and the checkout has bbbbbbbbbbbb"
+}
+
+test "a program counts only with the bytes and the name that its build noted" {
+    let game = on_disk("Game", .Some(PROGRAM))
+    let cases: Vec<(Vec<FileOnDisk>, str)> = [
+        ([on_disk("Game", .Some(LIBRARY)), on_disk("Game.so", .Some(LIBRARY))], "Game is not the file that its build wrote"),
+        ([game.clone(), on_disk("Game.so", .Some(PROGRAM))], "Game.so is not the file that its build wrote"),
+        ([game, on_disk("Game.so", .None)], "Game.so is gone"),
+        ([on_disk("Another", .Some(PROGRAM)), on_disk("Another.so", .Some(LIBRARY))], "built_with.txt does not name Another as a file of its build"),
+        ([], "nobody looked at the files of the program"),
+    ]
+    for (files, wanted) in cases { assert why(clean_checkout(), Program { files: files.clone(), ..good_program() }) == wanted }
+    let without_hashes = std.text.join(note(A, SDK, "without changes").lines()[..6].to_vec(), "\n")
+    assert why(clean_checkout(), program_with(without_hashes)) == "built_with.txt does not name Game as a file of its build"
+    let named_twice = "${note(A, SDK, "without changes")}built $LIBRARY Game\n"
+    assert why(clean_checkout(), program_with(named_twice)) == "built_with.txt does not name Game as a file of its build"
+}
+
+test "a program does not count when nobody knows its compiler" {
+    assert why(clean_checkout(), program_with("built from commit $A with sdk $SDK\nbuilt from a checkout without changes\n")) == "built_with.txt names no compiler"
+}
+
+test "a line of the ledger is the same after it was written and read" {
+    let pass = Pass { again: .Some("the display was off"), ..pass_of(.Speed, made_at(A)) }
+    let entries = withdrawn([.Passed(pass.clone())], now_at(A))
+    assert entries.len() == 2
+    assert read(std.text.join([ "${entry.line()}\n" for entry in entries ], ""), "passes.jsonl")? == entries
+    assert pass.verdict == "VERDICT pass: 1 passed, 0 failed, 0 could not be judged, 0 not run"
+}
+
+test "a ledger that is cut at any place is refused with its file and line" {
+    let line = passed(.Speed, made_at(A)).line()
+    for end in 1..=line.len() {
+        assert (try read("$line\n${line[..end]}", "passes.jsonl")) == .Err(damaged("passes.jsonl", 2))
+    }
+    assert read("", "passes.jsonl")? == []
+}
+
+test "only a verdict of pass of a driver gives a line" {
+    let made = made_at(A)
+    assert Pass.of(made, record(.Speed), "out/evidence/run", report(.passed(3)), .None) == .Some(pass_of(.Speed, made))
+    for verdict in [core.Verdict.Fail("black"), .CouldNotJudge("a compiler ran"), .NotRun("no display")] {
+        assert Pass.of(made, record(.Speed), "run", report(verdict), .None) is .None
+    }
+    assert Pass.of(made, core.record.Record { writer: .OldTool(["run.log"]), ..record(.Speed) }, "run", report(.passed(3)), .None) is .None
+}
+
+test "a program of an unknown commit gives no line and skips nothing" {
+    let entries: Vec<Entry> = [passed(.Speed, made_at(A))]
+    for built in [Option<core.record.Built>.None, .Some(.Unproven("changes"))] {
+        let made = core.record.Made { built: built.clone(), ..made_at(A) }
+        assert Pass.of(made, record(.Speed), "run", report(.passed(3)), .None) is .None
+        assert plan(entries, Now { made, ..now_at(A) }, .Speed, .None) is .Run(.Some(_))
+    }
+}
+
+test "a pass counts for its own commit" {
+    let entries: Vec<Entry> = [passed(.Speed, made_at(A))]
+    assert is_proven(entries, now_at(A))
+    assert !is_proven(entries, now_at(B))
+    assert is_proven(entries, Now { same_but_for_documents: [A], ..now_at(B) })
+}
+
+test "a pass counts for its own computer" {
+    assert !is_proven([passed(.Speed, core.record.Made { computer: "another one", ..made_at(A) })], now_at(A))
+}
+
+test "a pass counts for its own compiler, sdk, options, system, game and mode" {
+    let entries: Vec<Entry> = [passed(.Speed, made_at(A))]
+    assert !is_proven(entries, Now { made: core.record.Made { compiler: "clang version 23.0.0", ..made_at(A) }, ..now_at(A) })
+    assert !is_proven(entries, Now { made: core.record.Made { sdk: B, ..made_at(A) }, ..now_at(A) })
+    assert !is_proven(entries, Now { options: ["--package", "unpacked"], ..now_at(A) })
+    assert !is_proven(entries, Now { system: .Macos, ..now_at(A) })
+    assert !is_proven(entries, Now { game: "Another", ..now_at(A) })
+    assert !(plan(entries, now_at(A), .Household, .None) is .Proven(_))
+}
+
+test "the newest of two passes is the one that is told" {
+    let newer = Pass { date: "2026-12-31T13:00:00Z", ..pass_of(.Speed, made_at(A)) }
+    assert plan([passed(.Speed, made_at(A)), .Passed(newer.clone())], now_at(A), .Speed, .None) == .Proven(newer)
+}
+
+test "a reason runs a proven mode again" {
+    let entries: Vec<Entry> = [passed(.Speed, made_at(A))]
+    assert plan(entries, now_at(A), .Speed, .Some("the display was off")) == .RunAgain("the display was off")
+    assert plan([], now_at(A), .Speed, .Some("the display was off")) == .Run(.None)
+}
+
+test "a run that did not pass withdraws the pass before it, until the next pass" {
+    let entries = withdrawn([passed(.Speed, made_at(A)), passed(.Household, made_at(A))], now_at(A))
+    assert plan(entries, now_at(A), .Speed, .None) == .Run(.Some("the last run of it did not pass: VERDICT fail"))
+    assert plan(entries, now_at(A), .Household, .None) is .Proven(_)
+    assert withdrawn(entries, now_at(A)) == entries
+    entries.push(passed(.Speed, made_at(A)))
+    assert is_proven(entries, now_at(A))
+}
+
+test "a run after a commit of documents withdraws the pass of the commit before it" {
+    let passes: Vec<Entry> = [passed(.Speed, made_at(A))]
+    let entries = withdrawn(passes, Now { same_but_for_documents: [A], ..now_at(B) })
+    assert !is_proven(entries, Now { same_but_for_documents: [A], ..now_at(B) })
+    assert commits(entries, now_at(A).key(.Speed)) == [A, B]
+    assert !is_proven(entries, Now { same_but_for_documents: [B], ..now_at(A) })
+}
+
+test "a failure of another commit, or without a pass before it, withdraws nothing" {
+    let passes: Vec<Entry> = [passed(.Speed, made_at(A))]
+    assert withdrawn(passes, now_at(B)) == passes
+    assert withdrawn([], now_at(A)) == []
+}
+
+test "a failure withdraws the pass also with changes that no commit holds, and with another compiler" {
+    let passes: Vec<Entry> = [passed(.Speed, made_at(A))]
+    for made in [core.record.Made { has_changes: true, ..made_at(A) }, core.record.Made { compiler: "", ..made_at(A) }] {
+        assert !is_proven(withdrawn(passes, Now { made: made.clone(), ..now_at(A) }), now_at(A))
+    }
+}
+
+test "a document is what the build on GitHub takes for one" {
+    for path in ["README.md", "sub/folder/notes.md", "docs/picture.png"] { assert is_document(path) }
+    for path in ["sdk", "tools/docs/page.txt", "notes.md.txt", "docs", "src/docs/a.cpp", "a.MD"] { assert !is_document(path) }
+    assert !changes_only_documents(["README.md", "src/main.cpp"])
+}
+
+test "a release starts what has no pass, and always the modes that judge the package" {
+    let modes: Vec<values.Mode> = [.Build, .Household, .Speed, .Tools, .Package, .FirstStart]
+    let entries = [passed(mode, made_at(A)) for mode in modes]
+    assert of_a_release(modes, entries, now_at(A)) == [.Tools, .Package, .FirstStart]
+    assert of_a_release(modes, [passed(mode, made_at(A)) for mode in modes if mode != .Household], now_at(A)) == [.Household, .Tools, .Package, .FirstStart]
+    assert of_a_release(modes, entries, now_at(B)) == modes
+}

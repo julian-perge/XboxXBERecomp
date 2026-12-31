@@ -28,8 +28,6 @@ It must be an executable file in `Contents/MacOS`. Its name gives the setup stam
 
 `tools/blood/core/release_file.blood` holds the launcher's rule for the last line, ported from `pick` in its `src-tauri/src/assets.rs`. When the launcher changes the rule or the schema, copy its `docs/release-file-cases.json` to `tests/launcher` and its schema to this folder, and run `blood run recomp.main -- test launcher`. A keyword of the schema that the check does not know stops it, so a new schema cannot pass unread.
 
-`check_file.py` and `release_file.py` in this folder are the old form of the check. The release tools of the games still start them.
-
 ## Rehearse a release
 
 Run setup on an unpacked test copy. On macOS, give it the whole app. Use only a trusted copy because the command removes its quarantine mark before each start.
@@ -99,7 +97,7 @@ blood run recomp.main -- launcher ctl stop state
 
 `launcher site` prints each request. `--catalog live` starts from the real list of games, and `--catalog <file>` from a list of yours.
 
-`launcher ctl` drives the launcher through its test control. `snap` prints what is on the screen, `press` sends controller buttons, and `call` runs any other tool of the test control. A press always goes to the main window, so it cannot answer the quick menu that lies over a game. `--home` works on Linux and macOS only. Use Windows Sandbox for a clean start on Windows.
+`launcher ctl` drives the launcher through its test control. `snap` prints what is on the screen, `press` sends controller buttons, and `call` runs any other tool of the test control. A press always goes to the main window, so it cannot answer the quick menu that lies over a game. `--home` works on Linux and macOS only. It sets `HOME` and the XDG folders. The frameworks of macOS take the home folder from `CFFIXED_USER_HOME`, so add `--env CFFIXED_USER_HOME="$PWD/home"` there, or they can write into your own `~/Library`. Use Windows Sandbox for a clean start on Windows.
 
 `click state Downloads` clicks the enabled control with the label `Downloads`, or else the one whose label starts with it. When more than one fits, it clicks none and lists them with their refs. Click one of those with `call state ui_click '{"ref": "<ref>"}'`. HUD, Preset, Screen shape, V-Sync and Speakers use buttons, and some of their choices have the same label.
 Use `pick` for drop-down lists, for example `pick state "Frame rate limit" 60`.

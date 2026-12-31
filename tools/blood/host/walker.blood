@@ -1,0 +1,212 @@
+namespace host.walker
+
+pub struct Hands { pub session: host.bridge.Session, pub states: str, pub step_file: Option<str>, priv began: u64 }
+
+pub struct Round { priv limit: Option<values.Limit>, priv file: str }
+
+pub const WALKS_FILE: str = "walks.txt"
+pub const STEP_FILE: str = "step.txt"
+const NO_BUTTON: str = "NONE"
+const SECOND: u64 = 1000000000
+const LOOKS_AT_THE_LOG_EVERY: u64 = 500000000
+const BETWEEN_TWO_TRIES: values.Seconds = values.Seconds { count: 0.05 }
+const BETWEEN_TWO_LOOKS_AT_AN_ANSWER: values.Seconds = values.Seconds { count: 0.001 }
+const THE_END_IS_SEEN_WITHIN: values.Seconds = values.Seconds { count: 1.0 }
+const TRIES_TO_WRITE_A_STEP: u64 = 20
+
+pub fn Round.of(limit: Option<values.Limit>, file: str) -> Round { Round { limit: if limit is .Some(l) { .Some(l.clone()) } else { .None }, file: file.clone() } }
+
+pub fn Round.walks(r: Round) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
+    if !host.files.is_there(r.file)? { return [] }
+    [line.clone() for line in host.files.read_text(r.file)?.lines() if !line.is_empty()]
+}
+
+pub fn Round.add(r: Round, walk: str) needs { std.sys.Fs } fails { core.Problem } {
+    let before = r.walks()?
+    if r.limit is .Some(limit) && !limit.allows((before.len() + 1).to_f64()) {
+        fail core.Problem { why: "the walk $walk is number ${before.len() + 1} of this round, and a round has ${core.measured.wanted(limit, .Count("walks"))} (before it: ${std.text.join(before, ", ")})" }
+    }
+    host.files.make_folder(host.files.parent(r.file))?
+    host.files.append(r.file, "$walk\n")?
+}
+
+priv fn ns(time: values.Seconds) -> u64 { (time.count * SECOND.to_f64()).to_u64() }
+
+pub fn connect(mut game: host.run.Running, run: values.Run, states: str) -> Hands needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let began = std.sys.Clock.now()
+    let step_file: Option<str> = if run.step_pad.is_some() { .Some(std.path.join(game.stage().data(), STEP_FILE)) } else { .None }
+    loop {
+        let is_late = std.sys.Clock.now() >= began + ns(run.pace.connect)
+        if game.why_it_stopped()? is .Some(why) { fail core.Problem { why: "$why before its bridge answered" } }
+        let found = try host.bridge.find(.None, .Some(game.pid().to_i64()))
+        match found {
+            .Ok(found) => return Hands { session: found.session.clone(), states: states.clone(), step_file, began },
+            .Err(refusal) => if is_late { fail core.Problem { why: "the bridge of the game ${game.pid()} did not answer within ${values.number_text(run.pace.connect.count)} s: ${refusal.why}" } },
+        }
+        game.sleep(BETWEEN_TWO_TRIES)?
+    }
+}
+
+pub fn Hands.now(h: Hands) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - h.began).to_f64() / SECOND.to_f64() }
+
+priv fn condition(until: str, states: str) -> str needs { std.sys.Fs } fails { host.bridge.Refusal } {
+    for operator in ["=", "!", "<", ">"] { if until.contains(operator) { return host.bridge.Condition.written(until).text() } }
+    host.bridge.Condition.state(until, states)?.text()
+}
+
+priv fn words_of(call: core.walk.Call, states: str) -> Vec<str> needs { std.sys.Fs } fails { host.bridge.Refusal } {
+    match call {
+        .Status => ["status"],
+        .Press { button, time, until } => {
+            let count: u64 = time.count
+            let words: Vec<str> = ["press", if button is .Some(b) { b.name() } else { "none" }, "$count"]
+            if until is .Some(state) { words.append_move(["until", condition(state, states)?]) }
+            words
+        }
+        .Wait { until, time } => {
+            let count: u64 = time.count
+            ["wait", "$count", "until", condition(until, states)?]
+        }
+    }
+}
+
+priv enum Heard { Reply { value: std.json.Value }, Refused { why: str }, Stopped { why: str } }
+
+priv fn listen(fd: std.os.Fd, session: host.bridge.Session, silence: u64, mut game: host.run.Running) -> Heard needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let answer = std.bytes.Bytes.new()
+    let heard_at = std.sys.Clock.now()
+    let looked_at = heard_at
+    loop {
+        let got = try std.sys.Net.recv(fd, mut answer)
+        let now = std.sys.Clock.now()
+        match got {
+            .Ok(0) => {
+                let reply = try session.reply(answer)
+                return match reply { .Ok(value) => .Reply(value.clone()), .Err(refusal) => .Refused(refusal.why.clone()) }
+            }
+            .Ok(_) => heard_at = now,
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => {
+                if now >= heard_at + silence { return .Refused(session.did_not_answer(std.sys.IoError { kind: .TimedOut, path: "" }).why.clone()) }
+                if now >= looked_at + LOOKS_AT_THE_LOG_EVERY {
+                    looked_at = now
+                    if game.why_it_stopped()? is .Some(why) { return .Stopped(why) }
+                }
+                if game.wait_for_end(BETWEEN_TWO_LOOKS_AT_AN_ANSWER)? is .Ended(code) { return .Stopped(core.run.exited(code)) }
+            }
+            .Err(e) => return .Refused(session.did_not_answer(e).why.clone()),
+        }
+    }
+}
+
+priv fn exchange(session: host.bridge.Session, words: Vec<str>, mut game: host.run.Running) -> Heard needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let fd = host.bridge.connect(session.port) catch { e => return .Refused(session.did_not_answer(e).why.clone()) }
+    defer std.sys.Net.close_quiet(move fd)
+    try {
+        std.sys.Net.send(fd, "${session.token} ${std.text.join(words, " ")}\n")?
+        std.sys.Net.set_nonblocking(fd, true)?
+    } catch { e => return .Refused(session.did_not_answer(e).why.clone()) }
+    listen(fd, session, host.bridge.silence_s(words) * SECOND, mut game)?
+}
+
+pub fn Hands.ask(h: Hands, call: core.walk.Call, mut game: host.run.Running, mut start: core.record.Start) -> core.walk.Got needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let words = words_of(call, h.states) catch { refusal => return .Refused(refusal.why.clone()) }
+    let at = h.now()
+    let heard = exchange(h.session, words, mut game)?
+    let took = h.now() - at
+    let (reply, is_answer): (str, bool) = match heard { .Reply(value) => (value.encode(), true), .Refused(why) => (why.clone(), false), .Stopped(why) => (why.clone(), false) }
+    let calls = start.calls.clone() ?? []
+    calls.push(core.record.Call { at, took, words: call.words(), reply, is_answer })
+    start.calls = .Some(calls)
+    if heard is .Stopped(why) { return .Stopped(why.clone()) }
+    if heard is .Refused(_) { let _ = game.wait_for_end(if call == .Status { BETWEEN_TWO_TRIES } else { THE_END_IS_SEEN_WITHIN })? }
+    if game.why_it_stopped()? is .Some(why) { return .Stopped(why) }
+    match heard {
+        .Reply(value) => .Answer(if value.get_view("matched") is .Some(matched) { matched.as_bool() == .Some(true) } else { false }),
+        .Refused(why) | .Stopped(why) => .Refused(why.clone()),
+    }
+}
+
+priv struct Eyes { seen: Vec<host.captures.Capture> = [] }
+
+priv fn write_step(file: str, word: str) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    for _ in 1..TRIES_TO_WRITE_A_STEP {
+        if (try host.files.write(file, "$word\n")).is_ok() { return }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    host.files.write(file, "$word\n")?
+}
+
+priv fn rested(mut game: host.run.Running, time: values.Seconds) -> core.walk.Got needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let _ = game.wait_for_end(time)?
+    if game.why_it_stopped()? is .Some(why) { .Stopped(why) } else { .Nothing }
+}
+
+priv fn Eyes.pulse(mut e: Eyes, file: Option<str>, word: str, hold: values.Seconds, rest: values.Seconds, mut game: host.run.Running) -> core.walk.Got needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let .Some(pad) = file else { fail core.Problem { why: "the game has no file for its scripted pad" } }
+    e.seen = host.captures.begun(game.stage().captures())?
+    write_step(pad, word)?
+    let got = rested(mut game, hold)?
+    write_step(pad, NO_BUTTON)?
+    if got is .Stopped(_) { return got }
+    rested(mut game, rest)?
+}
+
+priv fn picture_of(capture: host.captures.Capture) -> image.Image needs { std.sys.Fs } fails { core.Problem } {
+    image.decode(host.files.read(capture.picture())?, image.Caps.default()) catch { _ => fail core.Problem { why: "the picture ${capture.picture()} cannot be read" } }
+}
+
+priv fn Eyes.look_for(mut e: Eyes, controls: Vec<values.Control>, captures: u64, each_within: values.Seconds, mut game: host.run.Running) -> core.walk.Got needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    for _ in 0..captures {
+        let .Some(capture) = host.captures.next(mut game, e.seen, each_within)? else { break }
+        e.seen.push(capture.clone())
+        let picture = picture_of(capture)?
+        for control in controls { if core.picture.is_chosen(picture, control) { return .Chosen(.Some(control.name.clone())) } }
+    }
+    if game.why_it_stopped()? is .Some(why) { .Stopped(why) } else { .Chosen(.None) }
+}
+
+priv fn look_back(captures: u64, bars: Option<values.Bars>, kept: values.KeptCaptures, mut game: host.run.Running) -> core.walk.Got needs { host.system.System, std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    if game.why_it_stopped()? is .Some(why) { return .Stopped(why) }
+    let all = host.captures.finished(game.stage().captures(), kept)?
+    let last = all[all.len() - std.num.min(captures, all.len())..]
+    let draws = [host.captures.draws(one)? for one in last]
+    let has_bars = if bars is .Some(rows) && !last.is_empty() { core.picture.has_bars(picture_of(last[last.len() - 1])?, rows) } else { false }
+    .Drawn { draws, has_bars }
+}
+
+priv fn mark(name: str, h: Hands, game: host.run.Running, mut start: core.record.Start) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    let calls = start.calls.clone() ?? []
+    let ahead = if core.frames.ahead(calls) is .Some(a) { a.at_least } else { 0.0 }
+    let marks = start.marks.clone() ?? []
+    marks.push(core.record.Mark { name: name.clone(), log_line: game.log()?.len(), at: h.now() + ahead })
+    start.marks = .Some(marks)
+}
+
+pub fn take(walk: values.Walk, run: values.Run, mut game: host.run.Running, hands: Hands, round: Round, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    if walk.counts { round.add(walk.name)? }
+    let walker = core.walk.Walker.of(walk, run)
+    let eyes = Eyes {}
+    let got: core.walk.Got = .Nothing
+    loop {
+        got = match walker.next(hands.now(), got) {
+            .Ask(call) => hands.ask(call, mut game, mut start)?,
+            .Sleep(time) => rested(mut game, time)?,
+            .Mark(name) => {
+                mark(name, hands, game, mut start)?
+                .Nothing
+            }
+            .Pulse { word, hold, rest } => eyes.pulse(hands.step_file, word, hold, rest, mut game)?,
+            .LookForControl { controls, captures, each_within } => eyes.look_for(controls, captures, each_within, mut game)?,
+            .LookBack { captures, bars } => look_back(captures, bars, run.kept_captures.on(.here()), mut game)?,
+            .Finished => return ended(walk, .None, walker, mut start),
+            .Missed(missed) => return ended(walk, .Some(missed.clone()), walker, mut start),
+        }
+    }
+}
+
+priv fn ended(walk: values.Walk, missed: Option<core.record.Missed>, walker: core.walk.Walker, mut start: core.record.Start) -> bool {
+    let walks = start.walks.clone() ?? []
+    walks.push(core.record.WalkEnd { name: walk.name.clone(), steps: walker.steps_taken(), missed: missed.clone() })
+    start.walks = .Some(walks)
+    missed.is_none()
+}

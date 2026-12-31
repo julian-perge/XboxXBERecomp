@@ -1,0 +1,73 @@
+namespace live.own.speed
+
+const WHOLE: str = "a whole speed"
+const LIMITS_OF_THE_CAMERA: u64 = 3
+
+pub fn build(mut place: live.place.Place, case: Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    live.speed_game.build(mut place, .Urbz, case, WHOLE)?
+}
+
+priv fn record_in(folder: str) -> core.record.Start needs { std.sys.Fs } fails { core.Problem } {
+    let record = core.record.read(host.files.read_text("$folder/${core.record.FILE}")?)?
+    if record.starts.len() != 1 { fail core.Problem { why: "the record has ${record.starts.len()} starts, not 1" } }
+    record.starts[0].clone()
+}
+
+priv fn holds(log: str, sticks: Vec<str>) -> u64 {
+    [line.at for line in core.log.lines(log) if line.text.starts_with("input: virtual pad seq=") && sticks.contains(line.text.split(" ")[4])].len()
+}
+
+priv fn a_whole_speed(scene: live.speed_game.Scene, place: live.place.Place, mut c: live.checks.Checks, limits: str, one_limit: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let evidence = "${scene.folder}/evidence"
+    let ended = place.ended(scene.call(["speed", "--evidence", evidence.clone()], []))?
+    c.that(ended.exit == 0 && ended.stdout.contains("VERDICT pass: 17 passed, 0 failed, 0 could not be judged"), "a whole speed ended with ${ended.exit}, and not with 17 rows that pass: ${live.speed_game.wrong_lines(ended)} ${ended.stderr}")
+    c.that(![line.contains(" compared") for line in ended.stdout.lines() if line.starts_with("PASS ")].contains(true), "a pass says how many things it compared, and not what it measured: ${live.speed_game.shown(ended)}")
+    c.that(live.speed_game.has_line(ended, one_limit, " | 1.000 to 1.000 | ") && live.speed_game.has_line(ended, "PASS Game speed.cap_rate: 60 fps: ", " % (each within "), "a whole speed does not show its values for each limit: ${live.speed_game.shown(ended)}")
+    let start = record_in(evidence)?
+    let .Some(speed) = start.speed else { return c.that(false, "the record of a whole speed has no speed") }
+    c.equal("the limits in their order", std.text.join(["${one.setting}" for one in speed.caps], " "), limits)
+    let camera = speed.camera ?? core.record.Camera { measured: [], interruptions: .None, fault: .None }
+    c.that(camera.measured.len() == LIMITS_OF_THE_CAMERA && camera.interruptions == .Some(1), "the director of the game took one hold, and the record has ${camera.measured.len()} limits and ${camera.interruptions} interruptions")
+    let log = host.files.read_text("$evidence/run.log")?
+    c.equal("the holds of the camera", "${holds(log, ["ry=32767"])} zooms, ${holds(log, ["rx=32767", "rx=-32767"])} turns", "15 zooms, 16 turns")
+    c.that(!host.files.is_there("${scene.checkout}/out/check/speed/game.pid")?, "speed leaves the pid of its game")
+}
+
+priv fn beside_a_compiler(scene: live.speed_game.Scene, place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let compiler = "${scene.folder}/ninja"
+    host.files.copy(live.cxx.program(place, "host"), compiler)?
+    let beside = host.program.in_background(host.program.Call { words: [compiler.clone(), "sleeps"] }, "${scene.folder}/ninja.log")?
+    let ended = try place.ended(scene.call(["speed"], []))
+    beside.abort()
+    let ended = ended?
+    c.that(ended.exit == 3 && live.speed_game.has_line(ended, "COULD NOT JUDGE Game speed.cap_rate: ", "a compiler or a game ran beside the measurement: $compiler at "), "speed beside a program named ninja ended with ${ended.exit}, not 3: ${live.speed_game.shown(ended)}")
+}
+
+pub fn a_camera(scene: live.speed_game.Scene, place: live.place.Place, name: str, env: Vec<(str, str)>, words: Vec<str>) -> host.program.Ended needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let game = scene.start_game(name, env)?
+    let all: Vec<str> = ["camera", "--pid", "${game.pid}"]
+    all.append_cloned(words)
+    let ended = try place.ended(scene.call(all, []))
+    game.end()
+    ended?
+}
+
+priv fn the_camera_of_a_running_game(scene: live.speed_game.Scene, place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let base = "${scene.folder}/60.json"
+    let panel = ("URBZ_PANEL", "panel.txt")
+    let first = a_camera(scene, place, "at 60", [panel.clone(), ("STAND_IN_CAP", "60")], ["--out", base.clone()])?
+    c.that(first.exit == 0 && first.stdout.contains("VERDICT pass: 2 passed, 0 failed, 0 could not be judged, 3 not run"), "camera without --base ended with ${first.exit}: ${live.speed_game.shown(first)}")
+    c.that(host.files.is_there(base)? && host.files.read_text(base)?.contains("\"menu_moves\":"), "camera --out wrote no numbers")
+    let same = a_camera(scene, place, "at 144", [panel.clone(), ("STAND_IN_CAP", "144")], ["--base", base.clone()])?
+    c.that(same.exit == 0 && same.stdout.contains("VERDICT pass: 5 passed"), "camera at 144 fps with --base ended with ${same.exit}: ${live.speed_game.shown(same)}")
+    let faster = a_camera(scene, place, "too fast", [panel, ("STAND_IN_CAP", "144"), ("STAND_IN_FAULT", "turns-with-the-frames")], ["--base", base.clone()])?
+    c.that(faster.exit == 1 && live.speed_game.has_line(faster, "FAIL Game speed.turn: ", "one step is"), "a camera that turns with the frames: camera ended with ${faster.exit}: ${live.speed_game.shown(faster)}")
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let (all, few) = (live.speed_game.tools(.Urbz, .All), live.speed_game.tools(.Urbz, .Few))
+    if c.starts(WHOLE) { a_whole_speed(live.speed_game.Scene.of(place, "whole", all)?, place, mut c, "60 30 120 144 240 1 0", "144 fps | 144.0 | ")? }
+    if c.starts_only_by_its_name("a speed with two limits") { a_whole_speed(live.speed_game.Scene.of(place, "two-limits", few)?, place, mut c, "60 30", "30 fps | 30.0 | ")? }
+    if c.starts("beside a compiler") { beside_a_compiler(live.speed_game.Scene.of(place, "beside", few)?, place, mut c)? }
+    if c.starts("the camera of a running game") { the_camera_of_a_running_game(live.speed_game.Scene.of(place, "camera", few)?, place, mut c)? }
+}

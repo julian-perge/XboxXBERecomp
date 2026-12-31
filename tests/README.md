@@ -6,6 +6,7 @@ blood run recomp.main -- test
 
 This runs every test of the table `tools/blood/live/table.blood` that this computer can run, and ends with one line for each. `blood test` in the root runs the tests of the tools in `tools/blood`. A merge into `main` needs both to pass on Windows, Linux and macOS, because `recomp-build/windows`, `recomp-build/linux` and `recomp-build/macos` cover them ([AGENTS.md](../AGENTS.md)).
 Name tests to run only those, such as `blood run recomp.main -- test memory files`. A test that is named twice runs twice.
+`--part K/N` runs share K of N. The N shares together run each test once, and the verdict line names the share. On GitHub each share has a job, and the list `test-parts` of `build.yml` sets their number for each system.
 
 A row of the table is a C++ program with its sources, a Blood test in `tools/blood/live/own`, or a `run.py` that has no Blood port yet. A folder here without a row fails the run, and so does a row without its files. A test that needs another system is `not run`, and nothing else is: a missing program is a failure.
 The tests run side by side. One with time limits that a busy computer breaks has `turn: .Alone` in its row, and runs after the others.
@@ -22,6 +23,15 @@ blood run recomp.main -- test stand_in_xbe
 
 It checks that `xbe_recomp` translates the file that `recomp xbe stand-in` writes for a made-up game, with a function at each address that a config or a source file names.
 Run it before you merge a change in `tools/blood/core/stand_in.blood` or in the config that `xbe_recomp` reads. It needs `blood`, `clang`, `cmake` and `ninja` on PATH.
+
+## A long chain of configs
+
+```
+blood run recomp.main -- test config_chain
+```
+
+It checks that `recomp xbe to-pe` reads 2000 configs that each include the next with at most 500 MB of memory. It runs on Linux only, where `ulimit -v` limits the memory of a program.
+Run it before you merge a change in how `tools/blood/recomp/xbe.blood` reads includes.
 
 ## XDK signatures
 
@@ -51,7 +61,7 @@ blood run recomp.main -- test build_sh build_bat build_again build_again_bat
 `build_sh` and `build_bat` run `build.sh` and `build.bat` of the SDK with the callers of both games and of the template, beside the scripts that each of them had before. A stand-in (`tests/build_sh/stand_in.cpp`) takes the place of `cmake`, `ninja` and `clang` and logs each call, so nothing is built. The old and the new script must end with the same exit code, print the same, make the same calls and write the same `config/game.toml`. The wanted differences are the `WantedChange` values of each test: the old script with that change must do what the new one does.
 The old scripts come from the last commits that had them, which the tests fetch from GitHub into `out/compare`. `build_bat` runs on Windows only. On Linux and macOS, `build_sh` shows Linux, macOS and MSYS2 with a stand-in for `uname`. On Windows it shows only MSYS2, and leaves out the cases in which a program is missing. The Urbz runs only the cases for its config, because its old scripts were the ones of Bustin' Out with other names, which the tests check.
 
-`build_again` and `build_again_bat` show that a build folder never keeps an object of another compiler. They build a tiny game with a downloaded library (`tests/build_again`) with the real `cmake`, `ninja` and `clang`. The stand-in only answers `--version` and passes each other call on. Between the builds the test changes the version or the path of the compiler, removes the note, or cuts a build off. After each build it counts the objects that are older than its start. `build_again` runs `build.sh` on every system, and `build_again_bat` runs `build.bat` on Windows.
+`build_again` and `build_again_bat` show that a build folder never keeps an object of another compiler. They build a tiny game with a downloaded library (`tests/build_again`) with the real `cmake`, `ninja` and `clang`. The stand-in only answers `--version` and passes each other call on. Between the builds the test changes the version or the path of the compiler, removes the note, or cuts a build off. After each build it counts the objects that are older than its start. Then it makes the tiny game a Git repository, and checks the commit in the note after a commit, a change that no commit holds, a change during the build, and a build that fails. `build_again` runs `build.sh` on every system, and `build_again_bat` runs `build.bat` on Windows.
 
 Run all four before you merge a change in one of the four scripts.
 
@@ -76,10 +86,12 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - `.SymbolicLink` as the content of a file makes a symbolic link, also one to nothing. Its case names macOS and Linux in `systems`, because the tools make no link on Windows.
 - `site` lists the pages of a made-up site. Both sides reach it through the variable `http_proxy`, so a case with an `http` link needs no network.
 - `bridge` starts hosts of `tests/bridge` beside each side, for a client that needs a game that runs. The process of the host NAME is `{pid.NAME}` in the words and in the record.
-- The cases of a tool run beside each other, each in a folder of its own, so a case must not need a fixed port or folder that another one uses. `--time` runs them one after the other.
+- The cases of all tools run beside each other, one for each processor and each in a folder of its own, so a case must not need a fixed port or folder that another one uses. The report keeps the order of the list. `--time` runs them one after the other.
+- `compare judge` starts no old tool. In the folder of a game, on Linux, it judges the kept runs of the old checks again with the tables of the game, one case for each mode. `RECOMP_RECORDS` holds the runs and their results in `old`. A row that contradicts its old result fails the case, and so does a replay that agrees with no result on the files of its own run. Without the variable, or without a table in the game, it is `not run`.
 - A PNG in the written files has the size and the hash of its pixels.
 - `through` puts a program before both commands, which sets the scene and then runs them. `{stand_ins}` in it is the program of `tools/blood/stand_ins`: it makes release packages, and it stands in for RecompLauncher, a game with only its setup step, `limactl`, `hdiutil` and `pgrep`.
 - `systems` names the systems that can run the case. On another one it is `not run`.
+- `walks_bustinout` and `walks_urbz` drive the walk functions of the old drivers and the new walk with the same list of answers and compare the calls to the bridge. The other cases of these tools read the calls of real walks, from `$RECOMP_RECORDS/walks/bustinout/{household,launcher,ab,speed}-walk.log` and `$RECOMP_RECORDS/walks/urbz/{scene,speed}-walk.log`.
 - A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
 
 ## The macOS status
@@ -88,7 +100,7 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 blood run recomp.main -- status macos [--games DIR] [--no-status]
 ```
 
-It builds both games at their default branch with this commit, runs the tools in each game and in the template, runs the steps of the jobs `tests`, `compare` and `mutations` of `system.yml`, and posts `recomp-build/macos` for the commit. The report has a line for each step, and a step that did not run fails it. Only a game without `tools/game/values.blood` may skip its tools.
+It builds both games at their default branch with this commit, runs the tools in each game and in the template, runs the steps of the jobs `tests`, `compare` and `mutations` of `system.yml`, and posts `recomp-build/macos` for the commit. The report has a line for each step, and a step that did not run fails it.
 
 - It needs the files of the games in `DIR/bustinout-recomp/assets` and `DIR/urbz-recomp/assets`. `DIR` is by default the folder that holds the primary checkout of this repository.
 - The commit must be on GitHub, the checkout must have no changes, and `gh` must be logged in. With `--no-status` it needs none of the three and posts nothing.
@@ -153,7 +165,7 @@ The action `build-game` runs it in the Linux job of each pull request of a game,
 ## Planted faults
 
 ```
-blood run recomp.main -- mutations [NAME...] [--part K/N]
+blood run recomp.main -- mutations [NAME...] [--part K/N] [--not-on-github]
 ```
 
 Each file `tests/mutations/<name>.toml` plants one fault that its check must catch:
@@ -168,11 +180,12 @@ why = "issue 97: only fclose saw that the disk was full"
 ```
 
 `check` is `test.<row of the table>`, `compare.<tool>.<case>`, `unit.<name that blood test prints>`, or the name of a line of another command, such as `rules.calls`. All six keys are needed.
-The runner copies the tracked files into folders below `out/mutations`, one for each processor. There it runs the check, which must pass. Faults of one check share that run. Then it writes the fault, runs the check again and takes the fault out. A test that runs alone in `recomp test` runs alone here too. The fault is caught when the named line is a `FAIL` with the text of `expect` in it, and no other line of the report changed.
-These are failures too: no fault file, a search text that does not stand exactly once, a file outside the copy, a fault that does not compile, and a check that fails without the fault. A check that needs another system is `not run`.
+A seventh key, `case`, goes only with `check = "test.<row>"`. It names the one case of a Blood test that the fault starts, and the runner calls `recomp test <row> --case "<name>"` for the run without the fault and for the run with it. The test skips every other case, and a name that no case has fails. Without the key a fault starts the whole test. A test has cases when it asks `c.starts("<name>")` before each one, as `build_sh` does. A case behind `c.starts_only_by_its_name("<name>")` is a short form of another one: only a fault starts it, and the whole test leaves it out. `speed` has "a speed with two limits" beside "a whole speed", which has seven.
+The runner copies the tracked files into folders below `out/mutations`, one for each processor. It builds `recomp` once without a fault, and each folder starts with the store of that build, so `blood` compiles only what a fault changes. There it runs the check, which must pass. Faults of one check share that run. Then it writes the fault, runs the check again and takes the fault out. A test that runs alone in `recomp test` runs alone here too. The fault is caught when the named line is a `FAIL` with the text of `expect` in it, and no other line of the report changed.
+These are failures too: no fault file, a search text that does not stand exactly once, a file outside the copy, a fault that does not compile, whose line ends with the first errors and the last lines of the build, and a check that fails without the fault. A check that needs another system is `not run`. The row of the test or the case of `compare` names its systems, and a check that is `not run` on one of them fails the fault.
 A new file counts after `git add`. The runner builds the programs of the named tests in the checkout, unless `recomp test` built them from the same sources, and the copies take them from there.
 
-`--part K/N` plants share K of N. The N shares together hold each fault once, and the verdict line names the share. A share without a fault fails. On GitHub each share has a job, and the list `parts` of `build.yml` sets their number for each system: one more entry makes one more share. GitHub runs 20 jobs at once, also those of the games. `status macos` plants all faults in one run. The line before the results gives the seconds of each stage.
+`--part K/N` plants share K of N. The N shares together hold each fault once, and the verdict line names the share. A share without a fault fails. The faults of one case of a test stay in one share, because they share the run without a fault. The longest go first, each into the share with the least to do. `seconds` in the row of a slow test says how long one start takes, and `seconds_of_long_cases` how long one start of a long case takes. A fault whose test or case does not run on this system is `not run` with the reason, and nothing is built for it. On GitHub each share has a job, and the list `parts` of `build.yml` sets their number for each system: one more entry makes one more share. GitHub runs 20 jobs at once, also those of the games. `status macos` plants the others in one run, with `--not-on-github`: the faults whose check runs neither on Windows nor on Linux. `blood test` fails when a fault has no status that plants it. Without an option, `mutations` plants all faults. The line before the results gives the seconds of each stage.
 
 ## x86 oracle
 
@@ -520,8 +533,44 @@ When `bridge::FrameWanted` is true, the same thread gives the bridge a 3 x 2 BGR
 The memory holds a pointer chain: the u32 at 0x14000 is 0x14100, the u32 at 0x14104 is 0x14200 and the u32 at 0x14208 is 42. The u32 at 0x14010 is 0, the u32 at 0x14020 points outside the memory and the u32 at 0x14030 points to itself.
 On each frame that A is held, `a_frames` counts up, and at 7 the fake game sets the byte at 0x12000 to 1.
 The commands for the fake guest are `frames on` and `frames off`, `frame us N` (the microseconds between two frames), `reset` (memory, pointer chain, counts and the byte at 0x12000), `poke ADDRESS HEX`, and `seen`, which prints the pad and the number of frames it was held.
+With a file as its third argument, the host reads the commands from there and stays when the file ends. For such a file there are also `sleep MS`, `log TEXT`, `exit CODE` and `menu FOLDER`, which moves through the pictures of a made-up menu with the scripted pad and writes them as frame captures.
 The test sets `HOME` (`LOCALAPPDATA` on Windows) to a new temporary folder, so the hosts and the client see no session file of a game that runs on this computer.
 
 ### Result
 
 `PASS` and exit code 0 mean that every check passed. `FAIL` and exit code 1 mean that a check failed: the script prints each one with what it got.
+
+## Walks
+
+```
+blood run recomp.main -- test walk
+```
+
+It takes walks of both games through the host of `tests/bridge`, with the start, the stage, the bridge client, the scripted pad and the frame captures that a check uses. It needs `blood` and `clang++` on PATH (MSYS2 UCRT64 on Windows) and takes about 10 seconds. No other test runs beside it, because it measures the time until a dead game is seen.
+
+- The walk of The Urbz to the first room passes at about 2,400 frames per second with a loading screen that stays longer than 600 frames ([#104 of urbz-recomp](https://github.com/julian-perge/urbz-recomp/issues/104)).
+- A walk ends in less than 2 seconds with a failure when its game ends, and when its game hangs after a crash.
+- A game that ends before its bridge answers is named with its exit code.
+- A walk over the number of the values does not begin.
+- The walks through the pages, the keyboard and the crowd reach the end of a made-up menu that is one press longer than the walk expects.
+- A walk with an unknown button and a limit in frames do not compile.
+
+## Speed, camera and rounds
+
+```
+blood run recomp.main -- test speed check_all
+```
+
+It builds `recomp` with the values of a made-up game and runs its checks against the program of `tests/speed`. That program answers through the real bridge as both games do: it has their HUD clock, sound clock, vehicle trip, camera, menus and settings panel at the addresses of the games, and it takes the virtual pad. The tests need `blood`, `clang++`, `git` and `ninja` on PATH, run on Linux only, and take about 4 minutes. No other test runs beside them, because they measure rates.
+
+`speed` has the values of The Urbz:
+
+- A whole `check speed` passes at the seven limits and measures the camera at three of them, although the game opens two messages and takes the camera over once.
+- The same check ends with 3 beside a program named `ninja`.
+- `check camera --pid` writes its numbers with `--out`, passes with `--base` at another limit, and fails for a camera that turns with the frames.
+
+`check_all` has the values of The Sims: Bustin' Out:
+
+- A round goes on after a mode whose game crashes, names that mode, and counts the walks of all modes in one file.
+- The next round takes the modes that passed from the ledger, and a walk over the number of the values does not begin.
+- A round that gets SIGTERM ends its mode and the game.

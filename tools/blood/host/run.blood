@@ -1,0 +1,255 @@
+namespace host.run
+
+pub struct Start {
+    pub switches: Vec<(str, str)> = []
+    pub words: Vec<str> = []
+    pub through: Vec<str> = []
+    pub skips_launcher: bool = true
+    pub kind: host.turn.Kind = .Timed
+}
+
+pub struct Ended { pub stopped: core.run.Stopped, pub disturbed: Option<Vec<core.record.Disturbance>> }
+
+pub linear struct Running {
+    priv kind: host.turn.Kind
+    priv watch: host.turn.Watch
+    priv child: std.sys.IoChild
+    priv signals: std.sys.SignalWatcher
+    priv stage: host.stage.Stage
+    priv run: values.Run
+    priv ended: Option<u64>
+    priv signal: Option<u8>
+}
+
+const SECOND: f64 = 1000000000.0
+const LOOK: values.Seconds = values.Seconds { count: 0.1 }
+const LONGEST_NAP_NS: u64 = 5000000
+const SKIP_LAUNCHER: str = "XBE_SKIP_LAUNCHER"
+const SOUND_IS_OFF: str = "XBE_MUTE"
+const SOUND_IS_OFF_WITHIN: values.Seconds = values.Seconds { count: 60.0 }
+const SOUND_IS_OFF_WITHIN_THE_LAUNCHER_SCRIPT: values.Seconds = values.Seconds { count: 240.0 }
+
+priv fn ns(time: values.Seconds) -> u64 { (time.count * SECOND).to_u64() }
+
+priv fn is_taken_out(name: str, taken_out: values.TakenOut) -> bool {
+    let as_the_system_reads_it = if std.os.target() is .Windows { std.text.ascii_upper_str(name) } else { name.clone() }
+    match taken_out {
+        .Names(names) => names.contains(as_the_system_reads_it),
+        .EveryXbeAnd(names) => as_the_system_reads_it.starts_with("XBE_") || names.contains(as_the_system_reads_it),
+    }
+}
+
+priv fn set(mut all: Vec<(str, str)>, name: str, value: str) {
+    all.retain { one => one.0 != name }
+    all.push((name.clone(), value.clone()))
+}
+
+pub fn environment(game: values.Game, stage: host.stage.Stage, start: Start, caller: Vec<(str, str)>) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let taken_out: Option<values.TakenOut> = if game.run is .Some(run) { .Some(run.taken_out.on(.here())) } else { .None }
+    for (name, value) in caller {
+        if name.is_empty() || name == SKIP_LAUNCHER { continue }
+        if taken_out is .Some(names) && is_taken_out(name, names) { continue }
+        out.push((name.clone(), value.clone()))
+    }
+    set(mut out, SOUND_IS_OFF, "1")
+    set(mut out, "XBE_CAPTURE_DIR", stage.captures())
+    set(mut out, "XBE_CAPTURE_EVERY", "60")
+    if !(std.os.target() is .Windows) {
+        set(mut out, "SDL_MAC_BACKGROUND_APP", "1")
+        set(mut out, "SDL_WINDOW_ACTIVATE_WHEN_SHOWN", "0")
+    }
+    if stage.is_app() { set(mut out, "RECOMPLAUNCHER_DATA", stage.data()) }
+    if stage.launcher_script() is .Some(_) { set(mut out, "XBE_LAUNCHER_SHOTS", stage.folder()) } else if start.skips_launcher { set(mut out, SKIP_LAUNCHER, "1") }
+    for (name, value) in start.switches { set(mut out, name, value) }
+    out
+}
+
+priv fn command_of(stage: host.stage.Stage, start: Start, more: Vec<str>, environment: Vec<(str, str)>) -> std.sys.Command {
+    let words = start.through.clone()
+    words.push(stage.program())
+    words.append_cloned(more)
+    let command = std.sys.command(words[0])
+    for word in words[1..] { std.sys.arg(mut command, word) }
+    std.sys.in_dir(mut command, stage.data())
+    command.env = .Some(["$name=$value" for (name, value) in environment])
+    command
+}
+
+priv fn watch(signals: std.sys.SignalWatcher, time: u64) needs { std.sys.Clock, std.sys.Signals } fails { core.run.Interrupted } {
+    let seen = std.sys.Signals.wait(signals, .Some(time)) catch { std.sys.IoError { .. } => { std.sys.Clock.sleep(std.time.nanos(time)); .None } }
+    if seen is .Some(signal) { fail core.run.Interrupted { signal: number(signal) } }
+}
+
+priv fn end_of(mut child: std.sys.IoChild, signals: std.sys.SignalWatcher) -> std.sys.Exit needs { std.sys.Clock, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    loop {
+        let seen = child.try_wait() catch { std.sys.IoError { .. } => fail core.Problem { why: "the system does not tell whether the build of the app runs" } }
+        if seen is .Some(exit) { return exit }
+        watch(signals, ns(LOOK))?
+    }
+}
+
+priv fn build_code_of_app(stage: host.stage.Stage, start: Start, environment: Vec<(str, str)>, signals: std.sys.SignalWatcher) needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let command = command_of(stage, start, ["--prepare", "--game=${stage.game_files()}"], environment)
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail core.Problem { why: "${stage.program()} does not start" } }
+    let ended: Result<std.sys.Exit, core.run.Broken> = try { .Ok(end_of(mut child, signals)?) } catch {
+        core.Problem { why } => .Err(.Problem(why)),
+        core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
+    }
+    child.abort()
+    let exit: std.sys.Exit = match ended { .Ok(exit) => exit, .Err(broken) => broken.raise()? }
+    if exit != .Code(0) { fail core.Problem { why: "the app did not build its code: ${std.path.join(stage.data(), "logs")}" } }
+}
+
+priv fn output(stage: host.stage.Stage, run: values.Run) -> std.sys.Stream {
+    match run.log.on(.here()) { .Output(file) => .File { path: std.path.join(stage.data(), file) }, .Written { .. } => .Null }
+}
+
+pub fn start(game: values.Game, stage: host.stage.Stage, start: Start) -> Running needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let .Some(run) = game.run else { fail core.Problem { why: "${game.program} has no values for a start" } }
+    if stage.program().is_empty() { fail core.Problem { why: "${stage.folder()} holds no game yet" } }
+    stage.refuse_games_left()?
+    let environment = environment(game, stage, start, std.sys.Env.vars())
+    let words = start.words.clone()
+    if stage.launcher_script() is .Some(file) { words.append_move(["--launcher-script", file.clone()]) }
+    let output = output(stage, run)
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: output.clone(), stderr: output, own_group: true, reset_sigpipe: true }
+    let signals = std.sys.Signals.open([.Term, .Hup, .Int]) catch { std.sys.IoError { .. } => fail core.Problem { why: "this system tells the check of no signal" } }
+    if stage.builds_code_first() {
+        build_code_of_app(stage, start, environment, signals) catch {
+            core.Problem { why } => { close(move signals); fail core.Problem { why: why.clone() } }
+            core.run.Interrupted { signal } => { close(move signals); fail core.run.Interrupted { signal } }
+        }
+    }
+    let child = std.sys.spawn_io(command_of(stage, start, words, environment), options) catch {
+        std.sys.IoError { .. } => {
+            close(move signals)
+            fail core.Problem { why: "${stage.program()} does not start" }
+        }
+    }
+    let r = Running { kind: start.kind, watch: host.turn.Watch.begin(game.program), child, signals, stage: stage.clone(), run: run.clone(), ended: .None, signal: .None }
+    try {
+        stage.note_pid(host.stage.Left { pid: r.pid(), program: stage.program() })?
+        r.look_around()?
+        host.system.System.keep_awake(r.pid())?
+        if std.os.target() is .Windows { r.wait_until_the_sound_is_off()? }
+    } catch {
+        core.Problem { why } => {
+            let why = why.clone()
+            let _ = r.stop()
+            fail core.Problem { why }
+        }
+    }
+    r
+}
+
+priv fn Running.wait_until_the_sound_is_off(mut r: Running) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem } {
+    let limit = if r.stage.launcher_script().is_some() { SOUND_IS_OFF_WITHIN_THE_LAUNCHER_SCRIPT } else { SOUND_IS_OFF_WITHIN }
+    let waited = r.wait(.Text(SOUND_IS_OFF), 0, limit) catch {
+        core.run.Interrupted { signal } => { r.signal = .Some(signal); return }
+        core.Problem { why } => fail core.Problem { why: why.clone() },
+    }
+    if !(waited is .Found(_)) { fail core.Problem { why: "the game did not log that its sound is off ($SOUND_IS_OFF)" } }
+}
+
+pub fn Running.pid(r: Running) -> u64 { r.child.pid().to_u64() }
+
+pub fn Running.stage(r: Running) -> host.stage.Stage { r.stage.clone() }
+
+pub fn Running.log_file(r: Running) -> str {
+    let file = match r.run.log.on(.here()) { .Output(file) => file.clone(), .Written(file) => file.clone() }
+    std.path.join(r.stage.data(), file)
+}
+
+pub fn Running.log(r: Running) -> Vec<core.log.Line> needs { std.sys.Fs } fails { core.Problem } {
+    let file = r.log_file()
+    if !host.files.is_there(file)? { return [] }
+    core.log.lines(std.text.from_utf8_lossy(host.files.read(file)?))
+}
+
+priv fn Running.look(mut r: Running) -> Option<u64> needs { host.system.System } fails { core.Problem } {
+    if r.ended.is_none() { r.ended = host.system.System.exit_code(mut r.child)? }
+    r.ended
+}
+
+priv fn Running.look_around(mut r: Running) needs { host.system.System, std.sys.Clock } fails { core.Problem } {
+    let own: Vec<u64> = [r.pid()]
+    if r.kind is .Timed { r.watch.look(own)? }
+}
+
+pub fn Running.why_it_stopped(mut r: Running) -> Option<str> needs { host.system.System, std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    r.look_around()?
+    if r.look()? is .Some(code) { return .Some(core.run.exited(code)) }
+    if core.run.crash(r.log()?, r.run.crash_words.on(.here()))? is .Some(line) { .Some(core.run.crashed(line)) } else { .None }
+}
+
+priv fn number(signal: std.sys.Signal) -> u8 { match signal { .Hup => 1, .Int => 2, .Quit => 3, .Usr1 => 10, .Usr2 => 12, .Term => 15 } }
+
+priv fn left(until: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if until > now { std.num.min(until - now, ns(LOOK)) } else { 0 }
+}
+
+priv fn Running.pause(mut r: Running, until: u64) needs { host.system.System, std.sys.Clock, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    if r.signal is .Some(signal) { r.signal = .None; fail core.run.Interrupted { signal } }
+    if left(until) > LONGEST_NAP_NS { r.look_around()? }
+    watch(r.signals, left(until))?
+}
+
+pub fn Running.wait(mut r: Running, wanted: core.run.Wanted, from_line: u64, limit: values.Seconds) -> core.run.Waited needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let until = std.sys.Clock.now() + ns(limit)
+    loop {
+        let ended_before_the_log_was_read = r.look()?
+        let is_late = std.sys.Clock.now() >= until
+        if core.run.find(r.log()?, wanted, from_line)? is .Some(line) { return .Found(line) }
+        if ended_before_the_log_was_read is .Some(code) { return .Ended(code) }
+        if is_late { return .TimedOut }
+        r.pause(until)?
+    }
+}
+
+pub fn Running.wait_for_end(mut r: Running, limit: values.Seconds) -> core.run.Waited needs { host.system.System, std.sys.Clock, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let until = std.sys.Clock.now() + ns(limit)
+    loop {
+        let is_late = std.sys.Clock.now() >= until
+        if r.look()? is .Some(code) { return .Ended(code) }
+        if is_late { return .TimedOut }
+        r.pause(until)?
+    }
+}
+
+pub fn Running.sleep(mut r: Running, time: values.Seconds) needs { host.system.System, std.sys.Clock, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let until = std.sys.Clock.now() + ns(time)
+    while std.sys.Clock.now() < until { r.pause(until)? }
+}
+
+priv fn close(move signals: std.sys.SignalWatcher) needs { std.sys.Signals } {
+    std.sys.Signals.close(move signals) ?? ()
+}
+
+priv fn time_to_end(stop: values.Stop) -> values.Seconds { match stop { .Terminate(wait) => wait, .Interrupt(wait) => wait, .CloseWindow(wait) => wait } }
+
+priv fn Running.end(mut r: Running) -> core.run.Stopped needs { host.system.System, std.sys.Clock, std.sys.Fs } {
+    let stop = r.run.stop.on(.here())
+    let gone = r.look() ?? .None
+    let crash = try { core.run.crash(r.log()?, r.run.crash_words.on(.here()))? } catch { core.Problem { .. } => .None }
+    if gone.is_none() {
+        host.system.System.ask_to_end(r.pid(), stop) ?? ()
+        let until = std.sys.Clock.now() + ns(time_to_end(stop))
+        while (r.look() ?? .None).is_none() && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(20)) }
+    }
+    if crash is .Some(text) { return .Crashed(text) }
+    if gone is .Some(code) { return .Gone(code) }
+    if r.ended is .Some(code) { .Closed(code) } else { .Killed(time_to_end(stop)) }
+}
+
+pub fn Running.stop(move r: Running) -> Ended needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } {
+    let stopped = r.end()
+    let Running { kind, watch, child, signals, stage, run: _, ended: _, signal: _ } = move r
+    child.abort()
+    stage.forget_pid() ?? ()
+    close(move signals)
+    let seen = watch.end()
+    Ended { stopped, disturbed: if kind is .Timed { .Some(seen) } else { .None } }
+}

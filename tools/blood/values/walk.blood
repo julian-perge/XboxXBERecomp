@@ -1,0 +1,102 @@
+namespace values
+
+@derive(Copy, Eq, Show)
+pub enum Button { A, B, X, Y, Black, White, Lt, Rt, Up, Down, Left, Right, Start, Back, Ls, Rs }
+
+pub fn Button.name(b: Button) -> str {
+    match b {
+        .A => "a", .B => "b", .X => "x", .Y => "y", .Black => "black", .White => "white", .Lt => "lt", .Rt => "rt",
+        .Up => "up", .Down => "down", .Left => "left", .Right => "right", .Start => "start", .Back => "back", .Ls => "ls", .Rs => "rs",
+    }
+}
+
+pub type FrameCount = u64 where self >= 1 && self <= 36000
+
+/// Frames that the game draws. Nothing turns them into `Seconds`: a game without a frame limit draws 2,400 in one second.
+@derive(Copy, Eq, Show)
+pub struct Frames { pub count: FrameCount }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Seconds { pub count: f64 }
+
+@derive(Copy, Eq, Show, std.Json)
+pub struct Box { pub x: i64, pub y: i64, pub width: i64, pub height: i64 }
+
+/// `box` is the place of the control in a picture of 640x480. The game draws the chosen control in a warm colour.
+@derive(Eq, Show)
+pub struct Control { pub name: str, pub box: Box }
+
+/// `counts` says that `walks_per_round` limits this walk.
+pub struct Walk {
+    pub name: str
+    pub steps: Vec<Step>
+    pub counts: bool = false
+}
+
+/// `until` names a state in tools/states.toml of the game. The steps from `Choose` on press through the scripted pad
+/// and read the captures of the game, except `CloseMessages` and `TapUntil`, which use the bridge.
+pub enum Step {
+    /// Names the place that the log of the game has reached, for the borders of the frame rule.
+    Mark { name: str }
+    Press { button: Button, until: str, again: Seconds, limit: Seconds }
+    Wait { until: str, limit: Seconds }
+    Tap { button: Button, times: u64 }
+    Delay { time: Seconds }
+    HoldNoButton { time: Frames }
+    Choose { choice: Choice }
+    LeavePage { page: Page }
+    /// Presses the button until `until` is chosen. The step fails when neither it nor one of `still_there` is chosen.
+    Answer { button: Button, until: Control, still_there: Vec<Control>, times: u64 }
+    /// Presses the button once and waits until the picture stands still.
+    StandStill { button: Button, still: Still, limit: Seconds }
+    /// Closes each message with A until one is open while the memory passes the tests.
+    CloseMessages { message: str, until: Vec<MemoryTest>, limit: Seconds }
+    /// Taps the button until the memory passes the tests.
+    TapUntil { button: Button, until: Vec<MemoryTest>, limit: Seconds }
+}
+
+@derive(Eq, Show)
+pub struct MemoryTest { pub number: GuestNumber, pub is: Expected }
+
+@derive(Copy, Eq, Show)
+pub enum Expected { Equal { value: u64 }, Not { value: u64 } }
+
+/// Moves the cursor by `presses` at once, and then one by one until the control is chosen.
+pub struct Choice { pub control: Control, pub button: Button, pub presses: u64 }
+
+pub struct Page {
+    pub name: str
+    pub leave_by: Choice
+    pub button: Button
+    pub left_when: Sight
+    pub tries: Tries
+}
+
+pub enum Sight {
+    Draws { limit: Limit, within: Seconds }
+    Chosen { control: Control, captures: u64 }
+}
+
+@derive(Copy)
+pub enum Tries { Times { count: u64 }, For { time: Seconds } }
+
+/// The last `captures` captures have `draws`, they differ by `spread` of the smallest, and the newest one has no bars of a cutscene.
+pub struct Still { pub captures: u64, pub draws: Limit, pub spread: Limit, pub bars: Bars }
+
+/// The lines of a picture of 480 lines that are black in a cutscene. `lit` is the part of their pixels that is not.
+pub struct Bars { pub from_line: u64, pub to_line: u64, pub lit: Limit }
+
+/// How a walk calls the bridge. The games differ, and the calls stay those of their old walks.
+@derive(Copy)
+pub struct Pace {
+    pub connect: Seconds
+    pub press: Frames
+    pub gap_after_tap: Seconds
+    pub slice_after_press: Frames
+    pub slice_in_wait: Frames
+    pub cuts_last_slice_to_the_limit: bool
+}
+
+/// How long the file of the scripted pad holds a word such as `DOWN` or `DOWNx3`.
+@derive(Copy)
+pub struct StepPad { pub one: Seconds, pub many: Seconds, pub each_of_many: Seconds, pub rest: Seconds }

@@ -1,0 +1,90 @@
+namespace host.captures
+
+@derive(Eq, Show)
+pub struct Capture { pub folder: str, pub written: std.time.Timestamp }
+
+const SECOND: f64 = 1000000000.0
+const PICTURE: str = "final.bmp"
+const LIST: str = "frame.txt"
+const PAUSE: str = "pause"
+const CAPTURED: str = ": frame captured to "
+const BETWEEN_TWO_LOOKS: values.Seconds = values.Seconds { count: 0.2 }
+const UNTIL_THE_PAUSE_HOLDS: values.Seconds = values.Seconds { count: 0.7 }
+
+pub fn begun(folder: str) -> Vec<Capture> needs { std.sys.Fs } fails { core.Problem } {
+    if !host.files.is_there(folder)? { return [] }
+    let out: Vec<Capture> = []
+    for name in host.files.names(folder)? {
+        let path = std.path.join(folder, name)
+        let seen = host.files.stat(path)?
+        if seen.kind is .Dir { out.push(Capture { folder: path, written: seen.modified }) }
+    }
+    out.sort_by_key { one => (one.written, one.folder.clone()) }
+    out
+}
+
+pub fn finished(folder: str, kept: values.KeptCaptures) -> Vec<Capture> needs { std.sys.Fs } fails { core.Problem } {
+    let all = begun(folder)?
+    if all.is_empty() { return [] }
+    let out = [one.clone() for one in all[..all.len() - 1] if host.files.is_there(one.picture())?]
+    let .Last(count) = kept else { return out }
+    if out.len() <= count { return out }
+    let old = out.len() - count
+    for one in out[..old] { host.files.remove(one.folder) ?? () }
+    out[old..].to_vec()
+}
+
+pub fn Capture.picture(c: Capture) -> str { std.path.join(c.folder, PICTURE) }
+
+pub fn pause(folder: str, paused: bool) needs { std.sys.Fs } fails { core.Problem } {
+    let file = std.path.join(folder, PAUSE)
+    if paused { host.files.write(file, "")? } else { host.files.remove_file(file)? }
+}
+
+pub fn draws(capture: Capture) -> u64 needs { std.sys.Fs } fails { core.Problem } {
+    let list = std.path.join(capture.folder, LIST)
+    if host.files.is_there(list)? { core.picture.draws_in(std.text.from_utf8_lossy(host.files.read(list)?)) } else { 0 }
+}
+
+pub fn next(mut game: host.run.Running, seen: Vec<Capture>, limit: values.Seconds) -> Option<Capture> needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let known = [one.folder.clone() for one in seen]
+    let folder = game.stage().captures()
+    let until = std.sys.Clock.now() + (limit.count * SECOND).to_u64()
+    loop {
+        let is_late = std.sys.Clock.now() >= until
+        let new = [one.clone() for one in finished(folder, .All)? if !known.contains(one.folder)]
+        if !new.is_empty() { return .Some(new[new.len() - 1].clone()) }
+        if is_late || game.wait_for_end(BETWEEN_TWO_LOOKS)? is .Ended(_) { return .None }
+    }
+}
+
+priv fn newest_in(log: [core.log.Line], from_line: u64) -> Option<str> {
+    let out: Option<str> = .None
+    for i in from_line..log.len() {
+        let at = std.text.find(log[i].text, CAPTURED) catch { NotFound { .. } => continue }
+        out = .Some(host.files.name(log[i].text[at + CAPTURED.len()..].trim().replace("\\", "/")))
+    }
+    out
+}
+
+pub fn take_now(mut game: host.run.Running, limit: values.Seconds) -> Option<Capture> needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let folder = game.stage().captures()
+    if !host.files.is_there(std.path.join(folder, PAUSE))? {
+        pause(folder, true)?
+        game.sleep(UNTIL_THE_PAUSE_HOLDS)?
+    }
+    let from_line = game.log()?.len()
+    pause(folder, false)?
+    let waited: Result<core.run.Waited, core.run.Broken> = try { .Ok(game.wait(.Text(CAPTURED), from_line, limit)?) } catch {
+        core.Problem { why } => .Err(.Problem(why)),
+        core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
+    }
+    pause(folder, true)?
+    let seen: core.run.Waited = match waited { .Ok(waited) => waited.clone(), .Err(broken) => broken.raise()? }
+    if !(seen is .Found(_)) { return .None }
+    game.sleep(UNTIL_THE_PAUSE_HOLDS)?
+    let .Some(name) = newest_in(game.log()?, from_line) else { return .None }
+    let taken = std.path.join(folder, name)
+    for file in [PICTURE, LIST] { if !host.files.is_there(std.path.join(taken, file))? { return .None } }
+    .Some(Capture { folder: taken, written: host.files.stat(taken)?.modified })
+}

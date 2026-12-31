@@ -1,0 +1,102 @@
+namespace core.program
+
+const SYMBOL_OF_GAME_CODE: str = r" _?((?:__imp__)?sub_[0-9A-Fa-f]{8})$"
+const OBJECT_OF_GAME_CODE: str = r"(/x86_recomp[^/]*\.o)$"
+const LIBRARY: str = r"^\s+(\S.*) \(compatibility version "
+const LOAD_COMMAND_WITH_FLOOR: str = "LC_BUILD_VERSION"
+const HOMEBREW: Vec<str> = ["/opt/homebrew", "/usr/local"]
+const SHOWN: u64 = 3
+
+priv fn held(yes: bool, saw: str, why: str) -> core.Verdict { if yes { core.Verdict.passed(1).saw(saw) } else { .Fail(why.clone()) } }
+
+priv fn is_an_executable(kind: str, words: [str]) -> bool {
+    let from: u64 = 0
+    for word in words {
+        from = (kind.find_from(word, from) catch { NotFound { .. } => return false }) + word.len()
+    }
+    true
+}
+
+priv fn start_of(kind: str) -> str {
+    let parts = kind.split(", ")
+    std.text.join([parts[i].clone() for i in 0..std.num.min(parts.len(), SHOWN)], ", ")
+}
+
+priv fn some_of(names: Vec<str>) -> str {
+    let shown = std.text.join([names[i].clone() for i in 0..std.num.min(names.len(), SHOWN)], ", ")
+    if names.len() > SHOWN { "$shown and ${names.len() - SHOWN} more" } else { shown }
+}
+
+pub const FROM_A_PACKAGE: str = "--package"
+const NO_BUILD_FILES: str = "the program is of no package, and the record has no list of the files that it is linked with"
+
+pub fn judge(fact: values.ProgramFact, program: core.record.Program, xbe: values.Xbe, options: Vec<str>) -> core.Verdict {
+    match fact {
+        .Elf => {
+            if !program.kind.starts_with("ELF 64-bit") || !is_an_executable(program.kind, ["ELF 64-bit", "executable", "x86-64"]) { return .Fail("it is not an x86-64 ELF executable: ${program.kind}") }
+            held(program.is_executable, start_of(program.kind), "it is not executable")
+        }
+        .MachO => held(is_an_executable(program.kind, ["Mach-O", "executable"]), start_of(program.kind), "it is not a Mach-O executable: ${program.kind}"),
+        .ExecutableBit => held(program.is_executable, "it is executable", "it is not executable"),
+        .HoldsSha1 => held(!xbe.sha1.is_empty() && program.sha1_texts.contains(xbe.sha1), "it names the XBE with SHA-1 ${xbe.sha1}", "it was not built from the XBE with SHA-1 ${xbe.sha1}"),
+        .NoGameSymbols => held(program.game_symbols.is_empty(), "no sub_ symbol", "it holds ${program.game_symbols.len()} sub_ symbols of the game's translated code: ${some_of(program.game_symbols)}"),
+        .NoGameObjects => {
+            let .Some(objects) = program.objects else {
+                return if options.contains(FROM_A_PACKAGE) { .NotRun(values.Reason.NoBuildFilesInAPackage.text()) } else { .CouldNotJudge(NO_BUILD_FILES.clone()) }
+            }
+            if objects.in_library == 0 { return .Fail("the build files name no game code in its library, so they prove nothing about the program") }
+            if objects.in_program > 0 { return .Fail("it is linked with ${objects.in_program} files of the game's translated code") }
+            core.Verdict.passed(objects.in_library).saw("linked with none of the ${objects.in_library} files of the game's translated code")
+        }
+        .NoHomebrew => {
+            let foreign: Vec<str> = []
+            for library in program.libraries { for place in HOMEBREW { if library.contains(place) { foreign.push(library.clone()) } } }
+            if !foreign.is_empty() { return .Fail("it loads a library from Homebrew: ${some_of(foreign)}") }
+            core.Verdict.passed(program.libraries.len()).saw("none of its ${program.libraries.len()} libraries is from Homebrew")
+        }
+        .LibraryBeside => held(!program.beside.is_empty(), "${std.text.join(program.beside, ", ")} beside it", "the library with the game code is not beside it"),
+        .Size(limit) => {
+            let size = core.measured.one(program.bytes.to_f64(), .Count("bytes"), [limit.clone()])
+            size.or("it is ${size.text}, too large for an executable without the game's code")
+        }
+        .MacosFloor(limit) => {
+            let .Some(floor) = program.macos_floor else { return .Fail("it does not say for which macOS it is built") }
+            let number = std.num.parse_f64(floor) catch { std.Malformed { .. } => return .Fail("it is built for macOS $floor, expected ${core.measured.wanted(limit, .Number(1))}") }
+            let oldest = core.measured.one(number, .Number(1), [limit.clone()])
+            oldest.or("it is built for macOS ${oldest.text}")
+        }
+    }
+}
+
+pub fn judge_xbe(sha1: str, xbe: values.Xbe) -> core.Verdict { held(!xbe.sha1.is_empty() && sha1 == xbe.sha1, "SHA-1 $sha1", "the XBE has SHA-1 $sha1, expected ${xbe.sha1}") }
+
+pub fn judge_exit(exit: u64) -> core.Verdict { held(exit == 0, "exit code $exit", "./build.sh exited $exit") }
+
+priv fn found(pattern: str, lines: Vec<str>) -> Vec<str> fails { core.Problem } {
+    let matcher = core.rules.matcher(pattern)?
+    let out: Vec<str> = []
+    for line in lines { if matcher.captures(line) is .Some(one) { out.push((one.text(line, 1) ?? line).clone()) } }
+    out
+}
+
+pub fn game_symbols(printed_by_nm: str) -> Vec<str> fails { core.Problem } { found(SYMBOL_OF_GAME_CODE, printed_by_nm.lines())? }
+
+pub fn game_objects(printed_by_ninja: str) -> u64 fails { core.Problem } { found(OBJECT_OF_GAME_CODE, printed_by_ninja.replace("\n", " ").split(" "))?.len() }
+
+pub fn libraries(printed_by_otool: str) -> Vec<str> fails { core.Problem } { found(LIBRARY, printed_by_otool.lines())? }
+
+pub fn macos_floor(printed_by_otool: str) -> Option<str> {
+    let is_in_command = false
+    for line in printed_by_otool.lines() {
+        if line.contains(LOAD_COMMAND_WITH_FLOOR) { is_in_command = true }
+        let words = [word.clone() for word in line.split(" ") if !word.is_empty()]
+        if is_in_command && words.len() > 1 && words[0] == "minos" { return .Some(words[1].clone()) }
+    }
+    .None
+}
+
+pub fn sha1_texts(program: [u8], wanted: values.Xbe) -> Vec<str> {
+    let all: Vec<str> = [wanted.sha1.clone()]
+    for patched in wanted.also_accepted { all.push(patched.sha1.clone()) }
+    [sha1.clone() for sha1 in all if !sha1.is_empty() && std.bytes.find(program, 0, program.len(), sha1) < program.len()]
+}

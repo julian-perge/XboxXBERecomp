@@ -5,6 +5,71 @@ test "a test without a check fails" {
     assert Checks.new().verdict(mut place) == .Fail("it compared nothing")
 }
 
+priv fn started(only: Option<str>, cases: Vec<str>) -> (Vec<str>, core.Verdict) {
+    let place = live.place.Place.of("sdk", "one")
+    let c = Checks.only(only)
+    let out: Vec<str> = []
+    for case in cases {
+        if !c.starts(case) { continue }
+        out.push(case.clone())
+        c.that(true, "")
+    }
+    (out, c.verdict(mut place))
+}
+
+test "a test starts all of its cases, or the named one, and a name without a case fails" {
+    let cases: Vec<str> = ["one", "two", "three"]
+    assert started(.None, cases) == (["one", "two", "three"], .passed(3))
+    assert started(.Some("two"), cases) == (["two"], .passed(1))
+    assert started(.Some("tw"), cases) == ([], .Fail("no case `tw`. The cases are one, two, three"))
+    assert started(.Some("two"), []) == ([], .Fail("no case `two`. This test has no cases"))
+}
+
+priv fn a_long_and_a_short_case(only: Option<str>) -> core.Verdict {
+    let place = live.place.Place.of("sdk", "one")
+    let c = Checks.only(only)
+    if c.starts("long") { c.that(true, "") }
+    if c.starts_only_by_its_name("short") { c.that(false, "the short case ran") }
+    c.verdict(mut place)
+}
+
+test "a short form of a case starts by its name, and a whole test leaves it out" {
+    for only in [Option<str>.None, .Some("long")] { assert a_long_and_a_short_case(only) == .passed(1) }
+    assert a_long_and_a_short_case(.Some("short")) == .Fail("the short case ran")
+    assert a_long_and_a_short_case(.Some("shor")) == .Fail("no case `shor`. The cases are long, short")
+}
+
+test "a part that ran beside others counts for its own case" {
+    let place = live.place.Place.of("sdk", "one")
+    let (c, full, empty) = (Checks.new(), Checks.new(), Checks.new())
+    full.that(true, "")
+    assert c.starts("full") && c.starts("empty")
+    c.add_to("full", full)
+    c.add_to("empty", empty)
+    assert c.verdict(mut place) == .Fail("the case `empty` compared nothing")
+}
+
+priv fn with_an_empty_case(only: Option<str>, shared_is_right: bool) -> core.Verdict {
+    let place = live.place.Place.of("sdk", "one")
+    let c = Checks.only(only)
+    c.that(shared_is_right, "a check before the cases")
+    if c.starts("full") { c.that(true, "") }
+    let _ = c.starts("empty")
+    c.ends_the_case()
+    let part = Checks.new()
+    part.that(shared_is_right, "a check after the cases")
+    c.add(part)
+    c.verdict(mut place)
+}
+
+test "a case that compares nothing fails, also beside checks that belong to no case" {
+    for only in [Option<str>.None, .Some("empty")] {
+        assert with_an_empty_case(only, true) == .Fail("the case `empty` compared nothing")
+        assert with_an_empty_case(only, false) == .Fail("the case `empty` compared nothing (and 2 more)")
+    }
+    assert with_an_empty_case(.Some("full"), true) == .passed(3)
+}
+
 test "the verdict has the count, or the first wrong check, and the log has every one" {
     let place = live.place.Place.of("sdk", "one")
     let c = Checks.new()

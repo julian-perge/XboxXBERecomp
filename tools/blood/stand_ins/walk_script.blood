@@ -1,0 +1,172 @@
+namespace stand_ins.walk_script
+
+pub struct Answer { pub took: f64, pub got: core.walk.Got }
+
+priv fn numbers(text: str) -> Vec<u64> { [std.num.parse_u64(one) ?? 0 for one in text.split(",")] }
+
+priv fn got(what: str) -> core.walk.Got fails { core.Problem } {
+    if (try std.text.strip_prefix(what, "chosen ")) is .Ok(name) { return .Chosen(.Some(name)) }
+    if (try std.text.strip_prefix(what, "drawn ")) is .Ok(seen) {
+        let draws = std.text.strip_suffix(seen, " bars") ?? seen
+        return .Drawn { draws: numbers(draws), has_bars: draws != seen }
+    }
+    match what {
+        "yes" => .Answer(true),
+        "no" => .Answer(false),
+        "refused" => .Refused("refused"),
+        "stopped" => .Stopped("the game stopped"),
+        "nothing" => .Chosen(.None),
+        _ => fail core.Problem { why: "`$what` is no answer" },
+    }
+}
+
+/// Each line has the seconds that a call takes, its answer, and for equal lines `*` and their number. The last answer stays.
+pub fn answers(text: str) -> Vec<Answer> fails { core.Problem } {
+    let out: Vec<Answer> = []
+    for line in text.trim().lines() {
+        let words = line.trim().split(" ")
+        let times: u64 = 1
+        if (try std.text.strip_prefix(words[words.len() - 1], "*")) is .Ok(count) {
+            times = std.num.parse_u64(count) catch { _ => fail core.Problem { why: "`$line` has no number of times" } }
+            words.truncate(words.len() - 1)
+        }
+        let took = std.num.parse_f64(words[0]) catch { _ => fail core.Problem { why: "`$line` does not begin with seconds" } }
+        for _ in 0..times { out.push(Answer { took, got: got(std.text.join(words[1..].to_vec(), " "))? }) }
+    }
+    if out.is_empty() { fail core.Problem { why: "the script has no answer" } }
+    out
+}
+
+priv struct Scene { answers: Vec<Answer>, given: u64 = 0, now: f64 = 0.0, last_ended: f64 = 0.0, mark: str = "", said: Vec<str> = [], calls: Vec<core.record.Call> = [] }
+
+pub struct Told { pub said: Vec<str>, pub calls: Vec<core.record.Call> }
+
+priv fn as_a_log_rounds(time: f64) -> f64 { std.num.parse_f64(std.text.fmt_f64_fixed(time, 2)) ?? time }
+
+priv fn call(at: f64, took: f64, words: Vec<str>, got: core.walk.Got) -> core.record.Call {
+    let reply = match got { .Answer(matched) => "{\"matched\": $matched}", .Refused(why) | .Stopped(why) => why.clone(), _ => "" }
+    core.record.Call { at: as_a_log_rounds(at), took: as_a_log_rounds(took), words: words.clone(), reply, is_answer: got is .Answer(_) }
+}
+
+priv fn Scene.say(mut s: Scene, what: str) {
+    s.said.push("+${std.text.fmt_f64_fixed(s.now - s.last_ended, 2)} $what${s.mark}")
+    s.mark = ""
+    s.last_ended = s.now
+}
+
+priv fn Scene.ask(mut s: Scene, what: str) -> core.walk.Got {
+    s.say(what)
+    let answer = s.answers[std.num.min(s.given, s.answers.len() - 1)]
+    s.given += 1
+    s.now += answer.took
+    s.last_ended = s.now
+    answer.got.clone()
+}
+
+priv fn Scene.ask_the_bridge(mut s: Scene, words: Vec<str>) -> core.walk.Got {
+    let at = s.now
+    let got = s.ask(std.text.join(words, " "))
+    s.calls.push(call(at, s.now - at, words, got))
+    got
+}
+
+priv fn Scene.walk(mut s: Scene, walk: values.Walk, run: values.Run) -> bool {
+    let walker = core.walk.Walker.of(walk, run)
+    let got: core.walk.Got = .Nothing
+    loop {
+        let next = walker.next(s.now, got)
+        got = .Nothing
+        match next {
+            .Ask(call) => got = s.ask_the_bridge(call.words()),
+            .Sleep(time) => s.now += time.count,
+            .Mark(name) => s.mark = " at $name",
+            .Pulse { word, hold, rest } => {
+                s.say("pad $word")
+                s.now += hold.count
+                s.say("pad NONE")
+                s.now += rest.count
+            }
+            .LookForControl { controls, captures, .. } => got = s.ask("look for ${std.text.join([control.name.clone() for control in controls], ", ")} in $captures captures"),
+            .LookBack { captures, .. } => got = s.ask("look back $captures"),
+            .Finished => { s.mark = ""; return true }
+            .Missed(_) => return false,
+        }
+    }
+}
+
+pub fn told(parts: Vec<core.walk_calls.Part>, run: values.Run, answers: Vec<Answer>) -> Told {
+    let s = Scene { answers: answers.clone() }
+    let end = "arrived"
+    for part in parts {
+        let goes_on = match part {
+            .Walk(walk) => s.walk(walk, run),
+            .One(words) => s.ask_the_bridge(words) is .Answer(_),
+        }
+        if !goes_on { end = "missed"; break }
+    }
+    s.said.push(end)
+    Told { said: s.said.clone(), calls: s.calls.clone() }
+}
+
+const FRAME: core.walk_calls.Part = .One(["frame"])
+
+priv fn is_closed() -> core.walk_calls.Part { .One(core.walk.Call.Wait { until: "live_dialogue", time: values.Frames { count: 1 } }.words()) }
+
+pub struct Visit { pub run: values.Run, pub parts: Vec<core.walk_calls.Part> }
+
+pub fn Visit.of(name: str) -> Visit fails { core.Problem } {
+    let bustinout = stand_ins.walks.bustinout()
+    let urbz = stand_ins.walks.urbz()
+    match name {
+        "new-family" => Visit { run: bustinout, parts: [.Walk(stand_ins.walks.NEW_FAMILY), FRAME, .Walk(stand_ins.walks.CLOSE_MESSAGE), is_closed()] },
+        "new-family-with-its-message" => Visit { run: bustinout, parts: [.Walk(stand_ins.walks.NEW_FAMILY), FRAME] },
+        "saved-family" => Visit { run: bustinout, parts: [.Walk(stand_ins.walks.SAVED_FAMILY), FRAME] },
+        "speed" => Visit { run: bustinout, parts: [.Walk(stand_ins.walks.NEW_FAMILY), .Walk(stand_ins.walks.TO_MORNING), FRAME] },
+        "trip" => Visit { run: bustinout, parts: [.Walk(stand_ins.walks.TO_TRIP), .Walk(stand_ins.walks.TO_DESTINATION)] },
+        "room" => Visit { run: urbz, parts: [.Walk(stand_ins.walks.TO_ROOM), FRAME] },
+        "room-alone" => Visit { run: urbz, parts: [.Walk(stand_ins.walks.TO_ROOM)] },
+        "city" => Visit { run: urbz, parts: [.Walk(stand_ins.walks.TO_ROOM), .Walk(stand_ins.walks.PAGES), .Walk(stand_ins.walks.NAMES), .Walk(stand_ins.walks.TO_CITY)] },
+        _ => fail core.Problem { why: "no visit has the name $name" },
+    }
+}
+
+@derive(cli.Command)
+pub struct Options {
+    /// The walks to take, such as new-family or room
+    @cli.Command(positional: true)
+    visit: str
+    /// The file with the answers of the bridge
+    @cli.Command(positional: true)
+    file: str
+}
+
+pub fn run(options: Options) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let visit = Visit.of(options.visit)?
+    let lines = told(visit.parts, visit.run, answers(host.files.read_text(options.file)?)?).said
+    stand_ins.say("${std.text.join(lines, "\n")}\n")?
+    0
+}
+
+@derive(cli.Command)
+pub struct LogOptions {
+    /// The walks that the log holds, such as new-family or room
+    @cli.Command(positional: true)
+    visit: str
+    /// The log of a driver with its calls of xbe-drive
+    @cli.Command(positional: true)
+    file: str
+    /// Stop after the first picture, because the driver measures after it
+    to_frame: bool
+}
+
+pub fn follow_log(options: LogOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let visit = Visit.of(options.visit)?
+    let calls = core.old_evidence.calls(host.files.read_text(options.file)?)
+    if options.to_frame {
+        for i in 0..calls.len() { if calls[i].words[0] == "frame" { calls.truncate(i + 1); break } }
+    }
+    match core.walk_calls.judge(visit.parts, visit.run, calls) {
+        .Pass { .. } => { stand_ins.say("${calls.len()} calls\n")?; 0 }
+        verdict => { stand_ins.say("$verdict\n")?; 1 }
+    }
+}

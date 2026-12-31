@@ -1,0 +1,235 @@
+namespace core.aspect
+
+priv fn grey(width: i64, height: i64, at: (i64, i64) -> u8) -> image.Image {
+    let pixels: Vec<u8> = []
+    for y in 0..height {
+        for x in 0..width {
+            let light = at(x, y)
+            for channel in [light, light, light, 255] { pixels.push(channel) }
+        }
+    }
+    image.Image { w: width.to_u32(), h: height.to_u32(), pixels: move pixels }
+}
+
+priv fn holds(box: values.Box, x: i64, y: i64) -> bool { x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height }
+
+priv fn with_box(window: values.Size, box: values.Box) -> image.Image { grey(window.width, window.height) { x, y => if holds(box, x, y) { 200 } else { 0 } } }
+
+/// The box is the one around the ellipse.
+priv fn with_ellipse(window: values.Size, box: values.Box) -> image.Image {
+    grey(window.width, window.height) { x, y => {
+        let (across, down) = ((2 * (x - box.x) + 1 - box.width) * box.height, (2 * (y - box.y) + 1 - box.height) * box.width)
+        let radius = box.width * box.height
+        if across * across + down * down <= radius * radius { 200 } else { 0 }
+    } }
+}
+
+priv fn size(width: i64, height: i64) -> values.Size { values.Size { width, height } }
+
+priv fn box(x: i64, y: i64, width: i64, height: i64) -> values.Box { values.Box { x, y, width, height } }
+
+test "the picture of each shape is right to the pixel in a window of each shape" {
+    for (shape, window, expected) in [
+        ("21:9", size(1920, 1080), box(0, 129, 1920, 823)),
+        ("32:9", size(1920, 1080), box(0, 270, 1920, 540)),
+        ("16:9", size(1920, 1080), box(0, 0, 1920, 1080)),
+        ("16:10", size(1920, 1080), box(96, 0, 1728, 1080)),
+        ("4:3", size(1920, 1080), box(240, 0, 1440, 1080)),
+        ("16:9", size(3440, 1440), box(440, 0, 2560, 1440)),
+        ("21:9", size(3440, 1440), box(40, 0, 3360, 1440)),
+        ("16:9", size(5120, 1440), box(1280, 0, 2560, 1440)),
+        ("16:9", size(1281, 720), box(0, 0, 1280, 720)),
+        ("4:3", size(1281, 720), box(160, 0, 960, 720)),
+    ] {
+        let .Some(aspect) = named(shape) else { assert shape == "a known shape"; continue }
+        assert picture_box(aspect, .Bars, window) == expected
+        for fit in [values.Fit.Stretch, values.Fit.Fill] { assert picture_box(aspect, fit, window) == box(0, 0, window.width, window.height) }
+    }
+    assert named("5:4") == .None && named("") == .None
+}
+
+test "the lit box of a drawn 21:9 picture in a 16:9 window is the expected box" {
+    let window = size(480, 270)
+    let expected = picture_box(.TwentyOneNine, .Bars, window)
+    assert expected == box(0, 32, 480, 206)
+    assert core.picture.lit_box(with_box(window, expected)) == .Some(expected)
+}
+
+test "the setting auto takes 16:9 from a window of 3:2 on, and each named shape but 4:3 is 16:9" {
+    assert box_of_setting("auto", size(1080, 720)) == box(0, 56, 1080, 608)
+    assert box_of_setting("auto", size(1079, 720)) == box(60, 0, 960, 720)
+    assert box_of_setting("4:3", size(1280, 720)) == box(160, 0, 960, 720)
+    for setting in ["16:10", "16:9", "21:9", "32:9"] { assert box_of_setting(setting, size(1680, 720)) == box(200, 0, 1280, 720) }
+}
+
+priv layer Pictures(move pictures: Vec<(str, image.Image)>): core.evidence.Evidence {
+    fn names() -> Vec<str> { [name.clone() for (name, _) in pictures] }
+    fn text(file: str) -> str fails { core.evidence.Absent } { fail core.evidence.Absent { field: file.clone() } }
+    fn picture(file: str) -> image.Image fails { core.evidence.Absent } {
+        for (name, picture) in pictures { if name == file { return picture.clone() } }
+        fail core.evidence.Absent { field: file.clone() }
+    }
+}
+
+priv fn start(pictures: Vec<core.record.Picture>) -> core.record.Start {
+    core.record.Start {
+        name: "first", renderer: .None, log: .None, stage: .None, calls: .None, marks: .None, walks: .None, states: .None, pictures: pictures.clone(),
+        panel: .None, saved_settings: .None, cursor: .None, quit: .None, stopped: .None, speed: .None, disturbed: .None,
+    }
+}
+
+priv fn taken(name: str, setting: str, window: values.Size) -> core.record.Picture {
+    core.record.Picture {
+        name: name.clone(), file: "$name.png", taken_as: .Present, draws: .None, draw_count: .None,
+        shown: .Some(core.record.Shown { window, frame: .None, renderer: "vulkan", settings: [values.Setting { key: "resolution", value: "4:3" }, values.Setting { key: SETTING, value: setting.clone() }] }),
+    }
+}
+
+const WINDOW: values.Size = values.Size { width: 320, height: 180 }
+
+priv fn limit(value: f64) -> values.Limit { values.Limit { value, direction: .AtMost, accepted: .NotAccepted, limits: "pixels" } }
+
+priv fn verdict(pictures: Vec<core.record.Picture>, boxes: u64) -> core.Verdict fails { core.evidence.Absent } {
+    let four_three = with_box(WINDOW, box(40, 0, 240, 180))
+    let panel = with_box(WINDOW, box(0, 0, 320, 180))
+    provide { Pictures([("box 1.png", four_three.clone()), ("box 2.png", panel.clone()), ("panel.png", panel)]) } {
+        judge_boxes(start(pictures), values.BoxRule { offset: limit(2.0), smaller: limit(4.0) }, boxes)?
+    }
+}
+
+test "each display setting is judged by its own box, and other pictures are not" {
+    assert verdict([taken("box 1", "4:3", WINDOW), taken("panel", "4:3", WINDOW), taken("box 2", "auto", WINDOW)], 2)?
+        == core.Verdict.passed(2).saw("4:3: x 0 pixels (at most 2), y 0 pixels (at most 2), width 0 pixels (at most 4), height 0 pixels (at most 4); auto: x 0 pixels (at most 2), y 0 pixels (at most 2), width 0 pixels (at most 4), height 0 pixels (at most 4)")
+}
+
+test "a picture that did not follow its setting fails with its name" {
+    assert verdict([taken("box 1", "4:3", WINDOW), taken("box 2", "4:3", WINDOW)], 2)? is .Fail(why)
+        && why == "box 2: aspect_ratio 4:3: picture 320x180 at x=0 y=0, expected 240x180 at x=40 y=0: its x is after the expected one by -40 pixels (at most 2), and less than 0 fails too"
+}
+
+test "a window of another size, or a missing display setting, fails" {
+    assert verdict([taken("box 1", "4:3", size(640, 360))], 1)? is .Fail(why) && why == "box 1: the picture is 320x180, the window was set to 640x360"
+    assert verdict([taken("box 1", "4:3", WINDOW)], 2)? is .Fail(why) && why == "1 pictures of display settings, expected 2"
+}
+
+test "a record without the window, the setting or the pictures cannot be judged" {
+    let without_window = core.record.Picture { shown: .None, ..taken("box 1", "4:3", WINDOW) }
+    assert (try verdict([without_window], 1)) == .Err(core.evidence.Absent { field: "the window of box 1" })
+    let without_setting = core.record.Picture { shown: .Some(core.record.Shown { window: WINDOW, frame: .None, renderer: "vulkan", settings: [] }), ..taken("box 1", "4:3", WINDOW) }
+    assert (try verdict([without_setting], 1)) == .Err(core.evidence.Absent { field: "aspect_ratio of box 1" })
+    assert (try verdict([taken("panel", "4:3", WINDOW)], 1)) == .Err(core.evidence.Absent { field: "a picture for each display setting" })
+    assert (try verdict([taken("box 3", "4:3", WINDOW)], 1)) == .Err(core.evidence.Absent { field: "box 3.png" })
+}
+
+const NARROW: values.Size = values.Size { width: 320, height: 180 }
+const WIDE: values.Size = values.Size { width: 420, height: 180 }
+
+test "a round part is round in both pictures, wherever its anchor holds it" {
+    for (anchor, x, moved) in [(Anchor.Left, 20i64, 20i64), (Anchor.Centre, 140, 190), (Anchor.Right, 260, 360)] {
+        let compared = compare(with_ellipse(NARROW, box(x, 60, 48, 48)), with_ellipse(WIDE, box(moved, 60, 48, 48)), box(x - 10, 50, 68, 68), anchor)?
+        assert compared.narrow == Region { lit: .Some(box(x, 60, 48, 48)), width_to_height: .Some(1.0) }
+        assert compared.wide == Region { lit: .Some(box(moved, 60, 48, 48)), width_to_height: .Some(1.0) }
+    }
+}
+
+test "a circle that is stretched by 4/3 is reported with that ratio" {
+    let compared = compare(with_ellipse(NARROW, box(136, 60, 48, 48)), with_ellipse(WIDE, box(178, 60, 64, 48)), box(120, 50, 80, 68), .Centre)?
+    assert compared.narrow.width_to_height == .Some(1.0)
+    assert compared.wide.width_to_height == .Some(4.0 / 3.0)
+}
+
+test "a part that reaches the edge of the region has no shape, and one at the edge of the picture has" {
+    for stretched in [box(150, 60, 80, 48), box(190, 60, 80, 48), box(186, 30, 48, 80), box(186, 70, 48, 80)] {
+        let cut = region_of(with_ellipse(WIDE, stretched), box(180, 50, 60, 68))
+        assert cut.lit.is_some() && cut.width_to_height == .None
+    }
+    for (corner, part) in [(box(0, 0, 30, 20), box(0, 0, 40, 40)), (box(390, 160, 30, 20), box(380, 140, 40, 40))] {
+        assert region_of(with_box(WIDE, corner), part) == Region { lit: .Some(corner), width_to_height: .Some(1.5) }
+    }
+    assert region_of(with_box(WIDE, box(0, 0, 0, 0)), box(0, 0, 40, 40)) == Region { lit: .None, width_to_height: .None }
+}
+
+test "a region follows a picture of twice the height" {
+    let compared = compare(with_box(NARROW, box(270, 20, 30, 20)), with_box(size(840, 360), box(740, 40, 60, 40)), box(260, 10, 50, 40), .Right)?
+    assert compared.wide == Region { lit: .Some(box(740, 40, 60, 40)), width_to_height: .Some(1.5) }
+}
+
+priv fn scene(window: values.Size, shift: i64, more: u8) -> image.Image {
+    grey(window.width, window.height) { x, y => if x < shift || x >= window.width - shift { 255 } else { ((x - shift + y) % 200).to_u8() + more } }
+}
+
+test "the middle of the wider picture is compared, and its sides are not" {
+    let region_of_all = box(0, 0, 320, 180)
+    assert compare(scene(NARROW, 0, 0), scene(WIDE, 50, 0), region_of_all, .Centre)?.centre_difference == 0.0
+    assert compare(scene(NARROW, 0, 0), scene(WIDE, 50, 3), region_of_all, .Centre)?.centre_difference == 3.0
+    assert compare(scene(NARROW, 0, 0), scene(NARROW, 0, 0), region_of_all, .Centre)?.centre_difference == 0.0
+}
+
+priv fn plain(size: values.Size, light: u8) -> image.Image {
+    image.Image { w: size.width.to_u32(), h: size.height.to_u32(), pixels: Vec.filled((4 * size.width * size.height).to_u64(), light) }
+}
+
+priv fn refusal(narrow: values.Size, wide: values.Size, part: values.Box) -> str {
+    if (try compare(plain(narrow, 0), plain(wide, 0), part, .Left)) is .Err(problem) { problem.why } else { "no refusal" }
+}
+
+test "pictures of the wrong shape and a region outside are refused" {
+    let part = box(0, 0, 10, 10)
+    assert refusal(size(240, 180), WIDE, part) == "the first picture must be 16:9, and it is 240x180"
+    assert refusal(NARROW, size(240, 180), part) == "the second picture must be at least as wide as 16:9, and it is 240x180"
+    assert refusal(size(142, 80), size(142, 80), part) == "no refusal" && refusal(size(144, 80), size(144, 80), part).starts_with("the first picture ")
+    for outside in [box(-1, 0, 10, 10), box(0, 0, 0, 10), box(311, 0, 10, 10), box(0, 171, 10, 10), box(std.i64.MAX, 0, 1, 1)] {
+        assert refusal(NARROW, WIDE, outside).starts_with("the region ")
+    }
+}
+
+test "a sheet has the pictures at the height of the lowest one, under their names and sizes" {
+    let made = sheet([("a", with_box(size(100, 60), box(0, 0, 100, 60))), ("b.png", with_box(size(280, 120), box(0, 0, 280, 120)))])?
+    let top = (GAP + 2 * core.letters.LINE).to_i64()
+    assert core.picture.size_of(made) == size(8 + 100 + 8 + 140 + 8, top + 60 + 8)
+    for (x, y, light) in [(8i64, 0i64, 200u8), (107, 59, 200), (108, 0, PAPER), (116, 0, 200), (255, 59, 200), (256, 0, PAPER), (8, 60, PAPER)] {
+        assert made.pixels[4 * ((top + y) * made.w.to_i64() + x).to_u64()] == light
+    }
+    for (text, x, y) in [("a", 8u64, 8u64), ("100x60", 8, 26), ("b.png", 116, 8), ("280x120", 116, 26)] { assert shows(made, text, x, y) }
+    assert !shows(made, "b", 8, 8)
+}
+
+test "a name that is wider than its picture gets its whole width" {
+    let made = sheet([("a long name.png", with_box(size(4, 20), box(0, 0, 4, 20)))])?
+    assert made.w.to_u64() == 2 * GAP + core.letters.width("a long name.png")
+    assert shows(made, "A LONG NAME.PNG", 8, 8)
+}
+
+test "a sheet without a picture is refused" {
+    assert (try sheet([])) is .Err(problem) && problem.why == "a sheet needs a picture"
+}
+
+priv fn lettering(text: str) -> image.Image {
+    let on = plain(size(core.letters.width(text).to_i64(), 14), PAPER)
+    core.letters.draw(mut on, text, 0, 0)
+    on
+}
+
+priv fn shows(on: view image.Image, text: str, x: u64, y: u64) -> bool {
+    let wanted = lettering(text)
+    let width = wanted.w.to_u64()
+    for row in 0..14 {
+        for column in 0..width {
+            if wanted.pixels[4 * (row * width + column)] != on.pixels[4 * ((y + row) * on.w.to_u64() + x + column)] { return false }
+        }
+    }
+    true
+}
+
+test "each letter has a drawing of its own, and another character is a block" {
+    let known = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:/ %"
+    let drawings: Vec<Vec<u8>> = []
+    for i in 0..known.len() {
+        let drawing = lettering(known[i..i + 1].clone()).pixels.clone()
+        assert !drawings.contains(drawing)
+        drawings.push(drawing)
+    }
+    let ink = [[byte for byte in drawing if byte == 255].len() for drawing in drawings]
+    assert ink[known.len() - 2] == 0 && ink[known.len() - 1] == 3 * 10 * 14
+    assert shows(lettering("a-z"), "A-Z", 0, 0)
+}

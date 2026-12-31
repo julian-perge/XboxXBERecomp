@@ -1,0 +1,197 @@
+namespace host.stage
+
+const PID: u64 = 4242
+
+layer WithAProcess(move program: str): host.system.System needs { host.system.System } {
+    fn processes() -> Vec<host.system.Process> fails { core.Problem } { [host.system.Process { pid: PID, program: program.clone() }] }
+    ..
+}
+
+layer KeepsEveryFolder: std.sys.Fs needs { std.sys.Fs } {
+    fn remove_tree(_path: str) fails { std.sys.IoError } {}
+    ..
+}
+
+priv fn library() -> str { match std.os.target() { .MacOs => "Game.dylib", .Windows => "Game.dll", _ => "Game.so" } }
+
+priv fn name_of_program() -> str { if std.os.target() is .Windows { "Game.exe" } else { "Game" } }
+
+priv fn built(root: str) -> Contents needs { std.sys.Fs } fails { core.Problem } {
+    let program = "$root/built/${name_of_program()}"
+    host.files.write(program, "a program")?
+    host.files.write("$root/built/${library()}", "a library")?
+    host.files.write("$root/checkout/assets/default.xbe", "a made-up XBE")?
+    Contents { program }
+}
+
+test "a stage lies inside out/check of the checkout" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        host.files.make_folder("$root/out/check")?
+        assert Stage.of(root, "household")?.folder() == "$root/out/check/household"
+        assert Stage.of(root, "household/vulkan")?.folder() == "$root/out/check/household/vulkan"
+        for name in ["", ".", "..", "../check2", "../Check/household", "../../assets", "household/../..", "/", "a//b", "a/b/c", "C:", "..\\assets"] { assert (try Stage.of(root, name)).is_err() }
+    }
+}
+
+const FILE_OF_THE_OWNER: str = "a file of the owner"
+
+test "a link in the way to a stage is refused by its name, and nothing behind it is read or deleted" {
+    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let has_case = host.files.has_case(root)?
+        let cases: Vec<(str, str, str)> = [
+            ("out", "out", "check/drive/inner"), ("OUT", "out", "check/drive/inner"), ("out/check", "out/check", "drive/inner"), ("out/CHECK", "out/check", "drive/inner"),
+            ("out/check/drive", "out/check/drive", "inner"), ("out/check/Drive", "out/check/drive", "inner"), ("out/check/drive/inner", "out/check/drive/inner", ""),
+        ]
+        for i in 0..cases.len() {
+            let (link, named, below) = cases[i].clone()
+            if has_case && link != named { continue }
+            let checkout = "$root/checkout-$i"
+            let outside = "$checkout-outside"
+            let kept = std.path.join(std.path.join(outside, below), FILE_OF_THE_OWNER)
+            host.files.write(kept, FILE_OF_THE_OWNER)?
+            host.files.write(std.path.join(std.path.join(outside, below), PID_FILE), "no pid file")?
+            host.files.make_folder(checkout)?
+            let made_before_the_link = Stage.of(checkout, "drive/inner")?
+            host.files.make_folder(host.files.parent("$checkout/$link"))?
+            host.system.System.link_folder("$checkout/$link", outside)?
+            let refused = Option<core.Problem>.Some(core.Problem { why: "$checkout/$named is a link. A check wipes its stage, so it would delete what is behind the link: put a real folder there" })
+            assert (try Stage.of(checkout, "drive/inner")).err() == refused
+            assert (try made_before_the_link.wipe()).err() == refused
+            assert (try made_before_the_link.fill(Contents { program: "$root/built/${name_of_program()}" }, .Cold)).err() == refused
+            assert games_left(checkout)?.is_empty()
+            assert host.files.read_text(kept)? == FILE_OF_THE_OWNER
+        }
+    }
+}
+
+test "a stage holds the program, its library, the settings, the hard disk and the script" {
+    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let contents = built(root)?
+        host.files.set_modified(contents.program, 0)?
+        host.files.write("$root/save/UDATA/family", "a family")?
+        let stage = Stage.of("$root/checkout", "household")?
+        stage.fill(Contents { settings: .Some("fps_cap = 60\n"), hard_disk: .Some("$root/save"), launcher_script: .Some("wait 1000\n"), ..contents.clone() }, .Cold)?
+        let names = host.files.names(stage.folder())?
+        names.sort()
+        let wanted: Vec<str> = [name_of_program(), library(), "assets", "cap", "hdd", "launcher.txt", "settings.toml"]
+        wanted.sort()
+        assert names == wanted
+        assert stage.program() == "${stage.folder()}/${name_of_program()}" && stage.library() == "${stage.folder()}/${library()}"
+        assert host.files.read_text(stage.program())? == "a program" && host.files.read_text(stage.library())? == "a library"
+        assert host.files.stat(stage.program())?.modified == host.files.stat(contents.program)?.modified
+        assert host.files.stat(stage.library())?.modified.ns > host.files.stat(stage.program())?.modified.ns
+        assert host.files.read_text("${stage.folder()}/hdd/UDATA/family")? == "a family"
+        assert host.files.read_text("${stage.data()}/settings.toml")? == "fps_cap = 60\n"
+        assert stage.launcher_script() == .Some("${stage.folder()}/launcher.txt")
+        assert host.files.read_text("${stage.game_files()}/default.xbe")? == "a made-up XBE"
+        assert !stage.is_app() && !stage.builds_code_first()
+    }
+}
+
+test "a stage without a library gets the compiler, but not the work of an earlier start" {
+    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let contents = Contents { code: .Compiler, xbe: .Bytes(std.bytes.of_str("another XBE")), ..built(root)? }
+        let stage = Stage.of("$root/checkout", "firststart")?
+        assert (try stage.fill(contents, .Cold)) is .Err(core.Problem { why }) && why.starts_with("no compiler folder at ")
+        stage.wipe()?
+        let translator = if std.os.target() is .Windows { "xbe_recomp.exe" } else { "xbe_recomp" }
+        host.files.write("$root/built/compiler/$translator", "a translator")?
+        host.files.write("$root/built/compiler/include/cpu/work", "a header")?
+        host.files.write("$root/built/compiler/work/Game/a.o", "an object")?
+        stage.fill(contents, .Cold)?
+        let found = host.files.below("${stage.folder()}/compiler")?
+        found.sort()
+        assert found == ["include/cpu/work", translator]
+        assert !host.files.is_there(stage.library())?
+        assert host.files.read_text("${stage.game_files()}/default.xbe")? == "another XBE"
+        assert host.files.read_text("$root/checkout/assets/default.xbe")? == "a made-up XBE"
+    }
+}
+
+test "a program that is not built, or has no library, fills no stage" {
+    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let contents = built(root)?
+        host.files.remove_file("$root/built/${library()}")?
+        let stage = Stage.of("$root/checkout", "household")?
+        assert (try stage.fill(contents, .Cold)) == .Err(core.Problem { why: "no game code library at $root/built/${library()}: build the game first" })
+        stage.wipe()?
+        host.files.remove_file(contents.program)?
+        assert (try stage.fill(contents, .Cold)) == .Err(core.Problem { why: "no built program at $root/built/${name_of_program()}: build the game first" })
+    }
+}
+
+test "a stage that is not empty is not filled, and a wipe that leaves something fails" {
+    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let contents = built(root)?
+        let stage = Stage.of("$root/checkout", "household")?
+        host.files.write("${stage.folder()}/old", "an old file")?
+        assert (try stage.fill(contents, .Cold)) == .Err(core.Problem { why: "${stage.folder()} still holds old: a stage is wiped before it is filled" })
+        let kept = provide { KeepsEveryFolder } { try stage.wipe() }
+        assert kept == .Err(core.Problem { why: "${stage.folder()} is still there after it was deleted" })
+        stage.wipe()?
+        assert !host.files.is_there(stage.folder())?
+        stage.fill(contents, .Cold)?
+    }
+}
+
+test "a game that is left stops the wipe of every stage, and the same pid of another program does not" {
+    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let contents = built(root)?
+        let left = Stage.of("$root/checkout", "household/vulkan")?
+        left.fill(contents, .Cold)?
+        left.note_pid(Left { pid: PID, program: left.program() })?
+        let other = Stage.of("$root/checkout", "speed")?
+        provide { WithAProcess(left.program()) } {
+            assert games_left("$root/checkout")? == [Left { pid: PID, program: left.program() }]
+            for stage in [left.clone(), other.clone()] {
+                assert (try stage.wipe()) == .Err(core.Problem { why: "a game of an earlier run is left: pid $PID (${left.program()}). End it, then start again" })
+            }
+        }
+        assert host.files.is_there(left.program())?
+        provide { WithAProcess("/usr/bin/another-program") } {
+            assert games_left("$root/checkout")?.is_empty()
+            other.wipe()?
+        }
+        left.forget_pid()?
+        provide { WithAProcess(left.program()) } { assert games_left("$root/checkout")?.is_empty() }
+    }
+}
+
+test "a pid file that names no game stops a wipe" {
+    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        host.files.write("$root/out/check/speed/$PID_FILE", "{\"pid\": 42")?
+        assert (try Stage.of(root, "speed")?.wipe()) is .Err(core.Problem { why }) && why.ends_with("$PID_FILE names no game: remove it when no game of an earlier run is left")
+    }
+}

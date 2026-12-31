@@ -1,0 +1,37 @@
+namespace host.evidence
+
+pub layer Folder(move root: str): core.evidence.Evidence needs { std.sys.Fs } {
+    fn names() -> Vec<str> { host.files.below(root) ?? [] }
+    fn text(file: str) -> str fails { core.evidence.Absent } {
+        let bytes = std.sys.Fs.read(std.path.join(root, file)) catch { _ => fail core.evidence.Absent { field: file.clone() } }
+        std.text.from_utf8_lossy(bytes)
+    }
+    fn picture(file: str) -> image.Image fails { core.evidence.Absent } {
+        let bytes = std.sys.Fs.read(std.path.join(root, file)) catch { _ => fail core.evidence.Absent { field: file.clone() } }
+        image.decode(bytes, image.Caps.default()) catch { _ => fail core.evidence.Absent { field: "picture in $file that can be read" } }
+    }
+}
+
+const RECORDS: str = "out/evidence"
+
+pub fn new_folder(checkout: str, mode: values.Mode, date: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let name = "${mode.name()}-${date.replace(":", "").replace(" ", "_")}"
+    let folder = std.path.join(checkout, "$RECORDS/$name")
+    let tries: u64 = 1
+    while host.files.is_taken(folder)? {
+        tries += 1
+        folder = std.path.join(checkout, "$RECORDS/$name-$tries")
+    }
+    host.files.make_folder(folder)?
+    folder
+}
+
+pub fn save(folder: str, record: core.record.Record) needs { std.sys.Fs } fails { core.Problem } {
+    host.files.write(std.path.join(folder, core.record.FILE), record.text())?
+}
+
+pub fn load(folder: str) -> Option<core.record.Record> needs { std.sys.Fs } fails { core.Problem } {
+    if !host.files.is_there(folder)? { fail core.Problem { why: "there is no folder $folder" } }
+    let file = std.path.join(folder, core.record.FILE)
+    if host.files.is_file(file)? { .Some(core.record.read(host.files.read_text(file)?)?) } else { .None }
+}

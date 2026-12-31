@@ -1,0 +1,144 @@
+namespace host.turn
+
+const THIRD_GAME: str = "Game-3 Deluxe"
+const OWN_GAME: u64 = 7
+const NINJA_FROM_NS: u64 = 3000000000
+const NINJA_TO_NS: u64 = 5000000000
+
+layer Computer(beside: str): host.system.System needs { std.sys.Clock } {
+    fn processes() -> Vec<host.system.Process> fails { core.Problem } {
+        let out: Vec<host.system.Process> = [host.system.Process { pid: 1, program: "/usr/lib/systemd/systemd" }, host.system.Process { pid: OWN_GAME, program: "/games/SimsBustinOut" }]
+        let now = std.sys.Clock.now()
+        if now >= NINJA_FROM_NS && now < NINJA_TO_NS { out.push(host.system.Process { pid: 9, program: beside.clone() }) }
+        out
+    }
+    fn load() -> Option<f64> { .Some(2.5) }
+    fn os() -> Option<str> { .None }
+    fn ask_to_end(pid: u64, how: values.Stop) fails { core.Problem } { fail not_here() }
+    fn exit_code(mut child: std.sys.IoChild) -> Option<u64> fails { core.Problem } { fail not_here() }
+    fn windows(pid: u64) -> host.system.Windows fails { core.Problem } { fail not_here() }
+    fn keep_awake(pid: u64) fails { core.Problem } { fail not_here() }
+    fn mute() fails { core.Problem } { fail not_here() }
+    fn put_sound_back() fails { core.Problem } { fail not_here() }
+    fn link_folder(link: str, to: str) fails { core.Problem } { fail not_here() }
+    fn is_link(path: str) -> bool fails { core.Problem } { fail not_here() }
+    fn remove_link(path: str) fails { core.Problem } { fail not_here() }
+    fn clone(from_path: str, to_path: str) fails { core.Problem } { fail not_here() }
+    fn program(path: str, build_folder: str, xbe: values.Xbe) -> core.record.Program fails { core.Problem } { fail not_here() }
+}
+
+priv fn not_here() -> core.Problem { core.Problem { why: "the watch of the turn does not need this" } }
+
+priv fn seen_in_ten_seconds() -> Vec<core.record.Disturbance> needs { host.system.System, std.sys.Clock } fails { core.Problem } {
+    let watch = Watch.begin(THIRD_GAME)
+    for _ in 0..100 {
+        watch.look([OWN_GAME]) catch { e => { let _ = watch.end(); fail e } }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    watch.end()
+}
+
+test "a compiler that starts and ends inside the measured time is seen, once in each second" {
+    let want: Vec<core.record.Disturbance> = [
+        core.record.Disturbance { at: 3.0, load: .Some(2.5), programs: ["/usr/bin/ninja"] },
+        core.record.Disturbance { at: 4.0, load: .Some(2.5), programs: ["/usr/bin/ninja"] },
+    ]
+    provide { std.sys.Clock.Test } { provide { Computer("/usr/bin/ninja") } { assert seen_in_ten_seconds()? == want } }
+}
+
+test "compilers of each system and another game disturb, and other programs do not" {
+    for program in ["clang++", "clang-18", "/usr/lib/gcc/cc1plus", "C:/tools/cl.exe", "ld.lld", "Urbz", "Urbz.exe", "SimsBustinOut"] {
+        provide { std.sys.Clock.Test } { provide { Computer(program) } { assert seen_in_ten_seconds()?.len() == 2 } }
+    }
+    for program in ["clangd", "bash", "code", "ninja-notes", "blood", "link-checker", ""] {
+        provide { std.sys.Clock.Test } { provide { Computer(program) } { assert seen_in_ten_seconds()? == [] } }
+    }
+}
+
+test "a compiler with a target before its name and a version after it disturbs, and a part of another word does not" {
+    let compilers: Vec<str> = [
+        "/usr/bin/x86_64-linux-gnu-g++-14", "x86_64-linux-gnu-ld.bfd", "aarch64-linux-gnu-gcc", "x86_64-w64-mingw32-gcc-13-posix", "arm-none-eabi-ar.exe", "llvm-ar-18", "avr-gcc", "ld.lld-18", "clang-cl-18.exe", "lld-link", "link.exe",
+        "cc1",
+    ]
+    for program in compilers { provide { std.sys.Clock.Test } { provide { Computer(program) } { assert seen_in_ten_seconds()?.len() == 2 } } }
+    for program in ["/usr/bin/clangd-18", "x86_64-linux-gnu-clangd", "x86_64-linux-gnu-", "my-gccx", "xgcc", "symbolic-link", "gcc-", "gcc-docs", "make-up", "-"] {
+        provide { std.sys.Clock.Test } { provide { Computer(program) } { assert seen_in_ten_seconds()? == [] } }
+    }
+}
+
+test "a second start of the game itself disturbs, and the game that this run started does not" {
+    for program in ["/other/Game-3 Deluxe", "C:/other/Game-3 Deluxe.exe"] {
+        provide { std.sys.Clock.Test } { provide { Computer(program) } { assert seen_in_ten_seconds()?.len() == 2 } }
+    }
+    provide { std.sys.Clock.Test } { provide { Computer("/other/Game") } { assert seen_in_ten_seconds()? == [] } }
+    provide { std.sys.Clock.Test } {
+        provide { Computer("/usr/bin/ninja") } {
+            let watch = Watch.begin("SimsBustinOut")
+            let looked = try watch.look([OWN_GAME])
+            assert watch.end().is_empty() && looked.is_ok()
+        }
+    }
+}
+
+test "a mode that has no kind is timed" {
+    let beside = [mode for mode in values.MODES if kind(mode) == .Beside]
+    assert beside == [.Build, .Tools, .Package]
+}
+
+test "the state folder is the one of the system, and a relative XDG_STATE_HOME is none" {
+    provide { std.sys.Host } {
+        for (state, want) in [("/state", "/state/recomp"), ("state", "/home/a/.local/state/recomp"), ("", "/home/a/.local/state/recomp")] {
+            let patch = std.sys.EnvPatch.new().set("HOME", "/home/a")?.set("LOCALAPPDATA", "C:\\Users\\a")?.set("XDG_STATE_HOME", state)?
+            provide { std.sys.Env.Overlay(move patch) } {
+                let of_this_system = match std.os.target() { .Windows => "C:/Users/a/recomp", .MacOs => "/home/a/Library/Application Support/recomp", _ => want.clone() }
+                assert state_folder()? == of_this_system
+            }
+        }
+    }
+}
+
+priv fn refusal(checkout: str) -> Option<str> needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let turn = take(Claim { game: "SimsBustinOut", what: "speed", folder: checkout.clone() }) catch { core.Problem { why } => return .Some(why) }
+    turn.release()
+    .None
+}
+
+test "a step that borrows the turn leaves room for a step of its own" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-turn")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = host.files.absolute(temp.path())?
+        host.files.write("$folder/$HOLDER", std.json.encode(Holder { id: "7-1", game: "Game", what: "all", folder: "", since: "" }))?
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set(OWNER, "7-1")?) } {
+            let borrowed = borrow(folder)?
+            let has_room = has_room_for_a_step(folder)
+            let is_borrowed = match move borrowed { .Some(turn) => { turn.release(); true }, .None => false }
+            assert is_borrowed && has_room
+        }
+    }
+}
+
+priv fn has_room_for_a_step(folder: str) -> bool needs { std.sys.Fs } {
+    let room = std.sys.Fs.try_lock_path("$folder/$STEPS", .Shared) catch { std.sys.IoError { .. } => return false }
+    match move room { .Some(lock) => { lock.release(); true }, .None => false }
+}
+
+test "a game that an earlier run left refuses the turn with its pid, and the turn is free again" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-turn")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = host.files.absolute(temp.path())?
+        let patch = std.sys.EnvPatch.new().set("HOME", root)?.set("LOCALAPPDATA", root)?.set("XDG_STATE_HOME", root)?.set(OWNER, "")?
+        provide { std.sys.Env.Overlay(move patch), Computer("/usr/bin/ninja") } {
+            let checkout = "$root/checkout"
+            host.files.make_folder("$checkout/${host.stage.ALLOWED}/speed")?
+            let stage = host.stage.Stage.of(checkout, "speed")?
+            stage.note_pid(host.stage.Left { pid: OWN_GAME, program: "/games/SimsBustinOut" })?
+            assert refusal(checkout) == .Some("a game of an earlier run still runs: /games/SimsBustinOut (pid 7). Close it first")
+            assert holder()? is .None
+            stage.note_pid(host.stage.Left { pid: OWN_GAME, program: "/games/ThatHasEnded" })?
+            assert refusal(checkout) is .None
+            assert holder()? is .None
+        }
+    }
+}

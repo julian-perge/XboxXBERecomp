@@ -1,0 +1,136 @@
+namespace host.ledger
+
+pub const FILE: str = "passes.jsonl"
+const PIN: str = "160000 commit "
+
+priv fn file() -> str needs { std.sys.Env } fails { core.Problem } { std.path.join(host.turn.state_folder()?, FILE) }
+
+priv fn git(checkout: str, words: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let line: Vec<str> = ["git", "-C", checkout.clone()]
+    line.append_cloned(words)
+    host.program.must(line, ".", [])?
+}
+
+priv fn checkout_at(folder: str) -> core.ledger.Checkout needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let entry = git(folder, ["ls-tree", "HEAD", "sdk"])?
+    core.ledger.Checkout {
+        commit: git(folder, ["rev-parse", "--verify", "HEAD"])?.trim(),
+        sdk: if entry.starts_with(PIN) { entry[PIN.len()..].clone().split("\t")[0].clone() } else { "" },
+        has_changes: !git(folder, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"])?.is_empty(),
+    }
+}
+
+priv fn library_of(program: str) -> str {
+    match std.os.target() { .Windows => "${program[..program.len() - (if program.ends_with(".exe") { 4 } else { 0 })]}.dll", .MacOs => "$program.dylib", _ => "$program.so" }
+}
+
+pub fn build_folder(checkout: str) -> str {
+    std.path.join(checkout, match std.os.target() { .Windows => "out/build/release", .MacOs => "out/build/macos-release", _ => "out/build/linux-release" })
+}
+
+priv fn is_same_folder(one: str, other: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    one == other || host.files.is_there(one)? && host.files.is_there(other)? && host.files.absolute(one)? == host.files.absolute(other)?
+}
+
+priv fn note_beside(program: str) -> Option<str> needs { std.sys.Fs } fails { core.Problem } {
+    let note = std.path.join(host.files.parent(program), core.ledger.NOTE)
+    if host.files.is_file(note)? { .Some(host.files.read_text(note)?) } else { .None }
+}
+
+priv fn program_at(checkout: str, program: str, note: Option<str>) -> core.ledger.Program needs { std.sys.Fs } fails { core.Problem } {
+    let is_in_build_folder = is_same_folder(host.files.parent(program), build_folder(checkout))?
+    let .Some(note) = note else { return core.ledger.Program { is_in_build_folder, note: .None, files: [] } }
+    core.ledger.Program {
+        is_in_build_folder
+        note: .Some(core.ledger.Note.parse(note)),
+        files: [core.ledger.FileOnDisk { name: host.files.name(path), sha256: if host.files.is_file(path)? { .Some(host.files.sha256(path)?) } else { .None } } for path in [program.clone(), library_of(program)]],
+    }
+}
+
+priv fn same_but_for_documents(checkout: str, head: str, commits: Vec<str>) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let out: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for commit in commits {
+        if commit == head || !seen.insert(commit.clone()) { continue }
+        let words: Vec<str> = ["git", "-C", checkout.clone(), "diff-tree", "-r", "-z", "--name-only", "--no-renames", "--ignore-submodules=none", "--end-of-options", commit.clone(), head.clone()]
+        if host.program.run(words, ".", [])? is .Ended(ended) && ended.exit == 0 && core.ledger.changes_only_documents([path.clone() for path in ended.stdout.split("\0") if !path.is_empty()]) { out.push(commit.clone()) }
+    }
+    out
+}
+
+priv fn computer() -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    if std.os.target() is .Windows { std.sys.Env.var_non_empty("COMPUTERNAME") ?? "" } else { host.program.must(["uname", "-n"], ".", [])?.trim() }
+}
+
+pub fn made(checkout: str, program: str) -> core.record.Made needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    made_at(checkout_at(checkout)?, computer()?, checkout, program)?
+}
+
+pub fn made_by_the_build(before: core.record.Made, checkout: str, program: str) -> core.record.Made needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    made_at(core.ledger.Checkout { commit: before.commit.clone(), sdk: before.sdk.clone(), has_changes: before.has_changes }, before.computer, checkout, program)?
+}
+
+pub fn made_as_before(before: core.record.Made, checkout: str, program: str) -> core.record.Made needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if core.ledger.unproven(before).is_some() { return before.clone() }
+    let after = made_by_the_build(before, checkout, program)?
+    if after.note_sha256 != before.note_sha256 { return core.record.Made { built: .Some(.Unproven("another build ended during the run: ${core.ledger.NOTE} is not the one from before it")), ..before.clone() } }
+    after
+}
+
+priv fn made_at(at: core.ledger.Checkout, computer: str, checkout: str, program: str) -> core.record.Made needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let text = note_beside(program)?
+    let judged = program_at(checkout, program, text)?
+    let noted: Vec<str> = if judged.note is .Some(note) && note.source is .Some(source) { [source.commit.clone()] } else { [] }
+    core.record.Made {
+        computer: computer.clone(), commit: at.commit.clone(), sdk: at.sdk.clone(), has_changes: at.has_changes,
+        compiler: if judged.note is .Some(note) { note.compiler.clone() } else { "" },
+        date: std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%Y-%m-%dT%H:%M:%SZ"),
+        built: .Some(core.ledger.built(at, judged, same_but_for_documents(checkout, at.commit, noted)?)),
+        note_sha256: if text is .Some(text) { .Some(std.enc.hex_str(std.crypto.sha256(text))) } else { .None },
+    }
+}
+
+pub fn read() -> Vec<core.ledger.Entry> needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let file = file()?
+    if host.files.is_there(file)? { core.ledger.read(host.files.read_text(file)?, file)? } else { [] }
+}
+
+pub fn add(entry: core.ledger.Entry) needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let file = file()?
+    host.files.make_folder(host.files.parent(file))?
+    let lock = std.sys.Fs.lock_path_within(file, std.time.seconds(10)) catch { e => fail host.files.problem(e) }
+    defer std.sys.Fs.Lock.release(move lock)
+    let _ = read()?
+    host.files.append(file, "${entry.line()}\n")?
+}
+
+priv fn now(checkout: str, game: str, program: str, modes: Vec<values.Mode>, options: Vec<str>, passes: Vec<core.ledger.Entry>) -> core.ledger.Now needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let now = core.ledger.Now { game: game.clone(), options: options.clone(), system: .here(), made: made(checkout, program)?, same_but_for_documents: [] }
+    let commits: Vec<str> = []
+    for mode in modes { commits.append_cloned(core.ledger.commits(passes, now.key(mode))) }
+    now.same_but_for_documents = same_but_for_documents(checkout, now.made.commit, commits)?
+    now
+}
+
+pub struct Asked { pub plan: core.ledger.Plan, pub now: core.ledger.Now }
+
+pub fn ask(checkout: str, game: str, program: str, mode: values.Mode, options: Vec<str>, again: Option<str>) -> Asked needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if again is .Some(why) && why.trim().is_empty() { fail core.Problem { why: "--again needs a reason, which goes into the ledger" } }
+    let passes = read()?
+    let now = now(checkout, game, program, [mode], options, passes)?
+    Asked { plan: core.ledger.plan(passes, now, mode, again), now }
+}
+
+pub fn of_a_release(checkout: str, game: str, program: str, modes: Vec<values.Mode>) -> Vec<values.Mode> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let passes = read()?
+    core.ledger.of_a_release(modes, passes, now(checkout, game, program, modes, [], passes)?)
+}
+
+pub fn note(made: core.record.Made, record: core.record.Record, folder: str, report: core.Report, again: Option<str>) -> Option<str> needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    if core.ledger.Pass.of(made, record, folder, report, again) is .Some(pass) { add(.Passed(pass))?; return .None }
+    if report.exit_code() == 0 { core.ledger.unproven(made) } else { .None }
+}
+
+pub fn withdraw(before: core.ledger.Now, mode: values.Mode, folder: str, why: str, again: Option<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    for withdrawal in core.ledger.withdrawals(read()?, before, mode, folder, why, again) { add(.Withdrawn(withdrawal.clone()))? }
+}

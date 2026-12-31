@@ -1,5 +1,6 @@
 @echo off
 setlocal
+set "ERRORLEVEL="
 set "GAME_EXE=Game"
 set "GAME_TITLE=Game Title"
 

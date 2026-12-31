@@ -1,0 +1,18 @@
+namespace live.own.config_chain
+
+const CONFIGS: u64 = 2000
+const LENGTH_OF_A_NAME: u64 = 150
+const MEMORY_KB: u64 = 500000
+
+priv fn name(i: u64) -> str { "$i-${"x".repeat(LENGTH_OF_A_NAME)}.toml" }
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = place.new_folder("chain")?
+    for i in 0..CONFIGS { host.files.write("$folder/${name(i)}", "includes = [\"${name(i + 1)}\"]\n")? }
+    host.files.write("$folder/${name(CONFIGS)}", "[symbols]\nlast = 1\n")?
+    let limited = "ulimit -s 8192 && ulimit -v $MEMORY_KB && exec \"$$0\" \"$$@\""
+    let words: Vec<str> = ["sh", "-c", limited, live.place.recomp()?, "xbe", "to-pe", "$folder/${name(0)}", "$folder/out.exe"]
+    let ended = host.program.start(host.program.Call { words, limit_s: 60 })?
+    let said = match ended { .Ended(e) => e.stderr.clone(), .NoExitCode(why) => why.clone() }
+    c.that(said.contains("[xbe] has no path"), "$CONFIGS configs that each include the next are not read to the end with ${MEMORY_KB / 1000} MB: ${core.output.errors_and_end(said)}")
+}

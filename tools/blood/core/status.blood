@@ -7,6 +7,8 @@ pub struct Step {
 
 pub const GAMES: [str; 2] = ["bustinout-recomp", "urbz-recomp"]
 pub const TEMPLATE: str = "template"
+pub const ON_GITHUB: [std.os.Os; 2] = [.Windows, .Linux]
+pub const SYSTEMS: [std.os.Os; 3] = [.Windows, .Linux, .MacOs]
 
 priv fn step(name: str, line: str) -> Step { Step { name: name.clone(), words: line.split(" ") } }
 
@@ -31,7 +33,7 @@ pub fn in_sdk() -> Vec<Step> {
         step("pins", "blood --frozen run recomp.main -- pins"),
         step("compare", "blood --frozen run recomp.main -- compare"),
         step("tests", "blood --frozen run recomp.main -- test"),
-        step("mutations", "blood --frozen run recomp.main -- mutations"),
+        step("mutations", "blood --frozen run recomp.main -- mutations --not-on-github"),
     ]
 }
 
@@ -53,13 +55,11 @@ priv fn steps() -> Vec<str> {
     out
 }
 
-const NO_VALUES: str = "this game has no Blood values yet"
 const AFTER_FAILURE: str = "an earlier step failed"
 
 pub struct Run {
     priv lines: Vec<core.Line> = []
     priv failed: Option<str> = .None
-    priv without_values: Vec<str> = []
 }
 
 pub fn Run.new() -> Run { Run {} }
@@ -73,19 +73,6 @@ pub fn Run.add(mut r: Run, part: str, step: str, verdict: core.Verdict) {
     r.lines.push(core.Line { criterion: id_of(step), verdict: verdict.clone() })
 }
 
-pub fn Run.found_no_values(mut r: Run, game: str, has_values: bool) {
-    if has_values || !GAMES.to_vec().contains(game) {
-        r.add(game, copy_of(game), .Fail("it found no Blood values, and $game must have them"))
-        return
-    }
-    let steps: Vec<str> = [copy_of(game)]
-    for tool in in_game() { steps.push(tool_of(game, tool)) }
-    for step in steps {
-        r.without_values.push(id_of(step))
-        r.lines.push(core.Line { criterion: id_of(step), verdict: .NotRun(NO_VALUES) })
-    }
-}
-
 pub fn Run.report(r: Run, program: str) -> core.Report {
     let lines = r.lines.clone()
     let done = [line.criterion.clone() for line in lines]
@@ -94,8 +81,7 @@ pub fn Run.report(r: Run, program: str) -> core.Report {
         let id = id_of(step)
         let is_after_failure = !r.goes_on() && !done.contains(id)
         if is_after_failure { lines.push(core.Line { criterion: id.clone(), verdict: .NotRun(AFTER_FAILURE) }) }
-        let may_skip: Option<str> = if is_after_failure { .Some(AFTER_FAILURE) } else if r.without_values.contains(id) { .Some(NO_VALUES) } else { .None }
-        criteria.push(core.Criterion { id, may_skip })
+        criteria.push(core.Criterion { id, may_skip: if is_after_failure { .Some(AFTER_FAILURE) } else { .None } })
     }
     core.Report.of(program, criteria, lines)
 }

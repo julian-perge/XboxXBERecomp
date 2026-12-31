@@ -1,0 +1,45 @@
+namespace stand_ins.judge
+
+@derive(cli.Command)
+pub struct Options {
+    /// The built program
+    @cli.Command(positional: true)
+    program: str
+    /// The SHA-1 of the XBE that it must be made from
+    @cli.Command(positional: true)
+    sha1: str
+    /// The folder with the build files, if there is one
+    @cli.Command(value_name: "FOLDER")
+    build: Option<str>
+    /// The size in bytes that is too large
+    @cli.Command(value_name: "BYTES")
+    size: Option<u64>
+}
+
+const OLDEST_MACOS: f64 = 12.0
+const TOO_LARGE: u64 = 16000000
+
+priv fn limit(value: f64, direction: values.Direction) -> values.Limit { values.Limit { value, direction, accepted: .NotAccepted, limits: "a made-up program" } }
+
+priv fn facts(options: Options) -> Vec<(str, values.ProgramFact)> {
+    match values.System.here() {
+        .Linux => [("elf", .Elf), ("from_xbe", .HoldsSha1), ("no_sub_symbols", .NoGameSymbols), ("no_game_objects", .NoGameObjects)],
+        .Macos => [
+            ("macho", .MachO), ("executable", .ExecutableBit), ("from_xbe", .HoldsSha1), ("no_sub_symbols", .NoGameSymbols), ("size", .Size(limit((options.size ?? TOO_LARGE).to_f64(), .Below))),
+            ("no_homebrew", .NoHomebrew), ("minos", .MacosFloor(limit(OLDEST_MACOS, .Exactly))),
+        ],
+        .Windows => [("from_xbe", .HoldsSha1), ("library", .LibraryBeside)],
+    }
+}
+
+pub fn run(options: Options) -> u8 needs { host.system.System, std.sys.Stdio } fails { core.Problem } {
+    let xbe = values.Xbe { sha1: options.sha1.clone(), also_accepted: [] }
+    let program = host.system.System.program(options.program, options.build.clone() ?? "", xbe)?
+    let facts = facts(options)
+    let criteria = [core.Criterion { id: id.clone(), may_skip: .Some(values.Reason.NoBuildFilesInAPackage.text()) } for (id, _) in facts]
+    let from: Vec<str> = if options.build.is_some() { [] } else { [core.program.FROM_A_PACKAGE.clone()] }
+    let lines = [core.Line { criterion: id.clone(), verdict: core.program.judge(fact, program, xbe, from) } for (id, fact) in facts]
+    let report = core.Report.of("Game", criteria, lines)
+    stand_ins.say(report.text())?
+    report.exit_code()
+}
