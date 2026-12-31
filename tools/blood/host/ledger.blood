@@ -24,11 +24,21 @@ priv fn library_of(program: str) -> str {
     match std.os.target() { .Windows => "${program[..program.len() - (if program.ends_with(".exe") { 4 } else { 0 })]}.dll", .MacOs => "$program.dylib", _ => "$program.so" }
 }
 
-priv fn program_at(program: str) -> core.ledger.Program needs { std.sys.Fs } fails { core.Problem } {
+pub fn build_folder(checkout: str) -> str {
+    std.path.join(checkout, match std.os.target() { .Windows => "out/build/release", .MacOs => "out/build/macos-release", _ => "out/build/linux-release" })
+}
+
+priv fn is_same_folder(one: str, other: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    one == other || host.files.is_there(one)? && host.files.is_there(other)? && host.files.absolute(one)? == host.files.absolute(other)?
+}
+
+priv fn program_at(checkout: str, program: str) -> core.ledger.Program needs { std.sys.Fs } fails { core.Problem } {
+    let is_in_build_folder = is_same_folder(host.files.parent(program), build_folder(checkout))?
     let note = std.path.join(host.files.parent(program), core.ledger.NOTE)
-    if !host.files.is_file(note)? { return core.ledger.Program { note: .None, not_of_its_build: [] } }
+    if !host.files.is_file(note)? { return core.ledger.Program { is_in_build_folder, note: .None, not_of_its_build: [] } }
     let written = host.files.stat(note)?.modified
     core.ledger.Program {
+        is_in_build_folder
         note: .Some(core.ledger.Note.parse(host.files.read_text(note)?)),
         not_of_its_build: [host.files.name(path) for path in [program.clone(), library_of(program)] if !host.files.is_file(path)? || host.files.stat(path)?.modified > written],
     }
@@ -51,7 +61,7 @@ priv fn computer() -> str needs { std.sys.Env, std.sys.Process } fails { core.Pr
 
 pub fn made(checkout: str, program: str) -> core.record.Made needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let at = checkout_at(checkout)?
-    let judged = program_at(program)?
+    let judged = program_at(checkout, program)?
     let noted: Vec<str> = if judged.note is .Some(note) && note.source is .Some(source) { [source.commit.clone()] } else { [] }
     core.record.Made {
         computer: computer()?, commit: at.commit.clone(), sdk: at.sdk.clone(), has_changes: at.has_changes,

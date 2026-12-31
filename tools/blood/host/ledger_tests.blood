@@ -1,6 +1,5 @@
 namespace host.ledger
 
-const PROGRAM: str = "out/build/release/Game"
 const COMPILER: str = "/usr/bin/clang++\nclang version 22.1.3"
 const RAN: str = "it ran"
 const SKIPPED: str = "it was skipped"
@@ -36,7 +35,7 @@ priv fn Scene.of(root: str) -> Scene needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     Scene { game }
 }
 
-priv fn Scene.program(s: Scene) -> str { std.path.join(s.game, PROGRAM) }
+priv fn Scene.program(s: Scene) -> str { std.path.join(build_folder(s.game), "Game") }
 
 priv fn Scene.link(s: Scene) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
     std.sys.Clock.sleep(std.time.millis(30))
@@ -49,7 +48,7 @@ priv fn Scene.build(s: Scene) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, st
     let at = checkout_at(s.game)?
     let source = "built from commit ${at.commit} with sdk ${git_in("${s.game}/sdk", ["rev-parse", "HEAD"])?}"
     let changes = if at.has_changes { "with changes" } else { "without changes" }
-    host.files.write(std.path.join(s.game, "out/build/release/built_with.txt"), "$COMPILER\n$source\nbuilt from a checkout $changes\n")?
+    host.files.write(std.path.join(build_folder(s.game), core.ledger.NOTE), "$COMPILER\n$source\nbuilt from a checkout $changes\n")?
 }
 
 priv fn report(verdict: core.Verdict) -> core.Report {
@@ -191,9 +190,37 @@ test "a program without the note of its build: no line and no skip" {
             let s = Scene.of(host.files.absolute(temp.path())?)?
             s.build()?
             assert s.speed()? == RAN
-            let unpacked = "${s.game}/out/unpacked/Game"
-            host.files.write(unpacked, "a program")?
-            assert plan(s.game, "Game", unpacked, .Speed, [], .None)? == .Run(.Some("no built_with.txt stands beside the program"))
+            host.files.remove_file(std.path.join(build_folder(s.game), core.ledger.NOTE))?
+            assert s.speed()? == "$RAN: no built_with.txt stands beside the program"
+        }
+    }
+}
+
+test "a program of a package, of another preset or of another checkout does not count, also beside a good note" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-ledger")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { std.sys.Env.Overlay(home_in(temp.path())?) } {
+            let s = Scene.of(host.files.absolute(temp.path())?)?
+            s.build()?
+            assert s.speed()? == RAN
+            for folder in ["${s.game}/out/unpacked", "${s.game}/out/build/debug", build_folder("${s.game}/../another")] {
+                for name in host.files.names(build_folder(s.game))? { host.files.copy_with_time(std.path.join(build_folder(s.game), name), "$folder/$name")? }
+                assert plan(s.game, "Game", "$folder/Game", .Speed, [], .None)? == .Run(.Some("the program is not the one in the build folder of this checkout"))
+            }
+        }
+    }
+}
+
+test "the program of the build folder counts by whatever path it is named" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-ledger")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { std.sys.Env.Overlay(home_in(temp.path())?) } {
+            let s = Scene.of(host.files.absolute(temp.path())?)?
+            s.build()?
+            assert s.speed()? == RAN
+            assert plan(s.game, "Game", "${build_folder("${s.game}/../game")}/Game", .Speed, [], .None)? is .Proven(_)
         }
     }
 }
