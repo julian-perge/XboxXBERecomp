@@ -1,0 +1,74 @@
+namespace recomp.xbe
+
+@derive(cli.Command)
+pub enum Command {
+    /// Write a stand-in for the XBE of a game, to build the game without it
+    StandIn {
+        /// The game folder
+        @cli.Command(positional: true, value_name: "GAME_FOLDER")
+        game: str
+    }
+}
+
+pub fn run(command: Command) -> recomp.Done needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    match command { .StandIn(game) => stand_in(game)? }
+    .Data
+}
+
+/// Puts a config file on top of the layout of its XDK and of the files that it includes.
+priv fn add_config(mut config: core.xbe_config.Config, path: str, xdk: str) needs { std.sys.Fs } fails { core.Problem } {
+    let text = host.files.read_text(path)?
+    let own = toml.parse(text) catch {
+        toml.Error { line, msg, .. } => fail core.Problem { why: "$path:$line: $msg" },
+    }
+    if (own.get_table("xbe") ?? .Table([])).get("xdk") is .Some(build) {
+        let build = core.xbe_config.number(build, "$path: xdk in [xbe]")?
+        if build != 0 { add_config(mut config, "$xdk/$build/layout.toml", xdk)? }
+    }
+    for name in own.get_array("includes") ?? [] {
+        let .Str(name) = name else { fail core.Problem { why: "$path: an entry of includes is not a text" } }
+        add_config(mut config, std.path.join(std.path.parent(path) ?? "", name), xdk)?
+    }
+    config.add(own)
+}
+
+/// The newest XDK build with signatures.
+priv fn newest(xdk: str) -> u64 needs { std.sys.Fs } fails { core.Problem } {
+    let out: u64 = 0
+    for name in host.files.names(xdk)? {
+        if host.files.is_there("$xdk/$name/signatures.toml")? { out = std.num.max(out, std.num.parse_u64(name) ?? 0) }
+    }
+    if out == 0 { fail core.Problem { why: "$xdk has no <build>/signatures.toml" } }
+    out
+}
+
+priv fn stand_in(game: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let xdk = std.path.join(host.sdk.folder()?, "xdk")
+    let newest = newest(xdk)?
+    let src = std.path.join(game, "src")
+    let sources: Vec<str> = []
+    for path in host.files.below(src)? {
+        if path.ends_with(".cpp") || path.ends_with(".h") { sources.push(host.files.read_text(std.path.join(src, path))?) }
+    }
+    let folder = std.path.normalize(std.path.join(game, "config"))
+    let written: u64 = 0
+    for name in host.files.names(folder)? {
+        if !name.ends_with(".toml") { continue }
+        let config = core.xbe_config.Config.new()
+        add_config(mut config, std.path.join(folder, name), xdk)?
+        let .Some(xbe) = config.path() else { continue }
+        write(std.path.normalize(std.path.join(game, xbe)), config, sources, newest)?
+        written += 1
+    }
+    if written == 0 { fail core.Problem { why: "No file in $folder has [xbe] path." } }
+}
+
+priv fn write(path: str, config: core.xbe_config.Config, sources: Vec<str>, newest: u64) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let there = if host.files.is_there(path)? { Option.Some(host.files.read(path)?) } else { Option<Vec<u8>>.None }
+    if there is .Some(file) && !core.stand_in.is_stand_in(file) {
+        fail core.Problem { why: "$path is not a stand-in, so it stays as it is." }
+    }
+    let data = core.stand_in.build(config, sources, newest)?
+    if there != .Some(data.clone()) { host.files.write(path, data)? }
+    recomp.say("$path: a stand-in, ${data.len()} bytes")?
+}

@@ -1,0 +1,75 @@
+/// What config/*.toml of a game says about its XBE, with the files that it includes.
+namespace core.xbe_config
+
+/// Tables of the same name are one table, in which a later value replaces an earlier one. Lists of the same name are
+/// one list.
+pub struct Config {
+    priv tables: Map<str, Map<str, toml.Value>>
+    priv lists: Map<str, Vec<toml.Value>>
+}
+
+pub fn Config.new() -> Config { Config { tables: Map.new(), lists: Map.new() } }
+
+pub fn Config.add(mut c: Config, file: toml.Value) {
+    if file is .Table(entries) {
+        for entry in entries {
+            match entry.value {
+                .Table(fields) => {
+                    let table = c.tables.remove(entry.key) ?? Map<str, toml.Value>.new()
+                    for field in fields { table.insert(field.key.clone(), field.value.clone()) }
+                    c.tables.insert(entry.key.clone(), table)
+                }
+                .Array(items) => {
+                    let list = c.lists.remove(entry.key) ?? Vec<toml.Value>.new()
+                    for item in items { list.push(item.clone()) }
+                    c.lists.insert(entry.key.clone(), list)
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// The names in a table.
+pub fn Config.keys(c: Config, table: str) -> Vec<str> {
+    if c.tables.get_view(table) is .Some(t) { t.keys() } else { [] }
+}
+
+/// The values in a table.
+pub fn Config.values(c: Config, table: str) -> Vec<toml.Value> {
+    if c.tables.get_view(table) is .Some(t) { t.values() } else { [] }
+}
+
+/// The items of a list of tables, such as [[hook]].
+pub fn Config.items(c: Config, list: str) -> Vec<toml.Value> { c.lists.get_cloned(list) ?? [] }
+
+/// A value of [xbe].
+pub fn Config.xbe(c: Config, key: str) -> Option<toml.Value> {
+    if c.tables.get_view("xbe") is .Some(t) { t.get_cloned(key) } else { .None }
+}
+
+/// The path of the XBE below the game folder. A config without one describes no XBE.
+pub fn Config.path(c: Config) -> Option<str> {
+    if c.xbe("path") is .Some(.Str(v)) { .Some(v.clone()) } else { .None }
+}
+
+/// A number of 32 bits. `what` names it in the problem.
+pub fn number(v: toml.Value, what: str) -> u64 fails { core.Problem } {
+    if v is .Int(n) && n >= 0 && n <= 0xFFFFFFFF { return n.to_u64() }
+    fail core.Problem { why: "$what is not a number of 32 bits" }
+}
+
+/// `key` of one item of a list, which must be there.
+pub fn field(item: toml.Value, key: str) -> u64 fails { core.Problem } {
+    let .Some(v) = item.get(key) else { fail core.Problem { why: "an entry with an address has no `$key`" } }
+    number(v, key)?
+}
+
+/// The address in a key, as in "0x0012ABCD" = "".
+pub fn address(text: str) -> u64 fails { core.Problem } {
+    let digits = if text.starts_with("0x") || text.starts_with("0X") { text[2..] } else { "" }
+    let n = try { if digits.is_empty() { std.num.parse_i64(text)? } else { std.num.parse_i64_radix(digits, 16)? } } catch {
+        std.Malformed { .. } | std.Overflow { .. } => fail core.Problem { why: "`$text` is not an address" },
+    }
+    number(.Int(n), "`$text`")?
+}

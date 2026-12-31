@@ -1,0 +1,34 @@
+namespace host.program
+
+// The tests start git, which each computer that builds this repository has.
+
+test "a program that ends gives its exit code and both texts" {
+    provide { std.sys.Host } {
+        let .Ended(good) = run(["git", "--version"], ".", [])? else { assert false; return }
+        assert good.exit == 0
+        assert good.stdout.starts_with("git version ")
+        assert good.stderr == ""
+        let .Ended(bad) = run(["git", "no-such-command"], ".", [])? else { assert false; return }
+        assert bad.exit == 1
+        assert bad.stdout == ""
+        assert bad.stderr.contains("'no-such-command' is not a git command")
+    }
+}
+
+test "a variable of the call reaches the program, beside the ones of this program" {
+    provide { std.sys.Host } {
+        let .Ended(out) = run(["git", "var", "GIT_EDITOR"], ".", [("GIT_EDITOR", "an-editor")])? else { assert false; return }
+        assert out.stdout == "an-editor\n"
+    }
+}
+
+test "a program that is not there does not start" {
+    provide { std.sys.Host } { assert run(["no-such-program"], ".", [])? is .NotStarted("no-such-program is not on PATH") }
+}
+
+test "must gives a problem with the command and its error" {
+    provide { std.sys.Host } {
+        let failed = try must(["git", "no-such-command"], ".", [])
+        assert failed is .Err(core.Problem { why }) && why.starts_with("git no-such-command ended with 1: git: 'no-such-command'")
+    }
+}

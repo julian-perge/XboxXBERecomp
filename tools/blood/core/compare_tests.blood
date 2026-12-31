@@ -1,0 +1,90 @@
+namespace core.compare
+
+priv fn a_case(wanted: Vec<Difference>) -> Case {
+    Case { name: "one", input: .Empty, old: ["old", "{game}"], new: ["new", "{game}"], wanted: wanted.clone() }
+}
+
+priv fn a_tool() -> Tool { Tool { name: "tool", commit: "abc", cases: [a_case([])] } }
+
+priv fn ran(exit: u64, stdout: str) -> Ran {
+    Ran { exit, stdout: stdout.clone(), stderr: "", written: [Written { path: "a.txt", size: 1, sha256: "aa" }] }
+}
+
+priv fn record_of(ran: Ran) -> Option<Record> { .Some(Record.of(a_tool(), a_case([]), "input", ran)) }
+
+priv fn did(ran: Ran) -> Side { .Ran(ran.clone()) }
+
+priv fn judged(case: Case, stored: Option<Record>, old: Side, new: Side) -> core.Verdict {
+    judge(a_tool(), case, "input", stored, old, new)
+}
+
+priv fn fails_with(verdict: core.Verdict, text: str) -> bool {
+    if verdict is .Fail(why) { why.contains(text) } else { false }
+}
+
+test "the same output of both sides passes, and counts the parts that hold something" {
+    let same = ran(0, "a\n")
+    assert judged(a_case([]), record_of(same), did(same), did(same)) == .passed(3)
+}
+
+test "two sides that both fail to start fail" {
+    let verdict = judged(a_case([]), record_of(ran(0, "a\n")), .NotStarted("no uv"), .NotStarted("no recomp"))
+    assert fails_with(verdict, "neither side started")
+    assert fails_with(judged(a_case([]), .None, .NotStarted("no uv"), .NotStarted("no recomp")), "neither side started")
+}
+
+test "a side that does not start fails" {
+    let same = ran(0, "a\n")
+    assert fails_with(judged(a_case([]), record_of(same), .NotStarted("no uv"), did(same)), "the old tool did not start")
+    assert fails_with(judged(a_case([]), record_of(same), did(same), .NotStarted("gone")), "the new tool did not start")
+}
+
+test "a difference that is not listed fails and names its part" {
+    let old = ran(0, "a\nb\n")
+    let stored = record_of(old)
+    assert fails_with(judged(a_case([]), stored, did(old), did(ran(0, "a\nc\n"))), "stdout: line 2 is `c`, want `b`")
+    assert fails_with(judged(a_case([]), stored, did(old), did(ran(1, "a\nb\n"))), "the exit code: line 1 is `1`, want `0`")
+    assert fails_with(judged(a_case([]), stored, did(old), did(Ran { stderr: "x", ..old.clone() })), "stderr: line 1 is `x`")
+    let other = Ran { written: [Written { path: "a.txt", size: 1, sha256: "bb" }], ..old.clone() }
+    assert fails_with(judged(a_case([]), stored, did(old), did(other)), "the written files: line 1 is `a.txt 1 bb`")
+    assert fails_with(judged(a_case([]), stored, did(old), did(ran(0, "a\nb"))), "the line ends differ")
+}
+
+test "a changed record fails, with a run of the old tool and without one" {
+    let old = ran(0, "a\n")
+    let changed = record_of(ran(0, "b\n"))
+    assert fails_with(judged(a_case([]), changed, did(old), did(ran(0, "b\n"))), "the old tool does not give the record: stdout")
+    assert fails_with(judged(a_case([]), changed, .NotStarted("no uv"), did(ran(0, "b\n"))), "nothing proves the record")
+}
+
+test "a record of another input, command or commit fails, and so does a case without a record" {
+    let same = ran(0, "a\n")
+    let record = Record.of(a_tool(), a_case([]), "input", same)
+    for wrong in [Record { input_sha256: "x", ..record.clone() }, Record { command: "x", ..record.clone() }, Record { commit: "x", ..record.clone() }] {
+        assert fails_with(judged(a_case([]), .Some(wrong.clone()), did(same), did(same)), "of another commit, command or input")
+    }
+    assert fails_with(judged(a_case([]), .None, did(same), did(same)), "it has no record")
+}
+
+test "a wanted difference passes only with the old text of the record and the new text of the tool" {
+    let old = ran(0, "a\n")
+    let stored = record_of(old)
+    let want = a_case([Difference { part: .Exit, old: "0", new: "2", why: "a reason" }])
+    assert judged(want, stored, did(old), did(ran(2, "a\n"))) == .passed(3)
+    assert fails_with(judged(want, stored, did(old), did(old)), "the exit code: line 1 is `0`, want `2`")
+    let stale = a_case([Difference { part: .Exit, old: "1", new: "2", why: "a reason" }])
+    assert fails_with(judged(stale, stored, did(old), did(ran(2, "a\n"))), "the old text of a wanted difference is not the record")
+    let empty = a_case([Difference { part: .Exit, old: "0", new: "0", why: "a reason" }])
+    assert fails_with(judged(empty, stored, did(old), did(old)), "the same text twice")
+}
+
+test "a case in which the old tool leaves no text and no file fails" {
+    let quiet = Ran { exit: 0, stdout: "", stderr: "", written: [] }
+    assert fails_with(judged(a_case([]), record_of(quiet), did(quiet), did(quiet)), "the case compares nothing")
+}
+
+test "only a case with a file from a game may be not run" {
+    assert criterion(a_tool(), a_case([])).may_skip == .None
+    let kept = Case { files: [File { path: "a.xbe", content: .Kept("a.xbe") }], ..a_case([]) }
+    assert criterion(a_tool(), kept).may_skip == .Some(NO_GAME)
+}

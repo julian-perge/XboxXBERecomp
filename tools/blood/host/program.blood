@@ -1,0 +1,39 @@
+/// Starts other programs.
+namespace host.program
+
+/// A program that ended by itself, also with another exit code than 0.
+pub struct Ended { pub exit: u64, pub stdout: str, pub stderr: str }
+
+pub enum Start { Ended { ended: Ended }, NotStarted { why: str } }
+
+/// Runs a program in a folder until it ends. `env` replaces variables of this program. Texts have `\n` at line ends.
+pub fn run(words: [str], folder: str, env: [(str, str)]) -> Start needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    // std.sys.argv_command drops stdout.
+    let command = std.sys.command(words[0])
+    for word in words[1..] { std.sys.arg(mut command, word) }
+    std.sys.in_dir(mut command, folder)
+    let patch = std.sys.EnvPatch.new()
+    for (name, value) in env {
+        patch = patch.set(name, value) catch { std.Malformed { .. } => fail core.Problem { why: "$name is no variable" } }
+    }
+    provide { std.sys.Env.Overlay(move patch) } {
+        command.env = .Some([ "$name=$value" for (name, value) in std.sys.Env.vars() if !name.is_empty() ])
+    }
+    let out = std.sys.Process.run_status(command) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .NotStarted("${words[0]} is not on PATH"),
+        std.sys.IoError { .. } => return .NotStarted("${words[0]} does not start"),
+    }
+    let .Code(code) = out.status else { return .NotStarted("${words[0]} was stopped by a signal") }
+    let (stdout, stderr) = (out.stdout.replace("\r\n", "\n"), out.stderr.replace("\r\n", "\n"))
+    .Ended(Ended { exit: code.to_u64(), stdout, stderr })
+}
+
+/// Runs a program that must end with 0.
+pub fn must(words: [str], folder: str, env: [(str, str)]) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let line = std.text.join(words.to_vec(), " ")
+    match run(words, folder, env)? {
+        .NotStarted(why) => fail core.Problem { why: "$line: $why" },
+        .Ended(e) if e.exit != 0 => fail core.Problem { why: "$line ended with ${e.exit}: ${e.stderr.trim()}" },
+        .Ended(e) => e.stdout.clone(),
+    }
+}
