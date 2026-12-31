@@ -1,0 +1,14 @@
+namespace live.own.build_again
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { live.build_scripts.build(mut place)? }
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let run = live.build_scripts.Run.of(place)?
+    let folder = run.folder.clone()
+    live.build_scripts.put_missing_stand_ins(run, "compiler", ["brew"])?
+    live.build_scripts.put_missing_stand_ins(run, "other compiler", ["brew"])?
+    for library in ["libvulkan.dylib", "libMoltenVK.dylib"] { host.files.write("$folder/brew/lib/$library", "a made-up library")? }
+    let preset = match std.os.target() { .Windows => "mingw-release", .MacOs => "macos-release", _ => "linux-release" }
+    let env: Vec<(str, str)> = [("MSYSTEM", "UCRT64"), ("STAND_IN_BREW", "$folder/brew"), ("STAND_IN_REAL_CLANG", live.build_again.real_clang()?)]
+    live.build_again.run(place, mut c, run, live.build_again.Script { name: "build.sh", preset, words: ["sh", "-c", "exec bash ./build.sh"], env })?
+}

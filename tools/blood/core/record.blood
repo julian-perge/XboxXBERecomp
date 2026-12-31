@@ -27,7 +27,11 @@ pub struct Made {
     pub has_changes: bool
     pub compiler: str
     pub date: str
+    pub built: Option<Built>
 }
+
+@derive(Eq, Show, std.Json)
+pub enum Built { FromTheCommit, Unproven { why: str } }
 
 @derive(std.Json)
 pub struct Build {
@@ -144,7 +148,7 @@ pub struct Trip { pub shots: Vec<ShotsAtCap>, pub arrived: bool, pub distance: O
 pub struct ShotsAtCap { pub setting: u64, pub shots: Vec<Vec<Counted>> }
 
 @derive(std.Json)
-pub struct Camera { pub measured: Vec<CameraAtCap>, pub interruptions: u64, pub fault: Option<str> }
+pub struct Camera { pub measured: Vec<CameraAtCap>, pub interruptions: Option<u64>, pub fault: Option<str> }
 
 @derive(Copy, Eq, Show, std.Json)
 pub struct CameraAtCap { pub setting: u64, pub fps: f64, pub zoom: f64, pub turn: f64, pub menu_moves: f64, pub menu_held: Option<f64> }
@@ -155,14 +159,33 @@ pub struct Disturbance { pub at: f64, pub load: Option<f64>, pub programs: Vec<s
 pub fn Record.text(r: Record) -> str { std.json.encode(r) }
 
 pub fn read(text: str) -> Record fails { core.Problem } {
+    let head = std.json.decode<Head>(text) catch { e => fail core.Problem { why: "$FILE cannot be read: $e" } }
+    if head.version != VERSION { fail core.Problem { why: "$FILE has version ${head.version}, and this program reads version $VERSION" } }
     std.json.decode<Record>(text) catch { e => fail core.Problem { why: "$FILE cannot be read: $e" } }
 }
 
-pub fn Record.start(r: Record, name: str) -> Start fails { core.evidence.Absent } { core.unwritten("P14") }
+@derive(Copy, std.Json)
+priv struct Head { version: u64 }
 
-pub fn Start.picture(s: Start, name: str) -> Picture fails { core.evidence.Absent } { core.unwritten("P14") }
+priv fn only<T: std.Clone>(found: Vec<T>, what: str) -> T fails { core.evidence.Absent } {
+    if found.len() == 1 { return found[0].clone() }
+    fail core.evidence.Absent { field: if found.is_empty() { what.clone() } else { "single $what, but ${found.len()}" } }
+}
 
-pub fn Start.mark(s: Start, name: str) -> Mark fails { core.evidence.Absent } { core.unwritten("P14") }
+pub fn Record.start(r: Record, name: str) -> Start fails { core.evidence.Absent } { only([one.clone() for one in r.starts if one.name == name], "start `$name`")? }
+
+pub fn Start.picture(s: Start, name: str) -> Picture fails { core.evidence.Absent } { only([one.clone() for one in s.pictures if one.name == name], "picture `$name`")? }
+
+pub fn Start.mark(s: Start, name: str) -> Mark fails { core.evidence.Absent } {
+    only([one.clone() for one in needed(s.marks, "marks of a walk")? if one.name == name], "mark `$name`")?
+}
+
+pub fn Start.with_nothing(name: str) -> Start {
+    Start {
+        name: name.clone(), renderer: .None, log: .None, calls: .None, marks: .None, walks: .None, states: .None, pictures: [], panel: .None,
+        saved_settings: .None, cursor: .None, quit: .None, stopped: .None, speed: .None, disturbed: .None,
+    }
+}
 
 pub fn needed<T: std.Clone>(field: Option<T>, name: str) -> T fails { core.evidence.Absent } {
     if field is .Some(value) { value.clone() } else { fail core.evidence.Absent { field: name.clone() } }

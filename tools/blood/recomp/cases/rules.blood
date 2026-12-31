@@ -3,6 +3,8 @@ namespace recomp.cases
 const RULES_COMMIT: str = "57c3edee84c81cddb62582ad1c0faa46f7a7a931"
 const REPORT: str = "a line for each rule, and the verdict line of every command"
 const BLOOD_TESTS_COUNT: str = "tests are in Blood files outside tests/ now, so a line there proves a fix too"
+const ROW_IS_GONE: str = "a criterion that a commit drops from a table needs an acceptance"
+const TABLE_OF_A_GAME: str = "templates/game/tools/game/tables.blood"
 const MOVED: str = "a line that only moved from one test to another proves nothing"
 
 const NO_TEST: str = "fixes an issue and the branch adds nothing to"
@@ -84,6 +86,12 @@ priv fn report(n: Size, broken: str, why: str) -> str {
     "${out}VERDICT $verdict, 0 could not be judged, 3 not run\n"
 }
 
+priv fn row_is_gone(commit: str) -> str {
+    let why = "$commit removes the criterion scene.icon from CHECKS: a line `Accepted: <place>, <date>: <id>` of the message must say where the removal was accepted"
+    let lines = report(Size { commits: 2, files: 6 }, "limits", why)
+    "$why\n${lines.replace("fail: 3 passed, 1 failed", "fail: 4 passed, 1 failed").replace("3 not run", "2 not run")}"
+}
+
 priv fn fix_fails(commit: str, n: Size) -> Vec<core.compare.Difference> {
     let new = "$commit $NO_TEST $NEW_ADVICE"
     same_verdict("$commit $NO_TEST $OLD_ADVICE\nFAIL: 1 broken rules\n", "$new\n${report(n, "fixes", new)}")
@@ -153,6 +161,13 @@ pub fn rules() -> core.compare.Tool {
         rules_case("a_script_with_another_name", after_main([[git(["mv", "tools/old.py", "tools/new.py"])], commit("feat: a")]), script_fails(["5fbaf35 adds tools/new.py"], Size { files: 5 })),
         rules_case("a_script_that_is_gone_again", after_main([[write("tools/a.py", "a\n")], commit("feat: a"), [git(["rm", "--quiet", "tools/a.py"])], commit("feat: b")]), script_fails(["70fdfcb adds tools/a.py"], Size { commits: 2, files: 5 })),
         rules_case("a_script_that_only_a_merge_adds", merged([write("tests/odd/run.py", "a\n")]), script_fails(["the branch adds tests/odd/run.py"], Size { files: 8 })),
+        core.compare.Case {
+            wanted: [exit_becomes(0, 1, ROW_IS_GONE), differs(.Stdout, "PASS\n", row_is_gone("08fd420"), ROW_IS_GONE)],
+            ..rules_case("a_criterion_that_is_gone", after_main([
+                [write(TABLE_OF_A_GAME, "const CHECKS: Vec<values.Check> = [\n    row(\"scene.host\", .Host),\n    row(\"scene.icon\", .Icon),\n]\n")], commit("feat: a table"),
+                [write(TABLE_OF_A_GAME, "const CHECKS: Vec<values.Check> = [\n    row(\"scene.host\", .Host),\n]\n")], commit("refactor: tidy a table"),
+            ]), [])
+        },
         rules_case("a_script_from_main", merged([]), passes(Size { files: 7 })),
         rules_case("no_commit", after_main([]), same_verdict("PASS\n", "PASS Game rules.calls: 1 compared\nNOT RUN Game rules.fixes: the branch has no commit of its own\nNOT RUN Game rules.scripts: the branch has no commit of its own\nNOT RUN Game rules.faults: this repository has no table of tests\nNOT RUN Game rules.callers: a rule of the games, and this repository is none\nPASS Game rules.fixtures: 5 compared\nNOT RUN Game rules.limits: this repository has no limit and no judge of one\nVERDICT pass: 2 passed, 0 failed, 0 could not be judged, 5 not run\n")),
         called_rules("another_base", after_main([[write("tools/a.py", "a\n")], commit("feat: a"), [write("README.md", "a\n")], commit("docs: a")]), ["--root", "{game}", "--base", "HEAD~1"], passes(Size { files: 7 })),

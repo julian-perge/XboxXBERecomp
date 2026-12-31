@@ -1,12 +1,554 @@
 namespace core.old_evidence
 
-pub fn record(game: values.Game, mode: values.Mode) -> core.record.Record needs { core.evidence.Evidence } fails { core.Problem } { core.unwritten("P14") }
+pub fn record(game: values.Game, mode: values.Mode) -> core.record.Record needs { core.evidence.Evidence } fails { core.Problem } {
+    let names = core.evidence.Evidence.names()
+    let found = starts_in(names, mode)
+    let system = values.System.here()
+    if found.is_empty() && mode != .Build { fail core.Problem { why: "the folder has no log of the mode ${mode.name()}: no ${mode.name()}*.log and no run.log" } }
+    let used: Vec<str> = []
+    for i in 0..found.len() {
+        if i == 0 {
+            let .Some(named) = system_of(core.log.lines(read(found[0].log)?)) else { fail core.Problem { why: "${found[0].log} has no line `OS: ...`, so it does not name its system" } }
+            system = named
+        }
+        used.push(found[i].log.clone())
+        if found[i].calls is .Some(file) { used.push(file.clone()) }
+    }
+    let visit = visit_of(game, mode, system)
+    core.record.Record {
+        version: core.record.VERSION, writer: .OldTool(used), mode, system, game: game.program.clone(), options: [], made: .None, build: .None,
+        starts: [start(one, found, names, visit)? for one in found],
+    }
+}
 
-pub fn system_of(log: [core.log.Line]) -> Option<values.System> { core.unwritten("P14") }
+priv fn read(file: str) -> str needs { core.evidence.Evidence } fails { core.Problem } {
+    core.evidence.Evidence.text(file) catch { core.evidence.Absent { field } => fail core.Problem { why: "$field cannot be read" } }
+}
 
-pub fn calls(walk_log: str) -> Vec<core.record.Call> { core.unwritten("P14") }
+pub fn system_of(log: [core.log.Line]) -> Option<values.System> {
+    for line in log {
+        if !line.text.starts_with("OS: ") { continue }
+        return .Some(if line.text.starts_with("OS: macOS") { .Macos } else if line.text.starts_with("OS: Windows") { .Windows } else { .Linux })
+    }
+    .None
+}
 
-pub fn marks(calls: Vec<core.record.Call>, walks: Vec<values.Walk>, log: [core.log.Line]) -> Vec<core.record.Mark> { core.unwritten("P14") }
+priv fn visit_of(game: values.Game, mode: values.Mode, system: values.System) -> Option<values.Visit> {
+    for one in [system, .Linux, .Macos, .Windows] {
+        if core.criteria.find(game, mode, one) is .Some(check) && check.visit is .Some(visit) { return .Some(visit.clone()) }
+    }
+    .None
+}
+
+priv struct Files { name: str, log: str, calls: Option<str> }
+
+priv fn file_name(path: str) -> str {
+    let at = std.text.rfind(path, "/") catch { NotFound { .. } => return path.clone() }
+    path[at + 1..].clone()
+}
+
+priv fn is_staged(path: str) -> bool { path.starts_with("stage/") || path.contains("/stage/") }
+
+priv fn file_named(names: Vec<str>, wanted: str) -> Option<str> {
+    let all = [path.clone() for path in names if file_name(path) == wanted]
+    let kept = [path.clone() for path in all if !is_staged(path)]
+    nearest(if kept.is_empty() { all } else { kept })
+}
+
+priv fn nearest(paths: Vec<str>) -> Option<str> {
+    let out: Option<str> = .None
+    for path in paths { if out.is_none() || out is .Some(best) && std.text.count(path, "/") < std.text.count(best, "/") { out = .Some(path.clone()) } }
+    out
+}
+
+priv fn starts_in(names: Vec<str>, mode: values.Mode) -> Vec<Files> {
+    let endings: Vec<str> = []
+    for path in names {
+        let file = file_name(path)
+        if is_staged(path) || !file.starts_with(mode.name()) || !file.ends_with(".log") { continue }
+        let ending = file[mode.name().len()..file.len() - ".log".len()].clone()
+        let is_a_start = (ending.is_empty() || ending.starts_with("-")) && !ending.contains("-walk") && !ending.ends_with("-cursor") && mode != .Build
+        if is_a_start && !endings.contains(ending) { endings.push(ending) }
+    }
+    endings.sort()
+    let out: Vec<Files> = []
+    for ending in endings {
+        let calls = file_named(names, "${mode.name()}-walk$ending.log")
+        out.push(Files {
+            name: if ending.is_empty() || endings.len() == 1 { values.FIRST_START.clone() } else { ending[1..].clone() }
+            log: file_named(names, "${mode.name()}$ending.log") ?? ""
+            calls: if calls.is_some() { calls } else { file_named(names, "${mode.name()}$ending-walk.log") }
+        })
+    }
+    if out.is_empty() && mode != .Build && file_named(names, "run.log") is .Some(log) {
+        out.push(Files { name: values.FIRST_START.clone(), log, calls: file_named(names, "${mode.name()}-walk.log") })
+    }
+    out
+}
+
+priv fn start(files: Files, all: Vec<Files>, names: Vec<str>, visit: Option<values.Visit>) -> core.record.Start needs { core.evidence.Evidence } fails { core.Problem } {
+    let log = core.log.lines(read(files.log)?)
+    let calls: Option<Vec<core.record.Call>> = if files.calls is .Some(file) { .Some(calls(read(file)?)) } else { .None }
+    let acts: Vec<values.Act> = if visit is .Some(one) { one.acts.clone() } else { [] }
+    let followed = follow_acts(calls ?? [], acts)
+    let marks = marks(calls ?? [], [walk.clone() for walk in walks_of(acts)], log)
+    core.record.Start {
+        name: files.name.clone()
+        renderer: renderer(calls ?? [], log)
+        log: .Some(files.log.clone())
+        marks: if marks.is_empty() { .None } else { .Some(marks) }
+        walks: if followed.ends.is_empty() { .None } else { .Some(followed.ends) }
+        states: if followed.states.is_empty() { .None } else { .Some(followed.states) }
+        pictures: pictures(files, all, names, acts, log)
+        panel: panel(log, calls ?? [])
+        stopped: stopped(log)
+        speed: speed(log, calls ?? [], acts, names)
+        calls
+        ..core.record.Start.with_nothing(files.name)
+    }
+}
+
+pub fn calls(walk_log: str) -> Vec<core.record.Call> {
+    let lines = walk_log.replace("\r\n", "\n").lines()
+    let out: Vec<core.record.Call> = []
+    for i in 0..lines.len() {
+        let has_reply = i + 1 < lines.len() && lines[i + 1].starts_with("  ")
+        if call(lines[i], if has_reply { lines[i + 1].trim() } else { "" }) is .Some(found) { out.push(found.clone()) }
+    }
+    out
+}
+
+const TOOL: str = " s] xbe-drive "
+
+priv fn call(line: str, reply: str) -> Option<core.record.Call> {
+    if !line.starts_with("[") { return .None }
+    let words = (try std.text.find(line, TOOL)).ok()?
+    let took = (try std.text.rfind(line, "  (")).ok()?
+    let exit = (try std.text.rfind(line, " s, exit ")).ok()?
+    if took < words + TOOL.len() || exit < took + 3 { return .None }
+    .Some(core.record.Call {
+        at: (try std.num.parse_f64(line[1..words].trim())).ok()?
+        took: (try std.num.parse_f64(line[took + 3..exit])).ok()?
+        words: line[words + TOOL.len()..took].clone().split(" ")
+        reply: reply.clone()
+        is_answer: line.ends_with(" s, exit 0)") && !reply.is_empty()
+    })
+}
+
+priv fn walks_of(acts: Vec<values.Act>) -> Vec<values.Walk> {
+    let out: Vec<values.Walk> = []
+    for act in acts {
+        if act is .Walk(walk) { out.push(walk.clone()) }
+        if act is .Measure(speed) && speed.trip is .Some(trip) { out.push(trip.walk.clone()); out.push(trip.destination.clone()) }
+    }
+    out
+}
+
+pub fn marks(calls: Vec<core.record.Call>, walks: Vec<values.Walk>, log: [core.log.Line]) -> Vec<core.record.Mark> {
+    let .Some(ahead) = core.frames.ahead(calls) else { return [] }
+    let f = Follower { calls: calls.clone() }
+    for walk in walks { if f.follow(walk) is .Some(end) && end.missed.is_some() { break } }
+    let out = [core.record.Mark { name: one.name.clone(), log_line: core.log.line_at(log, one.at + ahead.at_least), at: one.at + ahead.at_least } for one in f.reached]
+    if !calls.is_empty() {
+        let last = calls[calls.len() - 1].clone()
+        let after = last.at + last.took + ahead.at_most
+        for name in f.open { out.push(core.record.Mark { name: name.clone(), log_line: core.log.line_at(log, after), at: after }) }
+    }
+    out
+}
+
+priv struct Reached { name: str, at: f64 }
+
+priv struct Follower { calls: Vec<core.record.Call>, next: u64 = 0, reached: Vec<Reached> = [], open: Vec<str> = [] }
+
+priv struct Followed { ends: Vec<core.record.WalkEnd>, states: Vec<core.record.StateSeen> }
+
+priv fn follow_acts(calls: Vec<core.record.Call>, acts: Vec<values.Act>) -> Followed {
+    let f = Follower { calls: calls.clone() }
+    let out = Followed { ends: [], states: [] }
+    for act in acts {
+        if act is .AskState { name, state } && f.current() is .Some(call) && call.words[0] == "wait" && core.frames.waits_for(call, state) {
+            out.states.push(core.record.StateSeen { name: name.clone(), state: state.clone(), holds: matched(call) })
+            f.take(call)
+        }
+        for walk in walks_of([act.clone()]) {
+            let .Some(end) = f.follow(walk) else { continue }
+            out.ends.push(end.clone())
+            if end.missed.is_some() { return out }
+        }
+    }
+    out
+}
+
+priv fn matched(call: core.record.Call) -> bool { core.frames.answer(call) is .Some(answer) && answer.matched == .Some(true) }
+
+priv fn Follower.current(mut f: Follower) -> Option<core.record.Call> {
+    while f.next < f.calls.len() && (f.calls[f.next].words[0] == "status" || f.calls[f.next].words[0] == "frame") { f.next += 1 }
+    f.calls.get_cloned(f.next)
+}
+
+priv fn Follower.take(mut f: Follower, call: core.record.Call) {
+    for name in f.open { f.reached.push(Reached { name: name.clone(), at: call.at }) }
+    f.open = []
+    f.next += 1
+}
+
+priv fn can_follow(walk: values.Walk) -> bool {
+    for step in walk.steps { if step is .Choose(_) | .LeavePage(_) | .Answer { .. } | .StandStill { .. } | .TapUntil { .. } { return false } }
+    true
+}
+
+priv fn begins(step: values.Step, call: core.record.Call) -> bool {
+    match step {
+        .Press { button, until, .. } => call.words[0] == "press" && call.words[1] == button.name() && core.frames.waits_for(call, until),
+        .Wait { until, .. } => call.words[0] == "wait" && core.frames.waits_for(call, until),
+        .CloseMessages { message, .. } => call.words[0] == "wait" && core.frames.waits_for(call, message),
+        .Tap { button, .. } => is_press_of(call, button.name()),
+        .HoldNoButton(time) => call.words == ["press", "none", "--frames", count_text(time)],
+        _ => false,
+    }
+}
+
+priv fn count_text(time: values.Frames) -> str {
+    let count: u64 = time.count
+    "$count"
+}
+
+priv fn is_press_of(call: core.record.Call, button: str) -> bool { call.words.len() == 4 && call.words[0] == "press" && call.words[1] == button && call.words[2] == "--frames" }
+
+priv fn Follower.follow(mut f: Follower, walk: values.Walk) -> Option<core.record.WalkEnd> {
+    if !can_follow(walk) { return .None }
+    let calling = [step.clone() for step in walk.steps if !(step is .Mark(_) | .Delay(_))]
+    if calling.is_empty() { return .None }
+    let first = f.next
+    while first < f.calls.len() && !begins(calling[0], f.calls[first]) { first += 1 }
+    if first == f.calls.len() { return .None }
+    f.next = first
+    for i in 0..walk.steps.len() {
+        if f.missed(walk.steps[i]) is .Some(why) { return .Some(core.record.WalkEnd { name: walk.name.clone(), steps: i, missed: .Some(core.record.Missed { step: i, why }) }) }
+    }
+    .Some(core.record.WalkEnd { name: walk.name.clone(), steps: walk.steps.len(), missed: .None })
+}
+
+priv fn Follower.pass_gaps(mut f: Follower, step: values.Step) {
+    while f.current() is .Some(call) && is_press_of(call, "none") && !begins(step, call) { f.next += 1 }
+}
+
+priv fn Follower.missed(mut f: Follower, step: values.Step) -> Option<str> {
+    if !(step is .Mark(_) | .Delay(_)) { f.pass_gaps(step) }
+    match step {
+        .Mark(name) => { f.open.push(name.clone()); .None }
+        .Press { until, limit, .. } => f.missed_state(until, limit),
+        .Wait { until, limit } => f.missed_state(until, limit),
+        .Tap { button, times } => f.missed_presses(step, times, "press ${button.name()}"),
+        .HoldNoButton(time) => f.missed_presses(step, 1, "press none for ${count_text(time)} frames"),
+        .CloseMessages { message, until, limit } => f.missed_message(message, until, limit),
+        _ => .None,
+    }
+}
+
+priv fn Follower.missed_state(mut f: Follower, state: str, limit: values.Seconds) -> Option<str> {
+    let began: Option<f64> = .None
+    loop {
+        let .Some(call) = f.current() else { return .Some("state $state did not match") }
+        if !core.frames.waits_for(call, state) { return .Some("state $state did not match") }
+        let since = began ?? call.at
+        began = .Some(since)
+        f.take(call)
+        if !call.is_answer { return .Some(call.reply) }
+        if matched(call) { return if call.at - since > limit.count { .Some("state $state matched after ${values.number_text(limit.count)} s") } else { .None } }
+    }
+}
+
+priv fn Follower.missed_presses(mut f: Follower, step: values.Step, times: u64, what: str) -> Option<str> {
+    for _ in 0..times {
+        f.pass_gaps(step)
+        let .Some(call) = f.current() else { return .Some("no call to $what") }
+        if !begins(step, call) { return .Some("no call to $what") }
+        f.take(call)
+        if !call.is_answer { return .Some(call.reply) }
+    }
+    .None
+}
+
+priv fn Follower.missed_message(mut f: Follower, message: str, until: Vec<values.MemoryTest>, limit: values.Seconds) -> Option<str> {
+    let missed: Option<str> = .Some("no $message in which the memory passes the tests")
+    let began: Option<f64> = .None
+    loop {
+        let .Some(call) = f.current() else { return missed }
+        if !core.frames.waits_for(call, message) { return missed }
+        let since = began ?? call.at
+        began = .Some(since)
+        f.take(call)
+        if !call.is_answer { return .Some(call.reply) }
+        if !matched(call) { continue }
+        let passed: u64 = 0
+        for one in until {
+            let .Some(asked) = f.current() else { return missed }
+            if !core.frames.waits_for(asked, asked_test(one)) { return missed }
+            f.take(asked)
+            if matched(asked) { passed += 1 }
+        }
+        if passed == until.len() { return if call.at - since > limit.count { missed } else { .None } }
+        let .Some(tap) = f.current() else { return missed }
+        if !is_press_of(tap, "a") { return missed }
+        f.take(tap)
+    }
+}
+
+priv fn asked_number(number: values.GuestNumber) -> str {
+    let kind = match number.kind { .U8 => "u8", .U16 => "u16", .U32 => "u32", .I32 => "i32", .F32 => "f32" }
+    let out = "0x${std.text.fmt_hex_u64(number.base, 0)}"
+    for offset in number.offsets { out = "[$out]+0x${std.text.fmt_hex_u64(offset, 0)}" }
+    "$kind@$out"
+}
+
+priv fn asked_test(one: values.MemoryTest) -> str {
+    match one.is { .Equal(value) => "${asked_number(one.number)}==$value", .Not(value) => "${asked_number(one.number)}!=$value" }
+}
+
+priv fn text_in(reply: str, key: str) -> Option<str> { (try std.json.Cursor.new(reply).opt_str(key)).ok()? }
+
+priv fn number_in(reply: str, key: str) -> Option<f64> { (try std.json.Cursor.new(reply).opt_f64(key)).ok()? }
+
+const RENDERERS: [(str, str); 3] = [("Vulkan device: ", "Vulkan"), ("D3D12 adapter: ", "Direct3D 12"), ("D3D11 adapter: ", "Direct3D 11")]
+
+priv fn renderer(calls: Vec<core.record.Call>, log: [core.log.Line]) -> Option<str> {
+    for call in calls { if call.is_answer && call.words == ["status"] && text_in(call.reply, "renderer") is .Some(name) { return .Some(name.clone()) } }
+    for line in log { for (start, name) in RENDERERS { if line.text.starts_with(start) { return .Some(name.clone()) } } }
+    .None
+}
+
+priv fn stopped(log: [core.log.Line]) -> Option<core.run.Stopped> {
+    for line in log {
+        if !line.text.starts_with("Exit (") || !line.text.ends_with(")") { continue }
+        let code = std.num.parse_u64(line.text["Exit (".len()..line.text.len() - 1]) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
+        return .Some(.Closed(code))
+    }
+    .None
+}
+
+priv struct PanelGroup { first_line: u64, line_after: u64, asked: f64, closed: f64, commands: Vec<str> }
+
+const PANEL: str = "overlay: panel command "
+
+priv fn panel_groups(log: [core.log.Line]) -> Vec<PanelGroup> {
+    let out: Vec<PanelGroup> = []
+    let is_open = false
+    for i in 0..log.len() {
+        if !log[i].text.starts_with(PANEL) { continue }
+        let command = log[i].text[PANEL.len()..].clone()
+        let at = log[i].at ?? 0.0
+        if command == "open" || !is_open { out.push(PanelGroup { first_line: i, line_after: i, asked: at, closed: at, commands: [] }) }
+        let last = out.len() - 1
+        is_open = command != "close"
+        out[last].commands.push(command)
+        out[last].line_after = i + 1
+        out[last].closed = at
+    }
+    out
+}
+
+priv fn PanelGroup.setting(g: PanelGroup) -> Option<u64> {
+    for command in g.commands { if command.starts_with("fps_cap=") { return (try std.num.parse_u64(command["fps_cap=".len()..])).ok() } }
+    .None
+}
+
+priv fn panel(log: [core.log.Line], calls: Vec<core.record.Call>) -> Option<Vec<core.record.PanelCall>> {
+    let ahead = core.frames.ahead(calls)?
+    let out: Vec<core.record.PanelCall> = []
+    for group in panel_groups(log) {
+        let returned: Option<f64> = .None
+        let goes_on = false
+        for call in calls {
+            let end = call.at + call.took + ahead.at_least
+            if end <= group.asked { returned = .Some(end) }
+            if call.at + ahead.at_most >= group.closed { goes_on = true }
+        }
+        let asked = returned?
+        if !goes_on { return .None }
+        out.push(core.record.PanelCall { at: asked, commands: group.commands.clone(), answered_after: .Some(group.closed - asked) })
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+priv fn pictures(files: Files, all: Vec<Files>, names: Vec<str>, acts: Vec<values.Act>, log: [core.log.Line]) -> Vec<core.record.Picture> needs { core.evidence.Evidence } {
+    let out: Vec<core.record.Picture> = []
+    for path in names {
+        if is_staged(path) || !path.ends_with(".png") { continue }
+        let stem = path[(if path.starts_with("evidence/") { "evidence/".len() } else { 0 })..path.len() - ".png".len()].clone()
+        let owner: Option<str> = if all.len() == 1 { .None } else { owner_of(stem, all) }
+        if (owner ?? all[0].name) != files.name { continue }
+        let name = if owner is .Some(ending) { stem[..stem.len() - ending.len() - 1].clone() } else { stem }
+        out.push(core.record.Picture { taken_as: source_of(name, acts), name, file: path.clone(), draws: .None, draw_count: .None, shown: .None })
+    }
+    for act in acts {
+        if act is .WaitForDraws { picture, .. } && last_finished_but_one(names, log) is .Some(folder) {
+            let list = "$folder/frame.txt"
+            let text = try core.evidence.Evidence.text(list)
+            let count: Option<u64> = if text is .Ok(lines) { .Some(core.picture.draws_in(lines)) } else { .None }
+            out.push(core.record.Picture { name: picture.clone(), file: "$folder/$FINISHED", taken_as: .Capture, draws: if count.is_some() { .Some(list) } else { .None }, draw_count: count, shown: .None })
+        }
+    }
+    out
+}
+
+priv fn owner_of(stem: str, all: Vec<Files>) -> Option<str> {
+    for one in all { if stem.ends_with("-${one.name}") { return .Some(one.name.clone()) } }
+    .None
+}
+
+priv fn source_of(name: str, acts: Vec<values.Act>) -> core.record.Source {
+    for act in acts {
+        if act is .Frame(picture) && picture == name { return .Bridge }
+        if act is .PanelPicture(picture) && picture == name { return .Present }
+    }
+    if name.starts_with("display/") { .Present } else { .Capture }
+}
+
+const FINISHED: str = "final.bmp"
+const CAPTURED: str = ": frame captured to "
+
+priv fn last_finished_but_one(names: Vec<str>, log: [core.log.Line]) -> Option<str> {
+    let finished = [path[..path.len() - FINISHED.len() - 1].clone() for path in names if file_name(path) == FINISHED]
+    finished.sort()
+    let in_time: Vec<str> = []
+    for line in log {
+        let at = std.text.find(line.text, CAPTURED) catch { NotFound { .. } => continue }
+        let taken = file_name(line.text[at + CAPTURED.len()..].clone().replace("\\", "/"))
+        for folder in finished { if file_name(folder) == taken { in_time.push(folder.clone()) } }
+    }
+    for folder in finished { if !in_time.contains(folder) { in_time.push(folder.clone()) } }
+    if in_time.len() < 2 { .None } else { .Some(in_time[in_time.len() - 2].clone()) }
+}
+
+priv struct Window { from_line: u64, to_line: u64, calls: Vec<core.record.Call> }
+
+priv fn window(groups: Vec<PanelGroup>, i: u64, log: [core.log.Line], calls: Vec<core.record.Call>, ahead: Option<core.frames.Ahead>) -> Window {
+    let is_last = i + 1 == groups.len()
+    let (from_time, to_time) = (groups[i].closed, if is_last { std.f64.INFINITY } else { groups[i + 1].asked })
+    Window {
+        from_line: groups[i].line_after
+        to_line: if is_last { log.len() } else { groups[i + 1].first_line }
+        calls: if ahead is .Some(by) { [call.clone() for call in calls if call.at + by.at_most >= from_time && call.at + by.at_most < to_time] } else { [] }
+    }
+}
+
+priv fn speed(log: [core.log.Line], calls: Vec<core.record.Call>, acts: Vec<values.Act>, names: Vec<str>) -> Option<core.record.Speed> needs { core.evidence.Evidence } {
+    let measured = speed_in(acts)?
+    let groups = panel_groups(log)
+    let ahead = core.frames.ahead(calls)
+    let caps: Vec<core.record.AtCap> = []
+    for i in 0..std.num.min(groups.len(), measured.caps.len()) {
+        if groups[i].setting() != .Some(measured.caps[i].setting) { break }
+        let part = window(groups, i, log, calls, ahead)
+        caps.push(core.record.AtCap { setting: measured.caps[i].setting, log_from: part.from_line, log_to: part.to_line, hud: hud(part.calls, measured), sound: counts(part.calls, measured.sound) })
+    }
+    if caps.is_empty() { return .None }
+    let after = [group.clone() for group in groups[caps.len()..]]
+    .Some(core.record.Speed { trip: trip(after, log, calls, measured), camera: camera(after, log, measured, names), caps })
+}
+
+priv fn speed_in(acts: Vec<values.Act>) -> Option<values.Speed> {
+    for act in acts { if act is .Measure(speed) { return .Some(speed.clone()) } }
+    .None
+}
+
+priv fn hud(calls: Vec<core.record.Call>, speed: values.Speed) -> Option<core.record.HudRun> {
+    let .Waited { minute, .. } = speed.hud else { return .None }
+    let clock = asked_number(minute)
+    let (minutes, seconds): (f64, f64) = (0.0, 0.0)
+    let previous: Option<f64> = .None
+    let ticked: Option<f64> = .None
+    let reads: u64 = 0
+    for call in calls {
+        let asked = call.words.get(2) ?? ""
+        if !asked.starts_with(clock) {
+            if speed.message is .State(message) && asked == message && matched(call) { previous = .None; ticked = .None }
+            continue
+        }
+        reads += 1
+        let .Some(value) = number_in(call.reply, "value") else { continue }
+        if !asked[clock.len()..].starts_with("!=") { previous = .Some(value); continue }
+        if !matched(call) { continue }
+        let now = call.at + call.took
+        if ticked is .Some(before) && previous is .Some(minute) {
+            minutes += std.f64.rem_euclid(value - minute, 60.0)
+            seconds += now - before
+        }
+        ticked = .Some(now)
+        previous = .Some(value)
+    }
+    if reads == 0 { return .None }
+    let has_run = seconds >= speed.hud_runs.count
+    .Some(core.record.HudRun { minutes, seconds, fault: if has_run { .None } else { .Some("the HUD clock ran for ${std.text.fmt_f64_fixed(seconds, 1)} s, and not for ${values.number_text(speed.hud_runs.count)} s") } })
+}
+
+priv fn counts(calls: Vec<core.record.Call>, number: values.GuestNumber) -> Option<Vec<core.record.Counted>> {
+    let out: Vec<core.record.Counted> = []
+    for call in calls { if core.frames.waits_for(call, "${asked_number(number)}>=0") && number_in(call.reply, "value") is .Some(value) { out.push(core.record.Counted { at: call.at + call.took, value }) } }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+priv fn trip(groups: Vec<PanelGroup>, log: [core.log.Line], calls: Vec<core.record.Call>, speed: values.Speed) -> Option<core.record.Trip> {
+    let wanted = speed.trip.clone()?
+    let ahead = core.frames.ahead(calls)
+    let from_shot = "${asked_number(wanted.shot)}>=${wanted.shot_from}"
+    let shots: Vec<core.record.ShotsAtCap> = []
+    for i in 0..groups.len() {
+        let mine: Vec<Vec<core.record.Counted>> = []
+        for call in window(groups, i, log, calls, ahead).calls {
+            if core.frames.waits_for(call, from_shot) && matched(call) { mine.push([]) }
+            if mine.is_empty() { continue }
+            let last = mine.len() - 1
+            if counts([call.clone()], wanted.shot) is .Some(read) { mine[last].append_cloned(read) }
+        }
+        if !mine.is_empty() { shots.push(core.record.ShotsAtCap { setting: groups[i].setting()?, shots: mine }) }
+    }
+    if shots.is_empty() { return .None }
+    .Some(core.record.Trip {
+        shots
+        arrived: [core.frames.waits_for(call, wanted.arrived) && matched(call) for call in calls].contains(true)
+        distance: newest(calls, wanted.braking_distance)
+        part_left: newest(calls, wanted.braking_part_left)
+    })
+}
+
+priv fn newest(calls: Vec<core.record.Call>, number: values.GuestNumber) -> Option<f64> {
+    let all = counts(calls, number)?
+    .Some(all[all.len() - 1].value)
+}
+
+@derive(Copy, std.Json)
+priv struct KeptCamera { fps: f64, zoom: f64, turn: f64, menu_moves: f64 }
+
+priv fn camera(groups: Vec<PanelGroup>, log: [core.log.Line], speed: values.Speed, names: Vec<str>) -> Option<core.record.Camera> needs { core.evidence.Evidence } {
+    let wanted = speed.camera.clone()?
+    let measured: Vec<core.record.CameraAtCap> = []
+    for i in 0..wanted.caps.len() {
+        let file = file_named(names, "camera-${wanted.caps[i]}.json") ?? ""
+        let text = core.evidence.Evidence.text(file) catch { core.evidence.Absent { .. } => continue }
+        let kept = std.json.decode<KeptCamera>(text) catch { std.json.Bad { .. } => continue }
+        let held: Option<f64> = if i < groups.len() && groups[i].setting() == .Some(wanted.caps[i]) {
+            let part = window(groups, i, log, [], .None)
+            held_for(log[part.from_line..part.to_line], button_of(wanted.menu))
+        } else { .None }
+        measured.push(core.record.CameraAtCap { setting: wanted.caps[i], fps: kept.fps, zoom: kept.zoom, turn: kept.turn, menu_moves: kept.menu_moves, menu_held: held })
+    }
+    if measured.is_empty() { .None } else { .Some(core.record.Camera { measured, interruptions: .None, fault: .None }) }
+}
+
+priv fn button_of(menu: values.MenuCount) -> values.Button { match menu { .Falls { button, .. } => button, .Changes { button, .. } => button } }
+
+priv fn held_for(log: [core.log.Line], button: values.Button) -> Option<f64> {
+    let pressed: Option<f64> = .None
+    for line in log {
+        if !line.text.starts_with("input: virtual pad ") { continue }
+        if line.text.ends_with(" buttons=dp${button.name()}") { pressed = line.at; continue }
+        if line.text.ends_with(" buttons=") && pressed is .Some(since) { return .Some(line.at? - since) }
+    }
+    .None
+}
 
 @derive(Copy, Eq, Show)
 pub enum Left { Files, PrintedLine, Nothing }
@@ -14,6 +556,36 @@ pub enum Left { Files, PrintedLine, Nothing }
 @derive(Eq, Show)
 pub struct Result { pub game: str, pub id: str, pub left: Left, pub run: str, pub line: str }
 
-pub fn results(table: str) -> Vec<Result> fails { core.Problem } { core.unwritten("P14") }
+const LINE_COLUMNS: Vec<str> = ["line", "evidence", "files or quoted line"]
 
-pub fn agree(old: Result, new: core.Verdict) -> core.Verdict { core.unwritten("P14") }
+pub fn results(table: str) -> Vec<Result> fails { core.Problem } {
+    let lines = table.replace("\r\n", "\n").lines()
+    if lines.is_empty() { fail core.Problem { why: "the table of the old results is empty" } }
+    let head = lines[0].split("\t")
+    let at = [column(head, [name.clone()])? for name in ["game", "criterion", "class", "run"]]
+    let line_at = column(head, LINE_COLUMNS)?
+    let out: Vec<Result> = []
+    for i in 1..lines.len() {
+        if lines[i].is_empty() { continue }
+        let cells = lines[i].split("\t")
+        if cells.len() < head.len() - 1 { fail core.Problem { why: "line ${i + 1} of the table of the old results has ${cells.len()} columns, and its head has ${head.len()}" } }
+        let left: Left = match cells[at[2]] { "replay" => .Files, "text" => .PrintedLine, "none" => .Nothing, class => fail core.Problem { why: "line ${i + 1} of the table of the old results has the class `$class`" } }
+        out.push(Result { game: cells[at[0]].clone(), id: cells[at[1]].clone(), left, run: cells[at[3]].clone(), line: cells[line_at].clone() })
+    }
+    out
+}
+
+priv fn column(head: Vec<str>, names: Vec<str>) -> u64 fails { core.Problem } {
+    for name in names { for i in 0..head.len() { if head[i] == name { return i } } }
+    fail core.Problem { why: "the table of the old results has no column `${std.text.join(names, "` or `")}`" }
+}
+
+pub fn agree(old: Result, new: core.Verdict) -> core.Verdict {
+    if old.left is .Nothing { return .NotRun("no old result is left") }
+    let old_failed = old.line.starts_with("FAIL") || old.line.contains("\"FAIL")
+    match new {
+        .Pass(_) => if old_failed { .Fail("the old check failed it in ${old.run}, and the new judge passes it") } else { new.clone() },
+        .Fail(why) => if old_failed { .passed(1) } else { .Fail("the old check passed it in ${old.run}, and the new judge fails it: $why") },
+        .NotRun(_) | .CouldNotJudge(_) => new.clone(),
+    }
+}

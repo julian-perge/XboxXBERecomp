@@ -50,13 +50,27 @@ if %CLANG_MAJOR% lss %WANTED_CLANG% goto :old_clang
 
 :symbols
 echo [2/3] XDK symbols
-set "FRESH_AFTER_ANOTHER_COMPILER="
-for /d %%d in (out\build\release\CMakeFiles\*) do if exist "%%d\CMakeCXXCompiler.cmake" (
-    findstr /i /l /c:"%CLANG:\=/%" "%%d\CMakeCXXCompiler.cmake" >nul || set "FRESH_AFTER_ANOTHER_COMPILER=--fresh"
-    findstr /l /c:"CMAKE_CXX_COMPILER_VERSION \"%CLANG_VERSION%\"" "%%d\CMakeCXXCompiler.cmake" >nul || set "FRESH_AFTER_ANOTHER_COMPILER=--fresh"
-)
-if defined FRESH_AFTER_ANOTHER_COMPILER echo       the last build had another compiler, so all of it is built again
-cmake --preset release %FRESH_AFTER_ANOTHER_COMPILER% >nul || goto :fail
+set "BUILT_WITH=out\build\release\built_with.txt"
+set "NINJA_LOG=out\build\release\.ninja_log"
+set "FRESH="
+if not exist out\build\release mkdir out\build\release
+call :read_checkout
+set "BUILT_COMMIT=%CHECKOUT_COMMIT%"
+set "BUILT_CHANGES=%CHECKOUT_CHANGES%"
+>"%BUILT_WITH%.new" echo %CLANG%
+"%CLANG%" --version >>"%BUILT_WITH%.new" || goto :fail
+findstr /v /b /l /c:"built from " "%BUILT_WITH%" >"%BUILT_WITH%.last" 2>nul
+findstr /v /b /l /c:"built from " "%BUILT_WITH%.new" >"%BUILT_WITH%.now" 2>nul
+fc /b "%BUILT_WITH%.last" "%BUILT_WITH%.now" >nul 2>nul && goto :configure
+if exist "%NINJA_LOG%" echo       the last build had another compiler, or did not name it, so all of it is built again
+if exist "%NINJA_LOG%" del "%NINJA_LOG%"
+if exist "%NINJA_LOG%" goto :fail
+if exist out\build\release\CMakeCache.txt set "FRESH=--fresh"
+
+:configure
+cmake --preset release %FRESH% >nul || goto :fail
+move /y "%BUILT_WITH%.new" "%BUILT_WITH%" >nul || goto :fail
+del "%BUILT_WITH%.last" "%BUILT_WITH%.now"
 findstr /b /l /c:"[symbols]" config\game.toml >nul 2>nul && echo       config\game.toml already written && goto :game
 cmake --build out\build\release --target xbe_symbols >nul || goto :fail
 if not exist config mkdir config
@@ -66,7 +80,13 @@ if not exist config mkdir config
 echo [3/3] Game code
 echo       first build recompiles %GAME_XBE%, expect 30 to 90 minutes ...
 cmake --build out\build\release || goto :fail
+call :read_checkout
+if not defined BUILT_COMMIT goto :built
+if not "%BUILT_COMMIT% %BUILT_CHANGES%"=="%CHECKOUT_COMMIT% %CHECKOUT_CHANGES%" goto :built
+>>"%BUILT_WITH%" echo built from commit %BUILT_COMMIT%
+>>"%BUILT_WITH%" echo built from a checkout %BUILT_CHANGES%
 
+:built
 echo.
 echo   %GAME_TITLE% built.
 echo   out\build\release\%GAME_EXE%.exe
@@ -111,6 +131,21 @@ for /f "delims=." %%m in ("%CLANG_VERSION%") do set "CLANG_MAJOR=%%m"
 set "CLANG=%~f1"
 set "CLANG_DIR=%~dp1"
 set "CLANG_DIR=%CLANG_DIR:~0,-1%"
+exit /b 0
+
+:read_checkout
+set "CHECKOUT_COMMIT="
+set "GAME_COMMIT="
+set "SDK_COMMIT="
+set "CHECKOUT_CHANGES=without changes"
+set "EVERY_CHANGE=--porcelain "--untracked-files=all" "--ignore-submodules=none""
+for /f %%c in ('git rev-parse --verify HEAD 2^>nul') do set "GAME_COMMIT=%%c"
+for /f %%c in ('git -C "%SDK%." rev-parse --verify HEAD 2^>nul') do set "SDK_COMMIT=%%c"
+for /f "delims=" %%c in ('git status %EVERY_CHANGE% 2^>^&1') do set "CHECKOUT_CHANGES=with changes"
+for /f "delims=" %%c in ('git -C "%SDK%." status %EVERY_CHANGE% 2^>^&1') do set "CHECKOUT_CHANGES=with changes"
+if not defined GAME_COMMIT exit /b 0
+if not defined SDK_COMMIT exit /b 0
+set "CHECKOUT_COMMIT=%GAME_COMMIT% with sdk %SDK_COMMIT%"
 exit /b 0
 
 :read_wanted_clang

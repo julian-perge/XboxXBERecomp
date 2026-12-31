@@ -1,0 +1,38 @@
+namespace stand_ins.turn
+
+@derive(cli.Command)
+pub struct Options {
+    /// The name of this run in the log
+    @cli.Command(positional: true)
+    name: str
+    /// The file for one line at the begin and at the end of each turn
+    log: str
+    /// How long the run, or each of its steps, lasts, in milliseconds
+    holds: u64 = 300
+    /// Start this many steps, one after the other, which borrow the turn
+    steps: u64 = 0
+}
+
+const BETWEEN_STEPS_MS: i64 = 400
+
+priv fn note(options: Options, line: str) needs { std.sys.Fs } fails { core.Problem } { host.files.append(options.log, "${options.name} $line\n")? }
+
+pub fn run(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let turn = host.turn.wait_for_turn(options.name)?
+    let done = try in_turn(options, turn.id(), turn.is_borrowed())
+    turn.release()
+    done?
+    0
+}
+
+priv fn in_turn(options: Options, id: str, is_borrowed: bool) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    note(options, if is_borrowed { "begins in a borrowed turn" } else { "begins" })?
+    if options.steps == 0 { std.sys.Clock.sleep(std.time.millis(options.holds.to_i64())) }
+    let own = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail core.Problem { why: "this program does not know its own path" } }
+    for step in 1..=options.steps {
+        let words: Vec<str> = [own.clone(), "turn", "${options.name}-$step", "--log", options.log.clone(), "--holds", "${options.holds}"]
+        let _ = host.program.must(words, ".", [(host.turn.OWNER, id.clone())])?
+        std.sys.Clock.sleep(std.time.millis(BETWEEN_STEPS_MS))
+    }
+    note(options, "ends")?
+}
