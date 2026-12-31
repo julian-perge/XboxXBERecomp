@@ -308,6 +308,16 @@ The fuzz gives a scalar ILU operation a constant operand that is not zero. The e
 
 When you fix a known issue, remove its `[[known]]` entry in the same change. A default run prints a note for each known entry that did not occur.
 
+### The shader oracle in Blood
+
+```
+blood run recomp.main -- oracle shaders
+```
+
+It has the options, the states, the texts and the files of `run.py`, and reads the same `known_mismatches.toml`. The row `shader_oracle_blood` of the table runs it on Windows beside `run.py`, until `run.py` goes. `.github/workflows/shaders.yml` compares the two on Windows, also with planted faults.
+It also keeps each question to the host program and its answer in the folder `answers` of the work folder. `--answers <folder>` judges kept answers on any system. It refuses the answers to other states or another seed.
+A correction of the reference stands in `tools/blood/core/shader/reference.blood` too.
+
 ### Vendored files
 
 `shader_oracle/third_party/xboxrecomp` holds unchanged files of sp00nznet/xboxrecomp at commit 37b61d5 with their licence: the register combiner evaluator and the vertex program interpreter (`src/kernel`).
@@ -378,6 +388,8 @@ When you fix one, remove the `KnownDifference` of its group in `main` of `test.c
 | `--dumps <folder>` | Read the dumped states from this folder |
 | `--show N` | Differences to print for each group (default 3) |
 | `--timeout SECONDS` | Stop the test and report `FAIL` after this time, without the build (default 600) |
+
+`blood run recomp.main -- oracle stand-in` builds and runs the same `test.cpp` with the same options. It prints the output when the test has ended, and keeps it in `out/stand_in/output.txt`. It also fails when the output names a group that compared nothing, whatever the exit code is. The row `stand_in_blood` of the table runs it beside `run.py`, until `run.py` goes.
 
 ## Windows round
 
