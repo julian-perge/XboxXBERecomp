@@ -1,0 +1,287 @@
+namespace core.x86
+
+const INF: f64 = std.f64.INFINITY
+const NEG_INF: f64 = std.f64.NEG_INFINITY
+const NAN: f64 = std.f64.NAN
+
+const EDGES: [u32; 12] = [0, 1, 0x7F, 0x80, 0xFF, 0x7FFF, 0x8000, 0xFFFF, 0x7FFFFFFF, 0x80000000, 0xFFFFFFFF, 0x12345678]
+const SECONDS: [u32; 5] = [1, 0x7F, 0x80, 0xFF, 0xFFFFFFFF]
+const SATURATION: [u32; 6] = [0, 1, 0x0001ffff, 0x80007fff, 0xfffeffff, 0xffffffff]
+const DOUBLES: Vec<(f64, f64)> = [
+    (1.0, 2.0), (2.0, 1.0), (-3.25, 0.5), (0.5, -3.25), (100.0, 7.0), (7.0, 100.0), (1.0, 3.0), (3.0, 1.0), (0.0, 1.0), (1.0, 0.0),
+    (-0.0, 1.0), (1.0, -0.0), (2.5, 2.0), (-2.5, 2.0), (0.5, 0.5), (-1.0, -1.0), (1e10, 3.0), (1e-10, 3.0), (65536.0, 256.0),
+]
+const ANGLES: Vec<(f64, f64)> = [
+    (1e10, 1.0), (-1e10, 1.0), (1e15, 1.0), (1e18, 1.0), (4611686018427387904.0, 1.0), (-4611686018427387904.0, 1.0), (355.0, 1.0), (-355.0, 1.0),
+    (3.141592653589793, 1.0), (100.0, 1.0), (0.5, 1.0), (9223372036854775808.0, 1.0), (-9223372036854775808.0, 1.0), (18446744073709551616.0, 1.0),
+    (1e300, 1.0), (INF, 1.0), (NEG_INF, 1.0), (NAN, 1.0),
+]
+const UNORDERED: Vec<(f64, f64)> = [(NAN, 1.0), (1.0, NAN), (NAN, NAN), (1.0, 2.0), (2.0, 1.0), (1.0, 1.0), (INF, 1.0), (-0.0, 0.0)]
+const REMAINDERS: Vec<(f64, f64)> = [(7.5, 3.0), (-7.5, 3.0), (7.5, -3.0), (0.0, 3.0), (100.0, 7.0), (2.5, 2.0)]
+const LANES: Vec<([f64; 4], [f64; 4])> = [
+    ([1.0, 2.0, 3.0, 4.0], [10.0, 20.0, 30.0, 40.0]),
+    ([-1.0, -2.0, -3.0, -4.0], [1.0, 0.5, 0.25, 0.125]),
+    ([0.0, 1.0, -1.0, 0.5], [1.0, 1.0, 1.0, 1.0]),
+    ([3.0, 3.0, 3.0, 3.0], [3.0, 3.0, 3.0, 3.0]),
+    ([1.5, -2.5, 1e10, 1e-10], [2.5, -1.5, 1e-10, 1e10]),
+    ([NAN, 1.0, -0.0, 0.0], [1.0, NAN, 0.0, -0.0]),
+    ([-0.0, 0.0, NAN, NAN], [0.0, -0.0, NAN, 1.0]),
+]
+
+const TRANSCENDENTAL: f64 = 1e-15
+
+/// The cases of https://github.com/sp00nznet/xboxrecomp/blob/37b61d5/tools/conformance/cases.py, in the same order: name, inputs, instructions.
+const FIRST: str = """
+    comisd_register_lane | unordered | movsd xmm0, qword ptr [eax]; movsd xmm1, qword ptr [eax+16]; comisd xmm0, xmm1; setb al; movzx eax, al
+    ucomisd_register_lane | unordered | movsd xmm0, qword ptr [eax]; movsd xmm1, qword ptr [eax+16]; ucomisd xmm0, xmm1; setb al; movzx eax, al
+    cmp_setp | pairs | cmp eax, ecx; setp al; movzx eax, al
+    cmp_setnp | pairs | cmp eax, ecx; setnp al; movzx eax, al
+    cmp_cmovp | pairs | cmp eax, ecx; cmovp eax, ecx
+    cmp_cmovnp | pairs | cmp eax, ecx; cmovnp eax, ecx
+    test_setp | pairs | test eax, ecx; setp al; movzx eax, al
+    test_setnp | pairs | test eax, ecx; setnp al; movzx eax, al
+    test_cmovp | pairs | test eax, ecx; cmovp eax, ecx
+    test_cmovnp | pairs | test eax, ecx; cmovnp eax, ecx
+    setl_i8 | pairs | cmp al, cl; setl al; movzx eax, al
+    setl_i16 | pairs | cmp ax, cx; setl al; movzx eax, al
+    setl_i32 | pairs | cmp eax, ecx; setl al; movzx eax, al
+    setle_i8 | pairs | cmp al, cl; setle al; movzx eax, al
+    setg_i16 | pairs | cmp ax, cx; setg al; movzx eax, al
+    setb_i32 | pairs | cmp eax, ecx; setb al; movzx eax, al
+    tests_i8 | pairs | test al, cl; sets al; movzx eax, al
+    testz_i16 | pairs | test ax, cx; setz al; movzx eax, al
+    xor_self_adc_i8 | edges | stc; xor cl, cl; adc eax, 0
+    xor_self_adc_hi8 | edges | stc; xor ch, ch; adc eax, 0
+    xor_self_adc_i16 | edges | stc; xor cx, cx; adc eax, 0
+    xor_self_adc_i32 | edges | stc; xor ecx, ecx; adc eax, 0
+    xor_self_sbb_i32 | edges | stc; xor ecx, ecx; sbb eax, 0
+    neg_sbb_adjacent | pairs | neg eax; sbb ecx, ecx; mov eax, ecx
+    neg_sbb_separated | pairs | neg eax; push edx; mov edx, 1; pop edx; sbb ecx, ecx; mov eax, ecx
+    neg_adc | pairs | neg eax; adc ecx, 0; mov eax, ecx
+    rcr_divide_normaliser | pairs | shr ecx, 1; rcr eax, 1
+    rcl_i32_cl | pairs | stc; rcl eax, cl
+    rcr_i8_cl_setc | pairs | stc; rcr al, cl; setc ah
+    rcl_i16_cl_setc | pairs | clc; rcl ax, cl; setc cl; movzx ecx, cl; shl ecx, 16; movzx eax, ax; or eax, ecx
+    movsx_8_32 | pairs | movsx eax, al
+    movsx_16_32 | pairs | movsx eax, ax
+    movzx_8_32 | pairs | movzx eax, al
+    cdq_idiv | pairs | or ecx, 1; and ecx, 0x07FFFFFFF; cdq; idiv ecx
+    shl_cl | pairs | shl eax, cl
+    sar_cl | pairs | sar eax, cl
+    shr_cl | pairs | shr eax, cl
+    rol_cl | pairs | rol eax, cl
+    shld | pairs | shld eax, ecx, 5
+    imul_32 | pairs | imul eax, ecx
+    add_adc_64 | pairs | add eax, ecx; adc edx, 0; mov eax, edx
+    sub_sbb_64 | pairs | sub eax, ecx; sbb edx, 0; mov eax, edx
+    inc_dec | pairs | stc; inc eax; adc ecx, 0; mov eax, ecx
+    bswap | pairs | bswap eax
+    repe_cmpsd_equal | pairs | push 0x11111111; push 0x11111111; mov esi, esp; mov edi, esp; mov ecx, 2; repe cmpsd; setz al; movzx eax, al; add esp, 8
+    repe_cmpsd_differ | pairs | push 0x22222222; push 0x11111111; mov esi, esp; lea edi, [esp+4]; mov ecx, 1; repe cmpsd; setz al; movzx eax, al; add esp, 8
+    repne_scasd | pairs | push 0x44444444; push 0x33333333; mov edi, esp; mov eax, 0x44444444; mov ecx, 2; repne scasd; sub edi, esp; mov eax, edi; add esp, 8
+    bsf | pairs | bsf eax, ecx
+    bsr | pairs | bsr eax, ecx
+    bsf_zero_leaves_dest | pairs | xor ecx, ecx; bsf eax, ecx
+    bsf_zf | pairs | bsf eax, ecx; setz al; movzx eax, al
+    bsr_zf | pairs | bsr eax, ecx; setz al; movzx eax, al
+    bsf_nonzero | pairs | or ecx, 1; bsf eax, ecx
+    bsr_nonzero | pairs | or ecx, 1; bsr eax, ecx
+    bit_scan_zf | pairs | bsf edx, ecx; setz al; movzx eax, al
+    not_and | pairs | not eax; and eax, ecx
+    mmx_paddw | pairs | <mmx>; paddw mm0, mm1; <low>
+    mmx_paddd | pairs | <mmx>; paddd mm0, mm1; <low>
+    mmx_psubw | pairs | <mmx>; psubw mm0, mm1; <low>
+    mmx_paddsw | pairs | <mmx>; paddsw mm0, mm1; <low>
+    mmx_pmullw | pairs | <mmx>; pmullw mm0, mm1; <low>
+    mmx_pmulhw | pairs | <mmx>; pmulhw mm0, mm1; <low>
+    mmx_pmaddwd | pairs | <mmx>; pmaddwd mm0, mm1; <low>
+    mmx_psraw | pairs | <mmx>; psraw mm0, 3; <low>
+    mmx_psrlw | pairs | <mmx>; psrlw mm0, 5; <low>
+    mmx_pslld | pairs | <mmx>; pslld mm0, 7; <low>
+    mmx_psrlq | pairs | <mmx>; psrlq mm0, 11; <low>
+    mmx_psraw_big | pairs | <mmx>; psraw mm0, 40; <low>
+    mmx_psrlw_big | pairs | <mmx>; psrlw mm0, 40; <low>
+    mmx_punpcklbw | pairs | <mmx>; punpcklbw mm0, mm1; <low>
+    mmx_punpckhbw | pairs | <mmx>; punpckhbw mm0, mm1; <low>
+    mmx_punpcklwd | pairs | <mmx>; punpcklwd mm0, mm1; <low>
+    mmx_punpckhdq | pairs | <mmx>; punpckhdq mm0, mm1; <low>
+    mmx_packuswb | pairs | <mmx>; packuswb mm0, mm1; <low>
+    mmx_packssdw | pairs | <mmx>; packssdw mm0, mm1; <low>
+    mmx_pcmpgtw | pairs | <mmx>; pcmpgtw mm0, mm1; <low>
+    mmx_pand | pairs | <mmx>; pand mm0, mm1; <low>
+    mmx_pandn | pairs | <mmx>; pandn mm0, mm1; <low>
+    mmx_pxor | pairs | <mmx>; pxor mm0, mm1; <low>
+    mmx_pavgb | pairs | <mmx>; pavgb mm0, mm1; <low>
+    mmx_pshufw | pairs | <mmx>; pshufw mm0, mm1, 0x1B; <low>
+    mmx_paddw_hi | pairs | <mmx>; paddw mm0, mm1; <high>
+    fpu_load_store | doubles | fld qword ptr [eax]; fstp qword ptr [eax+32]
+    fpu_fst_no_pop | doubles | fld qword ptr [eax]; fst qword ptr [eax+32]
+    fpu_fld_st0_dup | doubles | fld qword ptr [eax]; fld st(0)
+    fpu_add_mem | doubles | fld qword ptr [eax]; fadd qword ptr [eax+16]
+    fpu_addp | doubles | fld qword ptr [eax]; fld qword ptr [eax+16]; faddp st(1), st(0)
+    fpu_sub_mem | doubles | fld qword ptr [eax]; fsub qword ptr [eax+16]
+    fpu_subr_mem | doubles | fld qword ptr [eax]; fsubr qword ptr [eax+16]
+    fpu_div_mem | doubles | fld qword ptr [eax]; fdiv qword ptr [eax+16]
+    fpu_divr_mem | doubles | fld qword ptr [eax]; fdivr qword ptr [eax+16]
+    fpu_mul_sti | doubles | fld qword ptr [eax]; fld qword ptr [eax+16]; fmul st(0), st(1)
+    fpu_mulp_sti | doubles | fld qword ptr [eax]; fld qword ptr [eax+16]; fmulp st(1), st(0)
+    fpu_xch | doubles | fld qword ptr [eax]; fld qword ptr [eax+16]; fxch st(1)
+    fpu_chs_abs | doubles | fld qword ptr [eax]; fchs; fabs; fchs
+    fpu_sqrt | doubles | fld qword ptr [eax]; fabs; fsqrt
+    fpu_cmp_pops | doubles | fld qword ptr [eax+16]; fld qword ptr [eax]; fcompp; fnstsw ax
+    fpu_comp_one_pop | doubles | fld qword ptr [eax+16]; fld qword ptr [eax]; fcom st(1); fcomp st(1); fnstsw ax
+    fpu_int_roundtrip | doubles | fild dword ptr [eax]; fistp dword ptr [eax+32]; fild dword ptr [eax+32]
+    fpu_rndint | doubles | fld qword ptr [eax]; frndint
+    fpu_patan | doubles_near | fld qword ptr [eax]; fld qword ptr [eax+16]; fpatan
+    fpu_sincos_pair | doubles_and_angles_near | fld qword ptr [eax]; fsin; fld qword ptr [eax]; fcos
+    fpu_ptan | doubles_and_angles_near | fld qword ptr [eax]; fptan
+    fpu_sincos_pushes | doubles_and_angles_near | fld qword ptr [eax]; fsincos
+    fpu_sin_c2_status | angles_near | fld qword ptr [eax]; fsin; fnstsw ax; and eax, 0x0400
+    fpu_sin_c2_sahf | angles_near | fld qword ptr [eax]; fsin; fnstsw ax; sahf; setp al; movzx eax, al
+    sse_movaps | lanes | movaps xmm0, xmmword ptr [eax]; movaps xmmword ptr [eax+32], xmm0
+    sse_movups | lanes | movups xmm1, xmmword ptr [eax+16]
+    sse_arith | lanes | <sse>; addps xmm0, xmm1; subps xmm0, xmm1; mulps xmm0, xmm1; divps xmm0, xmm1
+    sse_minmax | lanes | <sse>; movaps xmm2, xmm0; minps xmm2, xmm1; movaps xmm3, xmm0; maxps xmm3, xmm1
+    sse_bitwise | lanes | <sse>; movaps xmm2, xmm0; andps xmm2, xmm1; movaps xmm3, xmm0; orps xmm3, xmm1; movaps xmm4, xmm0; xorps xmm4, xmm1; movaps xmm5, xmm0; andnps xmm5, xmm1
+    sse_compares | lanes | <sse>; movaps xmm2, xmm0; cmpeqps xmm2, xmm1; movaps xmm3, xmm0; cmpltps xmm3, xmm1; movaps xmm4, xmm0; cmpleps xmm4, xmm1; movaps xmm5, xmm0; cmpneqps xmm5, xmm1
+    sse_shuffle | lanes | <sse>; shufps xmm0, xmm1, 27
+    sse_unpack | lanes | <sse>; movaps xmm2, xmm0; unpcklps xmm2, xmm1; movaps xmm3, xmm0; unpckhps xmm3, xmm1
+    sse_halves | lanes | <sse>; movlps xmm0, qword ptr [eax+16]; movhps xmm1, qword ptr [eax]; movaps xmm2, xmm0; movlhps xmm2, xmm1; movaps xmm3, xmm0; movhlps xmm3, xmm1
+    sse_scalar_move | lanes | movaps xmm1, xmmword ptr [eax+16]; movss xmm0, dword ptr [eax]; movss xmm1, xmm0
+    sse_movmskps | lanes | movaps xmm0, xmmword ptr [eax]; movmskps eax, xmm0
+    sse_zero_idiom | lanes | movaps xmm0, xmmword ptr [eax]; xorps xmm0, xmm0
+    jns_i8 | pairs | test al, al; setns al; movzx eax, al
+    js_i8 | pairs | test al, cl; sets al; movzx eax, al
+    jns_i16 | pairs | test ax, ax; setns al; movzx eax, al
+    js_cmp_i8 | pairs | cmp al, cl; sets al; movzx eax, al
+    js_add_i8 | pairs | add al, cl; sets al; movzx eax, al
+    js_sub_i16 | pairs | sub ax, cx; sets al; movzx eax, al
+    js_xor_i8 | pairs | xor al, cl; sets al; movzx eax, al
+    js_sar_i8 | pairs | sar al, 1; sets al; movzx eax, al
+    """
+const LATER: str = """
+    bt_read | pairs | bt eax, ecx; sbb eax, eax
+    btr_clear | pairs | btr eax, 5
+    bts_set | pairs | bts eax, 5
+    btc_flip | pairs | btc eax, 5
+    btr_reg | pairs | btr eax, ecx
+    fpu_fprem_completion | remainders | fld qword ptr [eax+16]; fld qword ptr [eax]; fxam; fprem; fnstsw ax; and eax, 0x0400
+    fpu_fprem1_completion | remainders | fld qword ptr [eax+16]; fld qword ptr [eax]; fxam; fprem1; fnstsw ax; and eax, 0x0400
+    fpu_nan_unordered | unordered | fld qword ptr [eax]; fld qword ptr [eax]; fucompp; fnstsw ax; and eax, 0x04500
+    fpu_nan_vs_number | unordered | fld qword ptr [eax+16]; fld qword ptr [eax]; fucompp; fnstsw ax; and eax, 0x04500
+    """
+const REP_COPIES: str = """
+    pushad_popad | pairs | pushad; mov eax, 0; mov ecx, 0; popad; add eax, ecx
+    rep_copy_byte | lanes | cld; mov esi, eax; lea edi, [eax+16]; mov ecx, 4; rep movsb; cld; mov eax, [edi-4]
+    rep_copy_word | lanes | cld; mov esi, eax; lea edi, [eax+16]; mov ecx, 4; rep movsw; cld; mov eax, [edi-8]
+    rep_copy_dword | lanes | cld; mov esi, eax; lea edi, [eax+16]; mov ecx, 4; rep movsd; cld; mov eax, [edi-16]
+    rep_copy_overlap | lanes | cld; mov esi, eax; lea edi, [eax+4]; mov ecx, 3; rep movsd; cld; mov eax, [edi-4]
+    rep_copy_backward | lanes | cld; lea esi, [eax+12]; lea edi, [eax+28]; std; mov ecx, 4; rep movsd; cld; mov eax, [edi+4]
+    rep_copy_zero | lanes | cld; mov esi, eax; lea edi, [eax+16]; mov ecx, 0; rep movsd; cld; mov eax, [edi]
+    """
+const LOAD_MMX: str = "push eax; push ecx; push eax; push ecx; movq mm0, qword ptr [esp]; push eax; push eax; push ecx; push ecx; movq mm1, qword ptr [esp]; add esp, 32"
+const LOAD_SSE: str = "movaps xmm0, xmmword ptr [eax]; movaps xmm1, xmmword ptr [eax+16]"
+const KEEP_FLAGS: [str; 15] = [
+    "paddsb mm0, mm1", "paddsw mm0, mm1", "paddusb mm0, mm1", "psubsb mm0, mm1", "psubsw mm0, mm1", "psubusb mm0, mm1", "pavgb mm0, mm1", "pavgw mm0, mm1",
+    "pminsw mm0, mm1", "pmaxsw mm0, mm1", "psadbw mm0, mm1", "cvtps2pi mm0, xmm0", "cvttps2pi mm0, xmm0", "pinsrw mm0, ecx, 0", "pextrw edx, mm0, 0",
+]
+const FLAG_READERS: [(str, str, str); 3] = [
+    ("sete", "cmp eax, 0", "sete al; movzx eax, al"),
+    ("cmove", "cmp eax, 0", "cmove eax, ecx"),
+    ("sbb", "neg eax", "sbb eax, eax"),
+]
+
+priv fn store_mmx(from: str) -> str { "push 0; push 0; movq qword ptr [esp], mm0; mov eax, dword ptr [esp+$from]; add esp, 8; emms" }
+
+pub fn integers(pairs: [(u32, u32)]) -> Vec<Input> {
+    [Input { label: "eax=${hex(a.to_u64())} ecx=${hex(b.to_u64())}", regs: Regs { eax: a, ecx: b } } for (a, b) in pairs]
+}
+
+pub fn doubles(pairs: [(f64, f64)]) -> Vec<Input> {
+    [
+        Input {
+            label: "a=${python_repr(a)} b=${python_repr(b)}", regs: Regs { eax: SCRATCH },
+            patches: [Patch { address: SCRATCH, bytes: bytes_of_f64s([a]) }, Patch { address: SCRATCH + 16, bytes: bytes_of_f64s([b]) }],
+        }
+        for (a, b) in pairs
+    ]
+}
+
+priv fn tuple(lanes: [f64]) -> str { "(${std.text.join([python_repr(lane) for lane in lanes], ", ")})" }
+
+pub fn lanes(pairs: [([f64; 4], [f64; 4])]) -> Vec<Input> {
+    [
+        Input {
+            label: "a=${tuple(a)} b=${tuple(b)}", regs: Regs { eax: SCRATCH },
+            patches: [Patch { address: SCRATCH, bytes: bytes_of_f32s(a) }, Patch { address: SCRATCH + 16, bytes: bytes_of_f32s(b) }],
+        }
+        for (a, b) in pairs
+    ]
+}
+
+priv fn every_pair(first: [u32], second: [u32]) -> Vec<(u32, u32)> {
+    let out: Vec<(u32, u32)> = []
+    for a in first { for b in second { out.push((a, b)) } }
+    out
+}
+
+priv fn inputs(name: str) -> (Vec<Input>, f64) fails { core.Problem } {
+    let both = DOUBLES.clone()
+    both.append_cloned(ANGLES)
+    match name {
+        "pairs" => (integers(every_pair(EDGES, SECONDS)), 0.0),
+        "edges" => (integers(every_pair(EDGES, [0])), 0.0),
+        "saturation" => (integers(every_pair(SATURATION, SATURATION)), 0.0),
+        "zero_and_one" => (integers([(0, 0), (1, 0)]), 0.0),
+        "zero_and_one_with_7" => (integers([(0, 7), (1, 7)]), 0.0),
+        "doubles" => (doubles(DOUBLES), 0.0),
+        "doubles_near" => (doubles(DOUBLES), TRANSCENDENTAL),
+        "doubles_and_angles_near" => (doubles(both), TRANSCENDENTAL),
+        "angles_near" => (doubles(ANGLES), TRANSCENDENTAL),
+        "unordered" => (doubles(UNORDERED), 0.0),
+        "remainders" => (doubles(REMAINDERS), 0.0),
+        "lanes" => (lanes(LANES), 0.0),
+        _ => fail core.Problem { why: "no inputs `$name`" },
+    }
+}
+
+priv fn case(name: str, input_name: str, asm: str) -> Case fails { core.Problem } {
+    let (inputs, tolerance) = inputs(input_name)?
+    let whole = asm.replace("<mmx>", LOAD_MMX).replace("<sse>", LOAD_SSE).replace("<low>", store_mmx("0")).replace("<high>", store_mmx("4"))
+    Case { name: "conformance/$name", source: .Conformance, asm: [line.trim() for line in whole.split(";")], tolerance, inputs }
+}
+
+priv fn cases_in(table: str) -> Vec<Case> fails { core.Problem } {
+    let out: Vec<Case> = []
+    for line in table.lines() {
+        if line.trim().is_empty() { continue }
+        let parts = [part.trim() for part in line.split("|")]
+        if parts.len() != 3 { fail core.Problem { why: "`$line` is not name | inputs | instructions" } }
+        out.push(case(parts[0], parts[1], parts[2])?)
+    }
+    out
+}
+
+pub fn conformance_cases() -> Vec<Case> fails { core.Problem } {
+    let out = cases_in(FIRST)?
+    for op in ["paddusw", "psubusw"] {
+        for form in ["reg", "mem"] {
+            for half in [0u32, 1] {
+                let work = if form == "reg" { "$op mm0, mm1" } else { "sub esp, 8; movq qword ptr [esp], mm1; $op mm0, qword ptr [esp]; add esp, 8" }
+                let shift = if half == 1 { "; psrlq mm0, 32" } else { "" }
+                out.push(case("mmx_${op}_${form}_$half", "saturation", "movd mm0, eax; punpckldq mm0, mm0; movd mm1, ecx; punpckldq mm1, mm1; $work$shift; sub esp, 8; movq qword ptr [esp], mm0; mov eax, dword ptr [esp]; add esp, 8; emms")?)
+            }
+        }
+    }
+    for op in ["paddusw", "psubusw"] {
+        out.push(case("mmx_${op}_flags", "zero_and_one", "pxor mm0, mm0; pxor mm1, mm1; cmp eax, 0; $op mm0, mm1; sete al; movzx eax, al; emms")?)
+    }
+    out.append_move(cases_in(LATER)?)
+    for op in KEEP_FLAGS {
+        for (reader, before, after) in FLAG_READERS {
+            out.push(case("mmx_flags_${op.split(" ")[0]}_$reader", "zero_and_one_with_7", "pxor mm0, mm0; pxor mm1, mm1; xorps xmm0, xmm0; $before; $op; $after; emms")?)
+        }
+    }
+    out.append_move(cases_in(REP_COPIES)?)
+    out
+}

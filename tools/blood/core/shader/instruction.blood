@@ -1,0 +1,83 @@
+namespace core.shader
+
+const MAC_OPS: [str; 14] = ["", "mov", "mul", "add", "mad", "dp3", "dph", "dp4", "dst", "min", "max", "slt", "sge", "arl"]
+const ILU_OPS: [str; 8] = ["", "mov", "rcp", "rcc", "rsq", "exp", "log", "lit"]
+const MOV: u32 = 1
+const ARL: u32 = 13
+const MUX_TEMP: u32 = 1
+const MUX_INPUT: u32 = 2
+const MUX_CONSTANT: u32 = 3
+const SWIZZLE_XYZW: u32 = 0x1B
+
+@derive(Copy, Eq, Show)
+pub struct Instruction { pub words: [u32; 4] }
+
+@derive(Copy)
+struct Operand {
+    mux: u32 = MUX_TEMP
+    register: u32 = 0
+    swizzle: u32 = SWIZZLE_XYZW
+    negate: u32 = 0
+}
+
+struct Fields {
+    mac: u32 = 0
+    ilu: u32 = 0
+    constant: u32 = 0
+    vertex_input: u32 = 0
+    a: Operand = Operand {}
+    b: Operand = Operand {}
+    c: Operand = Operand {}
+    mac_mask: u32 = 0
+    temp: u32 = 0
+    ilu_mask: u32 = 0
+    out_mask: u32 = 0
+    out_address: u32 = 0
+    out_from_ilu: u32 = 0
+    last: u32 = 0
+}
+
+fn encoded(f: Fields) -> Instruction {
+    let first = f.ilu << 25 | f.mac << 21 | f.constant << 13 | f.vertex_input << 9 | f.a.negate << 8 | f.a.swizzle
+    let second = f.a.register << 28 | f.a.mux << 26 | f.b.negate << 25 | f.b.swizzle << 17 | f.b.register << 13
+    second |= f.b.mux << 11 | f.c.negate << 10 | f.c.swizzle << 2 | f.c.register >> 2
+    let third = (f.c.register & 3) << 30 | f.c.mux << 28 | f.mac_mask << 24 | f.temp << 20 | f.ilu_mask << 16
+    third |= f.out_mask << 12 | 1 << 11 | f.out_address << 3 | f.out_from_ilu << 2 | f.last
+    Instruction { words: [0, first, second, third] }
+}
+
+priv fn Instruction.bits(i: Instruction, word: u64, low: u32, width: u32) -> u32 { (i.words[word] >> low) & ((1 << width) - 1) }
+
+priv fn Instruction.mac(i: Instruction) -> u32 { i.bits(1, 21, 4) }
+
+priv fn Instruction.ilu(i: Instruction) -> u32 { i.bits(1, 25, 3) }
+
+pub fn Instruction.is_last(i: Instruction) -> bool { i.bits(3, 0, 1) == 1 }
+
+pub fn Instruction.with_last(i: Instruction, is_last: bool) -> Instruction {
+    let out = i
+    out.words[3] = (i.words[3] & 0xFFFFFFFE) | (if is_last { 1 } else { 0 })
+    out
+}
+
+/// The form of an instruction, such as `mac mad + ilu rcp + a0`.
+pub fn Instruction.ops(i: Instruction) -> str {
+    let names: Vec<str> = []
+    let (mac, ilu) = (i.mac(), i.ilu())
+    if mac != 0 { names.push("mac ${if mac.to_u64() < MAC_OPS.len() { MAC_OPS[mac.to_u64()] } else { "$mac" }}") }
+    if ilu != 0 { names.push("ilu ${ILU_OPS[ilu.to_u64()]}") }
+    let banks: Vec<u32> = [i.bits(2, 26, 2), i.bits(2, 11, 2), i.bits(3, 28, 2)]
+    let reads_constant = banks.contains(MUX_CONSTANT)
+    if i.bits(3, 1, 1) == 1 && reads_constant { names.push("a0") }
+    if names.is_empty() { "nop" } else { std.text.join(names, " + ") }
+}
+
+@derive(Copy)
+struct Output { address: u32, mask: u32 }
+
+fn Instruction.output(i: Instruction) -> Option<Output> {
+    let mask = i.bits(3, 12, 4)
+    let runs = if i.bits(3, 2, 1) == 1 { i.ilu() != 0 } else { i.mac() != 0 && i.mac() != ARL }
+    if mask == 0 || i.bits(3, 11, 1) == 0 || !runs { return .None }
+    .Some(Output { address: i.bits(3, 3, 8) & 0xF, mask })
+}

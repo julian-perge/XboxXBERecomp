@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +15,7 @@
 #include <windows.h>
 #else
 #include <sys/mman.h>
+#include <sys/resource.h>
 #endif
 
 namespace {
@@ -27,10 +29,22 @@ struct Trap {
 
 std::vector<uint32_t> g_icalls;
 
+#ifdef __linux__
+void RaiseAddressLimitByGuest() {
+    rlimit limit;
+    if (getrlimit(RLIMIT_AS, &limit) != 0 || limit.rlim_cur == RLIM_INFINITY) return;
+    limit.rlim_cur = std::min<rlim_t>(limit.rlim_cur + kGuestSpan, limit.rlim_max);
+    setrlimit(RLIMIT_AS, &limit);
+}
+#endif
+
 uint8_t* ReserveGuest() {
 #ifdef _WIN32
     return static_cast<uint8_t*>(VirtualAlloc(nullptr, kGuestSpan, MEM_RESERVE, PAGE_NOACCESS));
 #else
+#ifdef __linux__
+    RaiseAddressLimitByGuest();
+#endif
     void* p = mmap(nullptr, kGuestSpan, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE, -1, 0);
     return p == MAP_FAILED ? nullptr : static_cast<uint8_t*>(p);
 #endif

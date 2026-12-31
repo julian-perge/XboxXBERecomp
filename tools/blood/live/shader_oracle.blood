@@ -1,0 +1,258 @@
+namespace live.shader_oracle
+
+/// Compares the HLSL of runtime/gpu/shaders.cpp with two CPU evaluators
+@derive(cli.Command)
+pub struct Options {
+    /// Read the dumped states from this folder (default: XBE_SHADER_DUMPS, or .local/share/xbe-shader-oracle/dumps in the home folder)
+    @cli.Command(last_wins: true, value_name: "FOLDER")
+    dumps: Option<str>
+    /// Copy the states of this folder of captures into the dumps folder, and compare nothing
+    @cli.Command(last_wins: true, value_name: "CAPTURES")
+    collect: Option<str>
+    /// The game that the captures of --collect are of
+    @cli.Command(last_wins: true, default: "game", value_name: "NAME")
+    game: str
+    /// The number that the fuzz states start from
+    @cli.Command(allow_hyphen_values: true, last_wins: true, default: "1", value_name: "NUMBER")
+    seed: i64
+    /// Pixel states of the fuzz
+    @cli.Command(last_wins: true, default: "400", value_name: "COUNT")
+    fuzz_pixel: u64
+    /// Vertex states of the fuzz
+    @cli.Command(last_wins: true, default: "200", value_name: "COUNT")
+    fuzz_vertex: u64
+    /// Run only the states whose name fits, such as case/*, and print the known mismatches in full
+    @cli.Command(last_wins: true, value_name: "PATTERN")
+    only: Option<str>
+    /// The folder for the build, the states and the answers (default: out/shader_oracle of the SDK)
+    @cli.Command(last_wins: true, value_name: "FOLDER")
+    work: Option<str>
+    /// Compilers at the same time (default: one per processor)
+    @cli.Command(last_wins: true, value_name: "COUNT")
+    jobs: Option<u64>
+    /// Examples to print for each mismatch
+    @cli.Command(last_wins: true, default: "2", value_name: "COUNT")
+    show: u64
+    /// Absolute and relative tolerance
+    @cli.Command(last_wins: true, default: "1e-4", value_name: "NUMBER")
+    tolerance: f64
+    /// States for which to find the place of the mismatch
+    @cli.Command(last_wins: true, default: "60", value_name: "STATES")
+    localize: u64
+    /// Judge the answers that an earlier run kept in this folder, on any system, instead of asking the host program
+    @cli.Command(last_wins: true, value_name: "FOLDER")
+    answers: Option<str>
+}
+
+const LEDGER: str = "tests/shader_oracle/known_mismatches.toml"
+const SUFFIX: str = ".state"
+
+pub fn run(options: Options) -> live.shader_host.Told needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+    try {
+        let dumps = live.shader_host.dumps_folder(options.dumps)?
+        if options.collect is .Some(captures) && !captures.is_empty() { collected(captures, dumps, options.game)? } else { compared(options, dumps)? }
+    } catch { core.Problem { why } => fail core.Problem { why: "shader oracle: $why" } }
+}
+
+priv fn sort_key(path: str) -> str {
+    let parts = path.replace("/", "\x00")
+    if std.os.target() is .Windows { std.text.ascii_lower_str(parts) } else { parts }
+}
+
+priv fn states_below(folder: str) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
+    let paths = [path.clone() for path in host.files.below(folder)? if path.ends_with(SUFFIX)]
+    std.sort.sort_by_key(mut paths) { path => sort_key(path) }
+    paths
+}
+
+priv fn collected(given: str, dumps: str, game: str) -> live.shader_host.Told needs { std.sys.Fs } fails { core.Problem } {
+    let captures = live.shader_host.resolved(given)?
+    let target = std.path.join(dumps, game)
+    host.files.make_folder(target)?
+    let found: Vec<str> = []
+    for path in states_below(captures)? {
+        let state = std.path.join(captures, path)
+        if host.files.is_there(std.path.join(host.files.parent(state), "final.bmp"))? { found.push(state) }
+    }
+    if found.is_empty() { fail core.Problem { why: "no .state file under ${live.place.native(captures)}: run the game with the state capture of the README" } }
+    let new = 0u64
+    for path in found {
+        let read = host.files.read(path)?
+        let text = [read[i] for i in 0..read.len() if !(read[i] == 0x0D && i + 1 < read.len() && read[i + 1] == 0x0A)]
+        let kind = if std.bytes.starts_with(text, "kind pixel") { "pixel" } else { "vertex" }
+        let copy = std.path.join(target, "${kind}_${std.enc.hex_str(std.crypto.sha1(text))[..12]}$SUFFIX")
+        if host.files.is_there(copy)? { continue }
+        host.files.write(copy, text)?
+        new += 1
+    }
+    let total = [name.clone() for name in host.files.names(target)? if name.ends_with(SUFFIX)].len()
+    let lines = "shader oracle: ${found.len()} state files read, $new new\nshader oracle: $total states of $game in ${live.place.native(target)}\n"
+    live.shader_host.Told { text: lines, outcome: .passed(found.len()) }
+}
+
+priv fn case_of(name: str, path: str) -> core.shader.Case needs { std.sys.Fs } fails { core.Problem } {
+    core.shader.Case.of(name, live.place.native(path), host.files.read_text(path)?)
+}
+
+priv fn cases_below(folder: str, prefix: str, only: Option<str>) -> Vec<core.shader.Case> needs { std.sys.Fs } fails { core.Problem } {
+    let out: Vec<core.shader.Case> = []
+    for path in states_below(folder)? {
+        let name = "$prefix${path[..path.len() - SUFFIX.len()]}"
+        if is_wanted(name, only) { out.push(case_of(name, std.path.join(folder, path))?) }
+    }
+    out
+}
+
+priv fn is_wanted(name: str, only: Option<str>) -> bool { if only is .Some(pattern) { core.shader.fits(name, pattern) } else { true } }
+
+priv fn cases(options: Options, only: Option<str>, sdk: str, dumps: str, work: str) -> Vec<core.shader.Case> needs { std.sys.Fs } fails { core.Problem } {
+    let out = cases_below(std.path.join(sdk, live.shader_host.CASES), "case/", only)?
+    out.append_move(cases_below(dumps, "dump/", only)?)
+    let folder = std.path.join(work, "fuzz")
+    host.files.remove(folder)?
+    for state in core.shader.fuzz_states(options.seed, options.fuzz_pixel, options.fuzz_vertex) {
+        let path = std.path.join(folder, "${state.name}$SUFFIX")
+        host.files.write(path, std.bytes.of_str(state.text))?
+        let name = "fuzz/${state.name}"
+        if is_wanted(name, only) { out.push(core.shader.Case.of(name, live.place.native(path), state.text)) }
+    }
+    if out.is_empty() { fail core.Problem { why: "no state to run" } }
+    out
+}
+
+pub fn host_program(sdk: str, work: str) -> live.shader_host.Host {
+    let c: Vec<str> = ["-O2", "-w"]
+    let interpreter = std.path.join(work, "build/${core.shader.INTERPRETER}")
+    let reference = std.path.join(sdk, live.shader_host.REFERENCE)
+    live.shader_host.Host {
+        sources: [
+            live.shader_host.Source { path: std.path.join(reference, "nv2a_combiner.c"), compiler: "clang", flags: c.clone() },
+            live.shader_host.Source { path: interpreter, compiler: "clang", flags: c },
+            live.shader_host.Source { path: std.path.join(sdk, "runtime/gpu/shaders.cpp"), compiler: "clang++", flags: ["-std=c++20", "-O2", "-w"] },
+            live.shader_host.Source { path: std.path.join(sdk, "tests/shader_oracle/host.cpp"), compiler: "clang++", flags: ["-std=c++20", "-O2", "-Wall", "-Wextra"] },
+        ],
+        flags: ["-ffp-contract=off"],
+        includes: [std.path.join(sdk, "runtime"), reference],
+        link: ["-static", "-ld3d11", "-ld3dcompiler"],
+        program: std.path.join(work, "build/host.exe"),
+    }
+}
+
+priv fn built(sdk: str, work: str, jobs: Option<u64>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+    live.shader_host.must_have(["clang", "clang++"])?
+    let reference = host.files.read_text(std.path.join(sdk, "${live.shader_host.REFERENCE}/${core.shader.INTERPRETER}"))?
+    let stage = std.path.join(work, "build")
+    host.files.write(std.path.join(stage, core.shader.INTERPRETER), std.bytes.of_str(core.shader.corrected_interpreter(reference, .RccAndZeroProducts)?))?
+    let program = host_program(sdk, work)
+    program.build(stage, jobs ?? std.tasks.Tasks.width())?
+    live.place.native(program.program)
+}
+
+/// Each question of a run is kept as two files: the seed with the digest and the path of each state, and the output of the host.
+priv enum Answers { FromProgram { program: str }, Kept { folder: str } }
+
+priv struct Desk { answers: Answers, work: str, turn: u64 = 0 }
+
+pub fn question(cases: [core.shader.Case], seed: i64) -> Vec<str> {
+    let out: Vec<str> = ["$seed"]
+    for case in cases { out.push("${case.sha256} ${case.path}") }
+    out
+}
+
+priv fn digest(line: str) -> str { line[..line.find(" ") ?? line.len()].clone() }
+
+pub fn kept_paths(asked: str, now: Vec<str>, cases: [core.shader.Case], turn: u64) -> Vec<str> fails { core.Problem } {
+    let then = asked.replace("\r\n", "\n").lines()
+    if then.len() != now.len() { fail core.Problem { why: "the kept answer $turn is of ${then.len()} lines of states, and this run asks ${now.len()}" } }
+    if then[0] != now[0] { fail core.Problem { why: "the kept answer $turn is of seed ${then[0]}, and this run asks with ${now[0]}" } }
+    for i in 1..now.len() {
+        if digest(then[i]) != digest(now[i]) { fail core.Problem { why: "the kept answer $turn is of another state than ${cases[i - 1].name}" } }
+    }
+    [line[65..].clone() for line in then[1..]]
+}
+
+priv fn Desk.ask(mut d: Desk, cases: Vec<core.shader.Case>, seed: i64) -> Vec<core.shader.Answer> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let listing = std.path.join(d.work, "states.txt")
+    host.files.write(listing, std.bytes.of_str(std.text.join(["${case.path}\n" for case in cases], "")))?
+    let asked = question(cases, seed)
+    let turn = d.turn
+    d.turn += 1
+    match d.answers {
+        .FromProgram(program) => {
+            let output = live.shader_host.output_of([program.clone(), live.place.native(listing), "$seed"])?
+            let kept = std.path.join(d.work, "answers/$turn")
+            host.files.write("$kept.asked", std.bytes.of_str("${std.text.join(asked, "\n")}\n"))?
+            host.files.write("$kept.answered", std.bytes.of_str(output))?
+            core.shader.answers(output, [case.path.clone() for case in cases], cases)?
+        }
+        .Kept(folder) => {
+            let paths = kept_paths(host.files.read_text(std.path.join(folder, "$turn.asked"))?, asked, cases, turn)?
+            core.shader.answers(host.files.read_text(std.path.join(folder, "$turn.answered"))?, paths, cases)?
+        }
+    }
+}
+
+priv fn Desk.place(mut d: Desk, m: core.shader.Mismatch, case: core.shader.Case, answer: core.shader.Answer, tolerance: f64) -> core.shader.Place needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let seed = if answer is .Compared { seed, .. } { seed.clone() } else { "" }
+    let folder = std.path.join(d.work, "localize")
+    host.files.remove(folder)?
+    let cases: Vec<core.shader.Case> = []
+    for variant in m.variants(case.state, seed)? {
+        let path = std.path.join(folder, "${variant.name}$SUFFIX")
+        host.files.write(path, std.bytes.of_str(variant.text))?
+        cases.push(core.shader.Case.of(variant.name, live.place.native(path), variant.text))
+    }
+    m.place(case.state, d.ask(cases, 0)?, tolerance)?
+}
+
+priv fn localized(mut d: Desk, cases: [core.shader.Case], answers: [core.shader.Answer], mut found: Vec<core.shader.Mismatch>, options: Options) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let hosted = 0u64
+    let at = 0u64
+    while at < found.len() {
+        let case = found[at].case
+        let place: Option<core.shader.Place> = .None
+        while at < found.len() && found[at].case == case {
+            let mine = at
+            at += 1
+            if core.shader.Mismatch.is_unwritten(mut found[mine], cases[case].state)? { continue }
+            if place is .None {
+                hosted += 1
+                let past = core.shader.Place { keys: ["${found[mine].kind.name()}:not localized"], found_at: "past the limit of --localize" }
+                place = .Some(if hosted > options.localize { past } else { d.place(found[mine], cases[case], answers[case], options.tolerance)? })
+            }
+            if place is .Some(one) { found[mine].keys = one.keys.clone(); found[mine].found_at = one.found_at.clone() }
+        }
+    }
+}
+
+priv fn dumps_from(cases: [core.shader.Case], only: Option<str>, dumps: str) -> str {
+    let games: Vec<str> = []
+    for case in cases {
+        let parts = case.name.split("/")
+        if parts[0] == "dump" && !games.contains(parts[1]) { games.push(parts[1].clone()) }
+    }
+    games.sort()
+    if !games.is_empty() { return "from ${std.text.join(games, ", ")} in $dumps" }
+    if only.is_some() { "the pattern of --only names none" } else { "NONE: $dumps holds no .state file" }
+}
+
+priv fn compared(options: Options, dumps: str) -> live.shader_host.Told needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+    if !(std.os.target() is .Windows) && options.answers is .None { fail core.Problem { why: "this test runs the HLSL on the WARP driver of Direct3D 11, so it needs Windows" } }
+    let sdk = host.sdk.folder()?
+    let work = host.files.absolute(options.work ?? std.path.join(sdk, "out/shader_oracle"))?
+    host.files.make_folder(work)?
+    let only: Option<str> = if options.only is .Some(pattern) && !pattern.is_empty() { .Some(pattern.clone()) } else { .None }
+    let cases = cases(options, only, sdk, dumps, work)?
+    let known = core.shader.known_of(host.files.read_text(std.path.join(sdk, LEDGER))?)?
+    let source: Answers = if options.answers is .Some(folder) { .Kept(host.files.absolute(folder)?) } else {
+        host.files.remove(std.path.join(work, "answers"))?
+        .FromProgram(built(sdk, work, options.jobs)?)
+    }
+    let desk = Desk { answers: source, work }
+    let answers = desk.ask(cases, options.seed)?
+    let mismatches = core.shader.mismatches_of(answers, options.tolerance)
+    localized(mut desk, cases, answers, mut mismatches, options)?
+    let from = dumps_from(cases, only, dumps)
+    let verdict = core.shader.Findings { cases, answers, mismatches, known, tolerance: options.tolerance, dumps_from: from, is_narrowed: only.is_some(), show: options.show }.judged()?
+    live.shader_host.Told { text: "${std.text.join(verdict.lines, "\n")}\n", outcome: verdict.outcome }
+}

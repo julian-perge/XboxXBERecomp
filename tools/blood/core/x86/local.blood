@@ -1,0 +1,82 @@
+namespace core.x86
+
+const X87_PAIRS: Vec<(f64, f64)> = [
+    (1.0, 2.0), (2.0, 1.0), (-3.25, 0.5), (0.5, -3.25), (100.0, 7.0), (0.0, 1.0), (1.0, 0.0), (-0.0, 1.0),
+    (2.5, 2.0), (-2.5, 2.0), (0.5, 0.5), (-1.0, -1.0), (1e10, 3.0), (1e-10, 3.0), (65536.0, 256.0),
+]
+const LOAD_B_THEN_A: str = "fld qword ptr [eax+16]; fld qword ptr [eax]"
+const X87_CASES: [(str, str, f64); 16] = [
+    ("fscale", "<ba>; fscale", 0.0),
+    ("fxtract", "fld qword ptr [eax]; fxtract", 0.0),
+    ("fyl2x", "<ba>; fabs; fyl2x", TRANSCENDENTAL),
+    ("f2xm1", "fld qword ptr [eax]; f2xm1", TRANSCENDENTAL),
+    ("fpatan", "<ba>; fpatan", TRANSCENDENTAL),
+    ("fcom_st1", "<ba>; fcom st(1)", 0.0),
+    ("fcomp_st1", "<ba>; fcomp st(1)", 0.0),
+    ("fucom_st1", "<ba>; fucom st(1)", 0.0),
+    ("fucomp_st1", "<ba>; fucomp st(1)", 0.0),
+    ("fcom_m64", "fld qword ptr [eax]; fcom qword ptr [eax+16]", 0.0),
+    ("fild_fistp_m64", "fild qword ptr [eax]; fistp qword ptr [eax+40]", 0.0),
+    ("fldpi_fstp_m80", "fldpi; fstp xword ptr [eax+40]", 0.0),
+    ("x87_round_down_fsqrt", "mov word ptr [eax+32], 0x67f; fldcw word ptr [eax+32]; fld qword ptr [eax]; fabs; fsqrt", 0.0),
+    ("x87_round_up_fdiv", "mov word ptr [eax+32], 0xa7f; fldcw word ptr [eax+32]; fld qword ptr [eax]; fdiv qword ptr [eax+16]", 0.0),
+    ("x87_single_precision_fdiv", "mov word ptr [eax+32], 0x7f; fldcw word ptr [eax+32]; fld qword ptr [eax]; fdiv qword ptr [eax+16]", 0.0),
+    ("mxcsr_round_down_cvtss2si", "fld qword ptr [eax]; fstp dword ptr [eax+40]; mov dword ptr [eax+32], 0x3f80; ldmxcsr dword ptr [eax+32]; cvtss2si ecx, dword ptr [eax+40]; mov dword ptr [eax+32], 0x1f80; ldmxcsr dword ptr [eax+32]", 0.0),
+]
+const WORD_PAIRS: [(u32, u32); 5] = [(0x1234, 0xABCD), (0x8000, 1), (0xFFFF, 0), (1, 0x8000), (0x7FFF, 0xFFFF)]
+const SPLIT_PAIRS: [(u32, u32); 4] = [(0x12345678, 0x9ABCDEF0), (0xFFFFFFFF, 1), (0, 0x80000000), (0x7FFFFFFF, 0x7FFFFFFF)]
+const SPLIT_ATOMIC_CASES: [(str, str); 15] = [
+    ("split_lock_add_m32", "mov <32>, eax; lock add <32>, ecx"),
+    ("split_lock_inc_m16", "mov <16>, ax; lock inc <16>"),
+    ("split_xchg_m32", "mov <32>, eax; xchg <32>, ecx"),
+    ("split_xchg_m16", "mov <16>, ax; xchg <16>, cx"),
+    ("split_lock_xadd_m32", "mov <32>, eax; lock xadd <32>, ecx"),
+    ("split_lock_xadd_m16", "mov <16>, ax; lock xadd <16>, cx"),
+    ("split_lock_cmpxchg_m16_equal", "mov <16>, ax; lock cmpxchg <16>, cx"),
+    ("split_lock_bts_m16", "mov <16>, ax; lock bts <16>, 9"),
+    ("split_cmpxchg_m32_equal", "mov <32>, eax; cmpxchg <32>, ecx"),
+    ("split_lock_cmpxchg_m32_differs", "mov <32>, ecx; not eax; lock cmpxchg <32>, edx"),
+    ("split_lock_bts_m32", "mov <32>, eax; lock bts <32>, 5"),
+    ("split_lock_btr_m32", "mov <32>, eax; lock btr <32>, 31"),
+    ("split_lock_btc_m32", "mov <32>, eax; lock btc <32>, 16"),
+    ("split_cmpxchg8b_equal", "mov dword ptr [0x81bc], eax; mov dword ptr [0x81c0], ecx; mov edx, ecx; mov ebx, eax; not ebx; cmpxchg8b <64>"),
+    ("split_lock_cmpxchg8b_differs", "mov dword ptr [0x81bc], ecx; mov dword ptr [0x81c0], eax; mov edx, 0x55555555; mov ebx, 0x11111111; lock cmpxchg8b <64>"),
+]
+const INVALID_SSE: Vec<(str, [f64; 4], [f64; 4])> = [
+    ("addps", [INF, NEG_INF, INF, NEG_INF], [NEG_INF, INF, NEG_INF, INF]),
+    ("subps", [INF, NEG_INF, INF, NEG_INF], [INF, NEG_INF, INF, NEG_INF]),
+    ("mulps", [0.0, INF, NEG_INF, -0.0], [INF, 0.0, -0.0, INF]),
+    ("divps", [0.0, INF, -0.0, NEG_INF], [0.0, INF, -0.0, INF]),
+    ("sqrtps", [4.0, 4.0, 4.0, 4.0], [-1.0, -0.5, -4.0, NEG_INF]),
+    ("divss", [0.0, 1.0, 2.0, 3.0], [0.0, 1.0, 2.0, 3.0]),
+    ("sqrtss", [4.0, 1.0, 2.0, 3.0], [-2.0, 1.0, 2.0, 3.0]),
+]
+const INVALID_X87: Vec<(str, str, Vec<(f64, f64)>)> = [
+    ("invalid_fdiv", "fdiv qword ptr [eax+16]", [(0.0, 0.0), (INF, INF)]),
+    ("invalid_fmul", "fmul qword ptr [eax+16]", [(0.0, INF), (NEG_INF, 0.0)]),
+    ("invalid_fsub", "fsub qword ptr [eax+16]", [(INF, INF)]),
+    ("invalid_fsqrt", "fsqrt", [(-1.0, 1.0), (NEG_INF, 1.0)]),
+]
+
+priv fn local(name: str, asm: str, tolerance: f64, inputs: Vec<Input>) -> Case {
+    Case { name: "local/$name", source: .Local, asm: [line.trim() for line in asm.split(";")], tolerance, inputs: inputs.clone() }
+}
+
+pub fn local_cases() -> Vec<Case> {
+    let out = [local(name, asm.replace("<ba>", LOAD_B_THEN_A), tolerance, doubles(X87_PAIRS)) for (name, asm, tolerance) in X87_CASES]
+    for (name, asm) in SPLIT_ATOMIC_CASES {
+        let whole = asm.replace("<16>", "word ptr [0x810f]").replace("<32>", "dword ptr [0x810e]").replace("<64>", "qword ptr [0x81bc]")
+        out.push(local(name, whole, 0.0, integers(SPLIT_PAIRS)))
+    }
+    for (op, a, b) in INVALID_SSE {
+        let store = if op.ends_with("ss") { "movss dword ptr" } else { "movups xmmword ptr" }
+        out.push(local("invalid_$op", "movups xmm0, xmmword ptr [eax]; movups xmm1, xmmword ptr [eax+16]; $op xmm0, xmm1; $store [eax+40], xmm0", 0.0, lanes([(a, b)])))
+    }
+    for (name, operation, pairs) in INVALID_X87 {
+        for width in ["dword", "qword"] { out.push(local("${name}_$width", "fld qword ptr [eax]; $operation; fstp $width ptr [eax+40]", 0.0, doubles(pairs))) }
+    }
+    for op in ["shld", "shrd"] {
+        for count in ["1", "4", "15", "cl"] { out.push(local("${op}_r16_$count", "mov edx, eax; mov eax, ecx; $op dx, ax, $count", 0.0, integers(WORD_PAIRS))) }
+    }
+    out
+}
