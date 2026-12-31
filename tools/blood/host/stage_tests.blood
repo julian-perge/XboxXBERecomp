@@ -103,6 +103,40 @@ test "a stage holds the program, its library, the settings, the hard disk and th
     }
 }
 
+priv fn state_in(root: str) -> std.sys.EnvPatch fails { std.Malformed } { std.sys.EnvPatch.new().set("HOME", root)?.set("LOCALAPPDATA", root)?.set("XDG_STATE_HOME", root)? }
+
+test "a new checkout and an app start with the shaders of the game, and the first start takes over those of its build" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        provide { std.sys.Env.Overlay(state_in(root)?) } {
+            let contents = built(root)?
+            host.files.write("$root/built/shadercache/dxbc/1", "a shader of the build")?
+            let first = Stage.of("$root/checkout", "household")?
+            first.fill(contents, .OfTheBuild)?
+            assert host.files.read_text("${first.folder()}/shadercache/dxbc/1")? == "a shader of the build"
+            host.files.write("${first.folder()}/shadercache/dxbc/2", "a shader of the first start")?
+            assert host.files.names("$root/built/shadercache/dxbc")? == ["1"]
+            first.wipe()?
+
+            for (checkout, program, below) in [("new-checkout", "new-build/${name_of_program()}", "shadercache"), ("checkout-of-an-app", "Game.app/Contents/MacOS/Game", "data/cache/shadercache")] {
+                host.files.write("$root/$program", "a program")?
+                host.files.write("$root/new-build/${library()}", "a library")?
+                host.files.write("$root/$checkout/assets/default.xbe", "a made-up XBE")?
+                let next = Stage.of("$root/$checkout", "household")?
+                next.fill(Contents { program: "$root/$program", code: if program.starts_with("Game.app") { .Compiler } else { .Library } }, .OfTheBuild)?
+                assert host.files.read_text("${next.folder()}/$below/dxbc/2")? == "a shader of the first start" && host.files.is_file("${next.folder()}/$below/dxbc/1")?
+                next.wipe()?
+                next.fill(Contents { program: "$root/$program", code: if program.starts_with("Game.app") { .Compiler } else { .Library } }, .Cold)?
+                assert !host.files.is_there("${next.folder()}/$below")?
+            }
+            assert host.files.is_file("${shader_cache_of("Game", "$root/built")?}/dxbc/2")? && host.files.names(shader_cache_of("Another", "$root/new-build")?)?.is_empty()
+        }
+    }
+}
+
 test "a game that writes in its stage changes no save and no compiler behind a link" {
     provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
         let dir = std.r#test.TempDir.new()?
