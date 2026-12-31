@@ -71,7 +71,7 @@ Run all four before you merge a change in one of the four scripts.
 blood run recomp.main -- compare [TOOL] [CASE]
 ```
 
-For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool and the new one on the same game folder. It compares the exit code, stdout, stderr and the written files. The old tool runs from a checkout of the last commit that has it, which `compare` fetches from GitHub into `out/compare`, so the file can be gone from the tree. It needs `uv` and `git`.
+For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool and the new one on the same game folder. It compares the exit code, stdout, stderr and the written files. The old tool runs from a checkout of the last commit that has it, which `compare` fetches from GitHub into `out/compare`, so the file can be gone from the tree. It needs `uv` and `git`. One call takes one tool, or all of them without a name. A second name is the name of a case.
 
 - The output of the old tool must be the record `tests/compare/<tool>/<case>.json`. The new tool must give that record too, except for the differences that the case lists with their old text, new text and reason.
 - `--record` writes the record of a case that has none. A record does not change after that: a changed one fails, because the old tool does not give it.
@@ -91,10 +91,11 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - A PNG in the written files has the size and the hash of its pixels.
 - `through` puts a program before both commands, which sets the scene and then runs them. `{stand_ins}` in it is the program of `tools/blood/stand_ins`: it makes release packages, and it stands in for RecompLauncher, a game with only its setup step, `limactl`, `hdiutil` and `pgrep`.
 - `systems` names the systems that can run the case. On another one it is `not run`.
+- `program_of_the_old_tool` names a program that only the old tool needs, such as `7z`. Without it the case is `not run` with that reason. On GitHub it fails.
 - `walks_bustinout` and `walks_urbz` drive the walk functions of the old drivers and the new walk with the same list of answers and compare the calls to the bridge. The other cases of these tools read the calls of real walks, from `$RECOMP_RECORDS/walks/bustinout/{household,launcher,ab,speed}-walk.log` and `$RECOMP_RECORDS/walks/urbz/{scene,speed}-walk.log`.
 - A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
 
-- `release_bustinout` and `release_urbz` run in `stand_ins release-scene <game> <options> <command>`. It makes a Git checkout with made-up builds and packages, whose programs have real ELF, PE and Mach-O headers, and puts programs of its own before `cmake`, `ldd`, `ditto`, `podman`, `gh` and a part of `git` and `uv`. After the command it prints the names, modes, links and content of each package, and the call of each such program. `--fault` puts one fault into the scene.
+- `release_bustinout` and `release_urbz` run in `stand_ins release-scene <game> <options> <command>`. It makes a Git checkout with made-up builds and packages, whose programs have real ELF, PE and Mach-O headers, and puts programs of its own before `cmake`, `ldd`, `ditto`, `podman`, `gh` and a part of `git` and `uv`. The command runs with the umask 022, and `7z` with 4 threads, so the record does not depend on the computer. After the command it prints the names, modes, links and content of each package, and the call of each such program. `--fault` puts one fault into the scene.
 
 ## A release of a game
 

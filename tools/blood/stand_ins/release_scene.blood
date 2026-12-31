@@ -50,7 +50,8 @@ const LIBRARIES: str = "out/libraries"
 const APP: str = "out/ready/app"
 const GIVEN: str = "given"
 const WENT_ON: str = "out/went-on"
-const TOOLS: [str; 9] = ["cmake", "ldd", "ditto", "podman", "gh", "git", "uv", "blood", "getconf"]
+const TOOLS: Vec<str> = ["cmake", "ldd", "ditto", "podman", "gh", "git", "uv", "blood", "getconf"]
+const UNDER_ONE_UMASK: Vec<str> = ["sh", "-c", "umask 022 && exec \"$$0\" \"$$@\""]
 
 const TOOL: str = r#"#!/bin/bash
 set -e
@@ -80,6 +81,7 @@ case "$name" in
                 if fails stopped; then kill -TERM "$(ps -o ppid= -p "$PPID" | tr -d ' ')"; sleep 3; echo "it went on" > out/went-on; exit 1; fi
                 "$@" ;;
         esac ;;
+    7z) exec "$REAL_7Z" "$1" -mmt=4 "${@:2}" ;;
     getconf)
         if [ "$1" != GNU_LIBC_VERSION ]; then exec /usr/bin/getconf "$@"; fi
         if fails newer-glibc; then echo "glibc 2.43"; else echo "glibc 2.35"; fi ;;
@@ -356,12 +358,15 @@ pub fn run(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
 
     let here = host.files.absolute(".")?
     let made: Vec<str> = ["chmod", "755"]
-    for tool in TOOLS { host.files.write("$BIN/$tool", TOOL)?; made.push("$BIN/$tool") }
+    let real_7z = std.sys.which("7z", .BinaryOnly)
+    let tools = TOOLS.clone()
+    if real_7z.is_some() { tools.push("7z") }
+    for tool in tools { host.files.write("$BIN/$tool", TOOL)?; made.push("$BIN/$tool") }
     let _ = host.program.must(made, ".", [])?
     let own = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail problem("this program does not know its own path") }
     let env: Vec<(str, str)> = [
         ("PATH", "$here/$BIN:${std.sys.Env.var("PATH") ?? ""}"), ("FAULTS", std.text.join(options.fault, " ")), ("CALLS", "$here/$CALLS"), ("READY", "$here/$READY"), ("LIBRARIES", "$here/$LIBRARIES"),
-        ("APP", "$here/$APP"), ("REPO", scene.game.repo.clone()), ("REAL_GIT", std.sys.which("git", .BinaryOnly) ?? ""), ("REAL_UV", std.sys.which("uv", .BinaryOnly) ?? ""), ("STAND_INS", own),
+        ("APP", "$here/$APP"), ("REPO", scene.game.repo.clone()), ("REAL_GIT", std.sys.which("git", .BinaryOnly) ?? ""), ("REAL_UV", std.sys.which("uv", .BinaryOnly) ?? ""), ("REAL_7Z", real_7z ?? ""),("STAND_INS", own),
         ("XDG_STATE_HOME", "$here/out/state"), ("HOME", std.sys.Env.var("HOME") ?? ""), ("LC_ALL", "C.UTF-8"), ("MSYSTEM", ""),
     ]
     if scene.has("not-ported") { env.push((stand_ins.release.NOT_PORTED.clone(), "1")) }
@@ -369,11 +374,14 @@ pub fn run(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
     let own_state = std.sys.EnvPatch.new().set("XDG_STATE_HOME", "$here/out/state") catch { std.Malformed { .. } => fail problem("$here is no value of a variable") }
     provide { std.sys.Env.Overlay(own_state) } { scene.passed(options.passed)? }
 
+    let _ = host.program.must(["chmod", "-R", "go-w", "."], ".", [])?
+
     let exit: u8 = 0
     let bytes: Vec<str> = []
     for _ in 0..options.times {
         for package in packages()? { host.files.remove_file(package)? }
-        let words: Vec<str> = if options.emulated { ["setarch", "i686"] } else { [] }
+        let words = UNDER_ONE_UMASK.clone()
+        if options.emulated { words.append_move(["setarch", "i686"]) }
         words.append_cloned(options.command)
         let started = host.program.start(host.program.Call { words, folder: ".", env: env.clone() })?
         let .Ended(ended) = started else { fail problem("the command has no exit code") }

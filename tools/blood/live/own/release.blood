@@ -31,7 +31,7 @@ priv fn said(mut place: live.place.Place, name: str, scene: Vec<str>, steps: Vec
     for (file, content) in files { host.files.write("$folder/${if file.ends_with(".txt") { "tools/release/" } else { "" }}$file", content)? }
     for system in SYSTEMS { host.files.copy("${place.sdk}/$MANIFESTS/bustinout-$system.json", "$folder/tools/release/recomplauncher-$system.json")? }
     host.files.link("$folder/sdk", place.sdk)?
-    let words: Vec<str> = [live.stand_ins.path(place.sdk), "release-scene", "bustinout"]
+    let words: Vec<str> = ["bash", "-c", "umask 002 && chmod -R g+w . && exec \"$$0\" \"$$@\"", live.stand_ins.path(place.sdk), "release-scene", "bustinout"]
     words.append_cloned(scene)
     words.append_move(["bash", "-c", "exec 2>&1; release() { \"$$STAND_INS\" release bustinout \"$$@\"; }\n${std.text.join(steps, "\n")}"])
     let before = place.log.len()
@@ -81,7 +81,8 @@ priv fn a_stop_in_the_middle(mut place: live.place.Place, mut c: live.checks.Che
 }
 
 priv fn a_half_finished_folder(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    let (exit, all) = said(mut place, "half", [], ["mkdir -p $DIST; echo half > $DIST/half.txt; release build $TAG --only linux; echo $DIST/*"])?
+    let (exit, all) = said(mut place, "half", [], ["umask; find . -perm -020 ! -type l; echo modes", "mkdir -p $DIST; echo half > $DIST/half.txt; release build $TAG --only linux; echo $DIST/*"])?
+    c.that(all.starts_with("0022\nmodes\n"), "the scene has the umask or the modes of the one who starts it: ${std.text.fmt_quoted(all)}")
     c.that(exit == 0 && all.contains("\n$DIST/SHA256SUMS.txt $DIST/$TAR $DIST/commit.txt\n"), "a build over a half-finished folder: exit $exit, ${std.text.fmt_quoted(all)}")
 }
 
