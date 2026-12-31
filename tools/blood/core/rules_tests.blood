@@ -63,3 +63,14 @@ test "a script that only the whole branch adds is found, because a merge commit 
     let branch = Branch { commits_without_merges: [], base_to_head: [change("tests/odd/run.py", .None, .Some("a\n")), change("tools/old.py", .Some("a\n"), .Some("b\n"))] }
     assert scripts(branch).wrong == ["the branch adds tests/odd/run.py: write a new tool or test in Blood, in tools/blood"]
 }
+
+test "a caller of the build scripts differs from the template only in its values" {
+    let own = "#!/usr/bin/env bash\nGAME_EXE=\"Urbz\"\nCONFIG_RULE=\"keep\"\nexec sdk/build.sh\n"
+    let shell = Caller { name: "build.sh", of_the_game: own.clone(), of_the_template: "#!/usr/bin/env bash\nGAME_EXE=\"Game\"\nCONFIG_RULE=\"symbols\"\nexec sdk/build.sh\n" }
+    let batch = Caller { name: "build.bat", of_the_game: "set \"GAME_TITLE=The Urbz\"\ncall sdk\\build.bat\n", of_the_template: "set \"GAME_TITLE=Game Title\"\r\ncall sdk\\build.bat\r\n" }
+    assert callers([shell.clone(), batch]) == Found { wrong: [], count: 2 }
+    assert callers([Caller { of_the_game: "${own}echo built\n", ..shell.clone() }]).wrong == ["build.sh:5 is `echo built`, and sdk/templates/game/build.sh has `no line`: change only the values, and put the rest into build.sh of the SDK"]
+    assert callers([Caller { of_the_game: own.replace("GAME_EXE", "PROGRAM"), ..shell.clone() }]).wrong[0].starts_with("build.sh:2 is `PROGRAM=")
+    assert callers([Caller { of_the_game: own.replace("\"Urbz\"", "\"Urbz\" CC=\"gcc\""), ..shell.clone() }]).wrong[0].starts_with("build.sh:2 is `GAME_EXE=")
+    assert callers([]).verdict() == .Fail("it compared nothing")
+}
