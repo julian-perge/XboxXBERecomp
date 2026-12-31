@@ -11,6 +11,7 @@ pub struct Options {
 const NO_COMMITS: str = "the branch has no commit of its own"
 const OF_THE_SDK: str = "a rule of the SDK, and this repository is a game"
 const OF_A_GAME: str = "a rule of the games, and this repository is none"
+const OF_BOTH: str = "a rule of the SDK and of the games, and this repository is neither"
 const NO_RUNTIME: str = "this repository has no runtime"
 const NO_LIMITS: str = "this repository has no limit and no judge of one"
 const TABLE: str = "tools/blood/live/table.blood"
@@ -66,6 +67,11 @@ priv fn callers(root: str) -> core.rules.Found needs { std.sys.Fs } fails { core
     ])
 }
 
+priv fn kept(root: str) -> Option<core.rules.Found> needs { std.sys.Fs } fails { core.Problem } {
+    let repository: core.rules.Repository = if host.sdk.has_values(root)? { .Game } else if host.files.is_taken(std.path.join(root, TABLE))? { .Sdk } else { return .None }
+    .Some(core.rules.kept([path.clone() for path in host.history.tracked(root)? if host.files.is_taken(std.path.join(root, path))?], repository))
+}
+
 pub fn run(options: Options) -> core.Report needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let root = host.files.absolute(options.root ?? ".")?
     let branch = host.history.branch(root, options.base)?
@@ -75,6 +81,7 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Env, std.sys.Fs, std
     let no_runtime: Option<str> = if host.files.is_taken(std.path.join(root, "runtime"))? { .None } else { .Some(NO_RUNTIME) }
     let is_sdk = host.files.is_taken(std.path.join(root, TABLE))?
     let no_table: Option<str> = if is_sdk { .None } else { .Some(NO_TABLE) }
+    let kept = kept(root)?
     let rows = if is_sdk { [row.name.clone() for row in live.table() if !(row.how is .Script)] } else { Vec.new<str>() }
     let limits = limits(root, branch)?
     let nothing = core.rules.Found { wrong: [], count: 0 }
@@ -82,6 +89,7 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Env, std.sys.Fs, std
         ("calls", no_runtime, core.rules.calls(sources)?),
         ("fixes", no_commits.clone(), if is_game { nothing.clone() } else { core.rules.fixes(branch)? }),
         ("scripts", no_commits, if is_game { nothing.clone() } else { core.rules.scripts(branch) }),
+        ("kept", if kept.is_some() { .None } else { .Some(OF_BOTH) }, kept ?? nothing.clone()),
         ("faults", no_table, core.rules.faults(rows, recomp.mutations.read_all(root)?)),
         ("callers", if is_game { .None } else { .Some(OF_A_GAME) }, if is_game { callers(root)? } else { nothing.clone() }),
         ("fixtures", .None, fixtures(root)?),

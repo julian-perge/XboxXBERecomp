@@ -141,11 +141,12 @@ blood run recomp.main -- rules
 It searches the source and the commits of the branch for what `AGENTS.md` forbids, and each finding names what to use instead. It needs the history of the branch, so it fails in a shallow clone.
 `--root <checkout>` checks another checkout, and `--base <commit>` names the commit that the branch started from (default: the merge base with `origin/main` or `origin/master`).
 
-A game has only `rules.callers`, `rules.fixtures` and `rules.limits`, because the others are for the source of the SDK.
+A game has only `rules.kept`, `rules.callers`, `rules.fixtures` and `rules.limits`, because the others are for the source of the SDK.
 
 - `rules.calls`: a message box, `std::_Exit` or a wait on an atomic in `runtime`, outside the one file that may have it.
 - `rules.fixes`: a commit that fixes an issue needs a new line in a test of its branch, or a line `Untested: ...`. A test is a file in `tests`, a file in `tools/blood/live/own` or a `*_tests.blood`. A line that only moved to another test does not count.
 - `rules.scripts`: no commit adds a `.py`, `.sh`, `.bat` or `.ps1` file under `tools` or `tests`.
+- `rules.kept`: the script files of the repository are the ones on the list in `tools/blood/core/rules.blood`. In the SDK `.github/docs_only.sh` stays, with `build.sh` and `build.bat` in the root and in the template. In a game only its `build.sh` and `build.bat` stay. The list also names the files that wait for #259.
 - `rules.faults`: each C++ program and each Blood test of the table has a planted fault.
 - `rules.callers`: `build.sh` and `build.bat` of a game are the ones of `sdk/templates/game`, except for the values of `GAME_EXE`, `GAME_TITLE` and `CONFIG_RULE`. Only a game has this rule.
 - `rules.fixtures`: a file in `tests/compare` that is no record, and a file that starts like an XBE or an Xbox disc image, needs an entry in `tests/compare/FIXTURES.toml` with the command that made it:
