@@ -115,6 +115,8 @@ priv fn end_of_quote(content: str, open: u64) -> u64 {
     std.num.min(at + 1, content.len())
 }
 
+priv fn has_two_lines(content: str, start: u64, end: u64) -> bool { (content.find_from("\n", start) ?? end) < end }
+
 priv fn cmake(content: str) -> Vec<Range> {
     let out: Vec<Range> = []
     let at: u64 = 0
@@ -124,12 +126,10 @@ priv fn cmake(content: str) -> Vec<Range> {
         if byte == '#' {
             at = if closing_bracket(content, at + 1) is .Some(closing) { end_of(content, closing, at + 1) } else { content.find_from("\n", at) ?? content.len() }
             out.push(Range { start, end: at })
-        } else if closing_bracket(content, at) is .Some(closing) {
-            at = end_of(content, closing, at)
-            out.push(Range { start, end: at })
-        } else if byte == '"' {
-            at = end_of_quote(content, at)
-            if std.bytes.of_str(content).slice(start, at).contains('\n') { out.push(Range { start, end: at }) }
+        } else if byte == '\\' { at += 2 }
+        else if byte == '"' || closing_bracket(content, at).is_some() {
+            at = if closing_bracket(content, at) is .Some(closing) { end_of(content, closing, at) } else { end_of_quote(content, at) }
+            if has_two_lines(content, start, at) { out.push(Range { start, end: at }) }
         } else { at += 1 }
     }
     out
