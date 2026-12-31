@@ -113,7 +113,11 @@ priv fn with_native(json: str, refused: Vec<str>, native: core.mutations.Run) ->
 priv fn outcome(choice: std.json.Cursor) -> core.Outcome fails { std.json.Bad } {
     let seen = choice.field("observation")?
     let word = if seen.field("stop")?.as_str()? == "Complete" { "PASS" } else { "FAIL" }
-    core.Outcome { criterion: choice.field("name")?.as_str()?, word, text: seen.field("detail")?.as_str()?.replace("\n", " ") }
+    core.Outcome { criterion: choice.field("name")?.as_str()?, word, text: in_words_of_both_engines(seen.field("detail")?.as_str()?.replace("\n", " ")) }
+}
+
+priv fn in_words_of_both_engines(text: str) -> str {
+    if text.starts_with("blood failure: assert failed in ") { "assertion_failed: $text" } else { text.clone() }
 }
 
 priv fn refused_by_the_vm(json: str) -> Vec<str> fails { std.json.Bad } {
@@ -146,8 +150,13 @@ priv fn outcomes_of(done: host.program.Ended) -> core.mutations.Run {
 /// The AddressSanitizer maps terabytes of addresses: https://clang.llvm.org/docs/AddressSanitizer.html#limitations
 priv fn within_memory(m: core.mutations.Mutation, words: Vec<str>, system: std.os.Os) -> Vec<str> {
     if !(system is .Linux) { return words.clone() }
-    for row in live.table() { if m.checks_row(row.name) && row.how is .Host(host) && host.address_sanitizer { return words.clone() } }
-    let all: Vec<str> = ["sh", "-c", "ulimit -v $MEMORY_KB && exec \"$$0\" \"$$@\""]
+    let most_kb = MEMORY_KB
+    for row in live.table() {
+        if !m.checks_row(row.name) { continue }
+        if row.how is .Host(host) && host.address_sanitizer { return words.clone() }
+        most_kb += row.reserves_kb
+    }
+    let all: Vec<str> = ["sh", "-c", "ulimit -S -v $MEMORY_KB && ulimit -H -v $most_kb && exec \"$$0\" \"$$@\""]
     all.append_cloned(words)
     all
 }
@@ -213,7 +222,7 @@ priv fn quiet_row(m: core.mutations.Mutation) -> Option<live.Test> {
 }
 
 /// The program is built in the copy of the worker, because a store belongs to one folder.
-priv fn build_for_quiet(w: Workspace, c: Check, copy: Copy) -> Result needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+priv fn build_for_quiet(w: Workspace, c: Check, copy: Copy) -> Result needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
     let folder = std.path.join(w.sdk, "$COPIES/${c.mutation.name}-${if c.side is .Clean { "clean" } else { "faulty" }}")
     let program = match stage(w, c, copy)? {
         .Over(run) => { take_fault_out(w, c.mutation, copy.folder)?; return .Done(run.clone()) }
@@ -248,7 +257,7 @@ priv fn without_a_report(c: Check, why: str) -> core.mutations.Run needs { std.s
     .NoReport(why.clone())
 }
 
-priv fn ran(w: Workspace, job: Job, copy: Copy) -> Vec<Ran> needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn ran(w: Workspace, job: Job, copy: Copy) -> Vec<Ran> needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let start = std.sys.Clock.now()
     provide { std.sys.Env.Fixed(w.vars.clone()) } {
         match job {
@@ -277,7 +286,7 @@ priv fn ran(w: Workspace, job: Job, copy: Copy) -> Vec<Ran> needs { std.sys.Cloc
     }
 }
 
-priv fn jobs_until_none_is_left(w: Workspace, jobs: Vec<Job>, next: std.sync.Atomic<u64>, copy: Copy) -> Vec<Ran> needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+priv fn jobs_until_none_is_left(w: Workspace, jobs: Vec<Job>, next: std.sync.Atomic<u64>, copy: Copy) -> Vec<Ran> needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let out: Vec<Ran> = []
     let copied = try {
         copy_workspace(w, copy.folder)?
@@ -362,7 +371,7 @@ priv fn cases_of(row: live.Test, mutations: Vec<core.mutations.Mutation>) -> Vec
 }
 
 /// A failure shows in the run of the test too, which builds what is missing.
-priv fn build_row(sdk: str, row: live.Test, case: Option<str>) -> Option<core.Problem> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn build_row(sdk: str, row: live.Test, case: Option<str>) -> Option<core.Problem> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
     let place = live.place.Place.of(sdk, row.name)
     (try row.build(mut place, case)).err()
 }

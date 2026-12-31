@@ -1,0 +1,191 @@
+namespace core.x86
+
+pub const TEXT: u32 = 0x11000
+pub const INSTRUCTION_LIMIT: u64 = 20000
+
+const FLAG_NAMES: [(str, u32); 5] = [("cf", CF), ("pf", PF), ("zf", ZF), ("sf", SF), ("of", OF)]
+const CONDITION_BITS: u32 = 0x4500
+
+@derive(Eq)
+pub struct State {
+    pub regs: Regs = Regs {}
+    pub flags: u32 = 0
+    pub top: u32 = 0
+    pub condition: u32 = 0
+    pub st: Vec<Option<u64>> = []
+    pub mm: Vec<u64> = []
+    pub xmm: Vec<Xmm> = []
+    pub dirty: Vec<(u32, u8)> = []
+}
+
+@derive(Eq)
+pub enum Expect {
+    NotRun
+    Ended { state: State, defined: u32, condition_defined: u32 }
+    DivideError { at: u32 }
+    Fault { at: u32 }
+    UndefinedFlag { at: u32 }
+    Timeout
+}
+
+pub fn Expect.status(e: Expect) -> str {
+    match e { .NotRun => "not run", .Ended { .. } => "ok", .DivideError(_) => "divide-error", .Fault(_) => "fault", .UndefinedFlag(_) => "undefined-flag", .Timeout => "timeout" }
+}
+
+@derive(Eq)
+pub enum Got {
+    NotRun
+    Ended { state: State }
+    Trap { at: u32, what: str }
+    Unimplemented { at: u32 }
+    Failed { status: str }
+}
+
+pub fn Got.status(g: Got) -> str {
+    match g { .NotRun => "not run", .Ended(_) => "ok", .Trap { what, .. } => "trap:$what", .Unimplemented(_) => "unimplemented", .Failed(status) => status.clone() }
+}
+
+pub fn Got.at(g: Got) -> Option<u32> {
+    match g { .Trap { at, .. } => .Some(at), .Unimplemented(at) => .Some(at), _ => .None }
+}
+
+pub struct Run { pub input: Input, pub expect: Expect = .NotRun, pub got: Got = .NotRun }
+
+pub struct Snippet {
+    pub name: str
+    pub source: Source
+    pub tolerance: f64 = 0.0
+    pub code: Vec<u8>
+    pub insns: Vec<Insn> = []
+    pub runs: Vec<Run>
+    pub va: u32 = 0
+}
+
+pub fn Snippet.of(c: Case) -> Snippet {
+    Snippet { name: c.name.clone(), source: c.source, tolerance: c.tolerance, code: c.code.clone(), runs: [Run { input: i.clone() } for i in c.inputs] }
+}
+
+pub fn Snippet.uses_sse2(s: Snippet) -> bool {
+    for insn in s.insns { if insn.sse2 { return true } }
+    false
+}
+
+pub fn Snippet.is_only_nops(s: Snippet) -> bool {
+    for insn in s.insns { if insn.mnemonic != "nop" { return false } }
+    true
+}
+
+pub fn nops_from(code: [u8], cut: u64) -> Vec<u8> requires cut <= code.len() {
+    let out = code[..cut].to_vec()
+    out.append_move(Vec.filled(code.len() - cut, 0x90))
+    out
+}
+
+@derive(Copy)
+pub struct Replay {
+    pub defined: u32 = ARITHMETIC
+    pub condition_defined: u32 = 0
+    pub undefined_read: Option<u32> = .None
+    pub executed: u64 = 0
+}
+
+pub fn replay(insns: [Insn], offsets_and_ecx: [(u32, u32)], wrong_flags: Map<str, u32>, mut forms: Set<str>) -> Replay {
+    let at: Map<u32, u64> = Map.new()
+    for i in 0..insns.len() { let _ = at.insert(insns[i].address, i) }
+    let r = Replay {}
+    for (address, ecx) in offsets_and_ecx {
+        let .Some(index) = at.lookup(address) else { continue }
+        r.executed += 1
+        let insn = insns[index].clone()
+        if insn.flags_read(ecx) & ~r.defined != 0 {
+            r.undefined_read = .Some(address)
+            return r
+        }
+        if insn.condition_effect() is .Some(bits) { r.condition_defined = bits }
+        let effect = insn.flag_effect(ecx)
+        r.defined = (r.defined | effect.defines) & ~(effect.undefines | (wrong_flags.lookup_str(insn.mnemonic) ?? 0))
+        let _ = forms.insert(insn.form())
+    }
+    r
+}
+
+priv fn power_of_two(exponent: i64) -> f64 requires exponent >= -1022 && exponent <= 1023 { f64.from_bits((exponent + 1023).to_u64() << 52) }
+
+pub fn double_bits_of(mantissa: u64, sign_and_exponent: u32) -> u64 {
+    let sign = (sign_and_exponent >> 15 & 1).to_u64() << 63
+    let exponent = (sign_and_exponent & 0x7FFF).to_i64()
+    if exponent == 0x7FFF { return sign | (if mantissa & 0x7FFFFFFFFFFFFFFF == 0 { 0x7FF0000000000000 } else { 0x7FF8000000000000 }) }
+    if mantissa == 0 { return sign }
+    let power = exponent - 16383 - 63
+    if power > 1023 { return sign | 0x7FF0000000000000 }
+    if power < -1200 { return sign }
+    let value = mantissa.to_f64()
+    let scaled = if power < -960 { value * power_of_two(-960) * power_of_two(power + 960) } else { value * power_of_two(power) }
+    sign | scaled.to_bits()
+}
+
+priv fn same_double(a: u64, b: u64, tolerance: f64) -> bool {
+    let (x, y) = (f64.from_bits(a), f64.from_bits(b))
+    if a == b || (x.is_nan() && y.is_nan()) { return true }
+    if tolerance == 0.0 || !x.is_finite() || !y.is_finite() { return false }
+    (x - y).abs() <= tolerance * (if x.abs() > y.abs() { x.abs() } else { y.abs() })
+}
+
+priv fn is_nan32(bits: u32) -> bool { bits & 0x7FFFFFFF > 0x7F800000 }
+
+priv fn same_xmm(a: Xmm, b: Xmm) -> bool {
+    for lane in 0..4 { if a.lanes[lane] != b.lanes[lane] && !(is_nan32(a.lanes[lane]) && is_nan32(b.lanes[lane])) { return false } }
+    true
+}
+
+priv fn same_stack(expect: State, got: State, tolerance: f64) -> bool {
+    if expect.st.len() != got.st.len() { return false }
+    for i in 0..expect.st.len() {
+        let .Some(e) = expect.st[i] else { continue }
+        let .Some(g) = got.st[i] else { return false }
+        if !same_double(e, g, tolerance) { return false }
+    }
+    true
+}
+
+priv fn same_vectors(expect: State, got: State) -> bool {
+    if expect.xmm.len() != got.xmm.len() { return false }
+    for i in 0..expect.xmm.len() { if !same_xmm(expect.xmm[i], got.xmm[i]) { return false } }
+    true
+}
+
+pub fn differences(snippet: Snippet, run: Run) -> Vec<str> {
+    let got: Option<State> = match run.got {
+        .Ended(state) => .Some(state.clone()),
+        .Trap { .. } => .None,
+        other => return [other.status()],
+    }
+    let (expect, defined, condition_defined) = match run.expect {
+        .DivideError(at) => {
+            let same = run.got is .Trap { at: there, what } && what == "divide_error" && there == at
+            return if same { [] } else { ["divide-error"] }
+        }
+        .Ended { state, defined, condition_defined } => (state.clone(), defined, condition_defined),
+        other => return ["oracle: ${other.status()}"],
+    }
+    let .Some(got) = got else { return ["trap"] }
+    let out: Vec<str> = []
+    let (wanted, given) = (expect.regs.words(), got.regs.words())
+    for i in 0..REGS.len() { if wanted[i] != given[i] { out.push(REGS[i].clone()) } }
+    for (name, bit) in FLAG_NAMES { if (expect.flags ^ got.flags) & defined & bit != 0 { out.push(name.clone()) } }
+    if (expect.flags ^ got.flags) & DF != 0 { out.push("df") }
+    let uses_x87 = false
+    let uses_mmx = false
+    for insn in snippet.insns {
+        if insn.is_x87() { uses_x87 = true }
+        if insn.touches_mmx() { uses_mmx = true }
+    }
+    if !uses_mmx {
+        if expect.top != got.top { out.push("x87.top") } else if !same_stack(expect, got, snippet.tolerance) { out.push("x87.st") }
+        if (expect.condition ^ got.condition) & condition_defined != 0 { out.push("x87.condition") }
+    }
+    if !uses_x87 && expect.mm != got.mm { out.push("mm") }
+    if !same_vectors(expect, got) { out.push("xmm") }
+    if expect.dirty != got.dirty { out.push("mem") }
+    out
+}

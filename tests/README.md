@@ -94,6 +94,7 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - `program_of_the_old_tool` names a program that only the old tool needs, such as `7z`. Without it the case is `not run` with that reason. On GitHub it fails.
 - `walks_bustinout` and `walks_urbz` drive the walk functions of the old drivers and the new walk with the same list of answers and compare the calls to the bridge. The other cases of these tools read the calls of real walks, from `$RECOMP_RECORDS/walks/bustinout/{household,launcher,ab,speed}-walk.log` and `$RECOMP_RECORDS/walks/urbz/{scene,speed}-walk.log`.
 - A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
+- The x86 oracle and the stand-in shader test are no cases, because one run of both sides takes more than a minute. Before the old tests went, both sides gave the same texts and files with the seeds 1 and 7. The old tests are `tests/x86_oracle/run.py` and `tests/stand_in/run.py` in the commit 64442d3.
 
 - `release_bustinout` and `release_urbz` run in `stand_ins release-scene <game> <options> <command>`. It makes a Git checkout with made-up builds and packages, whose programs have real ELF, PE and Mach-O headers, and puts programs of its own before `cmake`, `ldd`, `ditto`, `podman`, `gh` and a part of `git` and `uv`. The command runs with the umask 022, and `7z` with 4 threads, so the record does not depend on the computer. After the command it prints the names, modes, links and content of each package, and the call of each such program. `--fault` puts one fault into the scene.
 
@@ -204,6 +205,7 @@ why = "issue 97: only fclose saw that the disk was full"
 A seventh key, `case`, goes only with `check = "test.<row>"`. It names the one case of a Blood test that the fault starts, and the runner calls `recomp test <row> --case "<name>"` for the run without the fault and for the run with it. The test skips every other case, and a name that no case has fails. Without the key a fault starts the whole test. A test has cases when it asks `c.starts("<name>")` before each one, as `build_sh` does. A case behind `c.starts_only_by_its_name("<name>")` is a short form of another one: only a fault starts it, and the whole test leaves it out. `speed` has "a speed with two limits" beside "a whole speed", which has seven.
 The runner copies the tracked files into folders below `out/mutations`, one for each processor. It builds `recomp` once without a fault, and each folder starts with the store of that build, so `blood` compiles only what a fault changes. There it runs the check, which must pass. Faults of one check share that run. Then it writes the fault, runs the check again and takes the fault out. A test that runs alone in `recomp test` runs alone here too. The fault is caught when the named line is a `FAIL` with the text of `expect` in it, and no other line of the report changed.
 These are failures too: no fault file, a search text that does not stand exactly once, a file outside the copy, a fault that does not compile, whose line ends with the first errors and the last lines of the build, and a check that fails without the fault. A check that needs another system is `not run`. The row of the test or the case of `compare` names its systems, and a check that is `not run` on one of them fails the fault.
+On Linux, each program of a check may have 4 GB of addresses (`ulimit -v`), except in a test with the AddressSanitizer. Only `x86_oracle/host.cpp` raises this limit, for itself and by 4 GB, because it reserves the addresses of the guest without access. The 4 GB more are addresses and not memory.
 A new file counts after `git add`. The runner builds the programs of the named tests in the checkout, unless `recomp test` built them from the same sources, and the copies take them from there.
 
 `--part K/N` plants share K of N. The N shares together hold each fault once, and the verdict line names the share. A share without a fault fails. The faults of one case of a test stay in one share, because they share the run without a fault. The longest go first, each into the share with the least to do. `seconds` in the row of a slow test says how long one start takes, and `seconds_of_long_cases` how long one start of a long case takes. A fault whose test or case does not run on this system is `not run` with the reason, and nothing is built for it. On GitHub each share has a job, and the list `parts` of `build.yml` sets their number for each system: one more entry makes one more share. GitHub runs 20 jobs at once, also those of the games. `status macos` plants the others in one run, with `--not-on-github`: the faults whose check runs neither on Windows nor on Linux. `blood test` fails when a fault has no status that plants it. Without an option, `mutations` plants all faults. The line before the results gives the seconds of each stage.
@@ -211,24 +213,37 @@ A new file counts after `git add`. The runner builds the programs of the named t
 ## x86 oracle
 
 ```
-uv run tests/x86_oracle/run.py
+blood run recomp.main -- test x86_oracle
+blood run oracle.main -- [OPTIONS]
 ```
 
 It checks the x86 translation of `xbe_recomp` against [Unicorn](https://www.unicorn-engine.org), a second x86 implementation.
 Run it before you merge a change in `tools/recomp` or `runtime/cpu`.
-It needs `uv`, `clang`, `cmake` and `ninja` on PATH.
-The first run builds `xbe_recomp` from this checkout into `out/x86_oracle`, which takes about 1 minute. A later run takes about 40 seconds on a 16-core PC and about 50 seconds on an M2 Pro.
+It needs `blood`, `clang`, `cmake` and `ninja` on PATH.
+The first run builds `xbe_recomp` from this checkout into `out/x86_oracle`.
+
+The oracle is a program of its own, `oracle.main`, because it links Capstone and Unicorn as static libraries and `recomp` does not. `Ffi.archives` in `tools/blood/capstone` and `tools/blood/unicorn` names them, and `blood pkg fetch` checks their SHA-256. The archives of Unicorn are in the release `unicorn-2.1.4`. `.github/workflows/unicorn.yml` built them and can build them again. The published files never change, because the lock of each checkout names their SHA-256.
+
+The test has two cases. `every run of seed 1` runs the oracle without an option and wants its exact number of snippets and runs, so change `COUNT` in `tools/blood/live/own/x86_oracle.blood` when you change the generated cases. `a planted wrong answer` runs one case with a right `host.cpp` and with one that changes `ecx`, and wants the exit codes 0 and 1.
+
+The test `static_libraries` builds a program with the archive of Capstone, and checks that a build stops on a system without one. On Windows, Blood unpacks an archive with the first `tar` on PATH. The one of Git Bash or MSYS2 takes `D:` for a host, so run `blood pkg fetch` once from PowerShell.
+
+`blood --frozen test x86_oracle` runs the driver of the oracle without Unicorn, on every system. Small stand-ins for Unicorn, Capstone, `clang++`, `xbe_recomp` and the host know `inc eax`, `fld` and `fistp`, and a test plants a wrong answer on one side.
+
+A case file needs every field that the oracle reads: `name`, `code`, `state`, `memory` and `oracle` with `fill`, `xmm`, `mm`, `fcw` and `tol`. A file of sp00nznet/xboxrecomp without `oracle` is an error.
+
+The generated runs all start with the x87 control word 0x027F. `x86_oracle/cases/x87_round_down_fistp.json` has 0x067F, which rounds down: run it with `--case` after a change to the control word. The tests of the driver run it too.
 
 The result depends on the host CPU, because the translated code runs on it. Run the oracle on an x86-64 host and on an arm64 host before you merge.
 
 What it runs:
 
-- The conformance cases of sp00nznet/xboxrecomp (`x86_oracle/third_party/xboxrecomp/tools/conformance/cases.py`), each with its boundary inputs.
-- 200 cases of their fuzz generator (`x86_oracle/third_party/xboxrecomp/tools/diff/fuzz.py`) with seed 1.
-- The cases of this folder (`local_cases` in `run.py`): x87 cases, `shld` and `shrd` with 16-bit operands, atomic instructions on an operand that crosses a 16-byte boundary, and SSE and x87 operations that are invalid and make the default NaN.
-- 3000 cases of `fuzz_wide.py` with seed 1, each with three machine states. This generator covers what theirs does not: every operand width, memory operands, `bt` and its family, narrow `div` and `idiv`, `shld` and `shrd`, string instructions, the `lock` prefix, flag consumers after each flag producer, x87 with `fxch`, SSE and MMX.
+- The [conformance cases of sp00nznet/xboxrecomp](https://github.com/sp00nznet/xboxrecomp/blob/37b61d5/tools/conformance/cases.py), each with its boundary inputs (`conformance.blood` in `tools/blood/core/x86`).
+- 200 cases of [their fuzz generator](https://github.com/sp00nznet/xboxrecomp/blob/37b61d5/tools/diff/fuzz.py) with seed 1 (`fuzz.blood`).
+- The cases of this repository (`local.blood`): x87 cases, `shld` and `shrd` with 16-bit operands, atomic instructions on an operand that crosses a 16-byte boundary, and SSE and x87 operations that are invalid and make the default NaN.
+- 3000 cases of `wide.blood` with seed 1, each with three machine states. This generator covers what theirs does not: every operand width, memory operands, `bt` and its family, narrow `div` and `idiv`, `shld` and `shrd`, string instructions, the `lock` prefix, flag consumers after each flag producer, x87 with `fxch`, SSE and MMX.
 
-How it works: all snippets go into one XBE. `xbe_recomp` translates it, and the output is compiled with `host.cpp` against `runtime/cpu/x86_ops.h`, with the compiler flags of a game build. Unicorn runs the same bytes from the same machine state. The script then compares the eight registers, CF, PF, ZF, SF, OF and DF, the x87 stack top, the x87 registers and the condition bits C3, C2 and C0, the MMX registers, the XMM registers, and each memory byte that changed.
+How it works: all snippets go into one XBE. `xbe_recomp` translates it, and the output is compiled with `host.cpp` against `runtime/cpu/x86_ops.h`, with the compiler flags of a game build. Unicorn runs the same bytes from the same machine state. The oracle then compares the eight registers, CF, PF, ZF, SF, OF and DF, the x87 stack top, the x87 registers and the condition bits C3, C2 and C0, the MMX registers, the XMM registers, and each memory byte that changed.
 
 It does not compare: AF, a flag that the instruction leaves undefined, the x87 exception flags, the x87 tags, C1, and the status bits of MXCSR. A fuzz snippet stops before an instruction that reads an undefined flag.
 
@@ -236,7 +251,7 @@ The output gives the count of instruction forms that ran (939 with the defaults)
 
 ### Result
 
-`PASS` and exit code 0 mean that every mismatch is in `known_mismatches.toml`. `FAIL` and exit code 1 mean that a mismatch is new. For a new mismatch the script prints the snippet, the first instruction after which the states differ (`>>`), and the values. It writes each case to `out/x86_oracle/failures` in the case format of sp00nznet/xboxrecomp, and `--case <file>` runs such a file again.
+`PASS` and exit code 0 mean that every mismatch is in `known_mismatches.toml`. `FAIL` and exit code 1 mean that a mismatch is new. For a new mismatch the oracle prints the snippet, the first instruction after which the states differ (`>>`), and the values. It writes each case to `out/x86_oracle/failures` in the case format of sp00nznet/xboxrecomp, and `--case <file>` runs such a file again.
 
 | Option | Use |
 | --- | --- |
@@ -245,6 +260,7 @@ The output gives the count of instruction forms that ran (939 with the defaults)
 | `--seed N`, `--wide-cases N`, `--reference-cases N` | Change the fuzz run |
 | `--recomp <path>` | Test an `xbe_recomp` that is already built |
 | `--show N` | Examples to print for each mismatch (default 2) |
+| `--states <file>` | Write what Unicorn and the recompiled code left after each run |
 
 ### When a mismatch is new
 
@@ -252,32 +268,37 @@ The output gives the count of instruction forms that ran (939 with the defaults)
 2. `xbe_recomp` is wrong: fix it, or open an issue and add a `[[known]]` entry with the issue number. `keys` are patterns for `<instruction form>:<field>`. `snippets` limits the entry to snippets with those names. `platform` (`arm64` or `x86-64`) limits the entry to hosts with that CPU: on another host the entry is not read, so it hides nothing there and prints no note. `sign_bits_only = true` limits the entry to a mismatch in the XMM registers or in memory where the two sides differ in nothing but sign bits (bit 31 of an XMM lane, bit 7 of a memory byte).
 3. Unicorn is wrong: add an `[[oracle_defect]]` entry with the reason. `runs` names runs to skip. `instructions` with `flags` names flags that are not compared after those instructions.
 
+An unknown field, a field of a wrong type and an empty list are errors that name the field. Leave a list out when the entry holds for everything.
+
 When you fix a known issue, remove its `[[known]]` entry in the same change. A default run prints a note for each known entry that did not occur.
 
-### Vendored files
+### Licence of the cases
 
-`x86_oracle/third_party/xboxrecomp` holds unchanged files of sp00nznet/xboxrecomp at commit 37b61d5 with their licence: the conformance case list (`x86_oracle/third_party/xboxrecomp/tools/conformance/cases.py`) and the package of the fuzz generator (`x86_oracle/third_party/xboxrecomp/tools/diff`).
+`conformance.blood` and `fuzz.blood` are ports of files of sp00nznet/xboxrecomp at commit 37b61d5. Their licence is `x86_oracle/third_party/xboxrecomp/LICENSE`.
 
 ## Shader oracle
 
 ```
-uv run tests/shader_oracle/run.py
+blood run recomp.main -- test shader_oracle
+blood run recomp.main -- oracle shaders [OPTIONS]
 ```
 
 It checks the HLSL that `runtime/gpu/shaders.cpp` generates for NV2A vertex programs and register combiners against the CPU evaluators of sp00nznet/xboxrecomp (`nv2a_vsh_interp.c` and `nv2a_combiner.c`).
 Run it before you merge a change in `runtime/gpu/shaders.cpp`.
-It runs on Windows only, because it runs the HLSL on WARP, the software driver of Direct3D 11. It needs `uv`, `clang` and `clang++` on PATH (MSYS2 UCRT64).
-The first run builds the host into `out/shader_oracle`. A run takes about 40 seconds without dumped states and about 2.5 minutes with the 2450 dumped states of the two games.
+It runs on Windows only, because it runs the HLSL on WARP, the software driver of Direct3D 11. It needs `clang` and `clang++` on PATH (MSYS2 UCRT64).
+The first run builds the host into `out/shader_oracle`.
 
 What it runs:
 
 - The states in `shader_oracle/cases`. Each is a hand-written state that shows one edge.
 - The dumped states of the games, when the dumps folder has them (see "Dumped states").
-- 400 pixel states and 200 vertex states of the fuzz generators in `run.py` with seed 1.
+- 400 pixel states and 200 vertex states of the fuzz generators in `tools/blood/core/shader/fuzz.blood` with seed 1.
 
 A state is a text file. A vertex state holds the program words, the 192 constants, the input registers with their formats and the raw bytes of up to 8 vertices. A pixel state holds the fields of `PixelKey` (the combiner registers, the texture modes, the fixed-function words) and the combiner factors.
 
-How it works: `host.cpp` is compiled against `runtime/gpu/shaders.cpp` of this checkout and the two evaluators. For a vertex state it compiles `VertexProgramHlsl`, draws the vertices through the input layout of the dumped formats and reads the outputs back with stream output. For a pixel state it compiles `PixelHlsl`, draws 48 samples (all inputs 0, all 1, all 128/255, then random 8-bit values from the seed) into a float target with 1x1 textures and reads the colours back. The evaluators get the same inputs. `run.py` compares the two results.
+How it works: `host.cpp` is compiled against `runtime/gpu/shaders.cpp` of this checkout and the two evaluators. For a vertex state it compiles `VertexProgramHlsl`, draws the vertices through the input layout of the dumped formats and reads the outputs back with stream output. For a pixel state it compiles `PixelHlsl`, draws 48 samples (all inputs 0, all 1, all 128/255, then random 8-bit values from the seed) into a float target with 1x1 textures and reads the colours back. The evaluators get the same inputs. The oracle compares the two results.
+
+It keeps each question to the host program and its answer in the folder `answers` of the work folder. `--answers <folder>` judges kept answers on any system. It refuses the answers to other states or another seed. A state file with other spaces is another state, because the host draws its samples from the text of the file.
 
 It compares, with an absolute and relative tolerance of 1e-4: `oPos` (ours taken back from clip space to screen space), `oD0`, `oD1`, the fog value and `oT0` to `oT3` of each vertex, and the colour of each pixel with ours clamped to 0..1.
 
@@ -300,7 +321,7 @@ To make them:
 
 1. In a worktree of the game repo, apply the capture patch to the SDK and build: `git -C sdk apply <this checkout>/tests/shader_oracle/capture_state.patch`, then `build.bat`. Do not commit the patch there. It makes `CaptureShaders` write a `.state` file beside each shader of a captured frame.
 2. Run the walk of the game with frame captures, with the sound off: `blood run recomp.main -- check household --renderer vulkan` in bustinout-recomp, `blood run recomp.main -- check city --renderer vulkan` in urbz-recomp.
-3. Collect: `uv run tests/shader_oracle/run.py --collect <game worktree>/out/check --game bustinout` (or `--game urbz`). The walk of The Urbz keeps only the newest 12 captured frames, so run this command each few seconds while that walk runs. The walk of Bustin' Out keeps all its frames, so run the command once after it. The command copies each new state once, named by its hash.
+3. Collect: `blood run recomp.main -- oracle shaders --collect <game worktree>/out/check --game bustinout` (or `--game urbz`). The walk of The Urbz keeps only the newest 12 captured frames, so run this command each few seconds while that walk runs. The walk of Bustin' Out keeps all its frames, so run the command once after it. The command copies each new state once, named by its hash.
 
 On 2026-12-05 the two walks gave 609 states of Bustin' Out and 1841 of The Urbz: 2361 vertex programs and 89 pixel states, all 89 programmable.
 
@@ -308,8 +329,8 @@ On 2026-12-05 the two walks gave 609 states of Bustin' Out and 1841 of The Urbz:
 
 xemu (commit 04ff7fb, `hw/xbox/nv2a/pgraph/glsl/vsh-prog.c`) and the NV_vertex_program1_1 specification decide these. Ours follows them.
 
-- RCC clamps to 2^64. The reference has 1.884467e19, a typing error. `REFERENCE_CORRECTIONS` in `run.py` corrects the copy that the host is built from. The vendored file stays unchanged.
-- A product with a zero is +0 in MUL, MAD, DP3, DPH, DP4 and DST, also for a negative factor or an infinity ("Vertex Program Floating Point Requirements" in the [NV_vertex_program specification](https://registry.khronos.org/OpenGL/extensions/NV/NV_vertex_program.txt)). The reference multiplies with IEEE rules. `REFERENCE_CORRECTIONS` corrects this in the same copy.
+- RCC clamps to 2^64. The reference has 1.884467e19, a typing error. `tools/blood/core/shader/reference.blood` corrects the copy that the host is built from. The vendored file stays unchanged.
+- A product with a zero is +0 in MUL, MAD, DP3, DPH, DP4 and DST, also for a negative factor or an infinity ("Vertex Program Floating Point Requirements" in the [NV_vertex_program specification](https://registry.khronos.org/OpenGL/extensions/NV/NV_vertex_program.txt)). The reference multiplies with IEEE rules. `reference.blood` corrects this in the same copy.
 - A write to `oFog` puts the first lanes of the result into the lanes of the mask. The reference writes lane by lane. The fuzz writes `oFog` only with the mask x, where both agree.
 - In an instruction with a MAC and an ILU operation, the MAC cannot write R1. The reference lets it. The fuzz does not make such a write.
 - MUX on the low bit of `r0.a` is defined only for an 8-bit `r0.a`. The fuzz uses it only in stage 0.
@@ -318,7 +339,7 @@ The fuzz gives a scalar ILU operation a constant operand that is not zero. The e
 
 ### Result
 
-`PASS` and exit code 0 mean that every mismatch is in `shader_oracle/known_mismatches.toml`. `FAIL` and exit code 1 mean that a mismatch is new or that a state did not run. For a new mismatch the script prints the state file, the inputs and both results. It also finds the place: for a vertex the first instruction after which a register or an output differs, for a pixel the first combiner stage, or the final combiner, or the texture stages.
+`PASS` and exit code 0 mean that every mismatch is in `shader_oracle/known_mismatches.toml`. `FAIL` and exit code 1 mean that a mismatch is new or that a state did not run. For a new mismatch the oracle prints the state file, the inputs and both results. It also finds the place: for a vertex the first instruction after which a register or an output differs, for a pixel the first combiner stage, or the final combiner, or the texture stages.
 
 | Option | Use |
 | --- | --- |
@@ -327,14 +348,17 @@ The fuzz gives a scalar ILU operation a constant operand that is not zero. The e
 | `--dumps <folder>` | Read the dumped states from this folder |
 | `--collect <folder> --game <name>` | Copy the states of a capture folder into the dumps folder |
 | `--show N` | Examples to print for each mismatch (default 2) |
-| `--localize N` | States for which the script finds the place (default 60). A state past this limit gets the key `not localized` and counts as new |
+| `--answers <folder>` | Judge the kept answers of this folder, and start no host |
+| `--localize N` | States for which the oracle finds the place (default 60). A state past this limit gets the key `not localized` and counts as new |
 | `--tolerance X` | Absolute and relative tolerance (default 1e-4) |
 
 ### When a mismatch is new
 
 1. Find which side is wrong. xemu and the NV_vertex_program and NV_register_combiners specifications decide. The reference is wrong in some cases.
 2. Ours is wrong: fix it, or open an issue and add a `[[known]]` entry with the issue number. `keys` are patterns for the keys that the output prints (`vertex:mac add + ilu rcp to oT0`, `vertex:unwritten oD1.a`, `pixel:stage.rgb.sum`). `states` limits the entry to states with those names. Add a state to `shader_oracle/cases` that shows it without the dumps.
-3. The reference is wrong: add a correction to `REFERENCE_CORRECTIONS` with the source, or keep the fuzz away from the case and write it down above.
+3. The reference is wrong: add a correction to `reference.blood` with the source, or keep the fuzz away from the case and write it down above.
+
+An unknown field, a field of a wrong type and an empty list are errors that name the field. Leave `states` out when the entry holds for every state.
 
 When you fix a known issue, remove its `[[known]]` entry in the same change. A default run prints a note for each known entry that did not occur.
 
@@ -345,15 +369,16 @@ When you fix a known issue, remove its `[[known]]` entry in the same change. A d
 ## Stand-in shaders
 
 ```
-uv run tests/stand_in/run.py
+blood run recomp.main -- test stand_in
+blood run recomp.main -- oracle stand-in [OPTIONS]
 ```
 
 It checks that the stand-in shaders of `runtime/gpu/stand_in.cpp` draw the same as the shaders that `runtime/gpu/shaders.cpp` generates for one state.
 The Vulkan renderer draws with a stand-in until the pipeline of a draw is built, so a difference is a draw that changes its look once.
 Run it before you merge a change in `runtime/gpu/shaders.cpp` or `runtime/gpu/stand_in.cpp`: some drawing rules are written in both files, and this test fails when only one of them changes.
-It runs on macOS only, on the GPU of the computer. It needs `uv`, `clang++` (Command Line Tools) and Homebrew with `brew install glslang molten-vk vulkan-loader`.
+It runs on macOS only, on the GPU of the computer. It needs `clang++` (Command Line Tools) and Homebrew with `brew install glslang molten-vk vulkan-loader`.
 The first run downloads the Vulkan headers that `cmake/XbeRecomp.cmake` pins, so it needs `git` and a network connection.
-Each run builds the test into `out/stand_in`.
+Each run builds the test into `out/stand_in`. It prints the output when the test has ended, and keeps it in `out/stand_in/output.txt`.
 
 What it runs, each group with seed 1:
 
@@ -374,7 +399,7 @@ In the three program fuzz groups the generated shader gives a wrong value in a f
 
 With another seed a fuzz group can fail although both files are right, because the shader compiler treats the generated shader in another way than the loop of the stand-in. Of the seeds 1 to 12, two fail on an M2 Pro with MoltenVK 1.4.2, both in `vs program fuzz written`:
 
-- Seed 3, state 148: `rcp` of a result of `exp`. The fast math of Metal computes `1 / exp2(x)` as `exp2(-x)` in the generated shader, also for a `precise` value, and the last bits of the position change. `rcp` and `rcc` of a result of `rcp`, `exp` or `lit`, and `log` of a result of `exp`, can do the same. `MVK_CONFIG_FAST_MATH_ENABLED=0 uv run tests/stand_in/run.py --only "vs program fuzz" --seed 3` passes.
+- Seed 3, state 148: `rcp` of a result of `exp`. The fast math of Metal computes `1 / exp2(x)` as `exp2(-x)` in the generated shader, also for a `precise` value, and the last bits of the position change. `rcp` and `rcc` of a result of `rcp`, `exp` or `lit`, and `log` of a result of `exp`, can do the same. `MVK_CONFIG_FAST_MATH_ENABLED=0 blood run recomp.main -- oracle stand-in --only "vs program fuzz" --seed 3` passes.
 - Seed 12, state 141: `exp` of a number that is known when the shader is compiled. The compiler gives 0.5 for `exp2(-1)`, and the GPU gives 0.49999994. This seed fails without fast math too.
 
 In the 175 captured vertex programs of the two games no position comes from `exp`, `log` or `lit`, and `vs dumped` has no difference. Set `MVK_CONFIG_FAST_MATH_ENABLED=0` only to find the cause of a failure in these three groups: without fast math `vs one lane` and `vs dumped` fail, because the generated shader then gives wrong texture coordinates and colours.
@@ -399,7 +424,7 @@ When you fix one, remove the `KnownDifference` of its group in `main` of `test.c
 
 ### Result
 
-`PASS` and exit code 0 mean that no group is `WRONG`. `FAIL` and exit code 1 mean that a group is, that a state did not run, that the shader never ran for a vertex, that a group drew nothing, or that the test crashed or ran into the time limit. The script prints the first differences of each group with both values, and writes the generated shader of those states to `out/stand_in/failures`.
+`PASS` and exit code 0 mean that no group is `WRONG`. `FAIL` and exit code 1 mean that a group is, that a state did not run, that the shader never ran for a vertex, that a group drew nothing, or that the test crashed or ran into the time limit. An output that names a group that compared nothing fails too, whatever the exit code of the test is. The run prints the first differences of each group with both values, and writes the generated shader of those states to `out/stand_in/failures`.
 
 | Option | Use |
 | --- | --- |

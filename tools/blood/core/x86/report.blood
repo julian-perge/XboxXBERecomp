@@ -1,0 +1,183 @@
+namespace core.x86
+
+priv fn wide_hex(value: u64) -> str { "0x${std.text.fmt_hex_u64(value, 16)}" }
+
+priv fn wide_xmm(x: Xmm) -> str { "0x${std.text.join([std.text.fmt_hex_u64(x.lanes[lane].to_u64(), 8) for lane in [3u64, 2, 1, 0]], "")}" }
+
+priv fn byte_at(dirty: [(u32, u8)], address: u32) -> str {
+    for (at, value) in dirty { if at == address { return "$value" } }
+    "-"
+}
+
+priv fn memory_line(expect: State, got: State) -> str {
+    let addresses: Vec<u32> = []
+    for (at, _) in expect.dirty { addresses.push(at) }
+    for (at, _) in got.dirty { if !addresses.contains(at) { addresses.push(at) } }
+    addresses.sort()
+    let pairs: Vec<str> = []
+    for address in addresses {
+        let (e, g) = (byte_at(expect.dirty, address), byte_at(got.dirty, address))
+        if e != g && pairs.len() < 8 { pairs.push("[${hex(address.to_u64())}] $e/$g") }
+    }
+    "    memory oracle/recomp: ${std.text.join(pairs, ", ")}"
+}
+
+priv fn field_line(field: str, expect: State, got: State) -> str {
+    for i in 0..REGS.len() {
+        if REGS[i] == field { return "    $field: oracle 0x${std.text.fmt_hex_u64(expect.regs.words()[i].to_u64(), 8)}, recomp 0x${std.text.fmt_hex_u64(got.regs.words()[i].to_u64(), 8)}" }
+    }
+    for (name, bit) in [("cf", CF), ("pf", PF), ("zf", ZF), ("sf", SF), ("df", DF), ("of", OF)] {
+        if name == field { return "    $field: oracle ${(expect.flags & bit) / bit}, recomp ${(got.flags & bit) / bit}" }
+    }
+    let pairs: Vec<str> = []
+    match field {
+        "x87.top" => return "    x87 top: oracle ${expect.top}, recomp ${got.top}",
+        "x87.condition" => return "    x87 C3 C2 C0: oracle 0x${std.text.fmt_hex_u64(expect.condition.to_u64(), 4)}, recomp 0x${std.text.fmt_hex_u64(got.condition.to_u64(), 4)}",
+        "mem" => return memory_line(expect, got),
+        "x87.st" => {
+            for i in 0..expect.st.len() { if expect.st[i] is .Some(e) && got.st[i] is .Some(g) { pairs.push("st$i ${wide_hex(e)}/${wide_hex(g)}") } }
+            return "    x87 oracle/recomp: ${std.text.join(pairs, ", ")}"
+        }
+        "mm" => for i in 0..expect.mm.len() { if expect.mm[i] != got.mm[i] { pairs.push("mm$i ${wide_hex(expect.mm[i])}/${wide_hex(got.mm[i])}") } },
+        _ => for i in 0..expect.xmm.len() { if expect.xmm[i] != got.xmm[i] { pairs.push("xmm$i ${wide_xmm(expect.xmm[i])}/${wide_xmm(got.xmm[i])}") } },
+    }
+    "    oracle/recomp: ${std.text.join(pairs, ", ")}"
+}
+
+pub fn describe(m: Mismatch, snippets: [Snippet]) -> str {
+    let snippet = snippets[m.snippet].clone()
+    let lines: Vec<str> = ["  ${snippet.name}  [${snippet.runs[m.run].input.label}]"]
+    for i in 0..snippet.insns.len() {
+        let insn = snippet.insns[i].clone()
+        if insn.mnemonic == "nop" && i != m.insn { continue }
+        lines.push("    ${if i == m.insn { ">>" } else { "  " }} ${insn.mnemonic} ${insn.text}".trim_end())
+    }
+    let shown = m.shown(snippets)
+    for field in m.fields {
+        if shown.expect is .Ended { state: expect, .. } && shown.got is .Ended(got) {
+            lines.push(field_line(field, expect, got))
+        } else {
+            lines.push("    recomp: ${shown.got.status()}, oracle: ${shown.expect.status()}")
+        }
+    }
+    if m.in_sequence { lines.push("    no shorter prefix of the sequence differs") }
+    std.text.join(lines, "\n")
+}
+
+priv fn list(values: Vec<str>) -> str { "[${std.text.join(values, ",")}]" }
+
+priv fn texts_json(values: Vec<str>) -> str { list([std.json.encode(value) for value in values]) }
+
+priv fn object(members: Vec<(str, str)>) -> str { "{${std.text.join(["${std.json.encode(name)}:$value" for (name, value) in members], ",")}}" }
+
+priv fn pretty(compact: str) -> str {
+    "${std.json.format_pretty_with(compact, std.json.PrettyOptions { indent: 2 }) catch { std.json.Bad { .. } => compact.clone() }}\n"
+}
+
+pub fn case_json(snippet: Snippet, input: Input) -> str {
+    let name = snippet.name[(snippet.name.find("/") catch { std.NotFound { .. } => 0 }) + 1..].clone()
+    let state = [(REGS[i].clone(), "${input.regs.words()[i]}") for i in 0..REGS.len()]
+    state.push(("eflags", "${0x202 | input.flags}"))
+    pretty(object([
+        ("name", std.json.encode(name)),
+        ("code", std.json.encode(std.enc.hex_str(snippet.code))),
+        ("entry_eip", "$TEXT"),
+        ("stop", object([("instructions", "${snippet.insns.len()}")])),
+        ("state", object(state)),
+        ("memory", list([object([("address", "${p.address}"), ("data", std.json.encode(std.enc.hex_str(p.bytes)))]) for p in input.patches])),
+        ("calls", "[]"),
+        ("oracle", object([
+            ("fill", "${input.fill}"),
+            ("xmm", texts_json([bare_xmm(x) for x in input.xmm])),
+            ("mm", texts_json([std.text.fmt_hex_u64(m, 0) for m in input.mm])),
+            ("fcw", "${input.fcw}"),
+            ("tol", python_repr(snippet.tolerance)),
+        ])),
+    ]))
+}
+
+priv fn bare_xmm(x: Xmm) -> str {
+    let high = (x.lanes[3].to_u64() << 32) | x.lanes[2].to_u64()
+    let low = (x.lanes[1].to_u64() << 32) | x.lanes[0].to_u64()
+    if high == 0 { std.text.fmt_hex_u64(low, 0) } else { "${std.text.fmt_hex_u64(high, 0)}${std.text.fmt_hex_u64(low, 16)}" }
+}
+
+priv fn xmm_of(text: str) -> Xmm fails { core.Problem } {
+    if text.len() > 32 { fail core.Problem { why: "`$text` has more than 128 bits" } }
+    let whole = "${"0".repeat(32 - text.len())}$text"
+    let lanes = [number_of_hex(whole[24 - 8 * lane..32 - 8 * lane])?.to_u32() for lane in 0..4]
+    Xmm { lanes: [lanes[0], lanes[1], lanes[2], lanes[3]] }
+}
+
+priv fn number_of_hex(text: str) -> u64 fails { core.Problem } {
+    std.num.parse_u64_radix(text, 16) catch { _ => fail core.Problem { why: "`$text` is no hexadecimal number of 64 bits" } }
+}
+
+priv fn number_in(value: std.json.Value, name: str) -> i64 fails { core.Problem } {
+    let .Some(number) = core.json.field(value, name).as_i64() else { fail core.Problem { why: "the case has no whole number `$name`" } }
+    number
+}
+
+priv fn text_in(value: std.json.Value, name: str) -> str fails { core.Problem } {
+    let .Some(text) = core.json.field(value, name).as_str() else { fail core.Problem { why: "the case has no text `$name`" } }
+    text
+}
+
+priv fn list_in(value: std.json.Value, name: str) -> Vec<std.json.Value> fails { core.Problem } {
+    let list = core.json.field(value, name)
+    if !list.is_array() { fail core.Problem { why: "the case has no list `$name`" } }
+    core.json.items(list)
+}
+
+priv fn registers_in(value: std.json.Value, name: str) -> Vec<str> fails { core.Problem } {
+    let list = list_in(value, name)?
+    if list.len() != 8 { fail core.Problem { why: "`$name` of the case has ${list.len()} registers, not 8" } }
+    let out: Vec<str> = []
+    for register in list {
+        let .Some(text) = register.as_str() else { fail core.Problem { why: "`$name` of the case has a register that is no text" } }
+        if text.is_empty() { fail core.Problem { why: "`$name` of the case has an empty register" } }
+        out.push(text)
+    }
+    out
+}
+
+priv fn low_bits(value: i64) -> u32 { (value.cast_unsigned() & 0xFFFFFFFF).to_u32() }
+
+pub fn parse_case(text: str) -> Case fails { core.Problem } {
+    let data = core.json.parse(text) catch { std.json.Bad { .. } => fail core.Problem { why: "the case is no JSON" } }
+    let (name, code) = (text_in(data, "name")?, text_in(data, "code")?)
+    let (state, extra) = (core.json.field(data, "state"), core.json.field(data, "oracle"))
+    let words: Vec<u32> = []
+    for reg in REGS { words.push(low_bits(number_in(state, reg)?)) }
+    let input = Input { label: "state of the case", regs: Regs.of_words(words), flags: low_bits(number_in(state, "eflags")?) & MODELLED_FLAGS }
+    input.fill = low_bits(number_in(extra, "fill")?)
+    input.fcw = low_bits(number_in(extra, "fcw")?)
+    input.xmm = [xmm_of(x)? for x in registers_in(extra, "xmm")?]
+    input.mm = [number_of_hex(m)? for m in registers_in(extra, "mm")?]
+    for block in list_in(data, "memory")? {
+        let bytes = bytes_of_hex(text_in(block, "data")?)?
+        let address = low_bits(number_in(block, "address")?)
+        if address < DATA || address.to_u64() + bytes.len() > (DATA + DATA_SIZE).to_u64() { fail core.Problem { why: "the case has memory at ${hex(address.to_u64())}, outside of the data area" } }
+        let is_zero = true
+        for byte in bytes { if byte != 0 { is_zero = false } }
+        if input.fill != 0 || !is_zero { input.patches.push(Patch { address, bytes }) }
+    }
+    let .Some(tolerance) = core.json.field(extra, "tol").as_f64() else { fail core.Problem { why: "the case has no number `tol`" } }
+    Case { name: "case/$name", source: .CaseFile, code: bytes_of_hex(code)?, tolerance, inputs: [input] }
+}
+
+@derive(Copy)
+pub struct FormCount { pub x87: u64 = 0, pub mmx: u64 = 0, pub sse: u64 = 0, pub integer: u64 = 0 }
+
+pub fn FormCount.of(forms: [str]) -> FormCount {
+    let out = FormCount {}
+    for form in forms {
+        let first = form.split(" ")[0]
+        if form.contains(" mm") || form.contains(",mm") || first == "emms" { out.mmx += 1 } else if form.contains("xmm") { out.sse += 1 } else if first.starts_with("f") { out.x87 += 1 } else { out.integer += 1 }
+    }
+    out
+}
+
+pub fn report_json(runs: u64, forms: Vec<str>, mismatches: [(str, u64)]) -> str {
+    pretty(object([("runs", "$runs"), ("forms", texts_json(forms)), ("mismatches", object([(key.clone(), "$count") for (key, count) in mismatches]))]))
+}

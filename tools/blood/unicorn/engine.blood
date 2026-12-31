@@ -1,0 +1,72 @@
+namespace unicorn
+
+const ARCH_X86: i32 = 4
+const MODE_32: i32 = 4
+const PROT_ALL: u32 = 7
+
+@repr(transparent)
+@derive(Copy)
+struct Engine { priv raw: u64 }
+
+pub extern service Unicorn {
+    priv fn uc_open(arch: i32, mode: i32, mut handle: u64) -> i32 = "uc_open"
+    priv fn uc_close(uc: Engine) -> i32 = "uc_close"
+    priv fn uc_mem_map(uc: Engine, address: u64, size: u64, perms: u32) -> i32 = "uc_mem_map"
+    priv fn uc_mem_write(uc: Engine, address: u64, bytes: [u8]) -> i32 = "uc_mem_write"
+    priv fn uc_mem_read(uc: Engine, address: u64, mut bytes: [u8]) -> i32 = "uc_mem_read"
+    priv fn uc_reg_write(uc: Engine, reg: i32, @ptr value: [u8]) -> i32 = "uc_reg_write"
+    priv fn uc_reg_read(uc: Engine, reg: i32, @ptr mut value: [u8]) -> i32 = "uc_reg_read"
+    priv fn record(uc: Engine) -> i32 = "x86_record"
+    priv fn start(uc: Engine, begin: u64, until: u64, count: u64, mut trace: [u32], mut used: u64) -> i32 = "x86_start"
+    priv fn forget_code(uc: Engine, begin: u64, end: u64) -> i32 = "x86_forget_code"
+}
+
+/// The `uc_x86_reg` of https://github.com/unicorn-engine/unicorn/blob/2.1.4/include/unicorn/x86.h
+priv fn id(reg: core.emulator.Reg) -> i32 {
+    match reg {
+        .Eax => 19, .Ecx => 22, .Edx => 24, .Ebx => 21, .Esp => 30, .Ebp => 20, .Esi => 29, .Edi => 23, .Eflags => 25, .Eip => 26,
+        .Fpcw => 246, .Fpsw => 31, .Fptag => 247, .Mxcsr => 249, .Fp(index) => 82 + index.to_i32(), .Xmm(index) => 122 + index.to_i32(),
+    }
+}
+
+priv fn accepted(call: str, code: i32) fails { core.emulator.Refused } { if code != 0 { fail core.emulator.Refused { call: call.clone(), code } } }
+
+priv fn opened() -> Engine needs { Unicorn } fails { core.emulator.Refused } {
+    let raw: u64 = 0
+    accepted("uc_open", Unicorn.uc_open(ARCH_X86, MODE_32, mut raw))?
+    let engine = Engine { raw }
+    accepted("uc_hook_add", Unicorn.record(engine))?
+    engine
+}
+
+priv fn close(uc: Engine) needs { Unicorn } { let _ = Unicorn.uc_close(uc) }
+
+priv fn write_register(uc: Engine, reg: core.emulator.Reg, value: [u8]) needs { Unicorn } fails { core.emulator.Refused } requires value.len() == reg.size() {
+    accepted("uc_reg_write", Unicorn.uc_reg_write(uc, id(reg), value))?
+}
+
+pub layer Live: core.emulator.Cpu needs { Unicorn } fails { core.emulator.Refused } {
+    let uc: Engine = opened()?
+    defer close(uc)
+
+    fn map(address: u64, size: u64) fails { core.emulator.Refused } { accepted("uc_mem_map", Unicorn.uc_mem_map(uc, address, size, PROT_ALL))? }
+    fn write(address: u64, bytes: [u8]) fails { core.emulator.Refused } { accepted("uc_mem_write", Unicorn.uc_mem_write(uc, address, bytes))? }
+    fn read(address: u64, size: u64) -> Vec<u8> fails { core.emulator.Refused } {
+        let bytes: Vec<u8> = Vec.filled(size, 0u8)
+        accepted("uc_mem_read", Unicorn.uc_mem_read(uc, address, mut bytes))?
+        bytes
+    }
+    fn set(reg: core.emulator.Reg, value: [u8]) fails { core.emulator.Refused } { write_register(uc, reg, value)? }
+    fn get(reg: core.emulator.Reg) -> Vec<u8> fails { core.emulator.Refused } {
+        let bytes: Vec<u8> = Vec.filled(reg.size(), 0u8)
+        accepted("uc_reg_read", Unicorn.uc_reg_read(uc, id(reg), mut bytes))?
+        bytes
+    }
+    fn forget_code(begin: u64, end: u64) fails { core.emulator.Refused } { accepted("uc_ctl_remove_cache", Unicorn.forget_code(uc, begin, end))? }
+    fn start(begin: u64, until: u64, limit: u64) -> core.emulator.Ended {
+        let trace: Vec<u32> = Vec.filled(2 * (limit + 1), 0u32)
+        let used: u64 = 0
+        let code = Unicorn.start(uc, begin, until, limit, mut trace, mut used)
+        core.emulator.Ended { code, steps: [core.emulator.Step { address: trace[2 * i], ecx: trace[2 * i + 1] } for i in 0..used / 2] }
+    }
+}

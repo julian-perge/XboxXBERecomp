@@ -1,0 +1,89 @@
+namespace live.shader_host
+
+pub const REFERENCE: str = "tests/shader_oracle/third_party/xboxrecomp/src/kernel"
+pub const CASES: str = "tests/shader_oracle/cases"
+
+pub struct Source { pub path: str, pub compiler: str, pub flags: Vec<str> }
+
+pub struct Told { pub text: str, pub outcome: core.Verdict }
+
+pub fn told(told: Told, mut place: live.place.Place, mut c: live.checks.Checks) {
+    place.log.push(told.text)
+    match told.outcome {
+        .Fail(why) | .NotRun(why) | .CouldNotJudge(why) => c.that(false, why),
+        .Pass(_) => c.that(true, "the test"),
+    }
+}
+
+pub struct Host { pub sources: Vec<Source>, pub flags: Vec<str>, pub includes: Vec<str>, pub link: Vec<str>, pub program: str }
+
+pub fn default_dumps() -> str needs { std.sys.Env } fails { core.Problem } {
+    let name = if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" }
+    let .Some(home) = std.sys.Env.var_non_empty(name) else { fail core.Problem { why: "$name is not set, so --dumps must name the folder of the dumps" } }
+    std.path.join(home, ".local/share/xbe-shader-oracle/dumps")
+}
+
+pub fn dumps_folder(given: Option<str>) -> str needs { std.sys.Env } fails { core.Problem } {
+    let named = given ?? std.sys.Env.var("XBE_SHADER_DUMPS") ?? default_dumps()?
+    let path = live.place.native(named).replace("\\", "/")
+    let parts = [part.clone() for part in (if std.os.target() is .Windows { path } else { named }).split("/") if !part.is_empty() && part != "."]
+    let root = if named.starts_with("/") { "/" } else { "" }
+    let out = "$root${std.text.join(parts, "/")}"
+    if out.is_empty() { "." } else { live.place.native(out) }
+}
+
+pub fn resolved(folder: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    if host.files.is_there(folder)? { host.files.absolute(folder)? } else { host.files.absolute_without_following_links(folder)? }
+}
+
+pub fn must_have(programs: [str]) needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    for name in programs { if std.sys.which(name, .BinaryOnly) is .None { fail core.Problem { why: "$name is not on PATH" } } }
+}
+
+pub fn output_of(words: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    match host.program.start(host.program.Call { words: words.clone() })? {
+        .NoExitCode(why) => fail core.Problem { why: why.clone() },
+        .Ended(e) if e.exit != 0 => fail core.Problem { why: "command failed with exit code ${e.exit}: ${std.text.join(words, " ")}\n${e.stdout}${e.stderr}".trim_end() },
+        .Ended(e) => e.stdout.clone(),
+    }
+}
+
+pub fn Host.compile_commands(h: Host, stage: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for source in h.sources {
+        let words: Vec<str> = [source.compiler.clone()]
+        words.append_cloned(source.flags)
+        words.append_cloned(h.flags)
+        for folder in h.includes { words.append_move(["-I", live.place.native(folder)]) }
+        words.append_move(["-c", live.place.native(source.path), "-o", live.place.native(object_of(source, stage))])
+        out.push(words)
+    }
+    out
+}
+
+priv fn object_of(source: Source, stage: str) -> str { std.path.join(stage, "${host.files.name(source.path)}.o") }
+
+pub fn Host.link_command(h: Host, stage: str) -> Vec<str> {
+    let words: Vec<str> = ["clang++"]
+    for source in h.sources { words.push(live.place.native(object_of(source, stage))) }
+    words.append_cloned(h.link)
+    words.append_move(["-o", live.place.native(h.program)])
+    words
+}
+
+priv fn problem_of(words: Vec<str>, vars: std.sys.EnvMap) -> Option<str> needs { std.sys.Process } {
+    provide { std.sys.Env.Fixed(vars.clone()) } {
+        try { let _ = output_of(words)?; .None } catch { core.Problem { why } => .Some(why) }
+    }
+}
+
+pub fn Host.build(h: Host, stage: str, jobs: u64) needs { std.sys.Env, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+    if jobs == 0 { fail core.Problem { why: "--jobs 0 compiles nothing" } }
+    let vars = std.sys.Env.snapshot()
+    let commands = h.compile_commands(stage)
+    let failed = std.tasks.for_n_bounded(commands.len(), jobs) { i => problem_of(commands[i], vars) }
+    for why in failed {
+        if why is .Some(text) { fail core.Problem { why: text.clone() } }
+    }
+    let _ = output_of(h.link_command(stage))?
+}

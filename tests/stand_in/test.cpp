@@ -217,7 +217,7 @@ Op FuzzOperand(const std::vector<uint32_t>& written, bool constant_only) {
     return {mux, reg, Chance(0.6f) ? 0x1Bu : Below(256), Chance(0.2f)};
 }
 
-// fuzz_vertex_state of tests/shader_oracle/run.py; wild: every format, a0, oB0 and oB1, missing inputs
+// vertex_state of tools/blood/core/shader/fuzz.blood; wild: every format, a0, oB0 and oB1, missing inputs
 ScenePtr FuzzProgram(bool wild, bool written_first = false) {
     auto sc = std::make_unique<Scene>();
     uint32_t regs = 1;

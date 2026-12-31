@@ -1,0 +1,348 @@
+namespace core.x86
+
+const ONE_KNOWN: str = """
+    [[known]]
+    issue = 7
+    summary = "inc never writes ZF"
+    keys = ["inc r32:zf"]
+    """
+
+const NONE_KNOWN: str = ""
+
+const INC_EAX: Insn = Insn { address: 0, size: 1, mnemonic: "inc", text: "eax", operands: [.Register { name: "eax", bits: 32 }] }
+
+priv fn ended(regs: Regs, flags: u32) -> State {
+    State { regs, flags, st: [.Some(0x3FF0000000000000), .None], mm: [1, 2], xmm: [Xmm { lanes: [1, 2, 3, 4] }], dirty: [(0x8100, 5)] }
+}
+
+priv fn inc_eax(expect: State, defined: u32, got: Got) -> Snippet {
+    let run = Run { input: Input { label: "eax=0x29", regs: Regs { eax: 41 } }, expect: .Ended { state: expect.clone(), defined, condition_defined: 0x4500 }, got: got.clone() }
+    Snippet { name: "local/inc", source: .Local, code: [0x40], insns: [INC_EAX], runs: [run], va: 0x11000 }
+}
+
+const ALL: u32 = ARITHMETIC
+
+priv fn fields_when(got: State) -> Vec<str> {
+    let s = inc_eax(ended(Regs { eax: 42 }, 0), ALL, .Ended(got.clone()))
+    differences(s, s.runs[0])
+}
+
+priv fn findings(ledger: str, snippets: Vec<Snippet>) -> Findings fails { core.Problem } {
+    Findings { ledger: Ledger.parse(ledger, "x86-64")?, snippets: snippets.clone(), comparison: Comparison.of(snippets), forms: ["inc r32"], recompiler: "functions 1, instructions 1" }
+}
+
+test "each flag that the oracle defines is compared" {
+    for (name, bit) in [("cf", CF), ("pf", PF), ("zf", ZF), ("sf", SF), ("df", DF), ("of", OF)] {
+        assert fields_when(ended(Regs { eax: 42 }, bit)) == [name.clone()]
+    }
+}
+
+test "a flag that the oracle does not define is not compared" {
+    let s = inc_eax(ended(Regs { eax: 42 }, 0), ALL & ~OF, .Ended(ended(Regs { eax: 42 }, OF)))
+    assert differences(s, s.runs[0]) == []
+}
+
+test "each part of the state is compared" {
+    let same = ended(Regs { eax: 42 }, 0)
+    assert fields_when(same) == []
+    assert fields_when(ended(Regs { eax: 43, edi: 1 }, 0)) == ["eax", "edi"]
+    assert fields_when(State { top: 7, ..same.clone() }) == ["x87.top"]
+    assert fields_when(State { st: [.Some(0x3FF0000000000001), .Some(9)], ..same.clone() }) == ["x87.st"]
+    assert fields_when(State { condition: 0x100, ..same.clone() }) == ["x87.condition"]
+    assert fields_when(State { mm: [1, 3], ..same.clone() }) == ["mm"]
+    assert fields_when(State { xmm: [Xmm { lanes: [1, 2, 3, 5] }], ..same.clone() }) == ["xmm"]
+    assert fields_when(State { dirty: [(0x8100, 6)], ..same.clone() }) == ["mem"]
+    assert fields_when(State { dirty: [], ..same.clone() }) == ["mem"]
+}
+
+test "a run without an answer, a trap and a crash are mismatches" {
+    for (got, field) in [(Got.NotRun, "not run"), (Got.Trap { at: 0, what: "int3" }, "trap"), (Got.Unimplemented { at: 0 }, "unimplemented"), (Got.Failed { status: "crash" }, "crash")] {
+        let s = inc_eax(ended(Regs {}, 0), ALL, got)
+        assert differences(s, s.runs[0]) == [field.clone()]
+    }
+}
+
+test "a divide error is the same only at the same instruction" {
+    let s = inc_eax(ended(Regs {}, 0), ALL, .Trap { at: 4, what: "divide_error" })
+    s.runs[0].expect = .DivideError(4)
+    assert differences(s, s.runs[0]) == []
+    s.runs[0].expect = .DivideError(5)
+    assert differences(s, s.runs[0]) == ["divide-error"]
+    s.runs[0].got = .Ended(ended(Regs {}, 0))
+    assert differences(s, s.runs[0]) == ["divide-error"]
+}
+
+test "a list without a case or without a run fails" {
+    let without_a_run = inc_eax(ended(Regs {}, 0), ALL, .NotRun)
+    without_a_run.runs = []
+    let lists: Vec<Vec<Snippet>> = [[], [without_a_run]]
+    for snippets in lists {
+        let f = findings(ONE_KNOWN, snippets)?
+        let why = try { f.judged()?.lines[0].clone() } catch { core.Problem { why } => why }
+        assert why == "no snippet is left to run"
+    }
+}
+
+test "a verdict over fewer runs than there are fails" {
+    let same = ended(Regs { eax: 42 }, 0)
+    let snippet = inc_eax(same, ALL, .Ended(same.clone()))
+    let f = findings(NONE_KNOWN, [snippet.clone(), snippet])?
+    assert f.judged()?.lines[3] == "PASS: 2 runs, 0 of them mismatch and all are known"
+    for (compared, count) in [(0u64, "0"), (1, "1")] {
+        let told = try Findings { comparison: Comparison.of(f.snippets[..compared]), ..f.clone() }.judged()
+        assert told is .Err(problem) && problem.why == "$count of 2 runs were compared"
+    }
+}
+
+test "a mismatch that no entry names is new and fails" {
+    let f = findings(ONE_KNOWN, [inc_eax(ended(Regs { eax: 42 }, 0), ALL, .Ended(ended(Regs { eax: 42 }, CF)))])?
+    let v = f.judged()?
+    assert v.new_keys == 1
+    assert v.lines == [
+        "x86 oracle: 1 snippets, 1 runs (local 1)",
+        "instruction forms exercised: 1 (x87 0, mmx 0, sse 0, integer 1)",
+        "recompiler: functions 1, instructions 1",
+        "note: known #7 did not occur. If it is fixed, remove it from known_mismatches.toml",
+        "NEW MISMATCH inc r32:cf: 1 runs",
+        "  local/inc  [eax=0x29]\n    >> inc eax\n    cf: oracle 0, recomp 1",
+        "FAIL: 1 mismatch keys are not in known_mismatches.toml.",
+    ]
+    assert v.report == "{\n  \"runs\": 1,\n  \"forms\": [\n    \"inc r32\"\n  ],\n  \"mismatches\": {\n    \"inc r32:cf\": 1\n  }\n}\n"
+}
+
+test "a known mismatch passes and is counted" {
+    let v = findings(ONE_KNOWN, [inc_eax(ended(Regs { eax: 42 }, 0), ALL, .Ended(ended(Regs { eax: 42 }, ZF)))])?.judged()?
+    assert v.new_keys == 0
+    assert v.lines[3..] == ["known #7 (inc never writes ZF): 1 runs, 1 keys", "PASS: 1 runs, 1 of them mismatch and all are known"]
+}
+
+test "a known mismatch that no longer happens is told, but not when only some cases run" {
+    let same = ended(Regs { eax: 42 }, 0)
+    let f = findings(ONE_KNOWN, [inc_eax(same, ALL, .Ended(same.clone()))])?
+    let note = "note: known #7 did not occur. If it is fixed, remove it from known_mismatches.toml"
+    assert f.judged()?.lines.contains(note)
+    assert !Findings { narrowed: true, ..f.clone() }.judged()?.lines.contains(note)
+    assert !findings(NONE_KNOWN, f.snippets)?.judged()?.lines.contains(note)
+}
+
+priv fn run_that_left(x: Xmm) -> Run {
+    Run {
+        input: Input { label: "", regs: Regs {} },
+        expect: .Ended { state: ended(Regs {}, 0), defined: 0, condition_defined: 0 },
+        got: .Ended(State { xmm: [x], ..ended(Regs {}, 0) }),
+    }
+}
+
+test "an entry holds only for its snippets, its platform and its sign bits" {
+    let ledger = """
+        [[known]]
+        issue = 1
+        summary = "s"
+        keys = ["inc*:xmm"]
+        snippets = ["local/i?c"]
+        sign_bits_only = true
+        [[known]]
+        issue = 2
+        summary = "s"
+        keys = ["inc*"]
+        platform = "arm64"
+        """
+    let (sign, more) = (run_that_left(Xmm { lanes: [0x80000001, 2, 3, 4] }), run_that_left(Xmm { lanes: [0x80000001, 3, 3, 4] }))
+    let here = Ledger.parse(ledger, "x86-64")?
+    assert here.entry("local/inc", "inc r32:xmm", "xmm", sign) == .Some(0)
+    assert here.entry("local/inc", "inc r32:xmm", "xmm", more) == .None
+    assert here.entry("local/dec", "inc r32:xmm", "xmm", sign) == .None
+    assert here.entry("local/inc", "inc r32:zf", "zf", sign) == .None
+    assert Ledger.parse(ledger, "arm64")?.entry("local/inc", "inc r32:zf", "zf", sign) == .Some(1)
+}
+
+priv fn refusal_of(ledger: str) -> str {
+    try { let _ = Ledger.parse(ledger, "arm64")?; "nothing" } catch { core.Problem { why } => why }
+}
+
+test "an entry that could never match is refused" {
+    let entry = "[[known]]\nissue = 3\nsummary = \"s\"\n"
+    assert refusal_of(entry) == "known_mismatches.toml: known #3 has no keys"
+    assert refusal_of("${entry}keys = [\"a\"]\nplatform = \"arm\"") == "known #3 names the platform 'arm': the platforms are arm64 and x86-64"
+    assert refusal_of("[[oracle_defect]]\ninstructions = [\"shl\"]\nflags = [\"xf\"]") == "known_mismatches.toml: no flag `xf`"
+}
+
+test "a platform that is no known name is refused, also when it is no text" {
+    for (given, shown) in [("17", "17"), ("true", "true"), ("[\"arm64\"]", "[\"arm64\"]"), ("\"\"", "''"), ("\"ARM64\"", "'ARM64'")] {
+        assert refusal_of("[[known]]\nissue = 3\nsummary = \"s\"\nkeys = [\"a\"]\nplatform = $given") == "known #3 names the platform $shown: the platforms are arm64 and x86-64"
+    }
+}
+
+test "an unknown field of the ledger is refused by its name" {
+    let known = "[[known]]\nissue = 3\nsummary = \"s\"\nkeys = [\"a\"]\n"
+    assert refusal_of(known) == "nothing"
+    for (lines, wanted) in [
+        ("${known}snippet = [\"local/inc\"]", "known #3 has no field `snippet`: its fields are issue, summary, keys, snippets, sign_bits_only, platform"),
+        ("${known}platfrom = \"arm64\"", "known #3 has no field `platfrom`: its fields are issue, summary, keys, snippets, sign_bits_only, platform"),
+        ("[[oracle_defect]]\nreason = \"r\"\nrun = [\"a\"]", "oracle_defect 1 has no field `run`: its fields are reason, runs, instructions, flags"),
+        ("[[oracle_defects]]\nreason = \"r\"", "the file has no field `oracle_defects`: its fields are oracle_defect, known"),
+    ] { assert refusal_of(lines) == "known_mismatches.toml: $wanted" }
+}
+
+test "an empty list of the ledger is refused by its name" {
+    let known = "[[known]]\nissue = 3\nsummary = \"s\"\n"
+    for (lines, wanted) in [
+        ("${known}keys = []", "`keys` of known #3"),
+        ("${known}keys = [\"a\"]\nsnippets = []", "`snippets` of known #3"),
+        ("[[oracle_defect]]\nruns = []", "`runs` of oracle_defect 1"),
+        ("[[oracle_defect]]\ninstructions = []\nflags = [\"zf\"]", "`instructions` of oracle_defect 1"),
+        ("[[oracle_defect]]\ninstructions = [\"inc\"]\nflags = []", "`flags` of oracle_defect 1"),
+    ] { assert refusal_of(lines) == "known_mismatches.toml: $wanted must be a list with at least one text" }
+}
+
+test "each field of the ledger with a wrong type is refused by its name" {
+    for (field, wrong, wanted) in [
+        ("issue", "\"3\"", "`issue` of known 1 must be a whole number"),
+        ("summary", "3", "`summary` of known #3 must be a text"),
+        ("keys", "\"a\"", "`keys` of known #3 must be a list of texts"),
+        ("snippets", "\"local/inc\"", "`snippets` of known #3 must be a list of texts"),
+        ("snippets", "[1]", "`snippets` of known #3 must be a list of texts"),
+        ("sign_bits_only", "\"true\"", "`sign_bits_only` of known #3 must be true or false"),
+        ("sign_bits_only", "1", "`sign_bits_only` of known #3 must be true or false"),
+    ] {
+        let lines = ["$name = ${if name == field { wrong } else { right }}" for (name, right) in [("issue", "3"), ("summary", "\"s\""), ("keys", "[\"a\"]"), ("snippets", "[\"b\"]"), ("sign_bits_only", "true")]]
+        assert refusal_of("[[known]]\n${std.text.join(lines, "\n")}") == "known_mismatches.toml: $wanted"
+    }
+    for (lines, wanted) in [
+        ("known = 5", "`known` of the file must be a list of tables"),
+        ("known = [5]", "`known` of the file must be a list of tables"),
+        ("oracle_defect = \"none\"", "`oracle_defect` of the file must be a list of tables"),
+        ("[[oracle_defect]]\nreason = 1", "`reason` of oracle_defect 1 must be a text"),
+        ("[[oracle_defect]]\nruns = \"a\"", "`runs` of oracle_defect 1 must be a list of texts"),
+        ("[[oracle_defect]]\ninstructions = \"inc\"\nflags = [\"zf\"]", "`instructions` of oracle_defect 1 must be a list of texts"),
+        ("[[oracle_defect]]\ninstructions = [\"inc\"]\nflags = \"zf\"", "`flags` of oracle_defect 1 must be a list of texts"),
+        ("[[oracle_defect]]\ninstructions = [\"inc\"]", "oracle_defect 1 has `instructions` without `flags`"),
+    ] { assert refusal_of(lines) == "known_mismatches.toml: $wanted" }
+}
+
+test "a pattern fits a whole text" {
+    for (text, pattern) in [("rcl r32,imm:of", "rc? *:of"), ("abab", "*ab"), ("", "*"), ("a", "a")] { assert fits(text, pattern) }
+    for (text, pattern) in [("rcl r32,imm:cf", "rc? *:of"), ("ab", "a"), ("a", "ab"), ("A", "a"), ("", "?")] { assert !fits(text, pattern) }
+}
+
+test "a flag that Unicorn computes wrong stays undefined until an instruction defines it" {
+    let insns = [
+        Insn { defines: ARITHMETIC, ..INC_EAX.clone() },
+        Insn { address: 1, mnemonic: "setb", operands: [.Register { name: "al", bits: 8 }], ..INC_EAX.clone() },
+    ]
+    let forms: Set<str> = Set.new()
+    let wrong: Map<str, u32> = Map.new()
+    assert replay(insns, [(0, 0), (1, 0)], wrong, mut forms).undefined_read is .None
+    wrong.insert("inc", CF)
+    assert replay(insns, [(0, 0), (1, 0)], wrong, mut forms).undefined_read == .Some(1)
+}
+
+test "a case of a failure reads back as the same case" {
+    let input = Input {
+        label: "state of the case", regs: Regs { eax: 0xFFFFFFFF, esi: 0x8100 }, flags: CF | OF, fill: 3, fcw: 0x0F7F,
+        patches: [Patch { address: 0x8100, bytes: [0, 1, 0xFF] }],
+        xmm: [Xmm { lanes: [i, 0, if i == 2 { 0x80000000 } else { 0 }, 0] } for i in 0..8u32],
+        mm: [0xFFFFFFFFFFFFFFFF, 1, 2, 3, 4, 5, 6, 7],
+    }
+    let s = Snippet { name: "wide/000001", source: .WideFuzz, tolerance: 1e-15, code: [0x40, 0x90], runs: [] }
+    let text = case_json(s, input)
+    let back = parse_case(text)?
+    assert back.name == "case/000001"
+    assert back.code == [0x40, 0x90]
+    assert back.tolerance == 1e-15
+    let again = back.inputs[0].clone()
+    assert again.regs == input.regs
+    assert again.flags == input.flags
+    assert again.fill == 3
+    assert again.fcw == 0x0F7F
+    assert again.patches == input.patches
+    assert again.xmm == input.xmm
+    assert again.mm == input.mm
+    assert case_json(s, again) == text
+}
+
+const OLD_CASE: str = """
+    {
+      "name": "fpu_fprem_completion",
+      "code": "dd4010dd00",
+      "entry_eip": 69632,
+      "stop": {"instructions": 2},
+      "state": {"eax": 33024, "ecx": 0, "edx": 0, "ebx": 0, "esp": 45056, "ebp": 0, "esi": 0, "edi": 0, "eflags": 514},
+      "memory": [{"address": 33024, "data": "0000000000001e40"}],
+      "calls": [],
+      "oracle": {
+        "fill": 0,
+        "xmm": ["0", "0", "0", "0", "0", "0", "0", "3f800000"],
+        "mm": ["0", "0", "0", "0", "0", "0", "0", "1"],
+        "fcw": 639,
+        "tol": 0.0
+      }
+    }
+    """
+
+test "a case file of the old tool reads" {
+    let case = parse_case(OLD_CASE)?
+    assert case.name == "case/fpu_fprem_completion"
+    assert case.code == [0xDD, 0x40, 0x10, 0xDD, 0x00]
+    let input = case.inputs[0].clone()
+    assert input.patches == [Patch { address: 0x8100, bytes: [0, 0, 0, 0, 0, 0, 0x1E, 0x40] }]
+    assert input.xmm[7] == Xmm { lanes: [0x3F800000, 0, 0, 0] }
+    assert input.mm == [0, 0, 0, 0, 0, 0, 0, 1]
+    assert input.fcw == 0x027F
+    let no_memory = parse_case(OLD_CASE.replace("[{\"address\": 33024, \"data\": \"0000000000001e40\"}]", "[]"))?
+    assert no_memory.inputs[0].patches == []
+}
+
+priv fn refusal_of_case(old: str, new: str) -> str {
+    let text = OLD_CASE.replace(old, new)
+    if text == OLD_CASE { return "`$old` is not in the case" }
+    try { let _ = parse_case(text)?; "accepted" } catch { core.Problem { why } => why }
+}
+
+test "a case file that lacks a field is refused by the name of the field" {
+    for (field, what) in [
+        ("name", "text"), ("code", "text"), ("data", "text"), ("memory", "list"), ("xmm", "list"), ("mm", "list"), ("tol", "number"),
+        ("eax", "whole number"), ("ecx", "whole number"), ("edx", "whole number"), ("ebx", "whole number"), ("esp", "whole number"), ("ebp", "whole number"),
+        ("esi", "whole number"), ("edi", "whole number"), ("eflags", "whole number"), ("address", "whole number"), ("fill", "whole number"), ("fcw", "whole number"),
+    ] { assert refusal_of_case("\"$field\":", "\"other\":") == "the case has no $what `$field`" }
+    assert refusal_of_case("\"oracle\":", "\"other\":") == "the case has no whole number `fill`"
+}
+
+test "a case file with a short list or a wrong type is refused by the name of the field" {
+    let xmm = "[\"0\", \"0\", \"0\", \"0\", \"0\", \"0\", \"0\", \"3f800000\"]"
+    let mm = "[\"0\", \"0\", \"0\", \"0\", \"0\", \"0\", \"0\", \"1\"]"
+    for (old, new, why) in [
+        (xmm.clone(), "[]", "`xmm` of the case has 0 registers, not 8"),
+        (mm, "[]", "`mm` of the case has 0 registers, not 8"),
+        ("\"0\", \"3f800000\"", "\"3f800000\"", "`xmm` of the case has 7 registers, not 8"),
+        ("\"0\", \"1\"", "\"1\"", "`mm` of the case has 7 registers, not 8"),
+        ("\"3f800000\"", "1", "`xmm` of the case has a register that is no text"),
+        ("\"1\"", "null", "`mm` of the case has a register that is no text"),
+        ("\"1\"", "\"\"", "`mm` of the case has an empty register"),
+        (xmm, "\"0\"", "the case has no list `xmm`"),
+        ("[{\"address\": 33024, \"data\": \"0000000000001e40\"}]", "{}", "the case has no list `memory`"),
+        ("\"0000000000001e40\"", "0", "the case has no text `data`"),
+        ("\"eax\": 33024", "\"eax\": \"33024\"", "the case has no whole number `eax`"),
+        ("\"fcw\": 639", "\"fcw\": \"639\"", "the case has no whole number `fcw`"),
+        ("\"tol\": 0.0", "\"tol\": \"0.0\"", "the case has no number `tol`"),
+    ] { assert refusal_of_case(old, new) == why }
+}
+
+priv fn status_for_run_4(line: str) -> str {
+    try { parse_answer(line, 4, 0x11000)?.status() } catch { core.Problem { why } => why }
+}
+
+test "an answer of the host that lacks a word or belongs to another run fails" {
+    assert status_for_run_4("4 crash") == "crash"
+    assert status_for_run_4("4 trap:11004:divide_error") == "trap:divide_error"
+    assert status_for_run_4("4 ok 1 2") == "the host wrote only 4 words for run 4"
+    assert status_for_run_4("5 ok") == "the host wrote `5 ok` for run 4"
+}
+
+test "an 80-bit value rounds to the nearest double" {
+    for (mantissa, high, bits) in [
+        (0x8000000000000000u64, 0x3FFFu32, 0x3FF0000000000000u64), (0x8000000000000400, 0x3FFF, 0x3FF0000000000000), (0x8000000000000401, 0x3FFF, 0x3FF0000000000001),
+        (0x8000000000000000, 0xBFFF, 0xBFF0000000000000), (0x8000000000000000, 0x7FFF, 0x7FF0000000000000), (0xC000000000000000, 0xFFFF, 0xFFF8000000000000),
+        (0x8000000000000000, 0x7FFE, 0x7FF0000000000000), (0x8000000000000000, 0x3BCD, 1), (0, 0x8000, 0x8000000000000000),
+    ] { assert double_bits_of(mantissa, high) == bits }
+}

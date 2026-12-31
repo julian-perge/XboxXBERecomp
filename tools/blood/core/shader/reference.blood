@@ -1,0 +1,28 @@
+namespace core.shader
+
+pub const INTERPRETER: str = "nv2a_vsh_interp.c"
+
+/// RCC clamps to 2^64, written as 1.84467e+019 in https://registry.khronos.org/OpenGL/extensions/NV/NV_vertex_program1_1.txt
+const RCC_CLAMP: (str, str) = ("1.884467e19f", "1.84467e19f")
+/// A product with a zero is +0 (2.14.1.11): https://registry.khronos.org/OpenGL/extensions/NV/NV_vertex_program.txt
+const PRODUCTS: [(str, str); 6] = [("i", " * "), ("0", "*"), ("1", "*"), ("2", "*"), ("3", "*"), ("1", " * ")]
+
+@derive(Copy)
+pub enum Correction { RccAlone, RccAndZeroProducts }
+
+/// The interpreter of https://github.com/sp00nznet/xboxrecomp with the rules of the NV2A where it breaks them.
+pub fn corrected_interpreter(text: str, correction: Correction) -> str fails { core.Problem } {
+    let corrections: Vec<(str, str)> = [RCC_CLAMP]
+    if correction is .RccAndZeroProducts {
+        for (lane, times) in PRODUCTS {
+            let (a, b) = ("a.v[$lane]", "b.v[$lane]")
+            corrections.push(("$a$times$b", "($a == 0 || $b == 0 ? 0.0f : $a$times$b)"))
+        }
+    }
+    let out = text.replace("\r\n", "\n")
+    for (wrong, right) in corrections {
+        if !out.contains(wrong) { fail core.Problem { why: "$INTERPRETER no longer holds $wrong: remove its correction from tools/blood/core/shader/reference.blood" } }
+        out = out.replace(wrong, right)
+    }
+    out
+}

@@ -1,0 +1,90 @@
+namespace core.known_file
+
+const FILE: str = "known_mismatches.toml"
+const KNOWN: str = "known"
+const OF_EACH_KNOWN: Vec<str> = ["issue", "summary", "keys"]
+
+pub struct Entry { pub name: str, priv table: toml.Value }
+
+pub struct Known { pub issue: i64, pub summary: str, pub keys: Vec<str>, pub entry: Entry }
+
+pub fn problem(why: str) -> core.Problem { core.Problem { why: "$FILE: $why" } }
+
+priv fn wrong_type(of: str, field: str, wanted: str) -> core.Problem { problem("`$field` of $of must be $wanted") }
+
+priv fn refuse_unknown(table: toml.Value, of: str, fields: Vec<str>) fails { core.Problem } {
+    let .Table(entries) = table else { return }
+    for one in entries {
+        if !fields.contains(one.key) { fail problem("$of has no field `${one.key}`: its fields are ${std.text.join(fields, ", ")}") }
+    }
+}
+
+pub fn parse(text: str, lists: Vec<str>) -> toml.Value fails { core.Problem } {
+    let file = toml.parse(text) catch { toml.Error { line, msg, .. } => fail core.Problem { why: "$FILE:$line: $msg" } }
+    refuse_unknown(file, "the file", lists)?
+    file
+}
+
+pub fn entries(file: toml.Value, list: str, fields: Vec<str>) -> Vec<Entry> fails { core.Problem } {
+    let tables: Vec<toml.Value> = match file.get(list) {
+        .None => [],
+        .Some(.Array(items)) => items.clone(),
+        .Some(_) => fail wrong_type("the file", list, "a list of tables"),
+    }
+    let out: Vec<Entry> = []
+    for i in 0..tables.len() {
+        let table = tables[i].clone()
+        if !(table is .Table(_)) { fail wrong_type("the file", list, "a list of tables") }
+        let name = if table.get_int("issue") is .Some(issue) { "$list #$issue" } else { "$list ${i + 1}" }
+        refuse_unknown(table, name, fields)?
+        out.push(Entry { name, table })
+    }
+    out
+}
+
+pub fn known(file: toml.Value, fields: Vec<str>) -> Vec<Known> fails { core.Problem } {
+    let every = OF_EACH_KNOWN.clone()
+    every.append_cloned(fields)
+    let out: Vec<Known> = []
+    for entry in entries(file, KNOWN, every)? {
+        let .Some(issue) = entry.table.get_int("issue") else { fail wrong_type(entry.name, "issue", "a whole number") }
+        let .Some(summary) = entry.table.get_str("summary") else { fail wrong_type(entry.name, "summary", "a text") }
+        let keys = entry.texts("keys")?
+        if keys.is_empty() { fail problem("${entry.name} has no keys") }
+        out.push(Known { issue, summary, keys, entry: entry.clone() })
+    }
+    out
+}
+
+pub fn Entry.get(e: Entry, field: str) -> Option<toml.Value> { e.table.get(field) }
+
+pub fn Entry.texts(e: Entry, field: str) -> Vec<str> fails { core.Problem } {
+    let values: Vec<toml.Value> = match e.table.get(field) {
+        .None => return [],
+        .Some(.Array(items)) => items.clone(),
+        .Some(_) => fail wrong_type(e.name, field, "a list of texts"),
+    }
+    if values.is_empty() { fail wrong_type(e.name, field, "a list with at least one text") }
+    let out: Vec<str> = []
+    for value in values {
+        let .Str(text) = value else { fail wrong_type(e.name, field, "a list of texts") }
+        out.push(text.clone())
+    }
+    out
+}
+
+pub fn Entry.text(e: Entry, field: str) -> Option<str> fails { core.Problem } {
+    match e.table.get(field) {
+        .None => .None,
+        .Some(.Str(text)) => .Some(text.clone()),
+        .Some(_) => fail wrong_type(e.name, field, "a text"),
+    }
+}
+
+pub fn Entry.flag(e: Entry, field: str) -> bool fails { core.Problem } {
+    match e.table.get(field) {
+        .None => false,
+        .Some(.Bool(yes)) => yes,
+        .Some(_) => fail wrong_type(e.name, field, "true or false"),
+    }
+}
