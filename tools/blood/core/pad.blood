@@ -110,12 +110,16 @@ priv struct Seen { priv log: Vec<core.log.Line>, priv sent: Vec<Sent>, priv repo
 
 priv fn Seen.end_of(s: Seen, i: u64) -> u64 { if i + 1 < s.sent.len() { s.sent[i + 1].line } else { s.log.len() } }
 
-priv fn Seen.arrived_after(s: Seen, i: u64) -> Result<f64, str> fails { core.evidence.Absent } {
+priv fn Seen.arrived_after(s: Seen, i: u64) -> Result<f64, str> fails { core.Problem, core.evidence.Absent } {
     let mine = s.sent[i].state.clone()
     let end = s.end_of(i)
     if !(held(s.reports, end) is .Some(last) && matches(last, mine, s.rule)) { return .Err("${text(mine)} did not reach the report") }
     let sent_at = core.logged.time_of(s.log[s.sent[i].line])?
-    for report in s.reports { if report.line > s.sent[i].line && report.line < end && matches(report, mine, s.rule) { return .Ok(core.record.needed(report.at, "the time of a report of the pad")? - sent_at) } }
+    for report in s.reports {
+        if report.line > s.sent[i].line && report.line < end && matches(report, mine, s.rule) {
+            return .Ok(core.clock.between("the state ${text(mine)}", sent_at, "its report", core.record.needed(report.at, "the time of a report of the pad")?)?)
+        }
+    }
     .Err("${text(mine)} has no report of its own")
 }
 
@@ -147,7 +151,8 @@ priv fn judge_port(log: [core.log.Line], within: values.Limit) -> core.Verdict f
     let (plugged, port) = port_of_the_virtual_pad(log)?
     for report in reports(log)? {
         if report.port != port || report.line < plugged { continue }
-        let time = core.measured.one(core.record.needed(report.at, "the time of a report of the pad")? - core.logged.time_of(log[plugged])?, .Seconds, [within.clone()])
+        let after = core.clock.between("the open virtual pad", core.logged.time_of(log[plugged])?, "the first report of port $port", core.record.needed(report.at, "the time of a report of the pad")?)?
+        let time = core.measured.one(after, .Seconds, [within.clone()])
         return time.or("the game read port $port only after ${time.text}")
     }
     .Fail("the game never read port $port")
