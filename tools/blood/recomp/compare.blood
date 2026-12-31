@@ -426,8 +426,11 @@ priv fn plain_text(text: str, places: Places, game: str) -> str {
     slashes.replace("${places.root}/$game", "{game}").replace(places.sdk, "{sdk}").replace(places.root, "{repo}").replace(game, "{game}")
 }
 
-/// What Python says on Windows for a file that is not there, and what it says elsewhere.
-const NOT_THERE: (str, str) = ("[WinError 2] The system cannot find the file specified", "[Errno 2] No such file or directory")
+/// What Python says on Windows, and what it says elsewhere.
+const WORDS_ON_WINDOWS: [(str, str); 2] = [
+    ("[WinError 2] The system cannot find the file specified", "[Errno 2] No such file or directory"),
+    ("ValueError: embedded null character", "ValueError: embedded null byte"),
+]
 
 /// A traceback of Python on stderr as its last line, which names the error. The lines before it name files of the
 /// computer. The same words inside a line are no traceback, and what follows them stays.
@@ -437,5 +440,7 @@ priv fn without_frames(text: str) -> str {
         1 + (text.find("\n$first") catch { NotFound { .. } => return text.clone() })
     }
     let lines = text.trim().lines()
-    "${text[..start]}{traceback} ${lines[lines.len() - 1].replace(NOT_THERE.0, NOT_THERE.1)}\n"
+    let error = lines[lines.len() - 1].clone()
+    for (there, elsewhere) in WORDS_ON_WINDOWS { error = error.replace(there, elsewhere) }
+    "${text[..start]}{traceback} $error\n"
 }
