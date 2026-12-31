@@ -69,3 +69,29 @@ test "the state folder is the one of the system, and a relative XDG_STATE_HOME i
         }
     }
 }
+
+priv fn refusal(checkout: str) -> Option<str> needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let turn = take("speed", checkout) catch { core.Problem { why } => return .Some(why) }
+    turn.release()
+    .None
+}
+
+test "a game that an earlier run left refuses the turn with its pid, and the turn is free again" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-turn")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = host.files.absolute(temp.path())?
+        let patch = std.sys.EnvPatch.new().set("HOME", root)?.set("LOCALAPPDATA", root)?.set("XDG_STATE_HOME", root)?.set(OWNER, "")?
+        provide { std.sys.Env.Overlay(move patch), Computer("/usr/bin/ninja") } {
+            let checkout = "$root/checkout"
+            host.files.make_folder("$checkout/${host.stage.ALLOWED}/speed")?
+            let stage = host.stage.Stage.of(checkout, "speed")?
+            stage.note_pid(host.stage.Left { pid: OWN_GAME, program: "/games/SimsBustinOut" })?
+            assert refusal(checkout) == .Some("a game of an earlier run still runs: /games/SimsBustinOut (pid 7). Close it first")
+            assert holder()? is .None
+            stage.note_pid(host.stage.Left { pid: OWN_GAME, program: "/games/ThatHasEnded" })?
+            assert refusal(checkout) is .None
+            assert holder()? is .None
+        }
+    }
+}
