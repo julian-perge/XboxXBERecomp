@@ -54,7 +54,7 @@ Each case checks the exit code, the output and the processes left behind. Name c
 | `read-only` | A data folder, or one folder in it, that cannot be written. Not on Windows | 6 |
 | `full-drive` | A small drive that fills up while it compiles, then has room again | 5, then 0 |
 
-`full-drive` needs an empty drive with 1.1 to 2 GB. On macOS the command makes one. On another system `--small-drive` names its folder.
+`full-drive` needs an empty drive with 1.1 to 2 GB. On macOS the command makes one. On another system `--small-drive` names its folder. A system can give the space of a deleted file back late, so the second run waits until the drive takes a byte again. When that takes over 10 seconds, the case could not be judged.
 For `kill-update` on an app, the command changes the compiler key in a copy of the setup stamp to force a relink.
 The run without `--data` uses `RECOMPLAUNCHER_DATA` so it leaves your own data alone.
 
