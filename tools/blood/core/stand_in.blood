@@ -82,6 +82,17 @@ priv fn sample_code(at: u64) -> Vec<u8> fails { core.Problem } {
 
 priv fn put_bytes(mut b: std.bytes.Bytes, at: u64, bytes: [u8]) { b.copy_from_slice(at, bytes, 0, bytes.len()) }
 
+/// The jump from the entry point to the sample behind the last function. Its distance is a signed number of 32 bits.
+priv fn jump(entry: u64, sample: u64) -> Vec<u8> fails { core.Problem } {
+    let distance = sample - entry - 5
+    if distance > 0x7FFFFFFF {
+        fail core.Problem { why: "The entry point 0x${std.text.fmt_hex_u64(entry, 0)} and the last function are more than 2 GB apart, which is too far for a jump." }
+    }
+    let out = std.bytes.Bytes.from_vec(b"\xe9")
+    out.push_u32_le(distance.to_u32())
+    out.into_vec()
+}
+
 /// `newest` is the build of the XDK for a config that names none.
 pub fn build(c: core.xbe_config.Config, sources: [str], newest: u64) -> Vec<u8> fails { core.Problem } {
     let code = code_of(c, sources)?
@@ -103,9 +114,7 @@ pub fn build(c: core.xbe_config.Config, sources: [str], newest: u64) -> Vec<u8> 
     if sample + sampled.len() > 0x100000000 {
         fail core.Problem { why: "0x${std.text.fmt_hex_u64(highest, 0)} is too high: the code that follows it does not fit in 32 bits." }
     }
-    let jump = std.bytes.Bytes.from_vec(b"\xe9")
-    jump.push_u32_le((sample - entry - 5).to_u32())
-    code.insert(entry.to_i64(), jump.into_vec())
+    code.insert(entry.to_i64(), jump(entry, sample)?)
     code.insert(sample.to_i64(), sampled.clone())
     addresses.push(sample.to_i64())
 
