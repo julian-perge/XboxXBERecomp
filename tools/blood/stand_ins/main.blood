@@ -1,5 +1,6 @@
 /// Sets the scene for a tool, runs it, and shows what it did. `recomp compare` and `recomp test` put it before the words
-/// of a tool that needs another program, such as a launcher or a game.
+/// of a tool that needs another program, such as a launcher or a game. It is also each of those programs, by the name of
+/// its file.
 namespace stand_ins
 
 /// Sets the scene for a tool of the tests
@@ -7,34 +8,55 @@ namespace stand_ins
 pub enum Command {
     /// Put the package of a release in a folder, then run a command
     Pack(stand_ins.pack.Options)
+    /// Run a command beside a launcher that gives answers from a list
+    Launcher(stand_ins.launcher.Options)
 }
 
-priv fn run(command: Command) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+priv fn run(command: Command) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     match command {
         .Pack(options) => stand_ins.pack.run(options)?,
+        .Launcher(options) => stand_ins.launcher.run(options)?,
     }
 }
 
+pub fn say(text: str) needs { std.sys.Stdio } fails { core.Problem } {
+    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => fail core.Problem { why: "the output cannot be written" } }
+}
+
 /// Runs the command to its end and passes on what it printed. `plain` takes out of a text what differs between two runs.
-pub fn passed_on(words: Vec<str>, plain: (str) -> str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
-    if words.is_empty() { fail core.Problem { why: "no command to run" } }
-    match host.program.start(host.program.Call { words: words.clone() })? {
+pub fn passed_on(call: host.program.Call, plain: (str) -> str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    if call.words.is_empty() { fail core.Problem { why: "no command to run" } }
+    match host.program.start(call)? {
         .NotStarted(why) => fail core.Problem { why: why.clone() },
         .Ended(ended) => {
-            try {
-                std.sys.Stdio.write_err_bytes(plain(ended.stderr))?
-                std.sys.Stdio.write_out(plain(ended.stdout))?
-            } catch { _ => fail core.Problem { why: "the output cannot be written" } }
+            std.sys.Stdio.write_err_bytes(plain(ended.stderr)) catch { std.sys.IoError { .. } => fail core.Problem { why: "stderr cannot be written" } }
+            say(plain(ended.stdout))?
             ended.exit.to_u8()
         }
     }
 }
 
+/// This program under another name, in which it is a stand-in. The name ends with .exe on every system, because only
+/// Windows needs that.
+pub fn copy_as(path: str) needs { std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let own = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail core.Problem { why: "this program does not know its own path" } }
+    host.files.copy(own, path)?
+}
+
 /// Another code than the ones of the tools, so that a broken scene is not taken for a result.
 const BROKEN_SCENE: u8 = 99
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    try { run(cli.parse_versioned<Command>("stand_ins", "", std.os.args())?)? } catch {
+priv fn own_name() -> str needs { std.sys.Process } {
+    let path = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return "" }
+    let name = std.path.file_name_in(std.path.host_flavor(), path) ?? ""
+    std.text.strip_suffix(name, ".exe") ?? name
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    try {
+        if own_name() == stand_ins.launcher.NAME { return stand_ins.launcher.serve()? }
+        run(cli.parse_versioned<Command>("stand_ins", "", std.os.args())?)?
+    } catch {
         core.Problem { why } => { std.sys.Stdio.eprintln("the scene is broken: $why"); BROKEN_SCENE }
         usage => { let _ = cli.report(usage); BROKEN_SCENE }
     }
