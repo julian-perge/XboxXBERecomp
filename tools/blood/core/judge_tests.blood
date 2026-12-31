@@ -222,7 +222,9 @@ test "a count of shaders that comes late does not excuse a frame that was over l
 
 priv fn with_ninja(one: core.record.Start) -> core.record.Start { core.record.Start { disturbed: .Some([core.record.Disturbance { at: 32.0, load: .None, programs: ["ninja"] }]), ..one.clone() } }
 
-priv fn that_crashed(one: core.record.Start) -> core.record.Start { core.record.Start { stopped: .Some(.Crashed("guest trap")), ..one.clone() } }
+priv fn ended(one: core.record.Start, stopped: Option<core.run.Stopped>) -> core.record.Start { core.record.Start { stopped: stopped.clone(), ..one.clone() } }
+
+priv fn that_crashed(one: core.record.Start) -> core.record.Start { ended(one, .Some(.Crashed("guest trap"))) }
 
 test "a second start decides only when each of its starts came, ended well and ran alone" {
     let marks = values.Row { starts: ["companion"], ..criterion("household.marks", .StateMarks) }
@@ -235,7 +237,10 @@ test "a second start decides only when each of its starts came, ended well and r
     let cases: Vec<(Vec<core.record.Start>, u8, str)> = [
         ([whole.clone(), companion.clone(), of_no_row.clone()], 0, "PASS Game household.play: "),
         ([whole.clone(), of_no_row.clone()], 3, "COULD NOT JUDGE Game household.marks: "),
-        ([whole.clone(), companion.clone()], 3, "COULD NOT JUDGE Game household.play: the second start has no whole start of no row"),
+        ([whole.clone(), companion.clone()], 3, "COULD NOT JUDGE Game household.play: the second start has no start of no row"),
+        ([whole.clone(), companion.clone(), ended(of_no_row, .Some(.Closed(1)))], 1, "FAIL Game household.play: in the second start, of no row: the game ended with exit code 1"),
+        ([whole.clone(), companion.clone(), ended(of_no_row, .Some(.Killed(values.Seconds { count: 4.0 })))], 1, "FAIL Game household.play: in the second start, of no row: had to kill it"),
+        ([whole.clone(), companion.clone(), of_no_row.clone(), ended(core.record.Start { name: "a new one", ..whole.clone() }, .None)], 3, "COULD NOT JUDGE Game household.play: the record of the second start does not say how a new one ended"),
         ([whole.clone(), with_ninja(companion), of_no_row.clone()], 3, "COULD NOT JUDGE Game household.marks: the second start: a compiler or a game ran beside the measurement: ninja at 32 s"),
         ([with_ninja(whole), companion.clone(), of_no_row.clone()], 3, "COULD NOT JUDGE Game household.play: "),
         ([that_crashed(whole), companion.clone(), of_no_row.clone()], 1, "FAIL Game household.play: in the second start, first: the game log reports a crash: guest trap"),
