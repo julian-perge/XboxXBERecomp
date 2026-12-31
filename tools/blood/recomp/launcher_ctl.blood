@@ -67,7 +67,7 @@ pub enum Command {
         /// The whole screen
         screen: bool
     }
-    /// Stop the launcher
+    /// Stop the launcher. It believes the program and the start time in rlctl.json, also when somebody wrote them by hand
     Stop {
         @cli.Command(positional: true)
         state: str
@@ -234,17 +234,24 @@ pub fn run(command: Command) needs { host.windows.Api, std.sys.Clock, std.sys.En
 priv fn stop(there: Session, file: str) -> str needs { host.windows.Api, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let launcher = host.identity.Identity { pid: there.pid, program: there.program.clone(), started: there.started.clone() }
     match launcher.now()? {
-        .Gone => return "nothing to stop: the launcher with the pid ${there.pid} has ended already",
+        .Gone => "nothing to stop: the launcher with the pid ${there.pid} has ended already",
         .Another(other) => {
             let noted = if there.started.is_empty() { "$file does not say which program it was" } else { "$file names ${there.program}, started ${there.started}" }
             fail core.Problem { why: "the pid ${there.pid} is ${other.program} now, started ${other.started}, and $noted. Nothing was stopped" }
         }
-        .Same => {}
+        .Same => end(launcher)?,
     }
-    host.signal.ask_a_group_to_end(there.pid)?
+}
+
+priv fn end(launcher: host.identity.Identity) -> str needs { host.windows.Api, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let pid = launcher.pid
+    if !host.signal.tells_a_group_to_end(pid)? {
+        if launcher.now()? is .Same { fail core.Problem { why: "the launcher with the pid $pid still runs, because the system gave it no signal to end" } }
+        return "nothing to stop: the launcher with the pid $pid ended before it got a signal"
+    }
     let start = std.sys.Clock.now()
     while launcher.now()? is .Same {
-        if std.sys.Clock.now() - start > END_LIMIT_S * NS { fail core.Problem { why: "the launcher with the pid ${there.pid} still runs $END_LIMIT_S s after it was asked to end" } }
+        if std.sys.Clock.now() - start > END_LIMIT_S * NS { fail core.Problem { why: "the launcher with the pid $pid still runs $END_LIMIT_S s after it was asked to end" } }
         std.sys.Clock.sleep(std.time.millis(50))
     }
     "stopped"
