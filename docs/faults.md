@@ -2,7 +2,7 @@
 
 This page describes how faults of games on this SDK were found. Read the part that fits what you see, and look at the evidence that it names before you change code.
 
-Three questions found most causes:
+Start with three questions:
 
 - What does the game write itself? Read the log and a [frame capture](diagnostics.md#frame-captures) first.
 - What does the function do in the XBE? A name in `config/game.toml` is a claim until you have [read the code](retail-code.md).
@@ -34,7 +34,7 @@ The runtime replaces functions of the XDK by their names in `config/game.toml`. 
 
 ## An indirect call to unknown code
 
-The log says `indirect call to ... has no recompiled function`. The translation did not see that this place is a function. The file `icall-misses.txt` beside the log gets a line for it, with the address of the function and the address that it returns to, such as `0x12360 0x12350`.
+The log says `indirect call to ... has no recompiled function`. The translation did not see that this place is a function. The file `icall-misses.txt` beside the log gets a line for it, with the address of the function and the address that it returns to, such as `0x1A2B0 0x4C5D6`. `<logs folder>` is the folder `logs` beside the program.
 
 ```
 blood run recomp.main -- config add-misses config/game.toml <logs folder>/icall-misses.txt
@@ -44,7 +44,7 @@ Then build again. A game can need several rounds.
 
 ## The game does not accept its disc
 
-The game starts, opens the same file again and again, and never mounts the drive `Z:`. A debug build logs `launch of ... refused`. The XAPI of the game asks the DVD drive whether the disc is genuine, and goes back to the dashboard when the answer is wrong.
+Seen in The Sims: Bustin' Out. The game starts, opens the same file again and again, and never mounts the drive `Z:`. A debug build logs `launch of ... refused`. The XAPI of the game asks the DVD drive whether the disc is genuine, and goes back to the dashboard when the answer is wrong.
 
 The runtime answers the first question, for the authentication page of the disc. Some games also read the control data of the disc and check a signature of Microsoft in it, which no image can have. Then a hook of the game answers for the whole check. [xbe-redump.md](https://github.com/julian-perge/bustinout-recomp/blob/master/docs/xbe-redump.md) of The Sims: Bustin' Out describes the function and the hook. Do not change the XBE for it.
 
@@ -54,7 +54,7 @@ The runtime answers the first question, for the authentication page of the disc.
 2. When `final.bmp` is wrong, look in `frame.txt` for the first draw that is missing or wrong. Its line names the shaders and the constants.
 3. Compare the renderers when you have Windows: the same scene in Direct3D 12, Direct3D 11 and Vulkan. A fault in one of them is a fault of that renderer.
 
-- **A 480-line frame with black rows.** Many games draw fewer lines than the frame has. `picture_top` and `picture_height` of `app::kGame` name the rows with the picture.
+- **A 480-line frame with black rows.** A game can draw fewer lines than the frame has. Bustin' Out and The Urbz draw 448. `picture_top` and `picture_height` of `app::kGame` name the rows with the picture.
 - **Points are missing on macOS.** MoltenVK has no geometry shaders, so the renderer skips points there.
 - **A picture that changes from run to run** can be right. Run the unchanged code in the same scene a few times before you call a difference a fault.
 
@@ -66,16 +66,16 @@ A console game often moves things by a fixed step in each frame. It is right at 
 
 `XBE_PERF=1` logs a line for each late frame, with the time of the game and the time until the picture was shown. Ask first which part was late:
 
-- A late frame in a scene that you see for the first time comes from shaders that are compiled. Go there twice, and judge the second visit.
+- A late frame in a scene that you see for the first time often comes from shaders that are compiled. In one session of Bustin' Out with a cold cache, 40 of 61 late frames did ([#88](https://github.com/julian-perge/XboxXBERecomp/issues/88)). Go there twice, and judge the second visit.
 - A late frame with much time of the game comes from the code of the game. Name the function and measure one call before you change it.
 
 ## A save of a console does not load
 
-A game signs its saves with keys of the console, and the runtime has zeros in their place (`XboxSignatureKey`). A save that the recomp wrote loads, and one of a console does not.
+Seen in The Sims: Bustin' Out ([#131](https://github.com/julian-perge/XboxXBERecomp/issues/131)): it ends its saves with a signature, and refuses a save with another one as "Unable to load saved game". The signature comes from a key of the console, and the runtime has zeros in its place (`XboxSignatureKey`). So a save that the recomp wrote loads, and one of a console loads only after it was signed again.
 
 ## A computer with an ARM processor
 
-- Processors of the x86 family keep the order in which a thread writes to the memory. ARM does not. A rare fault with several threads can come from that. No game has shown one.
+- x86 has a strong memory model, and ARM a weakly ordered one ([Microsoft on moving C++ code to ARM](https://learn.microsoft.com/en-us/cpp/build/common-visual-cpp-arm-migration-issues)). A thread can so see the writes of another one in another order. A rare fault with several threads can come from that. No game here has shown one.
 - An atomic instruction on a number that crosses a block of 16 bytes is not fully atomic ([#62](https://github.com/julian-perge/XboxXBERecomp/issues/62)).
 - An invalid operation of SSE or x87 gives a NaN with another sign ([#61](https://github.com/julian-perge/XboxXBERecomp/issues/61)). Only code that reads the bits sees it.
 

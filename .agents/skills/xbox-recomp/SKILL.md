@@ -37,7 +37,7 @@ When the SDK is a submodule, its paths start with `sdk/` in the folder of the ga
 ## Habits that found causes
 
 1. Read what the game wrote before you change code: the log first, then a frame capture.
-2. Read the function in the XBE before you trust its name. Most faults of new games were missing or wrong names of the XDK.
+2. Read the function in the XBE before you trust its name. One missing name of the XDK kept The Urbz from its first picture.
 3. Ask whether the other games on the SDK show the fault. If so, it is in the SDK.
 4. Change one thing, and see the same evidence change.
 5. Write down each theory that the evidence refuted.

@@ -6,7 +6,22 @@ No file of a game goes into a repository: no disc image, no `default.xbe`, nothi
 
 ## 1. Install the tools
 
-You need [Blood](https://github.com/anomalyco/blood/releases) 0.0.28 on every system. `workspace.blood` pins that version. The other tools depend on the system:
+You need [Blood](https://github.com/anomalyco/blood) 0.0.28 on every system, because `workspace.blood` pins that version. On macOS and Linux, install it with its own installer:
+
+```
+curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.sh -o ~/install-blood.sh
+sh ~/install-blood.sh --version 0.0.28
+export PATH="$HOME/.blood/bin:$PATH"
+```
+
+Put the last line into the start file of your shell too. On Windows, run this in PowerShell, and open a new terminal after it:
+
+```
+Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.ps1 -OutFile $HOME\install-blood.ps1
+powershell -ExecutionPolicy Bypass -File $HOME\install-blood.ps1 -Version 0.0.28
+```
+
+`blood --version` must print `blood 0.0.28`. The other tools depend on the system:
 
 | System | Tools |
 | --- | --- |
@@ -29,6 +44,8 @@ blood pkg fetch
 
 Run every later command in the folder of your game. `blood run recomp.main -- pins` must end with `VERDICT pass`. It checks that your game builds its tools as the SDK does.
 
+Three files of the template are for programs that you may not use. `AGENTS.md` and `CLAUDE.md` hold the rules for coding agents. [Orca](https://github.com/stablyai/orca), a program that runs such agents, reads `orca.yaml` when it makes a worktree. The build needs none of the three.
+
 ## 3. Name the game
 
 Set `PROGRAM`, `TITLE` and `REPO` at the top of `tools/game/values.blood`. `PROGRAM` is the file name of the program without an ending, and `REPO` is the name of your repository on GitHub, such as `somebody/my-game`. Then write the names into each file that repeats them:
@@ -37,7 +54,17 @@ Set `PROGRAM`, `TITLE` and `REPO` at the top of `tools/game/values.blood`. `PROG
 blood run recomp.main -- facts --write
 ```
 
-Two texts of `src/common/game_info.cpp` stay for you: `.short_title`, which the message boxes show, and `.log`, the start of the name of the log file. The `README.md` of the template also has placeholders. Commit the result.
+These texts stay for you:
+
+| Where | What to write |
+| --- | --- |
+| `.short_title` in `src/common/game_info.cpp` | The title in the message boxes |
+| `.log` in the same file | The start of the name of the log file |
+| `README.md` | Its placeholders, such as "Game Title" and `Game.exe` |
+| `app` in `tools/game/values.blood` | The name of the macOS app, and its identifier, such as `io.github.somebody.my-game`. Only `recomp release pack macos` needs them |
+| `env_prefix` in `tools/game/values.blood` | The start of the variables of your game, such as `MYGAME_`. The checks that start the game need it, and `check build` does not |
+
+The package name `game` in `tools/game/package.blood` and the folder name `game` in `CMakeLists.txt` stay as they are. The tools of the SDK look for the package by that name. Commit the result.
 
 ## 4. Build with the stand-in
 
@@ -49,7 +76,9 @@ blood run recomp.main -- check build
 
 `xbe stand-in` writes a small made-up XBE to `assets/default.xbe`. `check build` builds the program from it on macOS and Linux, and then judges it. On Windows, run `build.bat` before `check build`. The first build takes minutes, because it also compiles the SDK. Both checks must end with `VERDICT pass`.
 
-`facts --check` compares the XBE with the SHA-1 in `tools/game/values.blood`, which is the one of the stand-in. A changed `config/game.toml` gives another stand-in, so the check fails after such a change. That is how GitHub judges your repository while it has no game.
+`check build` also says that the ledger does not hold this pass. That is right here. The ledger keeps a pass only for a commit without changes, and this build has just changed `config/game.toml`. [game-checks.md](game-checks.md#run-it) says what the ledger is for.
+
+`facts --check` compares the XBE with the SHA-1 in `tools/game/values.blood`, which is the one of the stand-in. The stand-in has a function at each address that the config and `src` name. So a hook, a function or a name with another address gives another stand-in, and the check fails. A value without an address, such as `partitions`, does not change it. That is how GitHub judges your repository while it has no game.
 
 The build wrote the names of the stand-in into `config/game.toml`. Put the placeholder back, or the next build does not look for the names of your game:
 
@@ -72,7 +101,7 @@ blood run recomp.main -- xbe kernel assets/default.xbe
 
 - `--force` makes `disc extract` replace the stand-in whatever its size is.
 - `xbe info` prints the libraries with their XDK build. The SDK needs a folder `xdk/<build>` for it. See [An XDK build that the SDK does not have](#an-xdk-build-that-the-sdk-does-not-have).
-- `xbe verify` ends with 1 for a changed XBE. Some tools that make disc images change one byte, so that the game does not check its disc. Use the unchanged file. [faults.md](faults.md#the-game-does-not-accept-its-disc) says what to do when that check fails.
+- `xbe verify` ends with 1 for a changed XBE. Some tools that make disc images change one byte, so that the game does not check its disc. Use the unchanged file. [faults.md](faults.md#the-game-does-not-accept-its-disc) says what to do when that check fails. A made-up XBE, such as the stand-in, has no signature and fails too.
 - `xbe kernel` lists the kernel functions that the runtime does not have. A call of one of them stops the game.
 
 Now give the check the XBE of your game. `facts --check` fails, and its line `facts.xbe` names the SHA-1 of your file:
@@ -87,7 +116,7 @@ In `tools/game/values.blood`, write that SHA-1 into `xbe` in place of `STAND_IN`
 
 Run `./build.sh`, or `build.bat` on Windows. Two things happen that the stand-in did not show:
 
-1. `xbe_symbols` finds the functions of the XDK in your XBE and writes `config/game.toml`. It lists each name that it did not find. Such a name has the address 0.
+1. `xbe_symbols` finds the functions of the XDK in your XBE and writes `config/game.toml`. It lists each name that it did not find. Such a name has the address 0: the game then runs its own copy of the function, and the runtime stops when it needs the function itself.
 2. `xbe_recomp` translates the whole XBE, and the compiler builds it. This takes from some minutes to more than an hour, depending on the computer.
 
 Commit `config/game.toml`. Then set `CONFIG_RULE="keep"` in `build.sh`, so that no build writes the file again. You correct it by hand from now on.
@@ -115,7 +144,7 @@ blood run recomp.main -- bridge frame out/first.png
 
 ## 8. When there is no picture
 
-Expect a stop before the first picture. The log says where. It is `logs/<log name>.log` beside the program.
+Expect a stop before the first picture. The log says where. It is `<log name>.log` in the folder `logs` beside the program, such as `out/build/macos-release/logs`. That folder is `<logs folder>` in the commands of these documents.
 
 | What the log or the game shows | What to do |
 | --- | --- |
