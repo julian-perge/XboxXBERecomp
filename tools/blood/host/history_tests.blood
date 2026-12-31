@@ -1,0 +1,40 @@
+namespace host.history
+
+priv fn git_in(folder: str, words: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let line: Vec<str> = ["git", "-C", folder.clone(), "-c", "user.name=a", "-c", "user.email=a@example.com"]
+    line.append_cloned(words)
+    host.program.must(line, ".", [])?.trim()
+}
+
+priv fn commit(folder: str, file: str, text: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.write(std.path.join(folder, file), text)?
+    let _ = git_in(folder, ["add", "--all", "."])?
+    let _ = git_in(folder, ["commit", "--quiet", "--message", "add $file"])?
+}
+
+priv fn seen(b: core.rules.Branch) -> Vec<str> {
+    let out = [commit.title() for commit in b.commits_without_merges]
+    for change in b.base_to_head { out.push("${change.path}: ${change.old ?? "no file"} -> ${change.new ?? "no file"}") }
+    out
+}
+
+test "a clone whose objects are in the store of a store of a store has the history that git sees" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-history")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = host.files.absolute(temp.path())?
+        let first = std.path.join(root, "clone-0")
+        let _ = host.program.must(["git", "init", "--quiet", "--initial-branch", "main", first.clone()], ".", [])?
+        commit(first, "a.txt", "old")?
+        for i in 1..=3 {
+            let _ = host.program.must(["git", "clone", "--quiet", "--shared", "$root/clone-${i - 1}", "$root/clone-$i"], ".", [])?
+        }
+        let last = "$root/clone-3"
+        let base = git_in(last, ["rev-parse", "HEAD"])?
+        assert seen(branch(last, .None)?) == []
+        commit(last, "a.txt", "new")?
+        for given in [Option<str>.None, .Some(base.clone()), .Some(base[..9].clone())] {
+            assert seen(branch(last, given)?) == ["add a.txt", "a.txt: old -> new"]
+        }
+    }
+}
