@@ -194,7 +194,7 @@ pub fn answer_on(fd: std.os.Fd, silence_ns: u64) -> std.bytes.Bytes needs { std.
     }
 }
 
-priv fn silence_s(words: [str]) -> u64 {
+pub fn silence_s(words: [str]) -> u64 {
     if words[0] == "frame" { return PICTURE_S + GRACE_S }
     let at: u64 = if words[0] == "press" { 2 } else if words[0] == "wait" { 1 } else { return ANSWER_S }
     let frames = if words.len() > at { std.num.parse_i64(words[at]) ?? 0 } else { 0 }
@@ -202,14 +202,20 @@ priv fn silence_s(words: [str]) -> u64 {
 }
 
 pub fn Session.ask(s: Session, words: [str]) -> std.json.Value needs { std.sys.Clock, std.sys.Net } fails { Refusal } {
-    let who = s.name()
-    let request = "${s.token} ${std.text.join(words.to_vec(), " ")}\n"
+    let request ="${s.token} ${std.text.join(words.to_vec(), " ")}\n"
     let answer = try {
         let fd = connect(s.port)?
         defer std.sys.Net.close_quiet(move fd)
         std.sys.Net.send(fd, request)?
         answer_on(fd, silence_s(words) * SECOND)?
-    } catch { e => fail refuse("$who did not answer: ${reason(e)}") }
+    } catch { e => fail s.did_not_answer(e) }
+    s.reply(answer)?
+}
+
+pub fn Session.did_not_answer(s: Session, e: std.sys.IoError) -> Refusal { refuse("${s.name()} did not answer: ${reason(e)}") }
+
+pub fn Session.reply(s: Session, answer: std.bytes.Bytes) -> std.json.Value fails { Refusal } {
+    let who = s.name()
     if answer.is_empty() { fail refuse("$who closed the connection without an answer") }
     let reply = core.json.parse_bytes(answer) catch { e => fail refuse("$who answered something that is not JSON: $e") }
     let .Object { keys, values } = reply else { fail refuse("$who answered something that is not a JSON object") }
