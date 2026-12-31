@@ -347,7 +347,8 @@ void Take(const std::string& command) {
     if (command.rfind("fps_cap=", 0) == 0) cap = command.substr(8);
     if (command.rfind("vsync=", 0) == 0) vsync = command.substr(6) == "1";
     if (command == "save" || command == "apply") SetLimit(std::atoi(cap.c_str()));
-    if (command == "save") SaveSettings(cap, vsync);
+    static int saves = 0;
+    if (command == "save" && !(g_fault == "keeps-the-limit-before-the-trip" && saves++ >= 2)) SaveSettings(cap, vsync);
     if (command == "quit") Leave(0);
 }
 

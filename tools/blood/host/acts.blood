@@ -23,7 +23,7 @@ pub fn act(act: values.Act, setting: Setting, mut running: host.run.Running, mut
         .WaitForLine(line) => wait_for_line(line, mut running)?,
         .KeepPicture { picture, file } => keep_picture(picture, file, running.stage(), setting.folder, mut start)?,
         .Stay(time) => stay(time, mut running, mut start)?,
-        .MustHold(rows) => must_hold(rows, setting, running, mut start)?,
+        .MustHold(rows) => must_hold(rows, setting, .Some(running.log()?), mut start)?,
         .NewestCapture(picture) => if newest_capture(setting, running)? is .Some(newest) { keep(newest, picture, .None, setting.folder, running, mut start)? },
         .Build(one) => build(one, setting, mut running, mut start)?,
         .Pad(one) => host.pad.act(one, setting, mut running, mut start)?,
@@ -43,11 +43,16 @@ priv fn build(act: values.BuildAct, setting: Setting, mut running: host.run.Runn
     }
 }
 
-priv fn must_hold(rows: Vec<str>, setting: Setting, running: host.run.Running, mut start: core.record.Start) needs { std.sys.Fs } fails { core.Problem } {
+/// The first row that already says that this check cannot pass, before its game starts.
+pub fn why_not_to_start(setting: Setting, mut start: core.record.Start) -> Option<str> needs { std.sys.Fs } {
+    try { must_hold(core.criteria.known_before_the_start(setting.check, start.name), setting, .None, mut start)?; .None } catch { core.Problem { why } => .Some(why.clone()) }
+}
+
+priv fn must_hold(rows: Vec<str>, setting: Setting, log: Option<Vec<core.log.Line>>, mut start: core.record.Start) needs { std.sys.Fs } fails { core.Problem } {
     let record = core.record.Record {
         version: core.record.VERSION, writer: .Driver, mode: setting.check.mode, system: .here(), game: setting.game.program.clone(), options: setting.options.clone(), made: .None, build: .None, starts: [start.clone()],
     }
-    let input = core.judge.Input { game: setting.game.clone(), check: setting.check.clone(), run: setting.run.clone(), record, start: start.clone(), log: .Some(running.log()?) }
+    let input = core.judge.Input { game: setting.game.clone(), check: setting.check.clone(), run: setting.run.clone(), record, start: start.clone(), log: log.clone() }
     for id in rows {
         let root = setting.folder.clone()
         let verdict = provide { host.evidence.Folder(move root) } { core.judge.so_far(id, input) }

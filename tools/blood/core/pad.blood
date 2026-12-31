@@ -13,7 +13,7 @@ const PRESSED: u64 = 255
 const FULL: i64 = 32767
 const REPORTED: u64 = 8
 
-pub struct Sent { pub line: u64, pub at: Option<f64>, pub state: values.PadState }
+pub struct Sent { pub line: u64, pub at: Option<f64>, pub seq: u64, pub state: values.PadState }
 
 @derive(Eq, Show)
 pub struct Report { pub line: u64, pub at: Option<f64>, pub port: u64, pub buttons: u64, pub analog: Vec<u64>, pub lx: i64, pub ly: i64, pub rx: i64, pub ry: i64 }
@@ -37,7 +37,7 @@ pub fn sent(log: [core.log.Line]) -> Vec<Sent> fails { core.Problem } {
             buttons: [button.clone() for button in buttons.split(",") if !button.is_empty()]
             lx: axis(rest, "lx"), ly: axis(rest, "ly"), rx: axis(rest, "rx"), ry: axis(rest, "ry"), lt: axis(rest, "lt"), rt: axis(rest, "rt")
         }
-        out.push(Sent { line: i, at: log[i].at, state })
+        out.push(Sent { line: i, at: log[i].at, seq: signed((found.text(log[i].text, 1) ?? "").clone()).to_u64(), state })
     }
     out
 }
@@ -202,12 +202,17 @@ priv fn judge_other_pads(log: [core.log.Line]) -> core.Verdict fails { core.Prob
 
 priv fn sent_by_the_check(start: core.record.Start) -> Vec<core.record.PadSent> fails { core.evidence.Absent } { core.record.needed(start.sent, "the states that the check wrote for the virtual pad")? }
 
-priv fn judge_taken(start: core.record.Start, within: values.Limit) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+/// The number of a state joins what the check wrote with what the game took.
+priv fn is_logged(one: core.record.PadSent, taken: Vec<Sent>) -> bool { [other.seq == one.seq && other.state.buttons == one.buttons for other in taken].contains(true) }
+
+priv fn judge_taken(start: core.record.Start, log: [core.log.Line], within: values.Limit) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
     let all = sent_by_the_check(start)?
     if all.is_empty() { return .Fail("the check sent no state") }
     let slowest = 0.0
+    let taken = sent(log)?
     for one in all {
         let .Some(after) = time_until_taken(one)? else { return .Fail("the game did not take the state ${one.seq} (${name_of(one)})") }
+        if !is_logged(one, taken) { return .Fail("the log does not name the state ${one.seq} (${name_of(one)}) that the check sent") }
         slowest = std.f64.max(slowest, after)
     }
     let time = core.measured.one(slowest, .Seconds, [within.clone()])
@@ -244,7 +249,7 @@ priv fn judge_pressed_after(start: core.record.Start, log: [core.log.Line], butt
     for i in 0..presses.len() {
         let .Some(after) = time_until_taken(presses[i])? else { continue }
         let time = core.measured.one(after, .Seconds, [within.clone()])
-        if !time.holds() || taken.is_empty() { continue }
+        if !time.holds() || !is_logged(presses[i], taken) { continue }
         return core.Verdict.passed(1).saw("$button taken after ${time.text}${if i == 0 { "" } else { ", at try ${i + 1}: the game did not take the ones before" }}")
     }
     .Fail("the game took none of ${presses.len()} presses of $button (${core.measured.wanted(within, .Seconds)})")
@@ -257,7 +262,7 @@ pub fn judge(part: values.PadPart,start: core.record.Start, log: [core.log.Line]
         .Opens { button, state, from, presses } => judge_opens(start, log, button, state, from, presses)?,
         .NoOtherButton(from) => judge_other_buttons(start, log, from)?,
         .NoOtherPad => judge_other_pads(log)?,
-        .Taken(within) => judge_taken(start, within)?,
+        .Taken(within) => judge_taken(start, log, within)?,
         .LookedAfter { picture, from, time } => judge_looked_after(start, picture, from, time)?,
         .PressedAfter { button, pictures, within } => judge_pressed_after(start, log, button, pictures, within)?,
     }

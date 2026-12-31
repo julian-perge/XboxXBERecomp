@@ -25,21 +25,27 @@ test "the parent of a program on Linux stands behind its name, which may hold br
 
 priv fn words_of_a_running_program() -> Vec<str> needs { System, std.sys.Clock, std.sys.Process } fails { std.sys.IoError } {
     let quiet = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }
-    let command = std.sys.command("sleep")
-    std.sys.arg(mut command, "20")
+    let command = std.sys.command("perl")
+    for word in ["-e", "sleep 20", "a word with spaces"] { std.sys.arg(mut command, word) }
     let child = std.sys.spawn_io(command, quiet)?
     let until = std.sys.Clock.now() + 5000000000
     let words: Vec<str> = []
-    while (words.len() != 2 || words[1] != "20") && std.sys.Clock.now() < until { words = System.words_of(child.pid().to_u64()) ?? [] }
+    while (words.is_empty() || words[0] != "perl") && std.sys.Clock.now() < until { words = System.words_of(child.pid().to_u64()) ?? [] }
     child.abort()
     words
 }
 
 @target(os: "linux")
-test "on Linux, the words of a running program are those that it was started with" { provide { std.sys.Host, System.Native, host.macos.Api, host.windows.Api } { assert words_of_a_running_program()? == ["sleep", "20"] } }
+test "on Linux, the words of a running program are those that it was started with" { provide { std.sys.Host, System.Native, host.macos.Api, host.windows.Api } { assert words_of_a_running_program()? == ["perl", "-e", "sleep 20", "a word with spaces"] } }
 
 @target(os: "macos")
-test "on macOS, the words of a running program are those that it was started with" { provide { std.sys.Host, System.Native, host.macos.Api, host.windows.Api } { assert words_of_a_running_program()? == ["sleep", "20"] } }
+test "on macOS, the words of a running program are those that it was started with" { provide { std.sys.Host, System.Native, host.macos.Api, host.windows.Api } { assert words_of_a_running_program()? == ["perl", "-e", "sleep 20", "a word with spaces"] } }
+
+test "the words of a program on macOS stand behind its path and some zeros, and its environment is none of them" {
+    let words: fn(str) -> Vec<str> = { text => host.macos.words_in(std.bytes.of_str(text)) }
+    assert words("\u{3}\0\0\0/bin/blood\0\0\0\0blood\0--db\0a b\0HOME=/a\0") == ["blood", "--db", "a b"]
+    assert words("") == [] && words("\u{1}\0\0\0/bin/blood") == [] && words("\u{2}\0\0\0/bin/blood\0blood\0") == ["blood"]
+}
 
 @target(os: "linux")
 test "on Linux, a program that has ended leaves the list before its parent asks how it ended" {
