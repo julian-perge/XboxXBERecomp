@@ -1,0 +1,186 @@
+namespace host.archive
+
+pub enum Content { Folder, File { bytes: Vec<u8> }, Link { to: str } }
+
+pub struct Item { pub path: str, pub mode: u32, pub content: Content }
+
+pub const PROGRAM: u32 = 0o755
+pub const DATA: u32 = 0o644
+const PERMISSIONS: u32 = 0o7777
+const TYPE: u32 = 0o170000
+const TYPE_LINK: u32 = 0o120000
+const TYPE_FILE: u32 = 0o100000
+const TYPE_FOLDER: u32 = 0o040000
+const DOS_FOLDER: u32 = 0x10
+const MADE_ON_UNIX: u16 = 0x0314
+const CHUNK: u64 = 1048576
+const LARGEST_WINDOW: u64 = 23
+const SMALLEST_DEFLATE: u8 = 9
+const LIMITS: zip.Options = zip.Options { max_archive_bytes: 4000000000, max_entry_bytes: 2000000000, max_inflated_bytes: 8000000000, max_inflate_bytes: 2000000000 }
+
+pub fn Item.folder(path: str) -> Item { Item { path: path.clone(), mode: PROGRAM, content: .Folder } }
+
+pub fn Item.file(path: str, bytes: Vec<u8>, mode: u32 = DATA) -> Item { Item { path: path.clone(), mode, content: .File { bytes: bytes.clone() } } }
+
+pub fn Item.name(i: Item) -> str { if i.content is .Folder { "${i.path}/" } else { i.path.clone() } }
+
+pub fn Item.bytes(i: Item) -> Option<Vec<u8>> { match i.content { .File(bytes) => .Some(bytes.clone()), .Folder | .Link(_) => .None } }
+
+pub fn names(items: Vec<Item>) -> Vec<str> { [item.name() for item in items] }
+
+pub fn read(path: str) -> Vec<Item> needs { std.sys.Fs } fails { core.Problem } {
+    let data = host.files.read(path) catch { core.Problem { why } => fail core.Problem { why: "$path cannot be read: $why" } }
+    if path.ends_with(".zip") { return from_zip(data) catch { e => fail core.Problem { why: "$path cannot be read: it is no whole .zip ($e)" } } }
+    from_tar(data) catch { _ => fail core.Problem { why: "$path cannot be read: it is no whole .tar.zst" } }
+}
+
+pub fn from_zip(data: Vec<u8>) -> Vec<Item> fails { zip.Error } {
+    let archive = zip.Archive.from_bytes_with(data, LIMITS)?
+    let out: Vec<Item> = []
+    let i: u64 = 0
+    for entry in archive.entries() {
+        let unix = entry.external_attrs >> 16
+        let mode = unix & PERMISSIONS
+        if entry.path.ends_with("/") {
+            out.push(Item { path: entry.path[..entry.path.len() - 1].clone(), mode, content: .Folder })
+        } else {
+            let bytes = archive.bytes_at(i, LIMITS)?
+            let content: Content = if unix & TYPE == TYPE_LINK { .Link(std.text.from_utf8_lossy(bytes)) } else { .File(bytes) }
+            out.push(Item { path: entry.path.clone(), mode, content })
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn from_tar(data: Vec<u8>) -> Vec<Item> fails { std.compress.zstd.Error, tar.Error } {
+    let out: Vec<Item> = []
+    let unpacked = std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions { max_out: std.u64.MAX })
+    let reader = tar.Reader.with_options(tar.Options.raw())
+    let (at, ended): (u64, bool) = (0, false)
+    let entry = tar.Header.file("", 0)
+    let bytes: Vec<u8> = []
+    while !ended {
+        let plain: Vec<u8> = []
+        let end = std.num.min(at + CHUNK, data.len())
+        if end > at { unpacked.push(data[at..end], mut plain)?; at = end } else { unpacked.finish_reuse(mut plain)?; ended = true }
+        reader.push(plain)
+        if ended { reader.finish() }
+        loop {
+            match reader.next()? {
+                .Entry(header) => { entry = header.clone(); bytes = [] }
+                .Data { at, len } => bytes.push_bytes(reader.buffer()[at..at + len]),
+                .EntryEnd => out.push(Item {
+                    path: std.text.strip_suffix(entry.path, "/") ?? entry.path.clone(),
+                    mode: entry.mode & PERMISSIONS,
+                    content: match entry.kind { .Directory => .Folder, .Regular => .File(std.mem.replace(mut bytes, [])), .Symlink | .Hardlink => .Link(entry.link.clone()) },
+                }),
+                .NeedMore | .End => break,
+            }
+        }
+    }
+    reader.expect_end()?
+    out
+}
+
+priv fn in_order(items: Vec<Item>) -> Vec<Item> {
+    let out = items.clone()
+    out.sort_by_key { item => item.name() }
+    out
+}
+
+pub fn to_tar(items: Vec<Item>, time: std.time.Timestamp) -> Vec<u8> fails { core.Problem } {
+    try {
+        let writer = tar.Writer.for_format(.Gnu, tar.Options.raw())
+        let encoder = std.compress.zstd.Encoder.with_options(std.compress.zstd.EncodeOptions { window_log: LARGEST_WINDOW })
+        let packed: Vec<u8> = []
+        let plain: Vec<u8> = []
+        for item in in_order(items) {
+            let header = match item.content {
+                .Folder => tar.Header.dir(item.name()),
+                .File(bytes) => tar.Header.file(item.path, bytes.len()),
+                .Link(to) => tar.Header.symlink(item.path, to),
+            }
+            header.mode = item.mode
+            header.mtime = time.ns / 1000000000
+            plain.clear()
+            if item.content is .File(bytes) { writer.write_entry(header, bytes, mut plain)? } else { writer.write_entry(header, [], mut plain)? }
+            encoder.push(plain, mut packed)
+        }
+        plain.clear()
+        writer.finish(mut plain)?
+        encoder.push(plain, mut packed)
+        encoder.finish(mut packed)?
+        packed
+    } catch { _ => fail core.Problem { why: "the .tar.zst cannot be made: a path does not fit into a tar header" } }
+}
+
+pub fn to_zip(items: Vec<Item>, time: std.time.Timestamp) -> Vec<u8> fails { core.Problem } {
+    try {
+        let archive = zip.Archive.new()
+        for item in in_order(items) {
+            let (plain, attributes): (Vec<u8>, u32) = match item.content {
+                .Folder => ([], (TYPE_FOLDER | item.mode) << 16 | DOS_FOLDER),
+                .File(bytes) => (bytes.clone(), (TYPE_FILE | item.mode) << 16),
+                .Link(to) => (std.bytes.of_str(to), (TYPE_LINK | item.mode) << 16),
+            }
+            let small = std.compress.deflate.deflate_level(plain, SMALLEST_DEFLATE)
+            let is_smaller = small.len() < plain.len()
+            archive.put_entry(zip.Entry {
+                path: item.name(), method: if is_smaller { .Deflated } else { .Stored }, crc32: std.hash.crc32(plain), uncompressed_size: plain.len(),
+                raw_compressed: if is_smaller { small } else { plain }, version_made_by: MADE_ON_UNIX, external_attrs: attributes,
+            })?
+        }
+        with_time(archive.to_bytes(), time)
+    } catch { e => fail core.Problem { why: "the .zip cannot be made: $e" } }
+}
+
+const DOS_FIRST_YEAR: i32 = 1980
+
+priv fn dos_time(time: std.time.Timestamp) -> (u16, u16) {
+    let at = std.time.at_offset(time, 0)
+    if at.date.year < DOS_FIRST_YEAR { return (0, 33) }
+    let years = (at.date.year - DOS_FIRST_YEAR).to_u64()
+    let clock = at.time.hour.to_u64() << 11 | at.time.minute.to_u64() << 5 | at.time.second.to_u64() / 2
+    (clock.to_u16(), (years << 9 | at.date.month.to_u64() << 5 | at.date.day.to_u64()).to_u16())
+}
+
+const END_RECORD: u64 = 22
+const DIRECTORY_ENTRY: u64 = 46
+
+// The layout of the headers: https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT
+priv fn with_time(bytes: Vec<u8>, time: std.time.Timestamp) -> Vec<u8> {
+    let out = bytes.clone()
+    let (clock, day) = dos_time(time)
+    let end = out.len() - END_RECORD
+    let count = std.bytes.load_u16_le(out, end + 10)
+    let at = std.bytes.load_u32_le(out, end + 16).to_u64()
+    for _ in 0..count {
+        let local = std.bytes.load_u32_le(out, at + 42).to_u64()
+        for (place, value) in [(local + 10, clock), (local + 12, day), (at + 12, clock), (at + 14, day)] { std.bytes.store_u16_le_slice(mut out, place, value) }
+        at += DIRECTORY_ENTRY + std.bytes.load_u16_le(out, at + 28).to_u64() + std.bytes.load_u16_le(out, at + 30).to_u64() + std.bytes.load_u16_le(out, at + 32).to_u64()
+    }
+    out
+}
+
+pub fn below(folder: str, path: str, except: Vec<str>) -> Vec<Item> needs { std.sys.Fs } fails { core.Problem } {
+    let out: Vec<Item> = []
+    for name in host.files.names(folder)? {
+        if except.contains(name) { continue }
+        let (source, own) = (std.path.join(folder, name), if path.is_empty() { name.clone() } else { "$path/$name" })
+        let stat = host.files.stat(source)?
+        match stat.kind {
+            .Dir => { out.push(Item.folder(own)); out.append_move(below(source, own, [])?) }
+            .Symlink => out.push(Item { path: own, mode: PROGRAM, content: .Link(host.files.link_target(source) ?? "") }),
+            .File => out.push(file(source, own)?),
+            .Other => fail core.Problem { why: "$source is no file, no folder and no link" },
+        }
+    }
+    out
+}
+
+pub fn file(source: str, path: str) -> Item needs { std.sys.Fs } fails { core.Problem } {
+    let real = host.files.absolute(source)?
+    let is_program = host.files.stat(real)?.mode.to_u32() & 0o100 != 0
+    Item { path: path.clone(), mode: if is_program { PROGRAM } else { DATA }, content: .File(host.files.read(real)?) }
+}

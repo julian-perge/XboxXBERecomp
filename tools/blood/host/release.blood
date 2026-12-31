@@ -1,0 +1,28 @@
+namespace host.release
+
+@derive(cli.Command)
+pub enum Command {
+    /// Check packages. The name of a package says which system it is for
+    ///
+    /// Refused in a package: a file that is not in the list of its system (tools/release/*-files.txt), a listed file that
+    /// is missing, a game file, generated code, an executable of the wrong kind or made for another XBE than
+    /// assets/default.xbe, a library that is not in its list, and a recomplauncher.json that `recomp launcher check-file`
+    /// refuses. For Linux also a library version that Ubuntu 22.04 does not have, for macOS a library from Homebrew and a
+    /// program for a newer macOS than 12.0. RecompLauncher picks a file of a release by its name, so keep no other
+    /// packages in the folder.
+    Check {
+        @cli.Command(positional: true)
+        packages: Vec<str>
+        /// Write the lists of tools/release from the packages, to review and commit them
+        record: bool
+    }
+}
+
+pub fn run(command: Command, game: values.Game, root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let place = host.release_check.Place { root: root.clone(), exe: game.program.clone() }
+    try {
+        match command {
+            .Check { packages, record } => host.release_check.check(host.release_check.Place { record, ..place.clone() }, packages)?,
+        }
+    } catch { core.Problem { why } => fail core.Problem { why: "refused: $why" } }
+}
