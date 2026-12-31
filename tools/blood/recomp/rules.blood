@@ -14,6 +14,8 @@ const OF_A_GAME: str = "a rule of the games, and this repository is none"
 const OF_BOTH: str = "a rule of the SDK and of the games, and this repository is neither"
 const NO_RUNTIME: str = "this repository has no runtime"
 const NO_LIMITS: str = "this repository has no limit and no judge of one"
+const NO_CODE: str = "this repository has no document with code in it"
+const NO_LIST: str = "RECOMP_PRIVATE_NAMES names no file with the private names"
 const TABLE: str = "tools/blood/live/table.blood"
 const NO_TABLE: str = "this repository has no table of tests"
 
@@ -72,6 +74,22 @@ priv fn kept(root: str) -> Option<core.rules.Found> needs { std.sys.Fs } fails {
     .Some(core.rules.kept([path.clone() for path in host.history.tracked(root)? if host.files.is_taken(std.path.join(root, path))?], repository))
 }
 
+priv fn private_names(root: str, branch: core.rules.Branch, list: Option<str>) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
+    let .Some(file) = list else { return core.rules.Found { wrong: [], count: 0 } }
+    let names = core.private.names_in(host.files.read_text(file)?)?
+    let sources: Vec<core.rules.Source> = []
+    for path in host.history.tracked(root)? {
+        let at = std.path.join(root, path)
+        let text = if host.files.is_file(at)? { std.text.from_utf8_lossy(host.files.read(at)?) } else { "" }
+        sources.push(core.rules.Source { path: path.clone(), text })
+    }
+    for commit in branch.commits_without_merges {
+        sources.push(core.rules.Source { path: "the message of ${commit.short_sha}", text: commit.message.clone() })
+        for change in commit.changes { if change.new is .Some(text) { sources.push(core.rules.Source { path: "${commit.short_sha}:${change.path}", text: text.clone() }) } }
+    }
+    core.private.find(names, sources)
+}
+
 pub fn run(options: Options) -> core.Report needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let root = host.files.absolute(options.root ?? ".")?
     let branch = host.history.branch(root, options.base)?
@@ -85,6 +103,8 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Env, std.sys.Fs, std
     let rows = if is_sdk { [row.name.clone() for row in live.table() if !(row.how is .Script)] } else { Vec.new<str>() }
     let limits = limits(root, branch)?
     let nothing = core.rules.Found { wrong: [], count: 0 }
+    let named = recomp.named.find(root)?
+    let list_of_private_names =std.sys.Env.var_non_empty(core.private.LIST)
     let rules: Vec<(str, Option<str>, core.rules.Found)> = [
         ("calls", no_runtime, core.rules.calls(sources)?),
         ("fixes", no_commits.clone(), if is_game { nothing.clone() } else { core.rules.fixes(branch)? }),
@@ -93,6 +113,8 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Env, std.sys.Fs, std
         ("faults", no_table, core.rules.faults(rows, recomp.mutations.read_all(root)?)),
         ("callers", if is_game { .None } else { .Some(OF_A_GAME) }, if is_game { callers(root)? } else { nothing.clone() }),
         ("fixtures", .None, fixtures(root)?),
+        ("named", if named.count == 0 { .Some(NO_CODE) } else { .None }, named.clone()),
+        ("private", if list_of_private_names.is_none() { .Some(NO_LIST) } else { .None }, private_names(root, branch, list_of_private_names)?),
         ("limits", if limits.count == 0 { .Some(NO_LIMITS) } else { .None }, limits.clone()),
     ]
     let criteria: Vec<core.Criterion> = []

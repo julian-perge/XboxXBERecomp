@@ -5,18 +5,33 @@ pub const DEVIATIONS: str = "docs/deviations.md"
 
 pub struct Link { pub line: u64, pub target: str }
 
+pub const HISTORY: str = "**History.**"
+
+pub struct Code { pub line: u64, pub text: str, pub is_history: bool }
+
 pub struct Doc {
     pub path: str
     pub links: Vec<Link>
     pub anchors: Vec<str>
+    pub codes: Vec<Code>
 }
 
 priv struct Reader {
     links: Vec<Link>
+    codes: Vec<Code>
     heading: str
     block: str
     at: u64
     line: u64
+    level: u64
+    level_of_history: Option<u64>
+}
+
+priv fn Reader.is_in_history(r: Reader) -> bool { r.level_of_history.is_some() }
+
+priv fn Reader.open(mut r: Reader, level: u64) {
+    r.level = level
+    if r.level_of_history is .Some(of_history) && level <= of_history { r.level_of_history = .None }
 }
 
 priv fn Reader.start(mut r: Reader, block: [u8], line: u64) {
@@ -47,7 +62,7 @@ priv fn read_inline(event: md.Inline, mut r: Reader) {
         .Link { dest, .. } | .Image { dest, .. } => r.links.push(Link { line: r.line, target: text(dest) }),
         .Break { .. } => { r.pass("\n"); r.heading.push(" ") }
         .Html { text: tag } => r.pass(text(tag)),
-        .Code { text: words } => { r.pass_code(); r.heading.push(text(words)) }
+        .Code { text: words } => { r.pass_code(); r.codes.push(Code { line: r.line, text: text(words), is_history: r.is_in_history() }); r.heading.push(text(words)) }
         .Text { text: words } | .Autolink { text: words, .. } => r.heading.push(text(words)),
         _ => {}
     }
@@ -65,12 +80,14 @@ priv fn slug(heading: str) -> str {
 priv fn line_of(content: str, span: md.Span) -> u64 { 1 + std.bytes.count_byte(content[..span.start], '\n') }
 
 pub fn Doc.parse(path: str, content: str) -> Doc {
-    let r = Reader { links: [], heading: "", block: "", at: 0, line: 1 }
+    let r = Reader { links: [], codes: [], heading: "", block: "", at: 0, line: 1, level: 1, level_of_history: .None }
     let anchors: Vec<str> = []
     md.parse_events(content, .Gfm) { batch, mut inlines =>
         for block in batch.events {
             match block {
                 .Heading { text: span, .. } | .Para { text: span, .. } => {
+                    if block is .Heading { level, .. } { r.open(level) }
+                    else if text(span.slice(batch.text)).starts_with(HISTORY) { r.level_of_history = .Some(r.level) }
                     r.start(span.slice(batch.text), line_of(content, batch.source_span(span)))
                     inlines.parse(span.slice(batch.text)) { event => read_inline(event, mut r) }
                     if !(block is .Heading { .. }) { continue }
@@ -97,11 +114,16 @@ pub fn Doc.parse(path: str, content: str) -> Doc {
                         row += 1
                     }
                 }
+                .Code { text: span, .. } => {
+                    let first = line_of(content, batch.source_span(span))
+                    let lines = text(span.slice(batch.text)).lines()
+                    for i in 0..lines.len() { r.codes.push(Code { line: first + i, text: lines[i].clone(), is_history: r.is_in_history() }) }
+                }
                 _ => {}
             }
         }
     }
-    Doc { path: path.clone(), links: r.links, anchors }
+    Doc { path: path.clone(), links: r.links, anchors, codes: r.codes }
 }
 
 @derive(Eq, Show)

@@ -13,7 +13,7 @@ It reads the `recomplauncher.json` of a `.zip` or `.tar.zst`. The launcher skips
 | Rule | What it asks |
 | --- | --- |
 | `recomplauncher.json` | The file is beside the program, and it is JSON in UTF-8. The launcher removes a folder that holds the whole package, so in a tarball with such a folder the file belongs inside it. |
-| `schema` | The file fits `recomplauncher.schema.json`, a copy of the launcher's `docs/recomplauncher.schema.json`. |
+| `schema` | The file fits `recomplauncher.schema.json`, a copy of `<RecompLauncher>/docs/recomplauncher.schema.json`. |
 | `start.program`, `prepare.program` | The package has one of the listed programs. |
 | `start.args`, `prepare.args` | `--game={input:game}` is there as one word. |
 | `prepare.done` | It names `{data}/build/<program>_built.txt`, which the setup step writes last. |
@@ -26,7 +26,7 @@ A `.exe` in `start.program` makes it a Windows package, a `.app` a macOS package
 For both steps, put the app beside `recomplauncher.json` in the zip. The app's `Contents/Info.plist` names the program in `CFBundleExecutable`.
 It must be an executable file in `Contents/MacOS`. Its name gives the setup stamp, for example `Urbz_built.txt`.
 
-`tools/blood/core/release_file.blood` holds the launcher's rule for the last line, ported from `pick` in its `src-tauri/src/assets.rs`. When the launcher changes the rule or the schema, copy its `docs/release-file-cases.json` to `tests/launcher` and its schema to this folder, and run `blood run recomp.main -- test launcher`. A keyword of the schema that the check does not know stops it, so a new schema cannot pass unread.
+`tools/blood/core/release_file.blood` holds the launcher's rule for the last line, ported from `pick` in its `src-tauri/src/assets.rs`. When the launcher changes the rule or the schema, copy `<RecompLauncher>/docs/release-file-cases.json` to `tests/launcher` and its schema to this folder, and run `blood run recomp.main -- test launcher`. A keyword of the schema that the check does not know stops it, so a new schema cannot pass unread.
 
 ## Rehearse a release
 
@@ -128,6 +128,6 @@ Pictures are PNG, JPEG or WebP of at most 8 MB:
 | Backdrop | 1920x620 or larger, at least 1280x400. 3840 across fits a 4K TV | no |
 | Logo | PNG with a transparent background, at least 200x60 | no |
 
-Tick a feature box only when a run of this version showed the feature. Each game keeps the list of its boxes, with the run behind each, in its `tools/release/README.md`.
+Tick a feature box only when a run of this version showed the feature. Each game keeps the list of its boxes, with the run behind each, in `<game>/tools/release/README.md`.
 
 For a screenshot of an HDR display, capture the desktop as half floats and scale it by the game's HDR white. A normal capture clips it. FFmpeg does the capture with `ddagrab=output_fmt=rgbaf16`.

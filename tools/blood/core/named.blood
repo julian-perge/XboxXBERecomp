@@ -1,0 +1,108 @@
+namespace core.named
+
+const START_OF_A_COMMAND: Vec<str> = ["recomp.main -- ", "$ recomp "]
+const END_OF_A_COMMAND: Vec<str> = [" #", " && ", " || ", " | ", " > ", " < ", "; "]
+const WORD: str = r#"(?:<[^<>]*>|"[^"]*"|'[^']*'|[^\s"'<])+"#
+const SWITCH: str = r"\b[A-Z][A-Z0-9]*_[A-Z0-9_]*[A-Z0-9]\b"
+const PATH: str = r"[A-Za-z0-9_.@+~$%:<>{}*\\/-]+"
+const LINE_NUMBER: str = r":[0-9]+(?:-[0-9]+)?$"
+const NO_PATH_STARTS_WITH: Vec<str> = ["~", "/", "$", "%", "<", "{", "*", "-", "@"]
+const ENDS_OF_A_TOOL: Vec<str> = [".blood", ".py", ".sh", ".ps1"]
+const SWITCH_WITH_THE_PREFIX_OF_THE_GAME: str = r"\benv_prefix\}([A-Z][A-Z_]*)"
+const MADE_BY_A_BUILD: Vec<str> = ["out/", "generated/", "assets/", "compiler/"]
+
+pub struct Reader { priv word: regex.Matcher, priv switch: regex.Matcher, priv with_the_prefix: regex.Matcher, priv path: regex.Matcher, priv line_number: regex.Matcher }
+
+pub fn Reader.new() -> Reader fails { core.Problem } {
+    Reader {
+        word: core.rules.matcher(WORD)?, switch: core.rules.matcher(SWITCH)?, with_the_prefix: core.rules.matcher(SWITCH_WITH_THE_PREFIX_OF_THE_GAME)?,
+        path: core.rules.matcher(PATH)?, line_number: core.rules.matcher(LINE_NUMBER)?,
+    }
+}
+
+priv fn starts_with_one_of(text: str, starts: Vec<str>) -> bool { [text.starts_with(start) for start in starts].contains(true) }
+
+pub fn Reader.command(r: Reader, code: str) -> Option<Vec<str>> {
+    let line = "$ ${code.trim()} "
+    for start in START_OF_A_COMMAND {
+        let at = line.find(start) catch { NotFound { .. } => continue }
+        let rest = line[at + start.len()..].clone()
+        for end in END_OF_A_COMMAND { rest = rest[..rest.find(end) ?? rest.len()].clone() }
+        for mark in ["[", "]", "..."] { rest = rest.replace(mark, "") }
+        let words: Vec<str> = []
+        for found in r.word.captures_all(rest) {
+            let word = found.text(rest, 0) ?? ""
+            if word != "\\" { words.push(word) }
+        }
+        return .Some(words)
+    }
+    .None
+}
+
+pub fn is_a_placeholder(word: str) -> bool { [word.contains(mark) for mark in ["<", "|", "{", "*"]].contains(true) || std.text.lower(word) != word }
+
+pub fn Reader.switches(r: Reader, code: str, starts: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for found in r.switch.captures_all(code) {
+        let name = found.text(code, 0) ?? ""
+        if starts_with_one_of(name, starts) && !out.contains(name) { out.push(name) }
+    }
+    out
+}
+
+pub fn Reader.switches_of_the_game(r: Reader, source: str, prefix: str) -> Vec<str> { ["$prefix${found.text(source, 1) ?? ""}" for found in r.with_the_prefix.captures_all(source)] }
+
+@derive(Eq, Show)
+pub struct Path { pub text: str, pub is_whole: bool }
+
+pub fn Reader.paths(r: Reader, code: str) -> Vec<Path> {
+    let out: Vec<Path> = []
+    for found in r.path.captures_all(code) {
+        let text = (found.text(code, 0) ?? "").replace("\\", "/")
+        if text.contains("://") || text.contains("..") || starts_with_one_of(text, NO_PATH_STARTS_WITH) { continue }
+        if r.line_number.captures(text) is .Some(number) { text = text[..(number.group(0) ?? (text.len(), 0)).0].clone() }
+        while text.starts_with("./") { text = text[2..].clone() }
+        let whole = text.clone()
+        for mark in ["<", "{", "*", "$", ":"] { text = text[..text.find(mark) ?? text.len()].clone() }
+        let is_whole = text == whole
+        if !is_whole { text = if (try std.text.rsplit_once(text, "/")) is .Ok(parts) { parts.before.clone() } else { "" } }
+        while text.ends_with("/") || text.ends_with(".") { text = text[..text.len() - 1].clone() }
+        if !text.is_empty() { out.push(Path { text, is_whole }) }
+    }
+    out
+}
+
+pub struct Tree {
+    priv named: Set<str>
+    priv top_folders: Set<str>
+    priv ends: Set<str>
+}
+
+pub fn Tree.of(tracked: Vec<str>) -> Tree {
+    let out = Tree { named: Set.new(), top_folders: Set.new(), ends: Set.new() }
+    for path in tracked {
+        let parts = path.split("/")
+        if parts.len() > 1 { out.top_folders.insert(parts[0].clone()) }
+        for i in 0..parts.len() {
+            out.named.insert(std.text.join(parts.slice(0, i + 1), "/"))
+            out.ends.insert(std.text.join(parts.slice(i, parts.len()), "/"))
+        }
+    }
+    out
+}
+
+pub struct Place { pub folder: str, pub tree: Tree }
+
+pub fn is_missing(path: Path, places: Vec<Place>) -> bool {
+    let is_below_a_folder_of_a_place = false
+    for place in places {
+        let start = if place.folder.is_empty() { "" } else { "${place.folder}/" }
+        if place.tree.named.contains(path.text) || path.text.starts_with(start) && place.tree.named.contains(path.text[start.len()..].clone()) { return false }
+        let top = path.text.split("/")[0]
+        if path.text.contains("/") && (top == place.folder || place.folder.is_empty() && place.tree.top_folders.contains(top)) { is_below_a_folder_of_a_place = true }
+    }
+    if is_below_a_folder_of_a_place { return true }
+    let names_a_tool = [path.text.ends_with(end) && path.text != end for end in ENDS_OF_A_TOOL].contains(true)
+    if !path.is_whole || !names_a_tool || starts_with_one_of(path.text, MADE_BY_A_BUILD) { return false }
+    ![place.tree.ends.contains(path.text) for place in places].contains(true)
+}
