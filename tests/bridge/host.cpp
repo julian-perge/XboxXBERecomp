@@ -30,7 +30,7 @@ std::mutex g_guest;
 unsigned char g_memory[kMemorySize];
 bridge::PadState g_pad;
 unsigned g_held_frames = 0, g_a_frames = 0;
-std::atomic<bool> g_framing(true), g_quit(false);
+std::atomic<bool> g_framing(true), g_quit(false), g_stop_on_frame(false), g_stop_on_press(false);
 
 long Pid() {
 #ifdef _WIN32
@@ -73,9 +73,15 @@ std::vector<unsigned char> Picture() {
     return bgra;
 }
 
+bool PadHeld() {
+    std::lock_guard<std::mutex> lock(g_guest);
+    return g_pad.held;
+}
+
 void Frames() {
     while (!g_quit.load()) {
         std::this_thread::sleep_for(std::chrono::microseconds(16667));
+        if ((g_stop_on_frame.load() && bridge::FrameWanted()) || (g_stop_on_press.load() && PadHeld())) bridge::Stop();
         if (!g_framing.load()) continue;
         if (bridge::FrameWanted()) bridge::DeliverFrame(Picture(), kFrameWidth, kFrameHeight);
         {
@@ -153,6 +159,10 @@ int main(int argc, char** argv) {
             bridge::Stop();
         } else if (command == "frames on" || command == "frames off") {
             g_framing = command == "frames on";
+        } else if (command == "stop on frame") {
+            g_stop_on_frame = true;
+        } else if (command == "stop on press") {
+            g_stop_on_press = true;
         } else if (command == "reset") {
             Reset();
         } else if (command.compare(0, 5, "poke ") == 0) {

@@ -46,12 +46,11 @@ pub enum Command {
         /// 1 to 36000
         @cli.Command(allow_hyphen_values: true)
         frames: i64 = 1
-        /// Stop at the first frame at which this holds: TYPE@ADDRESS OP NUMBER, value:NAME OP NUMBER or the name of a state
+        /// Stop at the first frame at which this holds: TYPE@ADDRESS OP NUMBER, value:NAME OP NUMBER or the name of a state. TYPE is u8, u16, u32, i32 or f32, OP is == != < <= > or >=, and ADDRESS is hex or a chain of at most 8 reads, such as u32@[[0x321ca4]+0x4]+0x4570==9
         ///
-        /// TYPE is u8, u16, u32, i32 or f32, and OP is one of == != < <= > >=. ADDRESS is hex, or a chain of at most 8
-        /// reads: [X] is the u32 at X and +HEX adds an offset after the read, as in u32@[[0x321ca4]+0x4]+0x4570==9. A read
-        /// that gives 0 or is outside the memory matches nothing on that frame. A state is a table of states.toml with
-        /// type, address and value, and optionally op and offsets, a list of hex offsets that each follow a read.
+        /// [X] is the u32 at X, and +HEX adds an offset after the read. A read that gives 0 or is outside the memory matches
+        /// nothing on that frame, and the press goes on. A state is a table of states.toml with type, address and value, and
+        /// optionally op and offsets, a list of hex offsets that each follow a read.
         until: Option<str>
         /// The file that names the states. Without it, tools/states.toml of the start folder or of a folder above it
         states: Option<str>
@@ -92,7 +91,7 @@ pub enum Command {
 /// JSON in ASCII, with the spaces that the scripts of the games have in their logs.
 priv fn push_json(mut out: std.bytes.Bytes, v: std.json.Value) {
     match v {
-        .Str(text) => std.json.push_str_with(mut out, text, std.json.PutStrOptions { escape_non_ascii: true }),
+        .Str(text) => std.json.push_str_with(mut out, text, std.json.PutStrOptions { escape_del: true, escape_non_ascii: true }),
         .List(items) => {
             out.push_str("[")
             for i in 0..items.len() {
@@ -105,7 +104,7 @@ priv fn push_json(mut out: std.bytes.Bytes, v: std.json.Value) {
             out.push_str("{")
             for i in 0..keys.len() {
                 if i > 0 { out.push_str(", ") }
-                std.json.push_str_with(mut out, keys[i], std.json.PutStrOptions { escape_non_ascii: true })
+                std.json.push_str_with(mut out, keys[i], std.json.PutStrOptions { escape_del: true, escape_non_ascii: true })
                 out.push_str(": ")
                 push_json(mut out, values[i])
             }
@@ -117,7 +116,7 @@ priv fn push_json(mut out: std.bytes.Bytes, v: std.json.Value) {
 
 /// One object with these fields, and with the field `stale` when there are paths for it.
 priv fn json(fields: Vec<(str, std.json.Value)>, stale: Vec<str>) -> str {
-    let ascii = std.json.PutStrOptions { escape_non_ascii: true }
+    let ascii = std.json.PutStrOptions { escape_del: true, escape_non_ascii: true }
     let out = std.bytes.Bytes.new()
     out.push_str("{")
     for (key, value) in fields {
