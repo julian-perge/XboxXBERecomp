@@ -37,13 +37,25 @@ pub fn build(mut place: live.place.Place, game: Values, case: Option<str>, case_
     for one in limits { tools(game, one).build(place.sdk)? }
 }
 
-priv fn state(name: str, op: str, address: str, value: u64) -> str { "[$name]\ntype = \"u32\"\naddress = $address\nop = \"$op\"\nvalue = $value\n" }
+const PHASE_OF_THE_TRIP: str = "address = 0x00321CF4\noffsets = [0x54, 0x8C]"
 
+priv struct State { name: str, place: str, op: str, value: str }
+
+priv fn State.text(s: State) -> str { "[${s.name}]\ntype = \"u32\"\n${s.place}\nop = \"${s.op}\"\nvalue = ${s.value}\n" }
+
+// But for title and in_play these are the states of https://github.com/julian-perge/bustinout-recomp, tools/states.toml
 priv fn states() -> str {
-    std.text.join([
-        state("title", ">=", "0x00012000", 1), state("in_play", ">=", "0x00012000", 2), state("vehicle_trip", "==", "0x00012004", 1),
-        state("trip_destination", "==", "0x00012008", 1), state("vehicle_arrived", "==", "0x0001200C", 1), state("live_dialogue", "==", "0x00012010", 1),
-    ], "\n")
+    let all = [
+        State { name: "title", place: "address = 0x00012000", op: ">=", value: "1" },
+        State { name: "in_play", place: "address = 0x00012000", op: ">=", value: "2" },
+        State { name: "vehicle_trip", place: PHASE_OF_THE_TRIP, op: "==", value: "3" },
+        State { name: "vehicle_arrived", place: PHASE_OF_THE_TRIP, op: ">=", value: "5" },
+        State { name: "trip_destination", place: "address = 0x00310D3C", op: "!=", value: "0xFFFFFFFF" },
+        State { name: "live_dialogue", place: "address = 0x00322E8C", op: "!=", value: "0" },
+    ]
+    let texts: Vec<str> = []
+    for s in all { texts.push(s.text()) }
+    std.text.join(texts, "\n")
 }
 
 priv fn git(folder: str, words: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
