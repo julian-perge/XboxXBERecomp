@@ -1,0 +1,79 @@
+namespace core.docs
+
+const REPO: str = "owner/game"
+
+priv fn file(path: str, written: str, anchor: str) -> Target { .File { path: path.clone(), written: written.clone(), anchor: anchor.clone() } }
+
+test "a link to a file goes to it from the folder of its document" {
+    assert target_of("docs/a.md", "b.md#c", REPO) == file("docs/b.md", "b.md", "c")
+    assert target_of("docs/a.md", "../src/b.cpp", REPO) == file("src/b.cpp", "../src/b.cpp", "")
+    assert target_of("docs/a.md", "#c", REPO) == file("docs/a.md", "", "c")
+    assert target_of("tools/x/a.md", "https://github.com/owner/game/blob/master/docs/b.md#c", REPO) == file("docs/b.md", "docs/b.md", "c")
+    assert target_of(README, "https://github.com/owner/game/blob/master/docs/b.md", REPO) == file("docs/b.md", "docs/b.md", "")
+}
+
+test "a README has no relative link, and another site is not looked for on the disk" {
+    assert target_of(README, "docs/b.md", REPO) == .RelativeInReadme
+    assert target_of(README, "#c", REPO) == .RelativeInReadme
+    for url in ["https://github.com/other/game/blob/master/docs/b.md", "http://a.test/", "mailto:a@b.test"] { assert target_of(README, url, REPO) == .Outside }
+}
+
+test "headings with the same text get a number, and a taken number is skipped" {
+    let doc = Doc.parse("a.md", "# A\n\n## A\n\n## A-1\n\n## A\n\n### \"\u{c9}\" (x) & `y_z`: 1.2\n")
+    assert doc.anchors == ["a", "a-1", "a-1-1", "a-2", "\u{e9}-x--y_z-12"]
+}
+
+test "the line of a link counts the line ends of code, of breaks and of tags before it" {
+    let doc = Doc.parse("a.md", "\n\n`a` ``over\ntwo`` [x](x) `b` lines\n<b\nid=\"a\"> [a](a) [b\nc](b)\n![c](c)\n\n> [d](d)\n> `e\n> f` [e](e)\n")
+    let lines = [ "${link.line} ${link.target}" for link in doc.links ]
+    assert lines == ["4 x", "6 a", "6 b", "8 c", "10 d", "12 e"]
+}
+
+test "a function that a macro replaces is found once, and the original is none" {
+    let source = "X86_EXTERN_FUNC(__imp__sub_1);\nX86_FUNC(sub_1) {\nX86_FUNC(__imp__sub_1);\n X86_FUNC(sub_2)\nHLE_STDCALL(sub_3, 1)\nHLE_FASTCALL(sub_4, 1)\nHLE_CDECL(sub_5)\nHLE_WRAP(sub_6, 1)\nHLE_WRAP(sub_6, 1)\n"
+    assert replaced(source)? == ["sub_1", "sub_3", "sub_4", "sub_5", "sub_6"]
+}
+
+test "an address is asked once, without its anchor, and its first link names it" {
+    let doc = Doc.parse("docs/a.md", "[a](http://a.test/#x)\n[b](http://a.test/)\n[c](https://b.test/?q)\n[d](mailto:a@b.test) [e](b.md)\n")
+    let asked = [ "${one.place} ${one.url}" for one in addresses([doc]) ]
+    assert asked == ["docs/a.md:1 http://a.test/", "docs/a.md:3 https://b.test/?q"]
+}
+
+test "a status counts only when curl ended as it does after an answer" {
+    assert answer_of(0, "200", "") == .Status(200)
+    assert answer_of(63, "200", "curl: (63) Exceeded the maximum allowed file size") == .Status(200)
+    assert answer_of(47, "302", "curl: (47) Maximum (10) redirects followed") == .Status(302)
+    assert answer_of(7, "000", "curl: (7) Failed to connect\n") == .None("curl: (7) Failed to connect")
+    assert answer_of(52, "302", "curl: (52) Empty reply from server") == .None("curl: (52) Empty reply from server")
+    assert answer_of(0, "", "") == .None("curl ended with 0")
+}
+
+priv fn asked(answer: Answer) -> Asked { Asked { address: Address { url: "http://a.test/", place: "docs/a.md:1" }, answer: answer.clone() } }
+
+test "a page that is gone and a site without an answer are faults, and another status is a note" {
+    let found = external([asked(.Status(200)), asked(.Status(404)), asked(.Status(410)), asked(.Status(403)), asked(.None("why"))])
+    assert found.count == 5
+    assert found.wrong == ["docs/a.md:1: http://a.test/ gives 404", "docs/a.md:1: http://a.test/ gives 410", "docs/a.md:1: http://a.test/ does not answer: why"]
+    assert notes([asked(.Status(200)), asked(.Status(404)), asked(.Status(403)), asked(.None("why"))]) == ["NOTE: docs/a.md:1: http://a.test/ gives 403"]
+}
+
+test "a link to a missing file or heading is a fault, and one to a heading of another file is none" {
+    let docs: Vec<Doc> = [Doc.parse("docs/a.md", "# A\n\n[a](#a) [b](#b) [c](../c.md#c) [d](../c.md#d) [e](gone.md#e) [f](../f.cpp#f)\n")]
+    let found = links(docs, [Doc.parse("c.md", "# C\n")], ["docs/gone.md"], REPO)
+    assert found.count == 6
+    assert found.wrong == ["docs/a.md:3: docs/a.md has no heading #b", "docs/a.md:3: c.md has no heading #d", "docs/a.md:3: gone.md does not exist"]
+    assert linked_files(docs, REPO) == ["docs/a.md", "c.md", "docs/gone.md", "f.cpp"]
+}
+
+test "each line of the README with a character outside ASCII is a fault" {
+    assert ascii("a\n\u{e9}\u{e9}\n\u{7f}\n\u{80}").wrong == ["README.md:2: a character outside ASCII", "README.md:4: a character outside ASCII"]
+    assert ascii("").verdict() == .Fail("it compared nothing")
+}
+
+test "a replaced function without a row is a fault in each file" {
+    let sources = [ core.rules.Source { path: path.clone(), text: "X86_FUNC(sub_1) {\nX86_FUNC(sub_2) {\n" } for path in ["a.cpp", "b.cpp"] ]
+    let found = deviations(sources, "| `sub_1` | |")?
+    assert found.count == 4
+    assert found.wrong == ["a.cpp: sub_2 is replaced, and docs/deviations.md does not name it: add its row", "b.cpp: sub_2 is replaced, and docs/deviations.md does not name it: add its row"]
+}
