@@ -180,25 +180,14 @@ pub fn must_end_well(words: Vec<str>, folder: str) needs { std.sys.Env, std.sys.
     if host.program.instead_in(words, folder)? != 0 { fail core.Problem { why: "${core.release.command_line(words)} failed" } }
 }
 
-priv fn answer(words: Vec<str>, folder: str) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
-    let line = core.release.command_line(words)
-    let command = host.program.command(host.program.Call { words: words.clone(), folder: folder.clone() })?
-    command.stderr = .Inherit
-    let out = std.sys.Process.run_status(command) catch { std.sys.IoError { .. } => fail core.Problem { why: "$line does not start" } }
-    if !(out.status is .Code(0)) { fail core.Problem { why: "$line failed" } }
-    out.stdout.trim()
-}
-
-pub fn Place.macos(p: Place, tag: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+pub fn Place.macos(p: Place, tag: str) needs { host.mac_app.Maker, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let (exe, build) = (p.game.program.clone(), MACOS_BUILD.clone())
     if !host.files.is_file(p.at("$build/$exe"))? { fail core.Problem { why: "no $build/$exe - build first: ./build.sh" } }
-    let tools = "${p.sdk_of(build)?}/tools/macos"
-    let compiler = answer(["uv", "run", "$tools/build_compiler.py"], p.root)?
     host.files.remove(p.at(MACOS_STAGE))?
-    must_end_well([
-        "uv", "run", "$tools/package_app.py", build.clone(), "--program", exe.clone(), "--name", p.game.app.name.clone(), "--identifier", p.game.app.identifier.clone(),
-        "--version", std.text.strip_prefix(tag, "v") ?? tag.clone(), "--configs", "config", "--compiler", compiler, "--out", MACOS_STAGE.clone(),
-    ], p.root)?
+    host.mac_app.Maker.make(p.root, host.mac_app.Wanted {
+        sdk: p.sdk_of(build)?, build, configs: "config", out: MACOS_STAGE
+        app: core.mac_app.App { program: exe.clone(), name: p.game.app.name.clone(), identifier: p.game.app.identifier.clone(), version: std.text.strip_prefix(tag, "v") ?? tag.clone() }
+    })?
     let items = host.archive.below(p.at(MACOS_STAGE), "", [])?
     items.push(host.archive.file(p.at("README.md"), "README.md")?)
     items.append_move(p.manifest("macos", core.launcher_file.MANIFEST)?)

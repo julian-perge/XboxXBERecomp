@@ -58,9 +58,24 @@ priv fn passes(modes: Vec<values.Mode>) -> bool needs { std.sys.Env, std.sys.Std
     !names.contains(std.sys.Env.var("$FAILING_MODE") ?? "")
 }
 
+priv fn answer(words: Vec<str>, folder: str) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } { host.program.must(words, folder, [])?.trim() }
+
+layer TheUvOfTheScene: host.mac_app.Maker needs { std.sys.Env, std.sys.Process } {
+    fn make(root: str, wanted: host.mac_app.Wanted) fails { core.Problem } {
+        let tools = "${wanted.sdk}/tools/macos"
+        let compiler = answer(["uv", "run", "$tools/build_compiler.py"], root)?
+        host.release_pack.must_end_well([
+            "uv", "run", "$tools/package_app.py", wanted.build.clone(), "--program", wanted.app.program.clone(), "--name", wanted.app.name.clone(), "--identifier", wanted.app.identifier.clone(),
+            "--version", wanted.app.version.clone(), "--configs", wanted.configs.clone(), "--compiler", compiler, "--out", wanted.out.clone(),
+        ], root)?
+    }
+}
+
 pub fn run(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let game = game_of(options.game)?
-    host.release.run<core.Problem>(options.command, game, host.files.absolute(".")?) { modes => passes(modes)? } catch { core.Problem { why } => { std.sys.Stdio.eprintln(why); return 1 } }
+    provide { TheUvOfTheScene } {
+        host.release.run<core.Problem>(options.command, game, host.files.absolute(".")?) { modes => passes(modes)? } catch { core.Problem { why } => { std.sys.Stdio.eprintln(why); return 1 } }
+    }
     0
 }
 
