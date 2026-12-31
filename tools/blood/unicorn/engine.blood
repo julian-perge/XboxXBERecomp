@@ -1,0 +1,112 @@
+namespace unicorn
+
+@derive(Copy)
+pub enum Reg { Eax, Ecx, Edx, Ebx, Esp, Ebp, Esi, Edi, Eflags, Eip, Fpcw, Fpsw, Fptag, Mxcsr, Fp { index: u64 }, Xmm { index: u64 } }
+
+/// UC_ERR_EXCEPTION of https://github.com/unicorn-engine/unicorn/blob/2.1.4/include/unicorn/unicorn.h
+pub const EXCEPTION: i32 = 21
+const ARCH_X86: i32 = 4
+const MODE_32: i32 = 4
+const PROT_ALL: u32 = 7
+
+pub struct Refused { pub call: str, pub code: i32 }
+
+@derive(Copy)
+pub struct Step { pub address: u32, pub ecx: u32 }
+
+pub struct Ended { pub code: i32, pub steps: Vec<Step> }
+
+@repr(transparent)
+@derive(Copy)
+pub struct Engine { priv raw: u64 }
+
+pub extern service Unicorn {
+    priv fn uc_open(arch: i32, mode: i32, mut handle: u64) -> i32 = "uc_open"
+    priv fn uc_close(uc: Engine) -> i32 = "uc_close"
+    priv fn uc_mem_map(uc: Engine, address: u64, size: u64, perms: u32) -> i32 = "uc_mem_map"
+    priv fn uc_mem_write(uc: Engine, address: u64, bytes: [u8]) -> i32 = "uc_mem_write"
+    priv fn uc_mem_read(uc: Engine, address: u64, mut bytes: [u8]) -> i32 = "uc_mem_read"
+    priv fn uc_reg_write(uc: Engine, reg: i32, @ptr value: [u8]) -> i32 = "uc_reg_write"
+    priv fn uc_reg_read(uc: Engine, reg: i32, @ptr mut value: [u8]) -> i32 = "uc_reg_read"
+    priv fn record(uc: Engine) -> i32 = "x86_record"
+    priv fn start(uc: Engine, begin: u64, until: u64, count: u64, mut trace: [u32], mut used: u64) -> i32 = "x86_start"
+    priv fn forget_code(uc: Engine, begin: u64, end: u64) -> i32 = "x86_forget_code"
+}
+
+/// The `uc_x86_reg` of https://github.com/unicorn-engine/unicorn/blob/2.1.4/include/unicorn/x86.h
+priv fn Reg.id(reg: Reg) -> i32 {
+    match reg {
+        .Eax => 19, .Ecx => 22, .Edx => 24, .Ebx => 21, .Esp => 30, .Ebp => 20, .Esi => 29, .Edi => 23, .Eflags => 25, .Eip => 26,
+        .Fpcw => 246, .Fpsw => 31, .Fptag => 247, .Mxcsr => 249, .Fp(index) => 82 + index.to_i32(), .Xmm(index) => 122 + index.to_i32(),
+    }
+}
+
+priv fn Reg.size(reg: Reg) -> u64 {
+    match reg { .Fpcw | .Fpsw | .Fptag => 2, .Fp(_) => 10, .Xmm(_) => 16, _ => 4 }
+}
+
+priv fn accepted(call: str, code: i32) fails { Refused } { if code != 0 { fail Refused { call: call.clone(), code } } }
+
+pub fn Engine.open() -> Engine needs { Unicorn } fails { Refused } {
+    let raw: u64 = 0
+    accepted("uc_open", Unicorn.uc_open(ARCH_X86, MODE_32, mut raw))?
+    let engine = Engine { raw }
+    accepted("uc_hook_add", Unicorn.record(engine))?
+    engine
+}
+
+pub fn Engine.close(uc: Engine) needs { Unicorn } fails { Refused } { accepted("uc_close", Unicorn.uc_close(uc))? }
+
+pub fn Engine.map(uc: Engine, address: u64, size: u64) needs { Unicorn } fails { Refused } {
+    accepted("uc_mem_map", Unicorn.uc_mem_map(uc, address, size, PROT_ALL))?
+}
+
+pub fn Engine.write(uc: Engine, address: u64, bytes: [u8]) needs { Unicorn } fails { Refused } {
+    accepted("uc_mem_write", Unicorn.uc_mem_write(uc, address, bytes))?
+}
+
+pub fn Engine.read(uc: Engine, address: u64, size: u64) -> Vec<u8> needs { Unicorn } fails { Refused } {
+    let bytes: Vec<u8> = Vec.filled(size, 0u8)
+    accepted("uc_mem_read", Unicorn.uc_mem_read(uc, address, mut bytes))?
+    bytes
+}
+
+pub fn Engine.set(uc: Engine, reg: Reg, value: [u8]) needs { Unicorn } fails { Refused } requires value.len() == reg.size() {
+    accepted("uc_reg_write", Unicorn.uc_reg_write(uc, reg.id(), value))?
+}
+
+pub fn Engine.set_u32(uc: Engine, reg: Reg, value: u32) needs { Unicorn } fails { Refused } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u32_le(value)
+    uc.set(reg, bytes.into_vec())?
+}
+
+pub fn Engine.set_u16(uc: Engine, reg: Reg, value: u16) needs { Unicorn } fails { Refused } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u16_le(value)
+    uc.set(reg, bytes.into_vec())?
+}
+
+pub fn Engine.get(uc: Engine, reg: Reg) -> Vec<u8> needs { Unicorn } fails { Refused } {
+    let bytes: Vec<u8> = Vec.filled(reg.size(), 0u8)
+    accepted("uc_reg_read", Unicorn.uc_reg_read(uc, reg.id(), mut bytes))?
+    bytes
+}
+
+pub fn Engine.get_u32(uc: Engine, reg: Reg) -> u32 needs { Unicorn } fails { Refused } {
+    let value: u32 = 0
+    let bytes = uc.get(reg)?
+    for i in 0..bytes.len() { value |= bytes[i].to_u32() << (8 * i.to_u32()) }
+    value
+}
+
+pub fn Engine.forget_code(uc: Engine, begin: u64, end: u64) needs { Unicorn } fails { Refused } {
+    accepted("uc_ctl_remove_cache", Unicorn.forget_code(uc, begin, end))?
+}
+
+pub fn Engine.start(uc: Engine, begin: u64, until: u64, limit: u64) -> Ended needs { Unicorn } {
+    let trace: Vec<u32> = Vec.filled(2 * (limit + 1), 0u32)
+    let used: u64 = 0
+    let code = Unicorn.start(uc, begin, until, limit, mut trace, mut used)
+    Ended { code, steps: [Step { address: trace[2 * i], ecx: trace[2 * i + 1] } for i in 0..used / 2] }
+}

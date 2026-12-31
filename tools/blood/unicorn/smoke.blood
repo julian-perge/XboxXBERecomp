@@ -1,0 +1,17 @@
+namespace unicorn.smoke
+
+const CODE: u64 = 0x1000
+const INC_EAX: Vec<u8> = b"\x40"
+
+pub fn after_inc(eax: u32) -> u32 needs { unicorn.Unicorn } fails { unicorn.Refused } {
+    let uc = unicorn.Engine.open()?
+    uc.map(CODE, 0x1000)?
+    uc.write(CODE, INC_EAX)?
+    uc.set_u32(.Eax, eax)?
+    let ended = uc.start(CODE, CODE + INC_EAX.len(), 10)
+    if ended.code != 0 { fail unicorn.Refused { call: "uc_emu_start", code: ended.code } }
+    if ended.steps.len() != 1 { fail unicorn.Refused { call: "the hook of each instruction", code: ended.steps.len().to_i32() } }
+    let out = uc.get_u32(.Eax)?
+    uc.close()?
+    out
+}

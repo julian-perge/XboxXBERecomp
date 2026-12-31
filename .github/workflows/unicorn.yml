@@ -1,0 +1,112 @@
+name: unicorn
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/blood-oracles]
+    paths: [.github/workflows/unicorn.yml]
+permissions:
+  contents: read
+env:
+  TAG: 2.1.4
+  COMMIT: 8028ec436f2d9376525352dd38ed9ed6b9f6be10
+jobs:
+  archive:
+    name: ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: macos-arm64
+            runner: macos-15
+            library: libunicorn.a
+          - target: linux-x64
+            runner: ubuntu-22.04
+            library: libunicorn.a
+          - target: windows-x64
+            runner: windows-2025
+            library: unicorn.lib
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      NAME: unicorn-2.1.4-${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Fetch the pinned source
+        run: |
+          git -c core.autocrlf=false -c advice.detachedHead=false clone --depth 1 --branch "$TAG" https://github.com/unicorn-engine/unicorn.git out/source
+          test "$(git -C out/source rev-parse HEAD)" = "$COMMIT"
+          echo "EPOCH=$(git -C out/source log -1 --format=%ct)" >> "$GITHUB_ENV"
+      - if: runner.os == 'Windows'
+        name: Put the compiler of Visual Studio on PATH
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | Where-Object { $_ -match '^(Path|INCLUDE|LIB|LIBPATH)=' } | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Build the static library twice
+        run: |
+          common=(-DCMAKE_BUILD_TYPE=Release -DUNICORN_ARCH=x86 -DBUILD_SHARED_LIBS=OFF -DUNICORN_LEGACY_STATIC_ARCHIVE=ON -DUNICORN_BUILD_TESTS=OFF -DUNICORN_INSTALL=OFF)
+          case "$RUNNER_OS" in
+            Windows)
+              generator=(-G "NMake Makefiles" -DCMAKE_C_COMPILER=cl -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL "-DCMAKE_C_FLAGS=/Brepro" "-DCMAKE_STATIC_LINKER_FLAGS=/Brepro") ;;
+            macOS)
+              export ZERO_AR_DATE=1 ARCHFLAGS="-arch arm64"
+              generator=(-DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 "-DCMAKE_C_FLAGS=-ffile-prefix-map=$PWD/out/source=unicorn") ;;
+            Linux)
+              generator=("-DCMAKE_C_FLAGS=-ffile-prefix-map=$PWD/out/source=unicorn") ;;
+          esac
+          for turn in first second; do
+            rm -rf out/build
+            cmake -S out/source -B out/build "${generator[@]}" "${common[@]}" > "out/configure-$turn.log" || { cat "out/configure-$turn.log"; exit 1; }
+            cmake --build out/build --parallel 4 > "out/build-$turn.log" 2>&1 || { tail -50 "out/build-$turn.log"; exit 1; }
+            mkdir -p "out/$turn/include" "out/$turn/lib"
+            cp -R out/source/include/unicorn "out/$turn/include/unicorn"
+            cp "out/build/${{ matrix.library }}" "out/$turn/lib/"
+            cp out/source/COPYING out/source/COPYING.LGPL2 out/source/COPYING_GLIB "out/$turn/"
+          done
+      - name: Pack with fixed times, order and owner
+        run: |
+          tar=tar
+          if [ "$RUNNER_OS" = macOS ]; then tar=gtar; fi
+          for turn in first second; do
+            "$tar" --sort=name --mtime="@$EPOCH" --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX --format=ustar \
+              -C "out/$turn" -cf "out/$turn.tar" COPYING COPYING.LGPL2 COPYING_GLIB include lib
+            gzip -9 -n "out/$turn.tar"
+          done
+          mv out/first.tar.gz "out/$NAME.tar.gz"
+          "$tar" -tzvf "out/$NAME.tar.gz"
+      - name: Print the SHA-256
+        run: |
+          sum() { if command -v sha256sum >/dev/null; then sha256sum < "$1" | cut -c1-64; else shasum -a 256 < "$1" | cut -c1-64; fi; }
+          echo "SHA=$(sum "out/$NAME.tar.gz")" >> "$GITHUB_ENV"
+          echo "$NAME.tar.gz $(sum "out/$NAME.tar.gz") $(wc -c < "out/$NAME.tar.gz") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          if cmp "out/$NAME.tar.gz" out/second.tar.gz; then echo "the second build gives the same bytes" | tee -a "$GITHUB_STEP_SUMMARY"
+          else echo "the second build gives other bytes: $(sum out/second.tar.gz)" | tee -a "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ env.NAME }}
+          path: out/${{ env.NAME }}.tar.gz
+          if-no-files-found: error
+      - uses: ./.github/actions/blood
+      - name: Link a Blood program with the archive and run inc eax
+        run: |
+          cp -R tools/blood/unicorn "$RUNNER_TEMP/unicorn"
+          cd "$RUNNER_TEMP/unicorn"
+          entry="        archives: [Archive { target: \"${{ matrix.target }}\", url: \"https://github.com/$GITHUB_REPOSITORY/releases/download/unicorn-2.1.4/$NAME.tar.gz\", sha256: \"$SHA\" }]"
+          awk -v entry="$entry" '/archives:/ { next } { print } /symbols:/ { print entry }' package.blood > with-archive
+          mv with-archive package.blood
+          export BLOOD_PKG_CACHE="$RUNNER_TEMP/packages"
+          mkdir -p "$BLOOD_PKG_CACHE/native/$SHA"
+          tar -xzf "$GITHUB_WORKSPACE/out/$NAME.tar.gz" -C "$BLOOD_PKG_CACHE/native/$SHA"
+          printf %s "$SHA" > "$BLOOD_PKG_CACHE/native/$SHA/.archive-sha256"
+          blood pkg lock
+          blood --frozen build unicorn.main -o inc.exe
+          ./inc.exe
+          test "$(./inc.exe | tr -d '\r')" = "inc eax: 41 becomes 42"
+      - if: runner.os == 'Windows'
+        name: Show the C runtime of the library and of the program
+        run: |
+          MSYS_NO_PATHCONV=1 dumpbin /directives out/first/lib/unicorn.lib | grep -i defaultlib | sort | uniq -c
+          MSYS_NO_PATHCONV=1 dumpbin /dependents "$RUNNER_TEMP/unicorn/inc.exe" | grep -i '\.dll'
