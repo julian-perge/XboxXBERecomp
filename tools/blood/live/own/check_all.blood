@@ -80,6 +80,17 @@ priv fn a_camera_whose_menu_changes(scene: live.speed_game.Scene, place: live.pl
     c.that(first.exit == 0 && second.exit == 0 && second.stdout.contains("VERDICT pass: 5 passed"), "a camera whose menu has the time of its moves: ${live.speed_game.shown(first)} ${live.speed_game.shown(second)}")
 }
 
+/// The walk to the trip takes minutes in a real game, and this speed has failed already.
+priv fn a_limit_that_is_not_saved(scene: live.speed_game.Scene, place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let evidence = "${scene.folder}/evidence"
+    let ended = place.ended(scene.call(["speed", "--evidence", evidence.clone()], [("STAND_IN_FAULT", "keeps-the-limit-before-the-trip")]))?
+    let walks: Vec<str> = []
+    for start in core.record.read(host.files.read_text("$evidence/${core.record.FILE}")?)?.starts { for walk in start.walks ?? [] { walks.push(walk.name.clone()) } }
+    c.equal("the walks of a speed whose limit before the trip was not saved", std.text.join(walks, " "), "play")
+    c.that(ended.exit == 1 && live.speed_game.has_line(ended, "FAIL Game speed.caps: ", "limit 60 before the trip: settings.toml has not fps_cap = 60 and vsync = false"), "a limit that was not saved before the trip: the check ended with ${ended.exit}: ${live.speed_game.wrong_lines(ended)}")
+    c.that(live.speed_game.has_line(ended, "COULD NOT JUDGE Game speed.trip_walk: ", "not reached: the visit ended when speed.caps did not hold"), "the walk to the trip does not say why it was not taken: ${live.speed_game.wrong_lines(ended)}")
+}
+
 pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let (all, few) = (live.speed_game.tools(.Bustinout, .All), live.speed_game.tools(.Bustinout, .Few))
     if c.starts(WHOLE) {
@@ -90,6 +101,7 @@ pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.C
     }
     if c.starts_only_by_its_name("a round with two limits") { a_mode_that_fails_in_the_middle(live.speed_game.Scene.of(place, "two-limits", few)?, place, mut c)? }
     if c.starts("a round after three walks") { a_round_after_three_walks(live.speed_game.Scene.of(place, "three-walks", few)?, place, mut c)? }
+    if c.starts("a limit that is not saved") { a_limit_that_is_not_saved(live.speed_game.Scene.of(place, "not-saved", few)?, place, mut c)? }
     if c.starts("a round that gets SIGTERM") { a_round_that_gets_sigterm(live.speed_game.Scene.of(place, "sigterm", few)?, mut c)? }
     if c.starts("a camera whose menu changes") { a_camera_whose_menu_changes(live.speed_game.Scene.of(place, "camera", few)?, place, mut c)? }
 }

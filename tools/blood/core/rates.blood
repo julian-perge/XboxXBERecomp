@@ -39,14 +39,19 @@ pub fn step_of_the_hud_clock(before: f64, now: f64, turn: f64) -> f64 fails { co
 }
 
 pub fn undisturbed(start: core.record.Start, verdict: core.Verdict) -> core.Verdict {
+    if !(verdict is .Pass(_)) { return verdict.clone() }
+    if ran_beside(start.disturbed ?? []) is .Some(why) { .CouldNotJudge(why) } else { verdict.clone() }
+}
+
+pub fn ran_beside(disturbed: Vec<core.record.Disturbance>) -> Option<str> {
     let beside: Vec<str> = []
-    for one in start.disturbed ?? [] {
-        let when = "at ${fixed(one.at, 0)} s"
-        for program in one.programs { beside.push("$program $when") }
+    for one in disturbed {
+        let pids = one.pids.clone() ?? []
+        for i in 0..one.programs.len() { beside.push("${one.programs[i]} at ${fixed(one.at, 0)} s${if i < pids.len() { " (pid ${pids[i]})" } else { "" }}") }
     }
-    if beside.is_empty() || !(verdict is .Pass(_)) { return verdict.clone() }
+    if beside.is_empty() { return .None }
     let more = if beside.len() == 1 { "" } else { ", and ${beside.len() - 1} more times a program" }
-    .CouldNotJudge("a compiler or a game ran beside the measurement: ${beside[0]}$more")
+    .Some("a compiler or a game ran beside the measurement: ${beside[0]}$more")
 }
 
 priv struct Measured { label: str, at: core.record.AtCap, cap: values.Cap }
@@ -190,9 +195,19 @@ priv fn compare_saved(mut c: Compared, saved: Vec<core.record.SavedSettings>, wh
     let mine = [one.clone() for one in saved if one.when == when]
     c.that(mine.len() == 1, "$when: the settings were saved ${mine.len()} times, not once")
     for one in mine {
-        c.that(one.holds("fps_cap = $setting\nvsync = false"), "$when: settings.toml has not fps_cap = $setting and vsync = false")
+        if why_not_saved(one, setting) is .Some(why) { c.that(false, why) }
     }
     c.saw.push("$when saved")
+}
+
+pub fn why_not_saved(one: core.record.SavedSettings, setting: u64) -> Option<str> {
+    if one.holds("fps_cap = $setting\nvsync = false") { .None } else { .Some("${one.when}: settings.toml has not fps_cap = $setting and vsync = false") }
+}
+
+/// The row that fails when a limit was not saved.
+pub fn row_of_the_limits(check: values.Check) -> Option<str> {
+    for row in check.rows { for leaf in row.leaves() { if leaf is .Speed(.CapSet) { return .Some(row.id.clone()) } } }
+    .None
 }
 
 priv fn compare_answer(mut c: Compared, calls: Vec<core.record.PanelCall>, setting: u64, times: u64, within: values.Seconds) fails { core.Problem } {

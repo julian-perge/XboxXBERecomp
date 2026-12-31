@@ -51,6 +51,59 @@ test "a link that leads to nothing or back to its own folder is refused" {
     }
 }
 
+priv fn link_a_folder(at: str, to: str) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    if std.os.target() is .Windows { host.system.System.link_folder(at, host.files.absolute("${host.files.parent(at)}/$to")?)? } else { host.files.link(at, to)? }
+}
+
+test "a folder that leads back to itself is refused, also through a link inside it and through two folders" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        for name in ["up/a", "below/deep/a", "two/first/a", "two/second/a", "twice/real/a"] { host.files.write("$root/$name", "a")? }
+        let links: Vec<(str, str)> = [("up/up", "."), ("below/deep/up", ".."), ("two/first/other", "../second"), ("two/second/other", "../first"), ("twice/one", "real"), ("twice/two", "real")]
+        for (at, to) in links { link_a_folder("$root/$at", to)? }
+        assert (try copy("$root/up", "$root/copy-1")) is .Err(core.Problem { why }) && why.contains("$root/up/up leads back to $root/up,")
+        assert (try copy("$root/below", "$root/copy-2")) is .Err(core.Problem { why }) && why.contains("$root/below/deep/up leads back to $root/below,")
+        assert (try copy("$root/two", "$root/copy-3")) is .Err(core.Problem { why }) && why.contains("leads back to $root/two/first,")
+        copy("$root/twice", "$root/copy-4")?
+        for name in ["real", "one", "two"] { assert host.files.read_text("$root/copy-4/$name/a")? == "a" }
+    }
+}
+
+@target(os: "macos")
+test "a link that stays inside only through another link does not lead a copy to the source" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        for name in ["parent/source/save/house", "parent/source/d/e/a", "x/a"] { host.files.write("$root/$name", OF_THE_OWNER)? }
+        host.files.link("$root/parent/source/d/e/sub", "../../../../x")?
+        host.files.link("$root/parent/source/alias", "d/e/sub/../parent/source/save")?
+        assert host.files.absolute("$root/parent/source/alias")? == "$root/parent/source/save"
+        copy("$root/parent/source", "$root/parent/stage")?
+        write_into_each("$root/parent/stage/alias")?
+        assert host.files.read_text("$root/parent/stage/alias/house")? == "written by the game"
+        assert is_untouched("$root/parent/source/save", "house")? && is_untouched("$root/x", "a")?
+    }
+}
+
+test "a link that leads out of a stage is named, and one that may lead out is not" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        for name in ["stage/hdd/a", "outside/a"] { host.files.write("$root/$name", "a")? }
+        host.system.System.link_folder("$root/stage/assets", "$root/outside")?
+        refuse_links_that_lead_out("$root/stage", ["assets"])?
+        host.system.System.link_folder("$root/stage/hdd/assets", "$root/outside")?
+        assert (try refuse_links_that_lead_out("$root/stage", ["assets"])) is .Err(core.Problem { why }) && why.contains("$root/stage/hdd/assets is a link that leads out of $root/stage, to $root/outside")
+    }
+}
+
 @target(os: "macos")
 test "a link inside an app stays a link, because the signature holds it" {
     provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
