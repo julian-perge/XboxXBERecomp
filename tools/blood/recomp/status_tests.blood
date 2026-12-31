@@ -24,7 +24,7 @@ const TOOLS_START: str = r#"
     "#
 const TOOLS_END: str = r#"
     if [ "${{ inputs.changes-in }}" = . ]; then
-      git fetch --quiet --depth=2147483647 origin "+refs/heads/*:refs/remotes/origin/*"
+      git fetch --quiet --no-recurse-submodules --depth=2147483647 origin "+refs/heads/*:refs/remotes/origin/*"
       blood --frozen run recomp.main -- rules
     fi
     "#
@@ -53,7 +53,12 @@ priv fn build_yml() -> Vec<core.workflow.Job> {
     out
 }
 
-priv fn system_yml() -> Vec<core.workflow.Job> {
+priv fn parts_in(system: str) -> u64 {
+    for line in system.lines() { if line.starts_with("        part: [") { return std.text.count(line, ",") + 1 } }
+    0
+}
+
+priv fn system_yml(parts: u64) -> Vec<core.workflow.Job> {
     let (blood, compilers) = (does("./.github/actions/blood"), does("./.github/actions/compilers"))
     let tests: Vec<core.workflow.Step> = [blood.clone()]
     for line in lines_of(core.status.in_sdk()) {
@@ -65,7 +70,7 @@ priv fn system_yml() -> Vec<core.workflow.Job> {
     [
         core.workflow.Job { id: "game", matrix: ["game: bustinout-recomp urbz-recomp templates/game"], steps: [game] },
         core.workflow.Job { id: "tests", steps: tests },
-        core.workflow.Job { id: "mutations", matrix: ["part: 1 2 3 4"], steps: [blood, compilers, does(FAULTS)] },
+        core.workflow.Job { id: "mutations", matrix: ["part: ${std.text.join(["$i" for i in 1..=parts], " ")}"], steps: [blood, compilers, does(FAULTS)] },
     ]
 }
 
@@ -113,7 +118,7 @@ priv fn wrong_in(name: str, content: str, wanted: Vec<core.workflow.Job>) -> Vec
 
 priv fn wrong(github: Github) -> Vec<str> {
     let out = wrong_in("build.yml", github.build, build_yml())
-    out.append_cloned(wrong_in("system.yml", github.system, system_yml()))
+    out.append_cloned(wrong_in("system.yml", github.system, system_yml(parts_in(github.system))))
     out.append_cloned(wrong_in("build-game", github.game, build_game()))
     for (name, content) in [("blood", github.blood.clone()), ("compilers", github.compilers.clone())] { out.append_cloned(wrong_in(name, content, [core.workflow.Job { id: "runs" }])) }
     out
@@ -138,8 +143,9 @@ test "a workflow that leaves a check out, or passes over its failure, is refused
             ("    name: tests\n", "    name: tests\n    continue-on-error: true\n"),
             ("    name: tests\n", "    name: tests\n    needs: game\n"),
             ("urbz-recomp, templates/game]", "urbz-recomp]"),
-            ("[1, 2, 3, 4]\n", "[1, 2, 3]\n"),
-            ("[1, 2, 3, 4]\n", "[1, 2, 3, 4]\n        exclude: [part: 4]\n"),
+            ("part: [1, 2, ", "part: [1, 1, "),
+            ("part: [1, 2, ", "part: [2, "),
+            ("part: [1, 2, ", "exclude: [part: 2]\n        part: [1, 2, "),
             ("      - uses: ./sdk/.github/actions/build-game\n", "      - uses: ./sdk/.github/actions/build-game\n        if: matrix.game == 'urbz-recomp'\n"),
             ("matrix.game != 'templates/game' }}\n", "true }}\n"),
             ("permissions:\n", "defaults:\n  run:\n    shell: bash {0}\npermissions:\n"),
