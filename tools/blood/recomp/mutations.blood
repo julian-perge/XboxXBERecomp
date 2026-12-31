@@ -114,7 +114,7 @@ priv fn with_fault(w: Workspace, m: core.mutations.Mutation, folder: str, progra
 @derive(Copy)
 priv enum Side { Clean, Faulty }
 
-priv struct Ran { mutation: str, side: Side, run: core.mutations.Run, ns: u64 }
+priv struct Ran { mutation: core.mutations.Mutation, side: Side, run: core.mutations.Run, ns: u64 }
 
 priv fn ran(w: Workspace, job: Job) -> Vec<Ran> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let start = std.sys.Clock.now()
@@ -122,15 +122,15 @@ priv fn ran(w: Workspace, job: Job) -> Vec<Ran> needs { std.sys.Clock, std.sys.F
         .UnitTestsWithoutFault(mutations) => {
             let run = provide { std.sys.Env.Fixed(w.vars.clone()) } { unit_tests_without_fault(w, mutations) catch { core.Problem { why } => .NoReport(why.clone()) } }
             let ns = std.sys.Clock.now() - start
-            [Ran { mutation: m.name.clone(), side: .Clean, run: m.own_part(run), ns } for m in mutations]
+            [Ran { mutation: m.clone(), side: .Clean, run: m.own_part(run), ns } for m in mutations]
         }
         .WithoutFault(m) => {
             let run = work(w, m, .Clean)
-            [Ran { mutation: m.name.clone(), side: .Clean, run, ns: std.sys.Clock.now() - start }]
+            [Ran { mutation: m.clone(), side: .Clean, run, ns: std.sys.Clock.now() - start }]
         }
         .WithFault(m) => {
             let run = work(w, m, .Faulty)
-            [Ran { mutation: m.name.clone(), side: .Faulty, run, ns: std.sys.Clock.now() - start }]
+            [Ran { mutation: m.clone(), side: .Faulty, run, ns: std.sys.Clock.now() - start }]
         }
     }
 }
@@ -146,7 +146,7 @@ priv fn unit_tests_without_fault(w: Workspace, mutations: Vec<core.mutations.Mut
 priv fn work(w: Workspace, m: core.mutations.Mutation, side: Side) -> core.mutations.Run needs { std.sys.Fs, std.sys.Process } {
     provide { std.sys.Env.Fixed(w.vars.clone()) } {
         try {
-            m.refuse_file_outside_copy(w.files) catch { core.Problem { why } => return .NotPlanted(why.clone()) }
+            if side is .Faulty { m.refuse_file_outside_copy(w.files) catch { core.Problem { why } => return .NotPlanted(why.clone()) } }
             let folder = copy_of(w, m, side)
             copy_workspace(w, folder)?
             if m.check is .Command { words, .. } && words[0] == "compare" { copy_old_tools(w, folder)? }
@@ -160,9 +160,10 @@ priv fn work(w: Workspace, m: core.mutations.Mutation, side: Side) -> core.mutat
 
 priv fn copy_of(w: Workspace, m: core.mutations.Mutation, side: Side) -> str { std.path.join(w.sdk, "$COPIES/${m.name}-${if side is .Clean { "clean" } else { "faulty" }}") }
 
-priv fn again_in_quiet(w: Workspace, m: core.mutations.Mutation, first: Ran) -> Ran needs { std.sys.Clock, std.sys.Process } {
+priv fn again_in_quiet(w: Workspace, first: Ran) -> Ran needs { std.sys.Clock, std.sys.Process } {
     if !(first.run is .Ended(_)) { return first.clone() }
     let start = std.sys.Clock.now()
+    let m = first.mutation.clone()
     let folder = copy_of(w, m, first.side)
     let run = provide { std.sys.Env.Fixed(w.vars.clone()) } {
         try {
@@ -180,11 +181,14 @@ priv fn needs_quiet(m: core.mutations.Mutation) -> bool {
 
 priv fn both_sides(mutations: Vec<core.mutations.Mutation>) -> Vec<Job> {
     let jobs: Vec<Job> = []
+    let clean: Vec<str> = []
     let units = [m.clone() for m in mutations if m.check is .UnitTest(_)]
     if !units.is_empty() { jobs.push(.UnitTestsWithoutFault(units)) }
     for m in mutations {
         jobs.push(.WithFault(m.clone()))
-        if !(m.check is .UnitTest(_)) { jobs.push(.WithoutFault(m.clone())) }
+        if m.check is .UnitTest(_) || clean.contains(m.criterion()) { continue }
+        clean.push(m.criterion())
+        jobs.push(.WithoutFault(m.clone()))
     }
     jobs
 }
@@ -194,8 +198,8 @@ priv fn judged(mutations: Vec<core.mutations.Mutation>, runs: Vec<Ran>, mut crit
     for m in mutations {
         let (clean, faulty, ns): (core.mutations.Run, core.mutations.Run, u64) = (missing.clone(), missing.clone(), 0)
         for one in runs {
-            if one.mutation != m.name { continue }
-            match one.side { .Clean => { clean = one.run.clone() }, .Faulty => { faulty = one.run.clone(); ns = one.ns } }
+            if one.side is .Clean && one.mutation.criterion() == m.criterion() { clean = one.run.clone() }
+            if one.side is .Faulty && one.mutation.name == m.name { faulty = one.run.clone(); ns = one.ns }
         }
         let seconds = std.text.fmt_f64_fixed(ns.to_f64() / 1000000000.0, 1)
         let other_system = m.not_run_here(clean)
@@ -239,10 +243,7 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, 
     let beside_others = std.tasks.for_n_bounded(jobs.len(), std.tasks.Tasks.width()) { i => ran(w, jobs[i]) }
     let runs: Vec<Ran> = []
     for group in beside_others { runs.append_cloned(group) }
-    for m in chosen {
-        if !needs_quiet(m) { continue }
-        for i in 0..runs.len() { if runs[i].mutation == m.name { runs[i] = again_in_quiet(w, m, runs[i]) } }
-    }
+    for i in 0..runs.len() { if needs_quiet(runs[i].mutation) { runs[i] = again_in_quiet(w, runs[i]) } }
     judged(chosen, runs, mut criteria, mut lines)
     host.files.remove(std.path.join(w.sdk, COPIES))?
     core.Report.of(game.GAME.program, criteria, lines)
