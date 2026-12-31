@@ -1,0 +1,54 @@
+namespace host.system
+
+test "this program is in the list of the processes, with its path" {
+    provide { std.sys.Host, System.Native, host.windows.Api } {
+        let pid = std.sys.Process.pid().to_u64()
+        let mine = [process.program.clone() for process in System.processes()? if process.pid == pid]
+        assert mine == [host.files.absolute(std.sys.Process.self_path()?)?]
+    }
+}
+
+test "a copy keeps the time, the links and the right to start" {
+    provide { std.sys.Host, System.Native, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        host.files.copy(std.sys.Process.self_path()?, "$root/from/bin/program")?
+        host.files.write("$root/from/a text", "a text")?
+        host.files.set_modified("$root/from/a text", 0)?
+        let is_posix = !(std.os.target() is .Windows)
+        if is_posix { host.files.link("$root/from/link", "a text")? }
+        System.clone("$root/from", "$root/to")?
+        assert host.files.below("$root/to")? == host.files.below("$root/from")?
+        assert host.files.stat("$root/to/a text")?.modified == host.files.stat("$root/from/a text")?.modified
+        assert host.files.stat("$root/to/bin/program")?.mode == host.files.stat("$root/from/bin/program")?.mode
+        if is_posix { assert host.files.link_target("$root/to/link") == .Some("a text") }
+    }
+}
+
+test "a link to a folder is a link, and its end leaves the folder alone" {
+    provide { std.sys.Host, System.Native, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        host.files.write("$root/folder/a file", "a text")?
+        System.link_folder("$root/a link", "$root/folder")?
+        assert System.is_link("$root/a link")? && !System.is_link("$root/folder")? && !System.is_link("$root/gone")?
+        assert host.files.read_text("$root/a link/a file")? == "a text"
+        assert (try System.remove_link("$root/folder")).is_err()
+        System.remove_link("$root/a link")?
+        assert !host.files.is_taken("$root/a link")? && host.files.read_text("$root/folder/a file")? == "a text"
+    }
+}
+
+test "only Windows asks the windows of a game to end, and only the other systems send a signal" {
+    provide { std.sys.Host, System.Native, host.windows.Api } {
+        let wait = values.Seconds { count: 1.0 }
+        let is_windows = std.os.target() is .Windows
+        let gone: u64 = 4000000
+        assert (try System.ask_to_end(gone, .CloseWindow(wait))).is_ok() == is_windows
+        assert (try System.ask_to_end(gone, .Terminate(wait))).is_err()
+    }
+}

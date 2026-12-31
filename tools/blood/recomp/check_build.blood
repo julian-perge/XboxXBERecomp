@@ -1,5 +1,54 @@
 namespace recomp.check_build
 
-pub fn drive(check: values.Check, place: recomp.check_mode.Place) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } { core.unwritten("P12") }
+const XBE: str = "assets/default.xbe"
+const LOG: str = "build.log"
+const SHOWN_LINES: u64 = 12
 
-pub fn facts(place: recomp.check_mode.Place) -> core.record.Build needs { host.system.System, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { core.unwritten("P12") }
+pub fn drive(check: values.Check, place: recomp.check_mode.Place) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let build = build_of(game.GAME, check, place)?
+    let made = host.ledger.made(place.checkout, place.program)?
+    core.record.Record {
+        version: core.record.VERSION, writer: .Driver, mode: check.mode, system: .here(), game: game.GAME.program, options: [], made: .Some(made), build: .Some(build), starts: [],
+    }
+}
+
+pub fn facts(place: recomp.check_mode.Place) -> core.record.Build needs { host.system.System, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { facts_of(game.GAME, place)? }
+
+priv fn xbe_sha1(checkout: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let xbe = std.path.join(checkout, XBE)
+    if !host.files.is_file(xbe)? { fail core.Problem { why: "$xbe is missing" } }
+    std.enc.hex_str(std.crypto.sha1(host.files.read(xbe)?))
+}
+
+priv fn facts_of(game: values.Game, place: recomp.check_mode.Place) -> core.record.Build needs { host.system.System, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let sha1 = xbe_sha1(place.checkout)?
+    if !host.files.is_file(place.program)? { fail core.Problem { why: "no built program at ${place.program}: run `check build` first" } }
+    let is_built_here = place.program == recomp.check_mode.built_program(game, place.checkout)
+    let build_folder = if is_built_here { host.files.parent(place.program) } else { "" }
+    core.record.Build { exit: .None, xbe_sha1: .Some(sha1), program: .Some(host.system.System.program(place.program, build_folder, game.xbe)?) }
+}
+
+priv fn build(place: recomp.check_mode.Place) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let log = std.path.join(place.folder, LOG)
+    recomp.say("--- ./build.sh (log: $log) ---")?
+    host.files.make_folder(place.folder)?
+    let command = host.program.command(host.program.Call { words: ["./build.sh"], folder: place.checkout.clone() })?
+    command.stdout = .File { path: log.clone() }
+    command.stderr = .MergeStdout
+    let ended = std.sys.Process.run_status(command) catch { std.sys.IoError { .. } => fail core.Problem { why: "${place.checkout}/build.sh does not start" } }
+    let lines = std.text.from_utf8_lossy(host.files.read(log)?).lines()
+    for line in lines[lines.len() - std.num.min(lines.len(), SHOWN_LINES)..] { recomp.say(line)? }
+    match ended.status { .Code(code) => code.to_u64(), .Signal(number) => 128 + number.to_u64(), .Unknown => 255 }
+}
+
+pub fn build_of(game: values.Game, check: values.Check, place: recomp.check_mode.Place) -> core.record.Build needs { host.system.System, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let sha1 = xbe_sha1(place.checkout)?
+    let not_built = core.record.Build { exit: .None, xbe_sha1: .Some(sha1.clone()), program: .None }
+    if !(core.program.judge_xbe(sha1, game.xbe) is .Pass(_)) { return not_built }
+    let builds = false
+    for row in check.rows { if row.judge is .BuildExit { builds = true } }
+    if !builds { return facts_of(game, place)? }
+    let exit = build(place)?
+    if exit != 0 { return core.record.Build { exit: .Some(exit), ..not_built } }
+    core.record.Build { exit: .Some(exit), ..facts_of(game, place)? }
+}
