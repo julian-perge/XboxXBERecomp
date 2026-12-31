@@ -22,6 +22,20 @@ test "both comments of C++, one of them over two lines and one that a backslash 
     assert active("a.h", "// a \\\nb;\nc;\n")? == "......\n..\nc;\n"
 }
 
+test "a comment sign in a text or a character of C++ is none, also in a raw text and beside a number with a quote" {
+    for text in ["\"// b\"", "\"\\\"/* b\"", "R\"(\" // b)\"", "LR\"--(a )\" /* b)--\"", "u8\"// b\"", "'\"'", "'\\''", "L'\"'", "1'000'000", "0xA'B", "1'0"] {
+        assert active("a.cpp", "a($text); // c\nd();\n")? == "a($text); ....\nd();\n"
+        assert active("a.cpp", "a($text) /* c */ + d;\n")? == "a($text) ....... + d;\n"
+    }
+}
+
+test "a text of C++ over two lines is not active, and one that nothing closes ends with its line" {
+    assert active("a.cpp", "a = R\"x(b;\n)\" // c;\n)x\"; d;\n")? == "a = ......\n........\n...; d;\n"
+    assert active("a.cpp", "a = \"b \\\nc\"; d;\n")? == "a = ....\n..; d;\n"
+    assert active("a.cpp", "#error it doesn't work // c\nd; // e\n")? == "#error it doesn't work // c\nd; ....\n"
+    assert active("a.cpp", "// a \\\r\nb;\r\nc;\r\n")?.ends_with("\nc;\r\n")
+}
+
 test "a TOML comment is not active, and a hash in a text is none" {
     assert active("a.toml", "# a = 1\na = \"#2\" # 3\n")? == ".......\na = \"#2\" ...\n"
 }
@@ -37,13 +51,44 @@ test "a remark of a batch file is not active, in every way to write one" {
     assert active("a.bat", "set A=2& rem A=1\nset A=remote\nremove.exe\n")? == "set A=2&........\nset A=remote\nremove.exe\n"
 }
 
+test "quotes and a caret hold a command of a batch file together" {
+    for command in ["set \"A=Mars & Rem\"", "set A=\"M & Rem\"", "echo a ^& rem b", "echo \"a ^\" b \"& rem c\"", "echo \"a & rem b"] {
+        assert active("a.bat", "$command\r\n")? == "$command\r\n"
+    }
+    for command in ["set \"A=1\" &", "set A=\"M & Rem\"&", "echo ^\"a &", "echo \"a^\" &"] {
+        assert active("a.bat", "$command rem \"c")? == "$command......."
+    }
+}
+
 test "both comments of CMake, and a text over two lines, are not active" {
     assert active("CMakeLists.txt", "a(b) # c\n#[[ d\ne ]] f(g)\n#[=[ h ]] i ]=] j(k)\n")? == "a(b) ...\n.....\n.... f(g)\n............... j(k)\n"
     assert active("cmake/a.cmake", "a(\"# b\\\"#\")\nc(\"d\ne\")\nf([[g\nh]])\n")? == "a(\"# b\\\"#\")\nc(..\n..)\nf(...\n...)\n"
 }
 
+test "a comment sign in a text of CMake is none, also in brackets and after a backslash" {
+    for text in ["\"# b\"", "[[# b]]", "[=[ ]] # b]=]", "a\\#b", "\\\"a", "\"a\\\\\""] {
+        assert active("a.cmake", "a($text) # c\nd()\n")? == "a($text) ...\nd()\n"
+    }
+}
+
 test "an HTML comment in Markdown is not active, also when nothing closes it" {
     assert active("a.md", "# a\nb <!-- c\nd --> e\n<!--> f\n<!-- g\nh")? == "# a\nb ......\n..... e\n..... f\n......\n."
+}
+
+test "a comment sign in the code of a Markdown file is none" {
+    for code in ["`<!--` a", "``<!-- ` a``", "```\n<!-- a\n```", "~~~html\n<!-- a -->\n~~~", "    <!-- a", "- a\n\n  ```\n  <!-- b\n  ```", "> `<!--` a", "\\<!-- a"] {
+        assert active("a.md", "$code\n")? == "$code\n"
+        assert active("a.md", "$code\n\nb <!-- c --> d\n")? == "$code\n\nb .......... d\n"
+        assert active("a.md", "$code\r\n\r\n> <!-- c\r\n> d --> e\r\n")?.ends_with("\n> .......\n....... e\r\n")
+    }
+    assert active("a.md", "a <!-- ` --> b ` <!-- c --> d\n")? == "a .......... b ` .......... d\n"
+    assert active("a.md", "`<!-- a -->` <!-- a -->\n")? == "`<!-- a -->` ..........\n"
+}
+
+test "an HTML comment is not active in a heading, a list, a table or another tag" {
+    assert active("a.md", "# a <!-- b -->\n\n- c <!-- d -->\n- e\n")? == "# a ..........\n\n- c ..........\n- e\n"
+    assert active("a.md", "| a | b |\n|---|---|\n| `<!--` | <!-- c --> |\n| d | e |\n")? == "| a | b |\n|---|---|\n| `<!--` | .......... |\n| d | e |\n"
+    assert active("a.md", "<p>\n<!-- a --> b\n</p>\n")? == "<p>\n.......... b\n</p>\n"
 }
 
 test "a file of another kind is refused" {

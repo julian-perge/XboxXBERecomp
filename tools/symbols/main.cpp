@@ -955,13 +955,22 @@ void PrintSigned(const fs::path& out, const std::vector<fs::path>& configs, SigF
             std::fprintf(stderr, "  %s from %s\n", n.c_str(), o.c_str());
 }
 
+bool WriteOrSayWhyNot(const fs::path& out, const std::string& text) {
+    std::ofstream file(out, std::ios::binary);
+    file << text;
+    file.close();
+    if (file) return true;
+    std::fprintf(stderr, "%s cannot be written: is its folder there, and may you write in it?\n", out.string().c_str());
+    return false;
+}
+
 // signatures of every named function of the given titles; the first title that has a name wins
 int Sign(const fs::path& out, const std::vector<fs::path>& configs, const std::set<std::string>& skip) {
     SigFile sf;
     std::map<std::string, std::string> origin;
     for (auto& cp : configs)
         if (!SignTitle(cp, skip, sf, origin)) return 1;
-    std::ofstream(out, std::ios::binary) << SigFileText(sf);
+    if (!WriteOrSayWhyNot(out, SigFileText(sf))) return 1;
     PrintSigned(out, configs, sf, origin);
     return 0;
 }
@@ -1404,8 +1413,8 @@ int Scan(const fs::path& xbe_path, const fs::path& xdk, const fs::path& out, con
     s += "\n# functions the host replaces or calls by name, 0 where the image has none\n[symbols]\n" + Table(symbols);
     s += "\n[data]\n" + Table(data);
     s += AbiTable(abi);
-    if (out.empty()) std::fwrite(s.data(), 1, s.size(), stdout);
-    else std::ofstream(out, std::ios::binary) << s;
+    if (!out.empty()) return WriteOrSayWhyNot(out, s) ? 0 : 1;
+    std::fwrite(s.data(), 1, s.size(), stdout);
     return 0;
 }
 
