@@ -10,9 +10,13 @@ pub struct Tools {
     pub round: host.walker.Round
 }
 
-pub struct Driven { pub start: core.record.Start, pub ended_early: Option<str> }
+pub struct Driven { pub start: core.record.Start, pub ended_early: Option<str>, pub did_all_acts: bool }
+
+pub enum Staging { Filled { contents: host.stage.Contents }, GoesOn { changed: Vec<str>, launcher_script: Option<str> } }
 
 pub const LOG: str = "run.log"
+const SAVED_GAMES: str = "E/UDATA"
+const SETTING_OF_THE_LAUNCHER: str = "skip_launcher"
 const A_CAPTURE_WITHIN: values.Seconds = values.Seconds { count: 30.0 }
 const BETWEEN_TWO_LOOKS: values.Seconds = values.Seconds { count: 0.1 }
 const BETWEEN_TWO_CAPTURES: values.Seconds = values.Seconds { count: 0.2 }
@@ -29,17 +33,42 @@ priv fn states(game: values.Game) -> str needs { std.sys.Env, std.sys.Fs } fails
     host.bridge.states_file() catch { refusal => fail core.Problem { why: refusal.why.clone() } }
 }
 
-pub fn drive(game: values.Game, check: values.Check, visit: values.Visit, contents: host.stage.Contents, empty_stage: host.stage.Stage, round: host.walker.Round, folder: str) -> Driven needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+priv fn set_up(mut stage: host.stage.Stage, staging: Staging, run: values.Run) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    match staging {
+        .Filled(contents) => {
+            stage.wipe()?
+            stage.fill(contents, run.shader_cache.on(.here()))?
+        }
+        .GoesOn { changed, launcher_script } => {
+            let log = match run.log.on(.here()) { .Output(file) => file.clone(), .Written(file) => file.clone() }
+            stage.go_on(host.stage.NextStart { changed: changed.clone(), launcher_script: launcher_script.clone(), old_logs: [log, host.run.PREPARED.clone()] })?
+        }
+    }
+}
+
+priv fn log_of(check: values.Check, visit: values.Visit) -> str { if visit.start == check.visits()[0].start { LOG } else { "${visit.start}.log" } }
+
+pub fn without_private_folders(text: str, checkout: str, home: Option<str>) -> str {
+    let out = text.replace("$checkout/", "").replace(checkout, ".")
+    if home is .Some(folder) && folder.len() > 1 { out.replace(folder, "~") } else { out }
+}
+
+priv fn keep_log(from_path: str, to_path: str, stage: host.stage.Stage) needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let home = std.sys.Env.var_non_empty(if std.os.target() is .Windows { "USERPROFILE" } else { "HOME" })
+    host.files.write(to_path, without_private_folders(std.text.from_utf8_lossy(host.files.read(from_path)?), stage.checkout(), home))?
+}
+
+pub fn drive(game: values.Game, check: values.Check, visit: values.Visit, staging: Staging, mut stage: host.stage.Stage, round: host.walker.Round, folder: str) -> Driven needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let .Some(run) = game.run else { fail core.Problem { why: "the values of ${game.program} do not say how a check runs it" } }
     let states = states(game)?
-    let stage = empty_stage.clone()
-    stage.wipe()?
-    stage.fill(contents, run.shader_cache.on(.here()))?
-    let start = core.record.Start.with_nothing(values.FIRST_START)
-    start.stage = .Some(core.record.Staged { folder: stage.folder(), has_library: .Some(host.files.is_file(stage.library())?) })
-    let running = host.run.start(game, stage, host.run.Start { switches: visit.switches.clone(), kind: host.turn.kind(check.mode) })?
+    set_up(mut stage, staging, run)?
+    let start = core.record.Start.with_nothing(visit.start)
+    start.stage = .Some(core.record.Staged { folder: stage.folder(), has_library: .Some(stage.builds_code_first() || host.files.is_file(stage.library())?) })
+    if visit.hard_disk_of.is_some() { start.has_saved_game = .Some(host.files.is_there(std.path.join(stage.hard_disk(), SAVED_GAMES))?) }
+    let running = host.run.start(game, stage, host.run.Start { switches: visit.switches.clone(), skips_launcher: !visit.settings.contains(SETTING_OF_THE_LAUNCHER), kind: host.turn.kind(check.mode) })?
+    let did_all_acts = false
     let ended: Option<core.run.Broken> = try {
-        visit_it(game, check, run, visit, states, round, folder, mut running, mut start)?
+        did_all_acts = visit_it(game, check, run, visit, states, round, folder, mut running, mut start)?
         .None
     } catch {
         core.Problem { why } => .Some(.Problem(why)),
@@ -50,19 +79,30 @@ pub fn drive(game: values.Game, check: values.Check, visit: values.Visit, conten
     if ended is .Some(.Interrupted(signal)) { fail core.run.Interrupted { signal } }
     start.stopped = .Some(how_it_ended(last.stopped, start.quit))
     start.disturbed = last.disturbed.clone()
+    if stage.builds_code_first() {
+        keep_log(std.path.join(stage.data(), host.run.PREPARED), std.path.join(folder, host.run.PREPARED), stage)?
+        start.prepared = .Some(host.run.PREPARED)
+    }
     if host.files.is_file(written)? {
-        host.files.copy(written, std.path.join(folder, LOG))?
-        start.log = .Some(LOG)
+        let log = log_of(check, visit)
+        keep_log(written, std.path.join(folder, log), stage)?
+        start.log = .Some(log)
         start.renderer = core.old_evidence.renderer(start.calls ?? [], core.log.lines(std.text.from_utf8_lossy(host.files.read(written)?)))
     }
-    Driven { start, ended_early: if ended is .Some(.Problem(why)) { .Some(why.clone()) } else { .None } }
+    Driven { start, ended_early: if ended is .Some(.Problem(why)) { .Some(why.clone()) } else { .None }, did_all_acts }
 }
 
 priv fn how_it_ended(stopped: core.run.Stopped, quit: Option<core.record.Quit>) -> core.run.Stopped {
     if stopped is .Gone(code) && quit is .Some(asked) && asked.code == .Some(code) { .Closed(code) } else { stopped.clone() }
 }
 
-priv fn visit_it(game: values.Game, check: values.Check, run: values.Run, visit: values.Visit, states: str, round: host.walker.Round, folder: str, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+priv fn visit_it(game: values.Game, check: values.Check, run: values.Run, visit: values.Visit, states: str, round: host.walker.Round, folder: str, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let done: u64 = 0
+    while done < visit.acts.len() && !host.acts.needs_the_bridge(visit.acts[done]) {
+        without_the_bridge(visit.acts[done], folder, mut running, mut start)?
+        done += 1
+    }
+    if done == visit.acts.len() { return true }
     let asked = std.sys.Clock.now()
     let hands = host.walker.connect(mut running, run, states) catch {
         core.Problem { why } => {
@@ -74,7 +114,17 @@ priv fn visit_it(game: values.Game, check: values.Check, run: values.Run, visit:
     }
     let panel = host.panel.Panel.of(running.stage(), hands)
     let tools = Tools { game: game.clone(), check: check.clone(), run: run.clone(), folder: folder.clone(), hands, panel, round: round.clone() }
-    for one in visit.acts { if !act(one, mut tools, mut running, mut start)? { return } }
+    for one in visit.acts[done..] { if !act(one, mut tools, mut running, mut start)? { return false } }
+    true
+}
+
+priv fn without_the_bridge(act: values.Act, folder: str, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    match act {
+        .WaitForLine(line) => host.acts.wait_for_line(line, mut running)?,
+        .KeepPicture { picture, file } => host.acts.keep_picture(picture, file, running.stage(), folder, mut start)?,
+        .Build(.LookAtFiles(when)) => host.acts.look_at_files(when, running.stage(), mut start)?,
+        _ => fail core.Problem { why: "nothing drives this act yet" },
+    }
 }
 
 pub fn act(act: values.Act, mut tools: Tools, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
@@ -82,7 +132,10 @@ pub fn act(act: values.Act, mut tools: Tools, mut running: host.run.Running, mut
         .Walk(walk) => walk_or_note_why_not(walk, tools, mut running, mut start)?,
         .Measure(speed) => host.measure.speed(speed, mut tools, mut running, mut start)?,
         .DisplayRows(display) => host.display.rows(display, mut tools, mut running, mut start)?,
-        .WaitForLine { .. } | .Stay { .. } | .NewestCapture { .. } | .KeepPicture { .. } | .Pad { .. } | .Build { .. } | .Turns { .. } | .OpenPauseMenu { .. } => fail core.Problem { why: "nothing drives this act yet" },
+        .WaitForLine { .. } | .KeepPicture { .. } | .Stay { .. } | .NewestCapture { .. } | .Pad { .. } | .Build { .. } | .Turns { .. } | .OpenPauseMenu { .. } => {
+            without_the_bridge(act, tools.folder, mut running, mut start)?
+            true
+        }
         .Frame { .. } | .AskState { .. } | .PauseCaptures { .. } | .Capture { .. } | .WaitForDraws { .. } | .PanelPicture { .. } | .Cursor | .Quit => {
             small(act, mut tools, mut running, mut start)?
             act is .Quit || running.why_it_stopped()?.is_none()
@@ -138,12 +191,12 @@ priv fn ask_state(name: str, state: str, tools: Tools, mut running: host.run.Run
     start.states = .Some(states)
 }
 
-priv fn save_as_png(bmp: str, png: str) needs { std.sys.Fs } fails { core.Problem } {
+pub fn save_as_png(bmp: str, png: str) needs { std.sys.Fs } fails { core.Problem } {
     let picture = image.decode(host.files.read(bmp)?, image.Caps.default()) catch { _ => fail core.Problem { why: "the picture $bmp cannot be read" } }
     host.files.write(png, image.png_encode(picture) catch { _ => fail core.Problem { why: "the picture $bmp cannot be written as $png" } })?
 }
 
-priv fn Tools.time_for(t: Tools, what: core.criteria.Timed) -> values.Seconds fails { core.Problem } { values.Seconds { count: core.criteria.deadline(t.check, what)?.value } }
+pub fn Tools.time_for(t: Tools, what: core.criteria.Timed) -> values.Seconds fails { core.Problem } { values.Seconds { count: core.criteria.deadline(t.check, what)?.value } }
 
 priv fn keep(capture: host.captures.Capture, name: str, seen_after: Option<f64>, folder: str, mut start: core.record.Start) needs { std.sys.Fs } fails { core.Problem } {
     let (file, list) = ("$name.png", "$name.txt")
@@ -176,7 +229,7 @@ priv fn wait_for_draws(name: str, limits: Vec<values.Limit>, tools: Tools, mut r
     }
 }
 
-priv fn send(commands: Vec<str>, mut tools: Tools, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+pub fn send(commands: Vec<str>, mut tools: Tools, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let call = tools.panel.send(commands, mut running, tools.time_for(.Panel)?)?
     let calls = start.panel.clone() ?? []
     calls.push(call.clone())
@@ -185,24 +238,31 @@ priv fn send(commands: Vec<str>, mut tools: Tools, mut running: host.run.Running
 }
 
 priv fn panel_picture(name: str, mut tools: Tools, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
-    if !send(["open"], mut tools, mut running, mut start)? { return }
+    if send(["open"], mut tools, mut running, mut start)? { keep_the_panel(name, tools, mut running, mut start)? }
+}
+
+pub fn keep_the_panel(name: str, tools: Tools, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let .Some(presented) = next_presented(tools, mut running, tools.time_for(.Picture(name.clone()))?)? else { return }
+    save_as_png(presented.bmp, std.path.join(tools.folder, "$name.png"))?
+    start.pictures.push(core.record.Picture { name: name.clone(), file: "$name.png", taken_as: .Present, draws: .None, draw_count: .None, shown: .None, seen_after: .Some(presented.seen_after) })
+}
+
+pub struct Presented { pub bmp: str, pub seen_after: f64 }
+
+pub fn next_presented(tools: Tools, mut running: host.run.Running, within: values.Seconds) -> Option<Presented> needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let folder = running.stage().captures()
     let before = [one.folder.clone() for one in host.captures.begun(folder)?]
     let began = tools.hands.now()
-    let until = began + tools.time_for(.Picture(name.clone()))?.count
+    let until = began + within.count
     loop {
         let is_late = tools.hands.now() >= until
-        let new = [one.clone() for one in host.captures.finished(folder, .All)? if !before.contains(one.folder)]
+        let new = [one.clone() for one in host.captures.finished(folder, tools.run.kept_captures.on(.here()))? if !before.contains(one.folder)]
         let seen_after = tools.hands.now() - began
         if new.len() >= CAPTURES_WITH_THE_PANEL {
-            let presented = std.path.join(new[1].folder, PRESENTED)
-            if host.files.is_file(presented)? {
-                save_as_png(presented, std.path.join(tools.folder, "$name.png"))?
-                start.pictures.push(core.record.Picture { name: name.clone(), file: "$name.png", taken_as: .Present, draws: .None, draw_count: .None, shown: .None, seen_after: .Some(seen_after) })
-                return
-            }
+            let bmp = std.path.join(new[1].folder, PRESENTED)
+            if host.files.is_file(bmp)? { return .Some(Presented { bmp, seen_after }) }
         }
-        if is_late || running.wait_for_end(BETWEEN_TWO_CAPTURES)? is .Ended(_) { return }
+        if is_late || running.wait_for_end(BETWEEN_TWO_CAPTURES)? is .Ended(_) { return .None }
     }
 }
 

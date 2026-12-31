@@ -4,11 +4,15 @@ const SECOND: u64 = 1000000000
 const WAIT_S: u64 = 20
 const SIGKILL: i32 = 9
 const SIGTERM: i32 = 15
+const SIGUSR1: i32 = 30
 const EXIT_AFTER_SIGTERM: u64 = 143
 const SIZE_OF_THE_VOLUME: str = "64m"
 const MORE_THAN_HALF_OF_THE_VOLUME: u64 = 36000000
 
-pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { live.made_up_game.build(mut place)? }
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    live.made_up_game.build(mut place)?
+    live.cxx.compile(mut place, "window", ["-fmodules", "-fcxx-modules"], ["tests/mac_start/window.mm"])?
+}
 
 priv fn app(place: live.place.Place, name: str, xbe: str) -> live.made_up_game.Scene needs { std.sys.Fs } fails { core.Problem } {
     let scene = live.made_up_game.Scene.of(place, name)?
@@ -90,10 +94,44 @@ priv fn a_copy_takes_no_space(place: live.place.Place, mut c: live.checks.Checks
     staged?
 }
 
+priv fn windows_of(place: live.place.Place, pid: u32) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    host.program.must([live.stand_ins.path(place.sdk), "windows", "$pid"], ".", [])?.trim()
+}
+
+const SHOWN: str = "320x200 at 40,60, on the screen"
+const HIDDEN: str = "320x200 at 40,60, not on the screen"
+const A_WINDOW_CHANGES_WITHIN_S: u64 = 5
+
+priv fn windows_after(place: live.place.Place, pid: u32, wanted: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let until = std.sys.Clock.now() + A_WINDOW_CHANGES_WITHIN_S * SECOND
+    loop {
+        let seen = windows_of(place, pid)?
+        if seen == wanted || std.sys.Clock.now() >= until { return seen }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+priv fn a_window_is_listed_with_its_place(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let said = "${place.out}/window.txt"
+    let program = host.program.in_background(host.program.Call { words: [live.cxx.program(place, "window")] }, said)?
+    let seen: Result<(str, str), core.Problem> = try {
+        let _ = text_that_comes(said)?
+        let shown = windows_after(place, program.pid(), SHOWN)?
+        std.sys.Process.kill(program.pid().to_u64(), SIGUSR1) ?? ()
+        (shown, windows_after(place, program.pid(), HIDDEN)?)
+    }
+    program.abort()
+    let (shown, hidden) = seen?
+    c.equal("the window of a program", shown, SHOWN)
+    c.equal("the window of a program that hides it", hidden, HIDDEN)
+    c.equal("a program without a window", windows_of(place, std.sys.Process.pid())?, "")
+}
+
 pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    an_app_builds_its_code_first(place, mut c)?
-    a_driver_that_ends_while_an_app_builds(place, mut c)?
-    live.own.driver_ends.a_sudden_end(place, mut c, "a killed driver in the folder é's", [], .Some(SIGKILL), .Signal(9))?
-    the_screen_stays_on(place, mut c)?
-    a_copy_takes_no_space(place, mut c)?
+    if c.starts("an app builds its code first") { an_app_builds_its_code_first(place, mut c)? }
+    if c.starts("a driver that ends while an app builds") { a_driver_that_ends_while_an_app_builds(place, mut c)? }
+    if c.starts("a killed driver") { live.own.driver_ends.a_sudden_end(place, mut c, "a killed driver in the folder é's", [], .Some(SIGKILL), .Signal(9))? }
+    if c.starts("the screen stays on") { the_screen_stays_on(place, mut c)? }
+    if c.starts("a copy takes no space") { a_copy_takes_no_space(place, mut c)? }
+    if c.starts("a window is listed") { a_window_is_listed_with_its_place(place, mut c)? }
 }

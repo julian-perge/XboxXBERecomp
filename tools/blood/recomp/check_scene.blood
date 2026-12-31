@@ -1,7 +1,7 @@
 namespace recomp.check_scene
 
 pub fn drive(check: values.Check, place: recomp.check_mode.Place) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
-    let .Some(visit) = check.visit else { fail core.Problem { why: "the mode ${check.mode.name()} of ${place.game.program} does not say what to do with the game" } }
+    if check.visit.is_none() { fail core.Problem { why: "the mode ${check.mode.name()} of ${place.game.program} does not say what to do with the game" } }
     let missing = core.criteria.without_a_deadline(check)
     if !missing.is_empty() { fail core.Problem { why: "no row of the mode ${check.mode.name()} limits the time of ${std.text.join(missing, " and of ")}" } }
     let .Some(stage) = place.stage else { fail core.Problem { why: "the mode ${check.mode.name()} has no stage for its game" } }
@@ -14,10 +14,42 @@ pub fn drive(check: values.Check, place: recomp.check_mode.Place) -> core.record
         return record
     }
     recomp.say("The game starts in ${stage.folder()}")?
-    let contents = host.stage.Contents { program: place.program.clone(), settings: .Some(settings(place.game, visit)) }
-    let driven = host.visit.drive(place.game, check, visit, contents, stage, place.round, place.folder)?
-    if driven.ended_early is .Some(why) { recomp.say("The visit ended early: $why")? }
-    core.record.Record { starts: [driven.start.clone()], made: .Some(host.ledger.made_as_before(place.made, place.checkout, place.program)?), ..record }
+    let stage = stage.clone()
+    for one in check.visits() {
+        if record.starts.len() > 0 { recomp.say("The start ${one.start}")? }
+        let driven = host.visit.drive(place.game, check, one, staging(place, one)?, mut stage, place.round, place.folder)?
+        record.starts.push(driven.start)
+        if one.has_other_xbe { stage.wipe()? }
+        if driven.ended_early is .Some(why) { recomp.say("The visit ended early: $why")? }
+        if !driven.did_all_acts { break }
+    }
+    core.record.Record { made: .Some(host.ledger.made_as_before(place.made, place.checkout, place.program)?), ..record }
+}
+
+pub fn staging(place: recomp.check_mode.Place, visit: values.Visit) -> host.visit.Staging needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let launcher_script: Option<str> = if visit.launcher_script.is_empty() { .None } else { .Some("${std.text.join(visit.launcher_script, "\n")}\n") }
+    if visit.code is .OfTheStartBefore { return .GoesOn { changed: visit.changed.clone(), launcher_script } }
+    if !visit.changed.is_empty() { fail core.Problem { why: "the start ${visit.start} changes files of the start before, and its stage is a new one" } }
+    let code: host.stage.Code = if visit.code is .Compiler { .Compiler } else if place.is_of_a_package { .OfThePackage } else { .Library }
+    let keeps_the_defaults = visit.settings.is_empty() && launcher_script.is_some()
+    .Filled(host.stage.Contents {
+        program: place.program.clone(), code, xbe: if visit.has_other_xbe { .Bytes(other_xbe(place.checkout)?) } else { .OfTheOwner }
+        settings: if keeps_the_defaults { .None } else { .Some(settings(place.game, visit)) }, hard_disk: if visit.hard_disk_of is .Some(mode) { .Some(hard_disk_of(place.checkout, mode)?) } else { .None }, launcher_script
+    })
+}
+
+priv fn other_xbe(checkout: str) -> Vec<u8> needs { std.sys.Fs } fails { core.Problem } {
+    let file = "$checkout/assets/default.xbe"
+    let bytes = host.files.read(file)?
+    if bytes.is_empty() { fail core.Problem { why: "$file is empty" } }
+    bytes[bytes.len() - 1] = bytes[bytes.len() - 1] ^ 0xFF
+    bytes
+}
+
+priv fn hard_disk_of(checkout: str, mode: values.Mode) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let folder = host.stage.Stage.of(checkout, mode.name())?.hard_disk()
+    if !host.files.is_there(folder)? { fail core.Problem { why: "no hard disk at $folder: run `recomp check ${mode.name()}` first" } }
+    folder
 }
 
 priv fn settings(game: values.Game, visit: values.Visit) -> str needs { std.sys.Env } { "${visit.settings}${std.sys.Env.var_non_empty("${game.env_prefix}SETTINGS") ?? ""}\n" }

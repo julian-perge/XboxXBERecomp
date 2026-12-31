@@ -16,7 +16,7 @@ pub struct Options {
     package: Option<str>
 }
 
-pub struct Place { pub game: values.Game, pub checkout: str, pub program: str, pub made: core.record.Made, pub stage: Option<host.stage.Stage>, pub folder: str, pub round: host.walker.Round }
+pub struct Place { pub game: values.Game, pub checkout: str, pub program: str, pub made: core.record.Made, pub stage: Option<host.stage.Stage>, pub folder: str, pub round: host.walker.Round, pub is_of_a_package: bool = false }
 
 pub fn check_of(game: values.Game, mode: values.Mode) -> values.Check fails { cli.Usage } {
     let here = values.System.here()
@@ -130,7 +130,7 @@ priv fn judged(game: values.Game, record: core.record.Record, folder: str) -> co
 priv fn drive(check: values.Check, place: Place) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
     match check.mode {
         .Build => recomp.check_build.drive(check, place)?,
-        .Household | .Scene | .Speed => recomp.check_scene.drive(check, place)?,
+        .Household | .Scene | .Speed | .Display => recomp.check_scene.drive(check, place)?,
         _ => fail core.Problem { why: "no part of the port has written the mode ${check.mode.name()} yet" },
     }
 }
@@ -146,7 +146,25 @@ pub fn built_program(game: values.Game, checkout: str) -> str {
     }
 }
 
-priv fn program_of_package(game: values.Game, package: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+const FILES_OF_THE_LINUX_PACKAGE: str = "tools/release/linux-files.txt"
+
+priv fn libraries_in(list: str, program: str) -> Vec<str> fails { core.Problem } {
+    let files: Vec<str> = []
+    for line in list.lines() { if (try std.text.split_once(line.trim(), "/")) is .Ok(parts) { files.push(parts.after.clone()) } }
+    if !files.contains(program) { fail core.Problem { why: "$FILES_OF_THE_LINUX_PACKAGE does not name $program, so it is no list of the files of its package" } }
+    [file.clone() for file in files if file.starts_with("${host.stage.LIBRARIES_OF_A_PACKAGE}/") && !file.ends_with("/")]
+}
+
+priv fn refuse_a_package_without_its_libraries(game: values.Game, checkout: str, program: str) needs { std.sys.Fs } fails { core.Problem } {
+    let package = host.files.parent(program)
+    let missing: Vec<str> = []
+    for library in libraries_in(host.files.read_text(std.path.join(checkout, FILES_OF_THE_LINUX_PACKAGE))?, game.program)? {
+        if !host.files.is_file(std.path.join(package, library))? { missing.push(library.clone()) }
+    }
+    if !missing.is_empty() { fail core.Problem { why: "$package has no ${std.text.join(missing, " and no ")}, which $FILES_OF_THE_LINUX_PACKAGE lists. Build the package in the container of tools/release" } }
+}
+
+priv fn program_of_package(game: values.Game, checkout: str, package: str) -> str needs { std.sys.Fs } fails { core.Problem } {
     let folder = host.files.absolute(package)?
     let name = match values.System.here() { .Macos => "${game.program}.app/Contents/MacOS/${game.program}", .Linux => game.program.clone(), .Windows => "${game.program}.exe" }
     let places: Vec<str> = ["$folder/$name"]
@@ -154,6 +172,7 @@ priv fn program_of_package(game: values.Game, package: str) -> str needs { std.s
     let found: Vec<str> = []
     for place in places { if host.files.is_file(place)? { found.push(place.clone()) } }
     if found.len() != 1 { fail core.Problem { why: "$folder holds $name ${found.len()} times, and an unpacked package holds it once" } }
+    if values.System.here() is .Linux { refuse_a_package_without_its_libraries(game, checkout, found[0])? }
     found[0].clone()
 }
 
@@ -161,7 +180,7 @@ pub fn program(game: values.Game, mode: values.Mode, checkout: str, options: Opt
     let builds_what_it_judges = mode is .Build
     if options.package is .Some(package) {
         if builds_what_it_judges { fail core.Problem { why: "the mode ${mode.name()} judges the program that it builds, so it takes no package" } }
-        return program_of_package(game, package)?
+        return program_of_package(game, checkout, package)?
     }
     if another_program(game, mode, .here()) is .Some(path) { return host.files.absolute(path)? }
     built_program(game, checkout)
@@ -185,6 +204,6 @@ priv fn place(game: values.Game, check: values.Check, checkout: str, options: Op
     let folder = evidence(game, check.mode, checkout, options)?
     Place {
         game: game.clone(), checkout: checkout.clone(), program: program(game, check.mode, checkout, options)?, made: made.clone(), stage,
-        folder: folder.clone(), round: round(game, folder),
+        folder: folder.clone(), round: round(game, folder), is_of_a_package: options.package.is_some(),
     }
 }

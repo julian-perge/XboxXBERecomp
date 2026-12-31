@@ -36,6 +36,11 @@ pub enum Command {
     MacApp(stand_ins.mac_app.Options)
     /// Run a command that builds the compiler of a macOS package, with stand-ins for curl and cmake, and list its calls
     MacCompiler(stand_ins.mac_compiler.Options)
+    /// Say the windows of a program as a check sees them
+    Windows {
+        @cli.Command(positional: true)
+        pid: u64
+    }
 }
 
 priv fn run(command: Command) -> u8 needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem } {
@@ -54,6 +59,17 @@ priv fn run(command: Command) -> u8 needs { host.system.System, std.sys.Clock, s
         .WalkLog(options) => stand_ins.walk_script.follow_log(options)?,
         .MacApp(options) => stand_ins.mac_app.run(options)?,
         .MacCompiler(options) => stand_ins.mac_compiler.run(options)?,
+        .Windows(pid) => say_windows(pid)?,
+    }
+}
+
+priv fn say_windows(pid: u64) -> u8 needs { host.system.System, std.sys.Stdio } fails { core.Problem } {
+    match host.system.System.windows(pid)? {
+        .Listed(windows) => {
+            for one in windows { say("${one.box.width}x${one.box.height} at ${one.box.x},${one.box.y}, ${if one.is_on_screen { "on the screen" } else { "not on the screen" }}\n")? }
+            0
+        }
+        .CannotTell(why) => fail core.Problem { why: why.clone() },
     }
 }
 
@@ -102,7 +118,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
         if stand_ins.guest.TOOLS.to_vec().contains(name) { return stand_ins.guest.tool(name)? }
         if name == stand_ins.game.NAME && !std.os.args().is_empty() { return provide { std.os.Libc } { stand_ins.game.prepare()? } }
         if stand_ins.guest.GAMES.to_vec().contains(name) { return stand_ins.guest.play()? }
-        provide { host.system.System.Native, host.windows.Api } { run(cli.parse_versioned<Command>("stand_ins", "", std.os.args())?)? }
+        provide { host.system.System.Native, host.macos.Api, host.windows.Api } { run(cli.parse_versioned<Command>("stand_ins", "", std.os.args())?)? }
     } catch {
         core.Problem { why } => { std.sys.Stdio.eprintln("the scene is broken: $why"); BROKEN_SCENE }
         usage => { let _ = cli.report(usage); BROKEN_SCENE }

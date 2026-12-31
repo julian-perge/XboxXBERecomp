@@ -1,0 +1,57 @@
+namespace host.acts
+
+const BETWEEN_TWO_LOOKS: values.Seconds = values.Seconds { count: 0.2 }
+const HALF_WRITTEN: str = ".tmp"
+
+pub fn needs_the_bridge(act: values.Act) -> bool {
+    match act {
+        .WaitForLine(_) | .KeepPicture { .. } | .Build(.LookAtFiles(_)) => false,
+        _ => true,
+    }
+}
+
+priv fn stands_there(wanted: values.LogLine, log: [core.log.Line]) -> bool fails { core.Problem } {
+    let from: u64 = 0
+    if wanted.after is .Some(before) {
+        let .Some(at) = core.run.line_with(log, 0, before)? else { return false }
+        from = at + 1
+    }
+    core.run.line_with(log, from, wanted.pattern)?.is_some()
+}
+
+priv fn text(wanted: values.LogLine) -> str { "the log has no line `${wanted.pattern}`${if wanted.after is .Some(before) { " behind the line `$before`" } else { "" }}" }
+
+pub fn wait_for_line(wanted: values.LogLine, mut running: host.run.Running) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let within = if wanted.within is .Some(limit) { limit.value } else { 0.0 }
+    let until = std.sys.Clock.now() + (within * 1000000000.0).to_u64()
+    loop {
+        let is_late = std.sys.Clock.now() >= until
+        let stopped = running.why_it_stopped()?
+        if stands_there(wanted, running.log()?)? { return }
+        if stopped is .Some(why) { fail core.Problem { why: "${text(wanted)}: $why" } }
+        if is_late { fail core.Problem { why: "${text(wanted)} after a wait of ${values.number_text(within)} s" } }
+        let _ = running.wait_for_end(BETWEEN_TWO_LOOKS)?
+    }
+}
+
+pub fn keep_picture(name: str, file: str, stage: host.stage.Stage, folder: str, mut start: core.record.Start) needs { std.sys.Fs } fails { core.Problem } {
+    let captured = std.path.join(stage.captures(), file)
+    let (source, taken_as): (str, core.record.Source) = if host.files.is_file(captured)? { (captured, .Capture) } else { (std.path.join(stage.folder(), file), .Window) }
+    if !host.files.is_file(source)? { return }
+    let png = "$name.png"
+    if source.ends_with(".png") { host.files.copy(source, std.path.join(folder, png))? } else { host.visit.save_as_png(source, std.path.join(folder, png))? }
+    start.pictures.push(core.record.Picture { name: name.clone(), file: png, taken_as, draws: .None, draw_count: .None, shown: .None })
+}
+
+pub fn look_at_files(when: str, stage: host.stage.Stage, mut start: core.record.Start) needs { std.sys.Fs } fails { core.Problem } {
+    let work = stage.work_folder()
+    let has_work_folder = host.files.is_there(work)?
+    let names: Vec<str> = if has_work_folder { host.files.names(work)? } else { [] }
+    let object = if std.os.target() is .Windows { ".obj" } else { ".o" }
+    let objects: u64 = 0
+    for name in names { if name.ends_with(object) { objects += 1 } }
+    let half_written = [name.clone() for name in names if name.ends_with(HALF_WRITTEN)]
+    let files = start.files.clone() ?? []
+    files.push(core.record.FilesSeen { when: when.clone(), library_bytes: host.files.size_behind(stage.library())?, has_stamp: host.files.is_file(stage.stamp())?, objects, half_written, has_work_folder })
+    start.files = .Some(files)
+}
