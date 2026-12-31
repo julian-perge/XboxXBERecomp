@@ -44,7 +44,7 @@ Clone this repository using [Git](https://git-scm.com/).
 Place your extracted game data files in the `assets` folder. `default.xbe` must be there, with the game's folders beside it.
 
 ### 3. Install Dependencies
-Install Visual Studio 2022 with **Desktop development with C++**, **C++ Clang tools for Windows** and **C++ CMake tools for Windows** (`build.bat` offers to add the last two).
+Install Visual Studio 2022 with **Desktop development with C++**, **C++ Clang tools for Windows** and **C++ CMake tools for Windows** (`build.bat` offers to add the last two). The build takes the clang of Visual Studio and no other.
 
 ### 4. Build the Project
 Run `build.bat`. The first build recompiles the game and takes a while. The exe is written to `out\build\release`.
