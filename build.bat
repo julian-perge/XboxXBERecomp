@@ -99,7 +99,7 @@ echo   out\build\release\%GAME_EXE%.exe
 echo.
 if not defined SOMEBODY exit /b 0
 choice /c NY /n /t 600 /d N /m "  Play now? [Y/N] "
-if "%errorlevel%"=="2" start "" /d "%OUT%" "%OUT%\%GAME_EXE%.exe"
+if errorlevel 2 if not errorlevel 3 start "" /d "%OUT%" "%OUT%\%GAME_EXE%.exe"
 exit /b 0
 
 :note_file

@@ -110,15 +110,19 @@ pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.s
     asks_nobody(mut c, run, live.build_scripts.Case { env: [NOBODY], ..plain("nobody at the computer") }, new, 0, "Play now?", " built.\n")?
     let no_clang = live.build_scripts.Case { env: [NOBODY], without: ["$VS_LLVM/clang++.exe", "scoop/clang++.exe", "msys2/clang++.exe"], ..plain("nobody at the computer, and no clang") }
     asks_nobody(mut c, run, no_clang, new, 1, "install the missing components?", "Install by hand")?
-    for (answer, starts_the_game) in [("Y", true), ("N", false), ("1", false), ("-1", false)] { answers(mut c, place, run, new, answer, starts_the_game)? }
+    let fails_beside_a_variable = live.build_scripts.Case { name: "a variable ERRORLEVEL with 0, and no clang", env: [NOBODY, ("ERRORLEVEL", "0")], ..no_clang.clone() }
+    asks_nobody(mut c, run, fails_beside_a_variable, new, 1, "install the missing components?", "Install by hand")?
+    for (answer, starts_the_game) in [("Y", true), ("N", false), ("1", false), ("-1", false)] {
+        answers(mut c, place, run, new, "build.bat: a question that ${if ["Y", "N"].to_vec().contains(answer) { "gets the answer" } else { "is ended with" }} $answer", answer, [], starts_the_game)?
+    }
+    answers(mut c, place, run, new, "build.bat: a variable ERRORLEVEL with 2, and a question that gets the answer N", "N", [("ERRORLEVEL", "2")], false)?
 }
 
 const HAS_SOMEBODY: live.build_scripts.WantedChange = live.build_scripts.WantedChange { old: "\"%SystemRoot%\\System32\\timeout.exe\" /t 0 >nul 2>nul && set", new: "set" }
 /// Without `/wait` the job object of the test ends the game with the script: https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects
 const WAITS_FOR_THE_GAME: live.build_scripts.WantedChange = live.build_scripts.WantedChange { old: "start \"\" /d", new: "start \"\" /wait /d" }
 
-priv fn answers(mut c: live.checks.Checks, place: live.place.Place, run: live.build_scripts.Run, new: str, answer: str, starts_the_game: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    let name = "build.bat: a question that ${if ["Y", "N"].to_vec().contains(answer) { "gets the answer" } else { "is ended with" }} $answer"
+priv fn answers(mut c: live.checks.Checks, place: live.place.Place, run: live.build_scripts.Run, new: str, name: str, answer: str, variables: Vec<(str, str)>, starts_the_game: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     if !c.starts(name) { return }
     let program = live.build_scripts.BUSTIN_OUT.program
     let with_somebody = host.files.read_text(std.path.join(place.sdk, "build.bat"))?.replace("\r\n", "\n")
@@ -127,8 +131,10 @@ priv fn answers(mut c: live.checks.Checks, place: live.place.Place, run: live.bu
     let folder = live.place.native("${run.folder}/answers")
     let system = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
     let base = live.place.native(run.folder)
+    let env: Vec<(str, str)> = [NOBODY, ("STAND_IN_CHOICE", answer.clone()), ("STAND_IN_GAME", program.clone()), ("PATH", "$folder;$base\\msys2;$base\\scoop;$system\\System32;$system")]
+    env.append_cloned(variables)
     let case = live.build_scripts.Case {
-        env: [NOBODY, ("STAND_IN_CHOICE", answer.clone()), ("STAND_IN_GAME", program.clone()), ("PATH", "$folder;$base\\msys2;$base\\scoop;$system\\System32;$system")]
+        env
         files: [("game/sdk/build.bat", with_somebody.replace("\n", "\r\n"))]
         ..plain("")
     }
