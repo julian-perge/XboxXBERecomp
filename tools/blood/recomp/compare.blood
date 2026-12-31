@@ -8,6 +8,8 @@ pub struct Options {
     tool: Option<str>
     /// Write the record of each case that has none, from the output of the old tool
     record: bool
+    /// Time the cases that ask for it, instead of comparing what the tools do
+    time: bool
 }
 
 /// The same terminal for both sides, so that a help text has the same line ends everywhere.
@@ -47,6 +49,15 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, 
             commits,
         }
         recomp.say("${tool.name}: the old tool runs from commit ${tool.commit}, fetched into ${places.sdk}")?
+        if options.time {
+            for case in [case.clone() for case in tool.cases if case.timed] {
+                let want = core.compare.criterion(tool, case)
+                let verdict = timed(case, places) catch { core.Problem { why } => .Fail(why.clone()) }
+                lines.push(core.Line { criterion: want.id.clone(), verdict })
+                criteria.push(want)
+            }
+            continue
+        }
         for case in tool.cases {
             let want = core.compare.criterion(tool, case)
             let verdict = verdict(tool, case, places, options.record) catch { core.Problem { why } => .Fail(why.clone()) }
@@ -109,10 +120,7 @@ priv fn verdict(tool: core.compare.Tool, case: core.compare.Case, places: Places
     let files = inputs(case, places)?
     let input = digest(files)
     let old = side(case, places, files, "old", case.old)?
-    let program = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail core.Problem { why: "this program does not know its own path" } }
-    let words: Vec<str> = [program]
-    for word in case.new { words.push(word.clone()) }
-    let new = side(case, places, files, "new", words)?
+    let new = side(case, places, files, "new", new_words(case)?)?
 
     let folder = if case.needs_game() { std.path.join(places.kept ?? "", tool.name) } else { places.records.clone() }
     let path = std.path.join(folder, "${case.name}.json")
@@ -156,25 +164,62 @@ priv fn changes(before: Map<str, State>, after: Map<str, State>) -> Vec<core.com
     out
 }
 
-/// Runs one side in a new copy of the game folder. The last run counts.
-priv fn side(case: core.compare.Case, places: Places, files: Vec<Input>, name: str, words: Vec<str>) -> core.compare.Side needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    let below = "$RUN/$name"
+/// The words of the new side. Its program is this one.
+priv fn new_words(case: core.compare.Case) -> Vec<str> needs { std.sys.Process } fails { core.Problem } {
+    let words = [std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail core.Problem { why: "this program does not know its own path" } }]
+    for word in case.new { words.push(word.clone()) }
+    words
+}
+
+/// One side in a new copy of the game folder, ready to start.
+priv struct Setting { game: str, start: str, line: Vec<str> }
+
+priv fn setting(case: core.compare.Case, places: Places, files: Vec<Input>, below: str, words: Vec<str>) -> Setting needs { std.sys.Fs } fails { core.Problem } {
     let folder = std.path.join(places.sdk, below)
     host.files.remove(folder)?
     host.files.make_folder(folder)?
     for file in files { host.files.write(std.path.join(folder, file.path), file.bytes)? }
     let (start, game) = if case.start_in is .Game { (folder.clone(), ".") } else { (places.sdk.clone(), below.clone()) }
-    let line = [word.replace("{game}", game).replace("{sdk}", places.sdk) for word in words]
-    for _ in 1..case.runs { let _ = host.program.run(line, start, TERMINAL)? }
+    Setting { game: folder, start, line: [word.replace("{game}", game).replace("{sdk}", places.sdk) for word in words] }
+}
 
-    let before = states(folder)?
+/// Runs both sides in turn, each time in a new copy of the game folder.
+priv fn timed(case: core.compare.Case, places: Places) -> core.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    if case.needs_game() && places.kept.is_none() { return .NotRun(core.compare.NO_GAME) }
+    let files = inputs(case, places)?
+    let words = new_words(case)?
+    let pairs: Vec<(core.compare.Time, core.compare.Time)> = []
+    for _ in 0..core.compare.TIMED_RUNS {
+        let old = time(setting(case, places, files, "$RUN/old", case.old)?)?
+        let new = time(setting(case, places, files, "$RUN/new", words)?)?
+        recomp.say("${case.name}: old ${old.text()}, new ${new.text()}")?
+        pairs.push((old, new))
+    }
+    core.compare.judge_times(pairs)
+}
+
+priv fn time(s: Setting) -> core.compare.Time needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let start = std.sys.Clock.now()
+    match host.program.run(s.line, s.start, TERMINAL)? {
+        .NotStarted(why) => .NotStarted(why.clone()),
+        .Ended(ended) => .Ended { exit: ended.exit, ns: std.sys.Clock.now() - start },
+    }
+}
+
+/// Runs one side in a new copy of the game folder. The last run counts.
+priv fn side(case: core.compare.Case, places: Places, files: Vec<Input>, name: str, words: Vec<str>) -> core.compare.Side needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let below = "$RUN/$name"
+    let s = setting(case, places, files, below, words)?
+    for _ in 1..case.runs { let _ = host.program.run(s.line, s.start, TERMINAL)? }
+
+    let before = states(s.game)?
     // The clock of a file system can stand still for 10 ms. A file that is written again needs a new time.
     std.sys.Clock.sleep(std.time.millis(20))
-    let ended = match host.program.run(line, start, TERMINAL)? {
+    let ended = match host.program.run(s.line, s.start, TERMINAL)? {
         .NotStarted(why) => return .NotStarted(why.clone()),
         .Ended(ended) => ended.clone(),
     }
-    let written = changes(before, states(folder)?)
+    let written = changes(before, states(s.game)?)
     .Ran(core.compare.Ran { exit: ended.exit, stdout: plain_text(ended.stdout, places.sdk, below), stderr: plain_text(ended.stderr, places.sdk, below), written })
 }
 

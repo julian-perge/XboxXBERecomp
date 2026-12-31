@@ -88,3 +88,20 @@ test "only a case with a file from a game may be not run" {
     let kept = Case { files: [File { path: "a.xbe", content: .Kept("a.xbe") }], ..a_case([]) }
     assert criterion(a_tool(), kept).may_skip == .Some(NO_GAME)
 }
+
+priv fn took(ms: u64) -> Time { .Ended { exit: 0, ns: ms * 1000000 } }
+
+test "the new median may equal the old one and may not be above it" {
+    let old: Vec<u64> = [90, 10, 50, 1000, 40]
+    let equal: Vec<u64> = [50, 50, 50, 50, 50]
+    let slower: Vec<u64> = [51, 51, 51, 1, 1]
+    assert judge_times([(took(old[i]), took(equal[i])) for i in 0..5]) == .passed(5)
+    assert judge_times([(took(old[i]), took(slower[i])) for i in 0..5]) == .Fail("the new median is 51.0 ms, above the old one of 50.0 ms")
+}
+
+test "a pair that did not both run, or that ended in two ways, gives no time" {
+    assert fails_with(judge_times([(took(9), took(1)), (.NotStarted("no uv"), took(1))]), "the old tool did not start: no uv")
+    assert fails_with(judge_times([(took(9), took(1)), (took(9), .NotStarted("gone"))]), "the new tool did not start: gone")
+    assert fails_with(judge_times([(took(9), .Ended { exit: 1, ns: 1 })]), "did not do the same work")
+    assert fails_with(judge_times([]), "it compared nothing")
+}

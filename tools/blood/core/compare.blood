@@ -24,6 +24,8 @@ pub struct Case {
     /// How often each side runs in its folder. The last run counts.
     pub runs: u64 = 1
     pub wanted: Vec<Difference> = []
+    /// Whether `compare --time` times it. Both sides must end with the same exit code.
+    pub timed: bool = false
 }
 
 pub enum Input {
@@ -175,4 +177,43 @@ pub fn judge(tool: Tool, case: Case, input_sha256: str, stored: Option<Record>, 
         if want[i] != got[i] { wrong.push("${name_of(PARTS[i])}: ${first_difference(want[i], got[i])}") }
     }
     if wrong.is_empty() { .passed([part.clone() for part in want if !part.is_empty()].len()) } else { .Fail("the new tool differs: ${std.text.join(wrong, "; ")}") }
+}
+
+/// How often `compare --time` runs each side of a case.
+pub const TIMED_RUNS: u64 = 5
+
+/// One timed run of one side.
+pub enum Time { Ended { exit: u64, ns: u64 }, NotStarted { why: str } }
+
+pub fn Time.text(t: Time) -> str {
+    match t { .Ended { ns, .. } => "${std.text.fmt_f64_fixed(ns.to_f64() / 1000000.0, 1)} ms", .NotStarted { .. } => "did not start" }
+}
+
+/// The middle time in milliseconds.
+priv fn median(times: Vec<u64>) -> f64 {
+    let sorted = times.clone()
+    sorted.sort()
+    let half = sorted.len() / 2
+    let ns = if sorted.len() % 2 == 1 { sorted[half].to_f64() } else { (sorted[half - 1] + sorted[half]).to_f64() / 2.0 }
+    ns / 1000000.0
+}
+
+/// Pair i is run i of the old side and run i of the new side. The new median must not be above the old one.
+pub fn judge_times(pairs: Vec<(Time, Time)>) -> core.Verdict {
+    if pairs.is_empty() { return .passed(0) }
+    let old: Vec<u64> = []
+    let new: Vec<u64> = []
+    for (a, b) in pairs {
+        match (a, b) {
+            (.NotStarted(why), _) => return .Fail("the old tool did not start: $why"),
+            (_, .NotStarted(why)) => return .Fail("the new tool did not start: $why"),
+            (.Ended { exit: x, ns: s }, .Ended { exit: y, ns: t }) => {
+                if x != y { return .Fail("the old tool ended with $x and the new one with $y, so they did not do the same work") }
+                old.push(s)
+                new.push(t)
+            }
+        }
+    }
+    let (before, after) = (median(old), median(new))
+    if after > before { .Fail("the new median is ${std.text.fmt_f64_fixed(after, 1)} ms, above the old one of ${std.text.fmt_f64_fixed(before, 1)} ms") } else { .passed(pairs.len()) }
 }
