@@ -55,6 +55,8 @@ const STATUS_PARSER: str = "the text is the one of cli.Command and not of argpar
 const STATUS_SENTENCE: str = "one sentence with the cause, and not a traceback"
 const GIT_SENTENCE: str = "one sentence with the command, its exit code and what git said"
 
+const VALUES_MUST_BE_THERE: str = "only a game that has no Blood values yet may skip its tools, and the old tool let the template skip them too"
+
 const STEPS: [str; 25] = [
     "bustinout-recomp", "bustinout-recomp-copy", "bustinout-recomp-tools-test", "bustinout-recomp-facts", "bustinout-recomp-pins",
     "urbz-recomp", "urbz-recomp-copy", "urbz-recomp-tools-test", "urbz-recomp-facts", "urbz-recomp-pins",
@@ -63,14 +65,14 @@ const STEPS: [str; 25] = [
 ]
 
 @derive(Copy)
-priv enum Values { All, Template, Nobody }
+priv enum Values { All, Template }
 
 priv fn status_report(values: Values, failed: str, why: str) -> str {
     let out = ""
     let (passed, not_run): (u64, u64) = (0, 0)
     let is_over = false
     for step in STEPS {
-        let lacks_values = match values { .All => false, .Template => step.contains("-recomp-"), .Nobody => step.contains("-recomp-") || step.starts_with("template-") }
+        let lacks_values = match values { .All => false, .Template => step.contains("-recomp-") }
         if is_over { out.push("NOT RUN Game status.$step: an earlier step failed\n"); not_run += 1 }
         else if step == failed { out.push("FAIL Game status.$step: $why\n"); is_over = true }
         else if lacks_values { out.push("NOT RUN Game status.$step: this game has no Blood values yet\n"); not_run += 1 }
@@ -122,6 +124,33 @@ priv fn status_case(name: str, s: Scene, wanted: Vec<core.compare.Difference>) -
     }
     core.compare.Case {
         name: name.clone(), input: .Empty, files, start_in: .Game, through: ["sh", "stage.sh", "{sdk}"], systems: [.MacOs], old, new, wanted: wanted.clone(),
+    }
+}
+
+const RUN_IT: str = "\"$$@\"\ncode=$$?\n"
+const SHOW_ONLY_THE_RESULT: str = r#""$@" > all
+code=$?
+grep '^FAIL' all
+grep 'gh api' calls
+rm -rf all bin tools calls out
+exit $code
+"#
+
+priv fn no_values_found(name: str, breaks: str, failed: str) -> core.compare.Case {
+    let whole = status_case(name, Scene { breaks: breaks.clone() }, [])
+    let result = "gh api --silent repos/julian-perge/XboxXBERecomp/statuses/$SHA -f state=STATE -f context=recomp-build/macos -f description=TEXT, in {game}\n"
+    core.compare.Case {
+        files: [if file.path == "stage.sh" { text_file("stage.sh", "${STAGE[..STAGE.find(RUN_IT) ?? 0]}$SHOW_ONLY_THE_RESULT") } else { file.clone() } for file in whole.files],
+        wanted: [
+            exit_becomes(0, 1, VALUES_MUST_BE_THERE),
+            differs(
+                .Stdout,
+                result.replace("STATE", "success").replace("TEXT", "Both games from the real XBE, and the tests"),
+                "FAIL Game status.$failed-copy: it found no Blood values, and $failed must have them\n${result.replace("STATE", "failure").replace("TEXT", "FAIL in $failed")}",
+                VALUES_MUST_BE_THERE,
+            ),
+        ],
+        ..whole
     }
 }
 
@@ -235,7 +264,8 @@ pub fn status() -> core.compare.Tool {
     let cases: Vec<core.compare.Case> = [
         core.compare.Case { timed: true, ..status_case("passes", Scene {}, posts("success", passed)) },
         status_case("games_with_values", Scene { breaks: "" }, posts("success", status_report(.All, "", ""))),
-        status_case("nobody_has_values", Scene { breaks: r#"case "$call" in *"pins --copy "*) exit 4 ;; esac"# }, posts("success", status_report(.Nobody, "", ""))),
+        no_values_found("the_template_finds_no_values", r#"case "$call" in *"pins --copy "*) exit 4 ;; esac"#, "template"),
+        no_values_found("a_game_with_values_finds_none", "case \"$$call\" in *\"pins --copy \"*/urbz-recomp) mkdir -p \"$$STAGE/out/games/urbz-recomp/tools/game\"; echo values > \"$$STAGE/out/games/urbz-recomp/tools/game/values.blood\" ;; esac\n$NO_VALUES_YET", "urbz-recomp"),
         status_case("no_status_with_changes", Scene { changes: CHANGED, words: ["--no-status"] }, [reports_after(LAST_STEP, passed)]),
         status_case("another_folder_of_games", Scene { scene: "mv library other", words: ["--games", "other", "--no-status"] }, [reports_after(LAST_STEP, passed)]),
         status_case("a_later_run", Scene { scene: LATER_RUN }, [

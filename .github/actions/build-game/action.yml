@@ -6,6 +6,9 @@ inputs:
   changes-in:
     description: The checkout whose pull request this is. One that changes only documents skips the build.
     default: .
+  may-lack-values:
+    description: Whether the checks of the tools are left out while tools/game/values.blood is not there.
+    default: 'true'
 runs:
   using: composite
   steps:
@@ -56,14 +59,12 @@ runs:
     - if: steps.changes.outputs.docs_only != 'true'
       shell: bash
       run: |
-        if [ "${{ inputs.changes-in }}" = sdk ]; then
-          code=0
-          (cd sdk && blood --frozen run recomp.main -- pins --copy ..) || code=$?
-          if [ "$code" = 4 ]; then exit 0; fi
-          if [ "$code" != 0 ]; then exit "$code"; fi
-        elif [ ! -f tools/game/values.blood ]; then
+        if [ "${{ inputs.may-lack-values }}" = true ] && [ ! -f tools/game/values.blood ]; then
           echo "not run: this game has no Blood values yet"
           exit 0
+        fi
+        if [ "${{ inputs.changes-in }}" = sdk ]; then
+          (cd sdk && blood --frozen run recomp.main -- pins --copy ..)
         fi
         blood --frozen test
         blood --frozen run recomp.main -- facts --check
