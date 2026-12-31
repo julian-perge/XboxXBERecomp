@@ -14,6 +14,8 @@ pub struct Options {
     /// Put a file into a new folder of the year 2030 after the first question, as `<path>=<text>`
     @cli.Command(value_name: "PATH=TEXT")
     later: Option<str>
+    /// Show the type of a package, which the server in Python takes from a list of the system
+    package_types: bool
     @cli.Command(positional: true, trailing_var_arg: true)
     command: Vec<str>
 }
@@ -41,7 +43,7 @@ priv fn address(mut server: std.sys.IoChild, mut printed: std.bytes.Bytes) -> st
     fail problem("the server gives no address: ${std.text.from_utf8_lossy(printed)}")
 }
 
-priv fn shown(answer: str) -> str {
+priv fn shown(answer: str, package_types: bool) -> str {
     let two = std.text.split_once(answer, "\n\n") ?? std.text.Pair { before: answer.clone(), after: "" }
     let head = two.before.lines()
     let headers: Vec<str> = []
@@ -49,7 +51,7 @@ priv fn shown(answer: str) -> str {
         let name = std.text.ascii_lower_str(line.split(":")[0])
         if name == "server" { continue }
         let value = line[name.len() + 1..].trim()
-        let is_package = name == "content-type" && value.starts_with("application/") && value != "application/json"
+        let is_package = !package_types && name == "content-type" && value.starts_with("application/") && value != "application/json"
         headers.push(if name == "date" { "date: {now}" } else if is_package { "content-type: {package}" } else { "$name: $value" })
     }
     headers.sort()
@@ -79,7 +81,7 @@ priv fn visits(options: Options, folder: str, site: str) needs { std.sys.Env, st
         for word in options.ask[i].split(" ") { words.push(word.replace("{site}", site)) }
         match host.program.start(host.program.Call { words, folder: folder.clone() })? {
             .NoExitCode(why) => fail problem(why),
-            .Ended(ended) => stand_ins.say("== ${options.ask[i]}\n${plain(shown(ended.stdout), site)}")?,
+            .Ended(ended) => stand_ins.say("== ${options.ask[i]}\n${plain(shown(ended.stdout, options.package_types), site)}")?,
         }
     }
 }

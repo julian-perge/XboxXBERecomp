@@ -201,6 +201,8 @@ pub fn launcher_check_file() -> core.compare.Tool {
         unread("manifest_is_cut", "bustinout-linux", ["--write=cut"], "is not JSON in UTF-8: Expecting ',' delimiter: line 670 column 1 (char 14628)", "it is not JSON in UTF-8: at byte 14628 it needs `,` or `}`"),
         unread("manifest_in_utf_16", "bustinout-macos", ["--write=utf-16"], "is not JSON in UTF-8: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte", "it is not JSON in UTF-8: byte 0 is not UTF-8"),
         checked(Checked { name: "manifest_with_a_byte_order_mark", draft: "urbz-windows", scene: ["--write=mark"] }),
+        checked(Checked { name: "manifest_whose_first_format_is_wrong", draft: "urbz-windows", scene: ["--write=wrong-format-first"] }),
+        unfit("manifest_whose_last_format_is_wrong", "urbz-windows", ["--write=wrong-format-last"], ["format: 1 was expected"], "format: 1 was expected"),
         checked(Checked {
             name: "manifest_beside_the_folder_of_a_tarball", draft: "urbz-linux", scene: ["--file=Urbz-linux-x64/recomplauncher.json", "--file=recomplauncher.json={manifest}"],
             broken: [
@@ -217,6 +219,11 @@ pub fn launcher_check_file() -> core.compare.Tool {
         bad_app("app_without_a_list", ["--file=$PLIST"], "missing $PLIST", "missing $PLIST"),
         bad_app("app_with_a_broken_list", ["--file=$PLIST=<plist>"], "cannot read Info.plist", "cannot read Info.plist"),
         bad_app("app_without_a_name", ["--file=$PLIST=<plist><dict/></plist>"], NEEDS_A_NAME, NEEDS_A_NAME),
+        bad_app("app_whose_last_name_is_a_number", ["--file=$PLIST=${plist_of("$NAMED<string>Urbz</string>$NAMED<integer>1</integer>")}"], NEEDS_A_NAME, NEEDS_A_NAME),
+        bad_app("app_whose_last_name_is_empty", ["--file=$PLIST=${plist_of("$NAMED<string>Urbz</string>$NAMED<string/>")}"], NEEDS_A_NAME, NEEDS_A_NAME),
+        checked(Checked { name: "app_whose_first_name_is_a_number", draft: "urbz-macos", scene: ["--file=$PLIST=${plist_of("$NAMED<integer>1</integer>$NAMED<string>Urbz</string>")}"] }),
+        bad_app("app_with_a_key_without_a_value", ["--file=$PLIST=${plist_of("$NAMED$NAMED<string>Urbz</string>")}"], "cannot read Info.plist", "cannot read Info.plist"),
+        bad_app("app_whose_last_dictionary_is_empty", ["--file=$PLIST=<plist><dict>$NAMED<string>Urbz</string></dict><dict/></plist>"], NEEDS_A_NAME, NEEDS_A_NAME),
         bad_app("app_with_a_path_for_a_name", ["--file=$PLIST=${plist("../Urbz")}"], NEEDS_A_NAME, NEEDS_A_NAME),
         bad_app("app_with_the_name_of_no_file", ["--file=$PLIST=${plist("Other")}"], "missing regular file Urbz.app/Contents/MacOS/Other", "missing regular file Urbz.app/Contents/MacOS/Other"),
         bad_app("app_whose_program_may_not_run", ["--mode=100644"], "$IN_APP is not executable", "$IN_APP is not executable"),
@@ -229,6 +236,7 @@ pub fn launcher_check_file() -> core.compare.Tool {
         core.compare.Case { start_in: .Game, ..called_check_file("no_such_package", [], ["none.zip"], [differs(.Stderr, "$NOT_FOUND'none.zip'\n", "none.zip: no such file or folder\n", NO_TRACEBACK)]) },
         core.compare.Case { start_in: .Game, ..called_check_file("no_such_settings", [], ["release/${package_of("urbz-windows")}", "--settings", "none.toml"], [differs(.Stderr, "$NOT_FOUND'none.toml'\n", "none.toml: no such file or folder\n", NO_TRACEBACK)]) },
         called_check_file("settings_are_broken", [text_file("bad.toml", "[bad")], ["{game}/release/${package_of("urbz-windows")}", "--settings={game}/bad.toml"], [differs(.Stderr, "{traceback} tomllib.TOMLDecodeError: Expected ']' at the end of a table declaration (at end of document)\n", "{game}/bad.toml:1: expected ']' to close the table header\n", NO_TRACEBACK)]),
+        called_check_file("settings_with_a_key_twice", [text_file("bad.toml", "a = \"x\"\na = 1\n")], ["{game}/release/${package_of("urbz-windows")}", "--settings={game}/bad.toml"], [differs(.Stderr, "{traceback} tomllib.TOMLDecodeError: Cannot overwrite a value (at line 2, column 6)\n", "{game}/bad.toml:2: duplicate key\n", NO_TRACEBACK)]),
         called_check_file("a_broken_zip", [text_file("bad.zip", "no zip")], ["{game}/bad.zip"], [differs(.Stderr, "{traceback} zipfile.BadZipFile: File is not a zip file\n", "{game}/bad.zip is no .zip that can be read\n", NO_TRACEBACK)]),
         called_check_file("a_broken_tarball", [text_file("bad.tar.zst", "no tar")], ["{game}/bad.tar.zst"], [differs(.Stderr, "{traceback} - method tar: ReadError('truncated header')\n", "{game}/bad.tar.zst is no .tar.zst that can be read\n", NO_TRACEBACK)]),
         called_check_file("no_package", [], [], [differs(.Stderr, "${CHECK_USAGE}check_file.py: error: the following arguments are required: package\n", "error: the following required arguments were not provided:\n  <PACKAGE>\n\n$CHECK_TRY", OTHER_PARSER)]),
@@ -258,7 +266,11 @@ const PLIST: str = "Urbz.app/Contents/Info.plist"
 const IN_APP: str = "Urbz.app/Contents/MacOS/Urbz"
 const NEEDS_A_NAME: str = "Info.plist needs a file name in CFBundleExecutable"
 
-priv fn plist(executable: str) -> str { "<plist><dict><key>CFBundleExecutable</key><string>$executable</string></dict></plist>" }
+const NAMED: str = "<key>CFBundleExecutable</key>"
+
+priv fn plist_of(entries: str) -> str { "<plist><dict>$entries</dict></plist>" }
+
+priv fn plist(executable: str) -> str { plist_of("$NAMED<string>$executable</string>") }
 
 priv fn other_file(name: str, draft: str, package: Option<str>, scene: Vec<str>, why: str) -> core.compare.Case {
     checked(Checked { name: name.clone(), draft: draft.clone(), package: package.clone(), scene: scene.clone(), broken: [broken("release_file", ["release file: $why"], why)] })
