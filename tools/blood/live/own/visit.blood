@@ -32,17 +32,18 @@ pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.s
 }
 
 priv fn build_the_tools_as_a_game_does(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    let game = place.new_folder("game")?
+    let one_place_for_a_warm_build = std.path.join(std.sys.Env.var_non_empty(live.place.BUILT) ?? place.sdk, "out/tools-of-a-game")
+    host.files.make_folder(one_place_for_a_warm_build)?
+    let lock = std.sys.Fs.lock_path(std.path.join(one_place_for_a_warm_build, "build")) catch { std.sys.IoError { path, .. } => fail core.Problem { why: "$path: no lock for the build of the tools" } }
+    defer std.sys.Fs.Lock.release(move lock)
+    let game = std.path.join(one_place_for_a_warm_build, "game")
+    host.files.remove(game)?
     let walks = host.files.read_text("${place.sdk}/tools/blood/stand_ins/walks.blood")?
     host.files.write("$game/tools/game/walks.blood", walks.replace("namespace stand_ins.walks", "namespace game.walks"))?
     for (from_path, to_path) in [("templates/game/workspace.blood", "workspace.blood"), ("templates/game/tools/game/package.blood", "tools/game/package.blood"), ("tests/visit/values.blood", "tools/game/values.blood"), ("package.lock", "package.lock")] {
         host.files.copy("${place.sdk}/$from_path", "$game/$to_path")?
     }
     host.files.copy_folder("${place.sdk}/tools/blood", "$game/sdk/tools/blood", "")?
-    let shared = std.path.join(std.sys.Env.var_non_empty(live.place.BUILT) ?? place.sdk, "out")
-    host.files.make_folder(shared)?
-    let memory_for_one_build = std.sys.Fs.lock_path(std.path.join(shared, "build-of-a-game")) catch { std.sys.IoError { path, .. } => fail core.Problem { why: "$path: no lock for the build of the tools" } }
-    defer std.sys.Fs.Lock.release(move memory_for_one_build)
     place.must(host.program.Call { words: ["blood", "--frozen", "build", "recomp.main", "-o", live.cxx.program(place, CHECKER)], folder: game })?
 }
 
@@ -143,11 +144,12 @@ priv fn a_driver_that_gets_sigterm(place: live.place.Place, mut c: live.checks.C
     let driver = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail core.Problem { why: "the check does not start" } }
     let game = pid_in("${scene.stage("household")}/game.pid") catch { core.Problem { why } => { driver.abort(); fail core.Problem { why: why.clone() } } }
     std.sys.Clock.sleep(std.time.millis(500))
-    std.sys.Process.kill(driver.pid().to_u64(), SIGTERM) catch { std.os.Errno { .. } => {} }
+    let is_told = (try std.sys.Process.kill(driver.pid().to_u64(), SIGTERM)).is_ok()
     let exit = driver.wait_within(WAIT_S * SECOND) ?? .None
     driver.abort()
     let is_left = live.made_up_game.lives(game)
     if is_left { live.made_up_game.kill(game) }
+    c.that(is_told, "the check ended before it got SIGTERM, so this shows nothing")
     c.that(!is_left, "a check that gets SIGTERM in a walk leaves its game")
     c.that(exit == .Some(.Code(143)), "a check that gets SIGTERM in a walk does not end with 143")
     c.that(!host.files.is_there("${scene.stage("household")}/game.pid")? && !host.files.is_there("${scene.evidence()}/${core.record.FILE}")?, "a check that gets SIGTERM in a walk leaves the pid of its game or a record")
