@@ -10,11 +10,27 @@ pub struct Ledger {
     pub wrong_flags: Map<str, u32>
 }
 
-priv fn texts(table: toml.Value, key: str) -> Vec<str> fails { core.Problem } {
-    let .Some(values) = table.get_array(key) else { return [] }
+priv fn wrong_type(of: str, key: str, wanted: str) -> core.Problem { core.Problem { why: "known_mismatches.toml: `$key` of $of must be $wanted" } }
+
+priv fn entries(ledger: toml.Value, kind: str) -> Vec<toml.Value> fails { core.Problem } {
+    let out: Vec<toml.Value> = match ledger.get(kind) {
+        .None => [],
+        .Some(.Array(items)) => items.clone(),
+        .Some(_) => fail wrong_type("the file", kind, "a list of tables"),
+    }
+    for entry in out { if !(entry is .Table(_)) { fail wrong_type("the file", kind, "a list of tables") } }
+    out
+}
+
+priv fn texts(entry: toml.Value, of: str, key: str) -> Vec<str> fails { core.Problem } {
+    let values: Vec<toml.Value> = match entry.get(key) {
+        .None => [],
+        .Some(.Array(items)) => items.clone(),
+        .Some(_) => fail wrong_type(of, key, "a list of texts"),
+    }
     let out: Vec<str> = []
     for value in values {
-        let .Str(text) = value else { fail core.Problem { why: "known_mismatches.toml: `$key` holds something that is no text" } }
+        let .Str(text) = value else { fail wrong_type(of, key, "a list of texts") }
         out.push(text.clone())
     }
     out
@@ -28,28 +44,42 @@ priv fn flag_named(name: str) -> u32 fails { core.Problem } {
 pub fn Ledger.parse(text: str, platform: str) -> Ledger fails { core.Problem } {
     let table = toml.parse(text) catch { toml.Error { line, msg, .. } => fail core.Problem { why: "known_mismatches.toml:$line: $msg" } }
     let out = Ledger { known: [], wrong_runs: Set.new(), wrong_flags: Map.new() }
-    for entry in table.get_array("oracle_defect") ?? [] {
-        for run in texts(entry, "runs")? { let _ = out.wrong_runs.insert(run.clone()) }
-        for mnemonic in texts(entry, "instructions")? {
+    let defects = entries(table, "oracle_defect")?
+    for i in 0..defects.len() {
+        let (entry, of) = (defects[i].clone(), "oracle_defect ${i + 1}")
+        if entry.get("reason").is_some() && entry.get_str("reason").is_none() { fail wrong_type(of, "reason", "a text") }
+        for run in texts(entry, of, "runs")? { let _ = out.wrong_runs.insert(run.clone()) }
+        let (instructions, names) = (texts(entry, of, "instructions")?, texts(entry, of, "flags")?)
+        if !instructions.is_empty() && names.is_empty() { fail core.Problem { why: "known_mismatches.toml: $of has `instructions` without `flags`" } }
+        for mnemonic in instructions {
             let flags = out.wrong_flags.lookup_str(mnemonic) ?? 0
-            for name in texts(entry, "flags")? { flags |= flag_named(name)? }
+            for name in names { flags |= flag_named(name)? }
             out.wrong_flags.insert(mnemonic.clone(), flags)
         }
     }
-    for entry in table.get_array("known") ?? [] {
-        let (.Some(issue), .Some(summary)) = (entry.get_int("issue"), entry.get_str("summary")) else { fail core.Problem { why: "known_mismatches.toml: an entry has no issue or no summary" } }
-        let only_on = entry.get_str("platform")
-        if only_on is .Some(name) {
-            if !PLATFORMS.contains(name) { fail core.Problem { why: "known #$issue names the platform '$name': the platforms are ${std.text.join(PLATFORMS, " and ")}" } }
+    let known = entries(table, "known")?
+    for i in 0..known.len() {
+        let entry = known[i].clone()
+        let .Some(issue) = entry.get_int("issue") else { fail wrong_type("known ${i + 1}", "issue", "a whole number") }
+        let of = "known #$issue"
+        let .Some(summary) = entry.get_str("summary") else { fail wrong_type(of, "summary", "a text") }
+        let keys = texts(entry, of, "keys")?
+        if keys.is_empty() { fail core.Problem { why: "$of has no keys" } }
+        let snippets = texts(entry, of, "snippets")?
+        for pattern in [std.text.join(keys, " "), std.text.join(snippets, " ")] {
+            if pattern.contains("[") { fail core.Problem { why: "$of: a pattern knows only * and ?, not `$pattern`" } }
+        }
+        let sign_bits_only = match entry.get("sign_bits_only") {
+            .None => false,
+            .Some(.Bool(yes)) => yes,
+            .Some(_) => fail wrong_type(of, "sign_bits_only", "true or false"),
+        }
+        if entry.get("platform") is .Some(only_on) {
+            let (name, shown) = if only_on is .Str(given) { (given.clone(), "'$given'") } else { ("", toml.encode_json(only_on, false)) }
+            if !PLATFORMS.contains(name) { fail core.Problem { why: "$of names the platform $shown: the platforms are ${std.text.join(PLATFORMS, " and ")}" } }
             if name != platform { continue }
         }
-        let keys = texts(entry, "keys")?
-        if keys.is_empty() { fail core.Problem { why: "known #$issue has no keys" } }
-        let snippets = texts(entry, "snippets")?
-        for pattern in [std.text.join(keys, " "), std.text.join(snippets, " ")] {
-            if pattern.contains("[") { fail core.Problem { why: "known #$issue: a pattern knows only * and ?, not `$pattern`" } }
-        }
-        out.known.push(Known { issue, summary, keys, snippets, sign_bits_only: entry.get_bool("sign_bits_only") ?? false })
+        out.known.push(Known { issue, summary, keys, snippets, sign_bits_only })
     }
     out
 }

@@ -118,35 +118,51 @@ priv fn number_in(value: std.json.Value, name: str) -> i64 fails { core.Problem 
     number
 }
 
-priv fn number_or(value: std.json.Value, name: str, other: i64) -> i64 fails { core.Problem } {
-    if core.json.field(value, name) is .Null { other } else { number_in(value, name)? }
+priv fn text_in(value: std.json.Value, name: str) -> str fails { core.Problem } {
+    let .Some(text) = core.json.field(value, name).as_str() else { fail core.Problem { why: "the case has no text `$name`" } }
+    text
+}
+
+priv fn list_in(value: std.json.Value, name: str) -> Vec<std.json.Value> fails { core.Problem } {
+    let list = core.json.field(value, name)
+    if !list.is_array() { fail core.Problem { why: "the case has no list `$name`" } }
+    core.json.items(list)
+}
+
+priv fn registers_in(value: std.json.Value, name: str) -> Vec<str> fails { core.Problem } {
+    let list = list_in(value, name)?
+    if list.len() != 8 { fail core.Problem { why: "`$name` of the case has ${list.len()} registers, not 8" } }
+    let out: Vec<str> = []
+    for register in list {
+        let .Some(text) = register.as_str() else { fail core.Problem { why: "`$name` of the case has a register that is no text" } }
+        if text.is_empty() { fail core.Problem { why: "`$name` of the case has an empty register" } }
+        out.push(text)
+    }
+    out
 }
 
 priv fn low_bits(value: i64) -> u32 { (value.cast_unsigned() & 0xFFFFFFFF).to_u32() }
 
 pub fn parse_case(text: str) -> Case fails { core.Problem } {
     let data = core.json.parse(text) catch { std.json.Bad { .. } => fail core.Problem { why: "the case is no JSON" } }
-    let (.Some(name), .Some(code)) = (core.json.field(data, "name").as_str(), core.json.field(data, "code").as_str()) else { fail core.Problem { why: "the case has no `name` or no `code`" } }
+    let (name, code) = (text_in(data, "name")?, text_in(data, "code")?)
     let (state, extra) = (core.json.field(data, "state"), core.json.field(data, "oracle"))
     let words: Vec<u32> = []
     for reg in REGS { words.push(low_bits(number_in(state, reg)?)) }
     let input = Input { label: "state of the case", regs: Regs.of_words(words), flags: low_bits(number_in(state, "eflags")?) & MODELLED_FLAGS }
-    input.fill = low_bits(number_or(extra, "fill", 0)?)
-    input.fcw = low_bits(number_or(extra, "fcw", DEFAULT_FCW.to_i64())?)
-    let xmm = core.json.texts(core.json.field(extra, "xmm"))
-    let mm = core.json.texts(core.json.field(extra, "mm"))
-    if !xmm.is_empty() { input.xmm = [xmm_of(x)? for x in xmm] }
-    if !mm.is_empty() { input.mm = [number_of_hex(m)? for m in mm] }
-    if input.xmm.len() != 8 || input.mm.len() != 8 { fail core.Problem { why: "the case has ${input.xmm.len()} xmm and ${input.mm.len()} mm registers, not 8" } }
-    for block in core.json.items(core.json.field(data, "memory")) {
-        let bytes = bytes_of_hex(core.json.field(block, "data").as_str() ?? "")?
+    input.fill = low_bits(number_in(extra, "fill")?)
+    input.fcw = low_bits(number_in(extra, "fcw")?)
+    input.xmm = [xmm_of(x)? for x in registers_in(extra, "xmm")?]
+    input.mm = [number_of_hex(m)? for m in registers_in(extra, "mm")?]
+    for block in list_in(data, "memory")? {
+        let bytes = bytes_of_hex(text_in(block, "data")?)?
         let address = low_bits(number_in(block, "address")?)
         if address < DATA || address.to_u64() + bytes.len() > (DATA + DATA_SIZE).to_u64() { fail core.Problem { why: "the case has memory at ${hex(address.to_u64())}, outside of the data area" } }
         let is_zero = true
         for byte in bytes { if byte != 0 { is_zero = false } }
         if input.fill != 0 || !is_zero { input.patches.push(Patch { address, bytes }) }
     }
-    let tolerance = core.json.field(extra, "tol").as_f64() ?? 0.0
+    let .Some(tolerance) = core.json.field(extra, "tol").as_f64() else { fail core.Problem { why: "the case has no number `tol`" } }
     Case { name: "case/$name", source: .CaseFile, code: bytes_of_hex(code)?, tolerance, inputs: [input] }
 }
 

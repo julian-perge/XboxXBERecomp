@@ -1,0 +1,340 @@
+namespace x86_oracle
+
+@derive(Copy, Eq)
+priv enum Wrong { Nothing, Inc, SignFlag, ControlWord, Crash, Hang, Silence }
+
+priv struct Cpu {
+    regs: Vec<u32>
+    flags: u32
+    fcw: u32
+    memory: Vec<u8>
+    steps: Vec<core.emulator.Step> = []
+}
+
+const INC_EAX: u8 = 0x40
+const NOP: u8 = 0x90
+const FLD: Vec<u8> = [0xD9, 0x00]
+const FISTP: Vec<u8> = [0xDB, 0x58, 0x04]
+
+priv fn word_at(memory: [u8], address: u32) -> u32 {
+    let at = (address - core.x86.DATA).to_u64()
+    let out = 0u32
+    for i in 0..4u64 { out |= memory[at + i].to_u32() << (8 * i.to_u32()) }
+    out
+}
+
+/// The rounding control of https://cdrdv2-public.intel.com/825743/325462-sdm-vol-1-2abcd-3abcd-4.pdf, volume 1, table 4-8
+priv fn rounded(value: f64, fcw: u32) -> f64 {
+    match (fcw >> 10) & 3 { 0 => value.round_ties_even(), 1 => value.floor(), 2 => value.ceil(), _ => value.trunc() }
+}
+
+@overflow(wrap)
+priv fn Cpu.run(mut cpu: Cpu, code: [u8], begin: u32, wrong: Wrong) -> u32 {
+    let loaded = 0.0f64
+    let at = 0u64
+    while at < code.len() {
+        cpu.steps.push(core.emulator.Step { address: begin + at.to_u32(), ecx: cpu.regs[1] })
+        if code[at] == INC_EAX {
+            cpu.regs[0] += if wrong == .Inc { 2 } else { 1 }
+            let value = cpu.regs[0]
+            let ones = 0u32
+            for bit in 0..8u32 { ones += value >> bit & 1 }
+            cpu.flags = cpu.flags & (core.x86.CF | core.x86.DF)
+            if ones % 2 == 0 { cpu.flags |= core.x86.PF }
+            if value == 0 { cpu.flags |= core.x86.ZF }
+            if value >> 31 == 1 { cpu.flags |= core.x86.SF }
+            if value == 0x80000000 { cpu.flags |= core.x86.OF }
+            if wrong == .SignFlag { cpu.flags ^= core.x86.SF }
+            at += 1
+        } else if code[at] == NOP {
+            at += 1
+        } else if code[at..].starts_with(FLD) {
+            loaded = f32.from_bits(word_at(cpu.memory, cpu.regs[0])).to_f64()
+            at += FLD.len()
+        } else if code[at..].starts_with(FISTP) {
+            let value = rounded(loaded, if wrong == .ControlWord { core.x86.DEFAULT_FCW } else { cpu.fcw }).to_u32()
+            let to = (cpu.regs[0] + 4 - core.x86.DATA).to_u64()
+            for i in 0..4u64 { cpu.memory[to + i] = (value >> (8 * i.to_u32()) & 0xFF).to_u8() }
+            at += FISTP.len()
+        } else { break }
+    }
+    begin + at.to_u32()
+}
+
+layer FewInstructions: core.x86.Decoder {
+    fn at(code: [u8], address: u64) -> Option<core.x86.Insn> {
+        let rest = code[address..]
+        let at = address.to_u32()
+        if rest[0] == INC_EAX {
+            let defines = core.x86.PF | core.x86.ZF | core.x86.SF | core.x86.OF
+            return .Some(core.x86.Insn { address: at, size: 1, mnemonic: "inc", text: "eax", operands: [.Register { name: "eax", bits: 32 }], defines })
+        }
+        if rest[0] == NOP { return .Some(core.x86.Insn { address: at, size: 1, mnemonic: "nop" }) }
+        if rest.starts_with(FLD) { return .Some(core.x86.Insn { address: at, size: 2, mnemonic: "fld", text: "dword ptr [eax]", operands: [.Memory { bits: 32 }] }) }
+        if rest.starts_with(FISTP) { return .Some(core.x86.Insn { address: at, size: 3, mnemonic: "fistp", text: "dword ptr [eax + 4]", operands: [.Memory { bits: 32 }] }) }
+        .None
+    }
+}
+
+priv struct Emulator { registers: Map<str, Vec<u8>>, code: Vec<u8>, data: Vec<u8> }
+
+priv fn name_of(reg: core.emulator.Reg) -> str {
+    match reg {
+        .Eax => "0", .Ecx => "1", .Edx => "2", .Ebx => "3", .Esp => "4", .Ebp => "5", .Esi => "6", .Edi => "7",
+        .Eflags => "eflags", .Eip => "eip", .Fpcw => "fpcw", .Fpsw => "fpsw", .Fptag => "fptag", .Mxcsr => "mxcsr", .Fp(i) => "fp$i", .Xmm(i) => "xmm$i",
+    }
+}
+
+priv fn number_of(bytes: [u8]) -> u32 {
+    let out = 0u32
+    for i in 0..bytes.len() { out |= bytes[i].to_u32() << (8 * i.to_u32()) }
+    out
+}
+
+priv fn bytes_of(value: u32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(value)
+    out.into_vec()
+}
+
+priv fn Emulator.register(e: Emulator, name: str) -> u32 { number_of(e.registers.lookup_str(name) ?? []) }
+
+priv fn Emulator.start(mut e: Emulator, begin: u64, until: u64, wrong: Wrong) -> core.emulator.Ended {
+    let cpu = Cpu { regs: [e.register("$i") for i in 0..8], flags: e.register("eflags"), fcw: e.register("fpcw"), memory: e.data.clone() }
+    let from = begin - core.x86.TEXT.to_u64()
+    let eip = cpu.run(e.code[from..until - core.x86.TEXT.to_u64()], begin.to_u32(), wrong)
+    for i in 0..8 { e.registers.insert("$i", bytes_of(cpu.regs[i])) }
+    e.registers.insert("eflags", bytes_of(cpu.flags))
+    e.registers.insert("eip", bytes_of(eip))
+    e.data = cpu.memory.clone()
+    core.emulator.Ended { code: 0, steps: cpu.steps.clone() }
+}
+
+layer SmallEmulator(wrong: Wrong): core.emulator.Cpu {
+    let state: std.sync.Shared<std.sync.Mutex<Emulator>> = std.sync.Shared.new_mutex<Emulator>(Emulator { registers: Map.new(), code: [], data: [] })
+
+    fn map(address: u64, size: u64) fails { core.emulator.Refused } {
+        state.with_mutex { mut e => if address == core.x86.TEXT.to_u64() { e.code = Vec.filled(size, 0u8) } else { e.data = Vec.filled(size, 0u8) } }
+    }
+    fn write(address: u64, bytes: [u8]) fails { core.emulator.Refused } {
+        state.with_mutex { mut e =>
+            if address >= core.x86.TEXT.to_u64() {
+                for i in 0..bytes.len() { e.code[address - core.x86.TEXT.to_u64() + i] = bytes[i] }
+            } else { e.data = bytes.to_vec() }
+        }
+    }
+    fn read(address: u64, size: u64) -> Vec<u8> fails { core.emulator.Refused } {
+        let from = address - core.x86.DATA.to_u64()
+        state.with_mutex { mut e => e.data[from..from + size].to_vec() }
+    }
+    fn set(reg: core.emulator.Reg, value: [u8]) fails { core.emulator.Refused } { state.with_mutex { mut e => { e.registers.insert(name_of(reg), value.to_vec()) } } }
+    fn get(reg: core.emulator.Reg) -> Vec<u8> fails { core.emulator.Refused } { state.with_mutex { mut e => e.registers.lookup_str(name_of(reg)) ?? Vec.filled(reg.size(), 0u8) } }
+    fn forget_code(begin: u64, end: u64) fails { core.emulator.Refused } {}
+    fn start(begin: u64, until: u64, limit: u64) -> core.emulator.Ended { state.with_mutex { mut e => e.start(begin, until, wrong) } }
+}
+
+priv fn hex_number(word: str) -> u32 fails { core.Problem } { (std.num.parse_u64_radix(word, 16) catch { _ => fail core.Problem { why: word.clone() } }).to_u32() }
+
+const HOST_BITS: Vec<u32> = [core.x86.CF, core.x86.ZF, core.x86.SF, core.x86.OF, core.x86.PF, core.x86.DF]
+
+/// The line `R` of runs.txt, as `tests/x86_oracle/host.cpp` reads it
+priv fn answer(image: [u8], line: str, wrong: Wrong) -> str fails { core.Problem } {
+    let words = line.split(" ")
+    let (va, mm, xmm) = (hex_number(words[2])?, words[14..22].to_vec(), words[22..54].to_vec())
+    let flags = 0u32
+    for i in 0..HOST_BITS.len() { if hex_number(words[12])? >> i.to_u32() & 1 == 1 { flags |= HOST_BITS[i] } }
+    let before: Vec<u8> = Vec.filled(core.x86.DATA_SIZE.to_u64(), 0u8)
+    for i in 0..hex_number(words[54])?.to_u64() {
+        let bytes = core.x86.bytes_of_hex(words[56 + 2 * i])?
+        for k in 0..bytes.len() { before[(hex_number(words[55 + 2 * i])? - core.x86.DATA).to_u64() + k] = bytes[k] }
+    }
+    let cpu = Cpu { regs: [hex_number(word)? for word in words[4..12]], flags, fcw: hex_number(words[13])?, memory: before.clone() }
+    let _ = cpu.run(image[(va - core.x86.IMAGE_BASE).to_u64()..], va, wrong)
+    let host_flags = 0u32
+    for i in 0..HOST_BITS.len() { if cpu.flags & HOST_BITS[i] != 0 { host_flags |= 1u32 << i.to_u32() } }
+    let out: Vec<str> = [words[1].clone(), "ok"]
+    for value in cpu.regs { out.push(std.text.fmt_hex_u64(value.to_u64(), 0)) }
+    out.push(std.text.fmt_hex_u64(host_flags.to_u64(), 0))
+    out.append_move(["0" for _ in 0..11])
+    out.append_move(mm)
+    out.append_move(xmm)
+    for i in 0..before.len() {
+        if before[i] != cpu.memory[i] { out.push("${std.text.fmt_hex_u64(core.x86.DATA.to_u64() + i, 0)}:${std.text.fmt_hex_u64(cpu.memory[i].to_u64(), 0)}") }
+    }
+    std.text.join(out, " ")
+}
+
+priv fn answers(runs: str, wrong: Wrong) -> str fails { core.Problem } {
+    let out = ""
+    let image: Vec<u8> = []
+    for line in runs.lines() {
+        if line.starts_with("I ") { image = core.x86.bytes_of_hex(line.split(" ")[2])? }
+        if line.starts_with("R ") { out = "$out${answer(image, line, wrong)?}\n" }
+    }
+    out
+}
+
+layer SmallTools(wrong: Wrong): std.sys.Process needs { std.sys.Fs, std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        try {
+            if cmd.program.ends_with("xbe_recomp") {
+                host.files.write(std.path.join(cmd.args[2], "part.cpp"), "")?
+                host.files.write(std.path.join(cmd.args[2], "x86_recomp_stats.txt"), "a stand-in\nof the recompiler\n")?
+            } else if cmd.program != "clang++" && cmd.stdout is .File { path, .. } {
+                if wrong == .Crash || wrong == .Hang || wrong == .Silence {
+                    host.files.write(path, "0 o")?
+                    if wrong == .Hang { fail std.sys.io(.TimedOut, cmd.program) }
+                    return std.sys.Output { status: if wrong == .Crash { .Signal(6) } else { .Code(0) }, stdout: "", stderr: "" }
+                }
+                host.files.write(path, answers(host.files.read_text(cmd.args[0])?, wrong)?)?
+            }
+        } catch { core.Problem { why } => fail std.sys.io(.Invalid, why), e => fail e }
+        std.sys.Output { status: .Code(0), stdout: "", stderr: "" }
+    }
+    ..
+}
+
+priv struct Told { exit: u8, out: str, err: str, states: str }
+
+priv fn case_file(code: str, eax: u32, fcw: u32, memory: str) -> str {
+    let zeros = std.text.join(["\"0\"" for _ in 0..8], ",")
+    let others = std.text.join(["\"$name\":0" for name in ["ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"]], ",")
+    "{\"name\":\"one\",\"code\":\"$code\",\"state\":{\"eax\":$eax,$others,\"eflags\":514},\"memory\":[$memory],\"oracle\":{\"fill\":0,\"xmm\":[$zeros],\"mm\":[$zeros],\"fcw\":$fcw,\"tol\":0.0}}"
+}
+
+priv fn inc() -> str { case_file("40", 41, 639, "") }
+
+layer InMemory = { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test, std.tasks.Tasks.Deterministic, FewInstructions }
+
+priv fn driver(case: str, ledger: str) -> Told needs { core.emulator.Cpu, core.x86.Decoder, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Stdio.CaptureControl, std.tasks.Tasks } fails { core.Problem, std.Malformed } {
+    std.sys.Stdio.Capture.clear_stdout()
+    std.sys.Stdio.Capture.clear_stderr()
+    host.files.write("xdk/5849/signatures.toml", "")?
+    host.files.write(LEDGER, ledger)?
+    host.files.write("case.json", case)?
+    host.files.write("states.txt", "")?
+    let exit = exit_code(["--case", "case.json", "--recomp", "xbe_recomp", "--work", "work", "--states", "states.txt", "--jobs", "1"])
+    Told { exit, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()?, states: host.files.read_text("states.txt")? }
+}
+
+test "the driver passes a case on which both sides agree, and tells that it compared it" {
+    provide { InMemory, SmallTools(.Nothing), SmallEmulator(.Nothing) } {
+        let told = driver(inc(), "")?
+        assert told.err == ""
+        assert told.exit == 0
+        assert told.out.ends_with("PASS: 1 runs, 0 of them mismatch and all are known\n")
+        assert told.out.contains("recompiler: a stand-in, of the recompiler\n")
+    }
+}
+
+test "a wrong answer of the translated side ends the driver with 1" {
+    provide { InMemory, SmallTools(.Inc), SmallEmulator(.Nothing) } {
+        let told = driver(inc(), "")?
+        assert told.exit == 1
+        assert told.out.contains("NEW MISMATCH inc r32:eax: 1 runs\n")
+        assert told.out.contains("eax: oracle 0x0000002a, recomp 0x0000002b\n")
+        assert told.out.contains("\nFAIL: ")
+    }
+}
+
+test "a wrong answer of the emulator side ends the driver with 1" {
+    provide { InMemory, SmallTools(.Nothing), SmallEmulator(.Inc) } {
+        let told = driver(inc(), "")?
+        assert told.exit == 1
+        assert told.out.contains("eax: oracle 0x0000002b, recomp 0x0000002a\n")
+        assert told.out.contains("\nFAIL: ")
+    }
+}
+
+test "a host that crashes, hangs or ends without an answer ends the driver with 1" {
+    provide { InMemory, SmallTools(.Crash), SmallEmulator(.Nothing) } {
+        let told = driver(inc(), "")?
+        assert told.exit == 1
+        assert told.out.contains("NEW MISMATCH inc r32:crash: 1 runs\n")
+    }
+    provide { InMemory, SmallTools(.Hang), SmallEmulator(.Nothing) } {
+        let told = driver(inc(), "")?
+        assert told.exit == 1
+        assert told.out.contains("NEW MISMATCH inc r32:hang: 1 runs\n")
+    }
+    provide { InMemory, SmallTools(.Silence), SmallEmulator(.Nothing) } {
+        let told = driver(inc(), "")?
+        assert told.exit == 1
+        assert told.err == "x86 oracle: the host stopped after 0 of 1 runs with exit code 0\n"
+    }
+}
+
+test "the first instruction with a difference is named, and not the last one" {
+    provide { InMemory, SmallTools(.Inc), SmallEmulator(.Nothing) } {
+        let told = driver(case_file("4040", 41, 639, ""), "")?
+        assert told.exit == 1
+        assert told.out.contains("    >> inc eax\n       inc eax\n    eax: oracle 0x0000002a, recomp 0x0000002b\n")
+    }
+}
+
+/// The case of the SDK in which 1.5 is stored with the control word 0x067F
+priv fn round_down() -> str needs { std.sys.Fs } fails { core.Problem } { host.files.read_text(std.path.join(host.sdk.folder()?, "tests/x86_oracle/cases/x87_round_down_fistp.json"))? }
+
+test "x87_round_down_fistp gives both sides the control word 0x067F, so 1.5 becomes 1" {
+    let round_down = provide { std.sys.Host } { round_down()? }
+    provide { InMemory, SmallTools(.Nothing), SmallEmulator(.Nothing) } {
+        let told = driver(round_down, "")?
+        assert told.err == ""
+        assert told.exit == 0
+        assert told.states.contains("8104:1")
+        assert !told.states.contains("8104:2")
+    }
+}
+
+test "x87_round_down_fistp ends the driver with 1 when the translated side ignores the control word" {
+    let round_down = provide { std.sys.Host } { round_down()? }
+    provide { InMemory, SmallTools(.ControlWord), SmallEmulator(.Nothing) } {
+        let told = driver(round_down, "")?
+        assert told.exit == 1
+        assert told.out.contains("NEW MISMATCH fistp m32:mem: 1 runs\n")
+        assert told.out.contains("[0x8104] 1/2\n")
+    }
+}
+
+priv fn known_on(platform: str) -> str { "[[known]]\nissue = 7\nsummary = \"s\"\nkeys = [\"inc r32:*\"]\nplatform = \"$platform\"\n" }
+
+test "the driver takes the entries of its own platform and no others" {
+    let own = x86_oracle.stage.platform()
+    let other = if own == "arm64" { "x86-64" } else { "arm64" }
+    provide { InMemory, SmallTools(.Inc), SmallEmulator(.Nothing) } {
+        let known = driver(inc(), known_on(own))?
+        assert known.exit == 0
+        assert known.out.contains("known #7 (s): 1 runs")
+        assert known.out.ends_with("PASS: 1 runs, 1 of them mismatch and all are known\n")
+        assert driver(inc(), known_on(other))?.exit == 1
+    }
+}
+
+const WRONG_SIGN_FLAG: str = "[[oracle_defect]]\ninstructions = [\"inc\"]\nflags = [\"sf\"]\n"
+
+test "the driver compares no flag in which Unicorn is wrong, but the rest of the state" {
+    provide { InMemory, SmallTools(.Nothing), SmallEmulator(.SignFlag) } {
+        assert driver(inc(), "")?.exit == 1
+        assert driver(inc(), WRONG_SIGN_FLAG)?.exit == 0
+    }
+    provide { InMemory, SmallTools(.Nothing), SmallEmulator(.Inc) } { assert driver(inc(), WRONG_SIGN_FLAG)?.exit == 1 }
+}
+
+test "the driver leaves out a run in which Unicorn is wrong, and fails when no other is left" {
+    provide { InMemory, SmallTools(.Nothing), SmallEmulator(.Nothing) } {
+        let told = driver(inc(), "[[oracle_defect]]\nruns = [\"case/one [state of the case]\"]\n")?
+        assert told.exit == 1
+        assert told.err == "x86 oracle: no snippet is left to run\n"
+    }
+}
+
+test "a ledger or a case file with a wrong field ends the driver with 1 and names the field" {
+    provide { InMemory, SmallTools(.Nothing), SmallEmulator(.Nothing) } {
+        let ledger = driver(inc(), known_on("arm64").replace("\"arm64\"", "17"))?
+        assert ledger.exit == 1
+        assert ledger.err == "x86 oracle: known #7 names the platform 17: the platforms are arm64 and x86-64\n"
+        let case = driver(inc().replace("\"memory\":[],", ""), "")?
+        assert case.exit == 1
+        assert case.err.ends_with("case.json: the case has no list `memory`\n")
+    }
+}
