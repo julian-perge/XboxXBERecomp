@@ -1,0 +1,17 @@
+namespace live.own.build_again_bat
+
+const VISUAL_STUDIO: str = "Visual Studio (x86)"
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { live.build_scripts.build(mut place)? }
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let run = live.build_scripts.Run.of(place)?
+    live.build_scripts.put_missing_stand_ins(run, "x86/Microsoft Visual Studio/Installer", ["vswhere"])?
+    live.build_scripts.write_with_line_ends_of_its_shell("${run.folder}/$VISUAL_STUDIO/Common7/Tools/VsDevCmd.bat", "@exit /b 0\n")?
+    let env: Vec<(str, str)> = [
+        ("ProgramFiles(x86)", live.place.native("${run.folder}/x86")), ("CI", "1"), ("STAND_IN_VS", live.place.native("${run.folder}/$VISUAL_STUDIO")),
+        ("STAND_IN_REAL_CLANG", live.build_again.real_clang()?),
+    ]
+    let words: Vec<str> = [std.sys.Env.var("ComSpec") ?? "cmd.exe", "/d", "/c", ".\\build.bat"]
+    live.build_again.run(place, mut c, run, live.build_again.Script { name: "build.bat", preset: "release", words, env })?
+}

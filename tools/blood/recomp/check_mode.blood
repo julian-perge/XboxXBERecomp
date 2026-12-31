@@ -31,11 +31,12 @@ pub fn run(mode: values.Mode, options: Options) -> recomp.Done needs { host.syst
     let check = check_of(mode)?
     if options.replay is .Some(folder) { return .Judged(replay(mode, folder)?) }
     let checkout = host.sdk.game_folder()?
-    match host.ledger.plan(checkout, mode, words_of(options), options.again)? {
+    match host.ledger.plan(checkout, game.GAME.program, program(game.GAME, mode, checkout, options)?, mode, words_of(options), options.again)? {
         .Proven(pass) => { recomp.say("${pass.verdict} (from the ledger, ${pass.date})")?; return .Ended(0) }
-        .Run | .RunAgain { .. } => {}
+        .Run(.Some(why)) => recomp.say("The ledger cannot skip ${mode.name()}: $why")?,
+        .Run(.None) | .RunAgain { .. } => {}
     }
-    let turn = host.turn.take(mode.name())?
+    let turn = host.turn.take(mode.name(), checkout)?
     let judged: Result<core.Report, core.run.Broken> = try { .Ok(in_turn(check, checkout, options)?) } catch {
         core.Problem { why } => .Err(.Problem(why)),
         core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
@@ -61,7 +62,7 @@ pub fn in_turn(check: values.Check, checkout: str, options: Options) -> core.Rep
     host.evidence.save(place.folder, record)?
     let report = replay(check.mode, place.folder)?
     if record.made is .Some(made) {
-        if core.ledger.Pass.of(made, record, place.folder, report, options.again) is .Some(pass) { host.ledger.add(pass)? }
+        if host.ledger.note(made, record, place.folder, report, options.again)? is .Some(why) { recomp.say("The ledger does not hold this pass: $why")? }
     }
     report
 }
@@ -77,4 +78,53 @@ priv fn drive(check: values.Check, place: Place, options: Options) -> core.recor
 
 priv fn words_of(options: Options) -> Vec<str> { if options.package is .Some(folder) { ["--package", folder.clone()] } else { [] } }
 
-priv fn place(check: values.Check, checkout: str, options: Options) -> Place needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } { core.unwritten("P12") }
+pub fn built_program(game: values.Game, checkout: str) -> str {
+    let name = game.program
+    match values.System.here() {
+        .Macos => "$checkout/out/build/macos-release/$name",
+        .Linux => "$checkout/out/build/linux-release/$name",
+        .Windows => "$checkout/out/build/release/$name.exe",
+    }
+}
+
+priv fn program_of_package(game: values.Game, package: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let folder = host.files.absolute(package)?
+    let name = match values.System.here() { .Macos => "${game.program}.app/Contents/MacOS/${game.program}", .Linux => game.program.clone(), .Windows => "${game.program}.exe" }
+    let places: Vec<str> = ["$folder/$name"]
+    for inner in host.files.names(folder)? { places.push("$folder/$inner/$name") }
+    let found: Vec<str> = []
+    for place in places { if host.files.is_file(place)? { found.push(place.clone()) } }
+    if found.len() != 1 { fail core.Problem { why: "$folder holds $name ${found.len()} times, and an unpacked package holds it once" } }
+    found[0].clone()
+}
+
+pub fn program(game: values.Game, mode: values.Mode, checkout: str, options: Options) -> str needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let builds_what_it_judges = mode is .Build
+    if options.package is .Some(package) {
+        if builds_what_it_judges { fail core.Problem { why: "the mode ${mode.name()} judges the program that it builds, so it takes no package" } }
+        return program_of_package(game, package)?
+    }
+    let other = "${game.env_prefix}BIN"
+    if !builds_what_it_judges && values.System.here() is .Macos && std.sys.Env.var_non_empty(other) is .Some(path) { return host.files.absolute(path)? }
+    built_program(game, checkout)
+}
+
+priv fn evidence(mode: values.Mode, checkout: str, options: Options) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let given: Option<str> = if options.evidence is .Some(folder) { .Some(folder.clone()) } else if std.sys.Env.var_non_empty("${game.GAME.env_prefix}EVIDENCE_DIR") is .Some(folder) { .Some("$folder/${mode.name()}") } else { .None }
+    let .Some(folder) = given else { return host.evidence.new_folder(checkout, mode, std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%Y-%m-%d_%H%M%S"))? }
+    host.files.make_folder(folder)?
+    host.files.absolute(folder)?
+}
+
+priv fn round(folder: str) -> host.walker.Round needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("${game.GAME.env_prefix}WALKS") is .Some(file) { return host.walker.Round.of(game.GAME.walks_per_round.on(.here()), file) }
+    host.walker.Round.of(.None, "$folder/${host.walker.WALKS_FILE}")
+}
+
+priv fn place(check: values.Check, checkout: str, options: Options) -> Place needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let folder = evidence(check.mode, checkout, options)?
+    Place {
+        checkout: checkout.clone(), program: program(game.GAME, check.mode, checkout, options)?, stage: host.stage.Stage.of(checkout, check.mode.name())?,
+        folder: folder.clone(), round: round(folder),
+    }
+}

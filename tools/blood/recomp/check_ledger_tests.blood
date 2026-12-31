@@ -1,0 +1,21 @@
+namespace recomp.check_mode
+
+test "the program that a mode judges is in the build folder that the ledger trusts" {
+    assert host.files.parent(built_program(my_game(), "/checkout")) == host.ledger.build_folder("/checkout")
+}
+
+test "the variable for another program counts only when it names the one of the build folder" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-ledger")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = host.files.absolute(temp.path())?
+        for (named, is_of_the_build) in [(built_program(my_game(), "$root/game"), true), (built_program(my_game(), "$root/another"), false)] {
+            host.files.write(named, "a program")?
+            provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("MYGAME_BIN", named)?) } {
+                let judged = program(my_game(), .Speed, "$root/game", with_package(.None))?
+                let reads_the_variable = values.System.here() is .Macos
+                assert (host.files.parent(judged) == host.ledger.build_folder("$root/game")) == (is_of_the_build || !reads_the_variable)
+            }
+        }
+    }
+}

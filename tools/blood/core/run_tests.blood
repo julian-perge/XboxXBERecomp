@@ -1,0 +1,32 @@
+namespace core.run
+
+priv fn log(texts: Vec<str>) -> Vec<core.log.Line> { [core.log.Line { at: .None, text: text.clone() } for text in texts] }
+
+const CRASH_WORDS: str = r"guest trap|signal \d+|failed to start|could not reserve"
+
+test "a line is found by its text or its pattern, from a line on" {
+    let lines = log(["[ 0.1] sdl: ready", "[ 0.2] frame captured to a", "[ 0.3] frame captured to b"])
+    assert find(lines, .Text("captured"), 0)? == .Some("[ 0.2] frame captured to a")
+    assert find(lines, .Text("captured"), 2)? == .Some("[ 0.3] frame captured to b")
+    assert find(lines, .Text("captured"), 3)? == .None && find(lines, .Text("captured"), 9)? == .None
+    assert find(lines, .Text("r.ady"), 0)? == .None
+    assert find(lines, .Pattern(r"r.ady$"), 0)? == .Some("[ 0.1] sdl: ready")
+    assert (try find(lines, .Pattern("("), 0)).is_err()
+}
+
+test "a crash is the first line with one of the crash words" {
+    assert crash(log(["sdl: ready", "a signal of the pad"]), CRASH_WORDS)? == .None
+    assert crash(log(["sdl: ready", "  [ 3.0] signal 11 on guest thread 4 ", "guest trap"]), CRASH_WORDS)? == .Some("[ 3.0] signal 11 on guest thread 4")
+}
+
+test "a game that was killed, that crashed or that ended by itself is a fault" {
+    assert Stopped.Closed { code: 0 }.fault() == .None
+    assert Stopped.Killed { after: values.Seconds { count: 4.0 } }.fault() == .Some("had to kill it: the game did not end within 4 s after it was asked to")
+    assert Stopped.Crashed { text: "guest trap" }.fault() == .Some("the game log reports a crash: guest trap")
+    assert Stopped.Gone { code: 20 }.fault() == .Some("the game exited with code 20")
+}
+
+test "a signal gives the exit code of a program that it ended" {
+    assert Interrupted { signal: 15 }.exit_code() == 143
+    assert Interrupted { signal: 1 }.exit_code() == 129
+}

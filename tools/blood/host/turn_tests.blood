@@ -1,0 +1,71 @@
+namespace host.turn
+
+const OWN_GAME: u64 = 7
+const NINJA_FROM_NS: u64 = 3000000000
+const NINJA_TO_NS: u64 = 5000000000
+
+layer Computer(beside: str): host.system.System needs { std.sys.Clock } {
+    fn processes() -> Vec<host.system.Process> fails { core.Problem } {
+        let out: Vec<host.system.Process> = [host.system.Process { pid: 1, program: "/usr/lib/systemd/systemd" }, host.system.Process { pid: OWN_GAME, program: "/games/SimsBustinOut" }]
+        let now = std.sys.Clock.now()
+        if now >= NINJA_FROM_NS && now < NINJA_TO_NS { out.push(host.system.Process { pid: 9, program: beside.clone() }) }
+        out
+    }
+    fn load() -> Option<f64> { .Some(2.5) }
+    fn ask_to_end(pid: u64, how: values.Stop) fails { core.Problem } { fail not_here() }
+    fn exit_code(child: std.sys.IoChild, seen: std.sys.Exit) -> u64 { 1 }
+    fn windows(pid: u64) -> host.system.Windows fails { core.Problem } { fail not_here() }
+    fn keep_awake(pid: u64) fails { core.Problem } { fail not_here() }
+    fn mute() fails { core.Problem } { fail not_here() }
+    fn put_sound_back() fails { core.Problem } { fail not_here() }
+    fn link_folder(link: str, to: str) fails { core.Problem } { fail not_here() }
+    fn is_link(path: str) -> bool fails { core.Problem } { fail not_here() }
+    fn remove_link(path: str) fails { core.Problem } { fail not_here() }
+    fn clone(from_path: str, to_path: str) fails { core.Problem } { fail not_here() }
+    fn program(path: str, build_folder: str, xbe: values.Xbe) -> core.record.Program fails { core.Problem } { fail not_here() }
+}
+
+priv fn not_here() -> core.Problem { core.Problem { why: "the watch of the turn does not need this" } }
+
+priv fn seen_in_ten_seconds() -> Vec<core.record.Disturbance> needs { host.system.System, std.sys.Clock } fails { core.Problem } {
+    let watch = Watch.begin()
+    for _ in 0..100 {
+        watch.look([OWN_GAME]) catch { e => { let _ = watch.end(); fail e } }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    watch.end()
+}
+
+test "a compiler that starts and ends inside the measured time is seen, once in each second" {
+    let want: Vec<core.record.Disturbance> = [
+        core.record.Disturbance { at: 3.0, load: .Some(2.5), programs: ["/usr/bin/ninja"] },
+        core.record.Disturbance { at: 4.0, load: .Some(2.5), programs: ["/usr/bin/ninja"] },
+    ]
+    provide { std.sys.Clock.Test } { provide { Computer("/usr/bin/ninja") } { assert seen_in_ten_seconds()? == want } }
+}
+
+test "compilers of each system and another game disturb, and other programs do not" {
+    for program in ["clang++", "clang-18", "/usr/lib/gcc/cc1plus", "C:/tools/cl.exe", "ld.lld", "Urbz", "Urbz.exe", "SimsBustinOut"] {
+        provide { std.sys.Clock.Test } { provide { Computer(program) } { assert seen_in_ten_seconds()?.len() == 2 } }
+    }
+    for program in ["clangd", "bash", "code", "ninja-notes", "blood", "link-checker", ""] {
+        provide { std.sys.Clock.Test } { provide { Computer(program) } { assert seen_in_ten_seconds()? == [] } }
+    }
+}
+
+test "a mode that has no kind is timed" {
+    let beside = [mode for mode in values.MODES if kind(mode) == .Beside]
+    assert beside == [.Build, .Tools, .Package]
+}
+
+test "the state folder is the one of the system, and a relative XDG_STATE_HOME is none" {
+    provide { std.sys.Host } {
+        for (state, want) in [("/state", "/state/recomp"), ("state", "/home/a/.local/state/recomp"), ("", "/home/a/.local/state/recomp")] {
+            let patch = std.sys.EnvPatch.new().set("HOME", "/home/a")?.set("LOCALAPPDATA", "C:\\Users\\a")?.set("XDG_STATE_HOME", state)?
+            provide { std.sys.Env.Overlay(move patch) } {
+                let of_this_system = match std.os.target() { .Windows => "C:/Users/a/recomp", .MacOs => "/home/a/Library/Application Support/recomp", _ => want.clone() }
+                assert state_folder()? == of_this_system
+            }
+        }
+    }
+}
