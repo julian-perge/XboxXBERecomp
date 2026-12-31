@@ -27,6 +27,15 @@ jobs:
       - name: Compare recomp oracle shaders with tests/shader_oracle/run.py
         run: |
           seconds() { awk -v from="$1" -v to="$2" 'BEGIN { printf "%.1f", (to - from) / 1e9 }'; }
+          masked() {
+            rm -rf out/masked; mkdir -p out/masked; cp -r "$@" out/masked
+            { grep -rlIE 'Shader@0x[0-9A-F]{16}' out/masked || true; } | while read -r file; do
+              sed -E 's/Shader@0x[0-9A-F]{16}/Shader@/' "$file" > out/unnamed; mv out/unnamed "$file"
+            done
+          }
+          addresses_of_the_old_tool() {
+            { uv run tests/shader_oracle/run.py --work out/work --only 'fuzz/pixel_0002' 2>&1 || true; } | grep -oE 'Shader@0x[0-9A-F]{16}' | sort -u
+          }
           both() {
             name=$1 wanted=$2; shift 2
             mkdir -p "out/shaders/$name"
@@ -41,8 +50,9 @@ jobs:
               mv out/work "out/shaders/$name/$side"
             done
             if [ -d "out/shaders/$name/new/answers" ]; then mv "out/shaders/$name/new/answers" "out/shaders/$name/answers"; fi
-            diff --strip-trailing-cr "out/shaders/$name/old.txt" "out/shaders/$name/new.txt"
-            diff -r "out/shaders/$name/old" "out/shaders/$name/new"
+            masked "out/shaders/$name/old" "out/shaders/$name/new" "out/shaders/$name/old.txt" "out/shaders/$name/new.txt"
+            diff --strip-trailing-cr out/masked/old.txt out/masked/new.txt
+            diff -r out/masked/old out/masked/new
             head -12 "out/shaders/$name/new.txt" | cut -c1-200; tail -1 "out/shaders/$name/new.txt"
             echo "$name: the same text, $(wc -l < "out/shaders/$name/new.txt") lines, and the same $(find "out/shaders/$name/new" -type f | wc -l) files" | tee -a "$GITHUB_STEP_SUMMARY"
           }
@@ -61,6 +71,9 @@ jobs:
           both known-faults 0
           git checkout -- tests/shader_oracle/known_mismatches.toml
           plant $shaders '"r0.a >= 0.6"' '"r0.a >= no_such_name"'
+          first=$(addresses_of_the_old_tool); second=$(addresses_of_the_old_tool)
+          echo "the old tool alone names $first and then $second" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$first" != "$second" ]
           both shaders-that-do-not-compile 1
           git checkout -- $shaders
           git diff --exit-code
@@ -70,6 +83,7 @@ jobs:
           name: shader-oracle
           path: out/shaders
       - name: The test of the table, and the faults
+        if: ${{ !cancelled() }}
         run: |
           out/recomp.exe test shader_oracle_blood
           faults=$(basename -s .toml tests/mutations/shader_*.toml)
@@ -77,6 +91,7 @@ jobs:
   kept-answers:
     name: the answers of Windows, judged on Linux
     needs: shader-oracle
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
