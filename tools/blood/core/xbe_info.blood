@@ -1,0 +1,320 @@
+/// The report of `recomp xbe info`, as text, as JSON and as Markdown. The names and the order of the fields are the
+/// ones of the JSON.
+namespace core.xbe_info
+
+const SECTION_FLAGS: [(u64, str); 6] = [(1, "writable"), (2, "preload"), (4, "executable"), (8, "inserted_file"), (0x10, "head_page_read_only"), (0x20, "tail_page_read_only")]
+const INIT_FLAGS: [(u64, str); 4] = [(1, "mount_utility_drive"), (2, "format_utility_drive"), (4, "limit_64mb"), (8, "dont_setup_harddisk")]
+const MEDIA: [(u64, str); 12] = [
+    (1, "hard_disk"), (2, "dvd_x2"), (4, "dvd_cd"), (8, "cd"), (0x10, "dvd_5_ro"), (0x20, "dvd_9_ro"), (0x40, "dvd_5_rw"), (0x80, "dvd_9_rw"),
+    (0x100, "dongle"), (0x200, "media_board"), (0x40000000, "nonsecure_hard_disk"), (0x80000000, "nonsecure_mode"),
+]
+const REGIONS: [(u64, str); 4] = [(1, "north_america"), (2, "japan"), (4, "rest_of_world"), (0x80000000, "manufacturing")]
+const APPROVALS: [str; 4] = ["unapproved", "possibly_approved", "approved", "approved"]
+
+/// What the SDK has for a build of the XDK.
+@derive(Copy, std.Json)
+pub struct Files { pub layout_toml: bool, pub signatures_toml: bool }
+
+/// What the SDK knows: the names of the kernel exports by ordinal, and its XDK builds in the order of their names.
+pub struct Sdk { pub names: Map<u64, str>, pub builds: Map<u64, Files> }
+
+@derive(std.Json)
+priv struct Certificate {
+    size: u64
+    timestamp: u64
+    timestamp_iso: str
+    title_id: u64
+    title_id_hex: str
+    publisher: str
+    serial: u64
+    title_name: str
+    alt_title_ids: Vec<str>
+    allowed_media: str
+    allowed_media_flags: Vec<str>
+    game_region: str
+    game_region_flags: Vec<str>
+    game_ratings: str
+    disk_number: u64
+    version: str
+}
+
+@derive(std.Json)
+priv struct Section {
+    index: u64
+    name: str
+    name_addr: u64
+    flags: str
+    flag_names: Vec<str>
+    virtual_addr: u64
+    virtual_size: u64
+    raw_addr: u64
+    raw_size: u64
+    name_ref_count: u64
+    head_shared_ref_addr: u64
+    tail_shared_ref_addr: u64
+    digest_sha1: str
+    virtual_addr_hex: str
+    executable: bool
+}
+
+@derive(std.Json)
+priv struct Library { name: str, major: u64, minor: u64, build: u64, qfe: u64, approved: str, debug_build: bool, version: str }
+
+@derive(std.Json)
+priv struct Tls { address: str, data_start: str, data_end: str, index_addr: str, callback_addr: str, zero_fill: u64, characteristics: str }
+
+@derive(std.Json)
+priv struct Import { ordinal: u64, thunk_addr: str, name: str, known_to_sdk: bool }
+
+@derive(std.Json)
+pub struct Report {
+    priv file: str
+    priv file_size: u64
+    priv sha1: str
+    priv build_type: str
+    priv base_address: str
+    priv entry_point: str
+    priv entry_point_raw: str
+    priv kernel_thunk_addr: str
+    priv size_of_image: u64
+    priv size_of_headers: u64
+    priv timestamp: str
+    priv pe_timestamp: str
+    priv pe_base_address: str
+    priv pe_stack_commit: u64
+    priv pe_heap_reserve: u64
+    priv pe_heap_commit: u64
+    priv init_flags: str
+    priv init_flag_names: Vec<str>
+    priv debug_pathname: str
+    priv debug_filename: str
+    priv logo_bitmap_size: u64
+    priv certificate: Certificate
+    priv sections: Vec<Section>
+    priv code_sections: Vec<str>
+    priv libraries: Vec<Library>
+    priv xdk_build: u64
+    priv xdk_builds_present: Vec<u64>
+    priv tls: Option<Tls>
+    priv kernel_imports: Vec<Import>
+    priv kernel_import_count: u64
+    priv kernel_import_error: Option<str>
+    priv unresolved_ordinals: Vec<u64>
+    priv sdk_xdk_builds: Map<str, Files>
+    priv sdk_supports_xdk_build: bool
+    priv sdk_has_layout_for_build: bool
+}
+
+priv fn flags(value: u64, table: [(u64, str)]) -> Vec<str> { [name.clone() for (bit, name) in table if value & bit != 0] }
+
+/// Seconds since 1970 as a time, and `0` for no time.
+priv fn time(seconds: u64) -> str {
+    if seconds == 0 { return "0" }
+    std.time.format_civil(std.time.utc(std.time.Timestamp { ns: seconds.to_i64() * 1000000000 }), "%Y-%m-%dT%H:%M:%S+00:00")
+}
+
+/// Sorted, and each number once.
+priv fn distinct(numbers: Vec<u64>) -> Vec<u64> {
+    let seen: Set<u64> = Set.new()
+    for number in numbers { let _ = seen.insert(number) }
+    let out = seen.items_view().to_vec()
+    out.sort()
+    out
+}
+
+priv fn section(s: core.xbe.Section, index: u64) -> Section {
+    let names = flags(s.flags, SECTION_FLAGS)
+    Section {
+        index, name: s.name.clone(), name_addr: s.name_at, flags: core.xbe.hex(s.flags), virtual_addr: s.at, virtual_size: s.size,
+        raw_addr: s.raw_at, raw_size: s.raw_size, name_ref_count: s.name_uses, head_shared_ref_addr: s.head_uses_at, tail_shared_ref_addr: s.tail_uses_at,
+        digest_sha1: std.enc.hex_str(s.digest), virtual_addr_hex: core.xbe.hex(s.at), executable: names.contains("executable"), flag_names: names,
+    }
+}
+
+priv fn library(l: core.xbe.Library) -> Library {
+    Library {
+        name: l.name.clone(), major: l.major, minor: l.minor, build: l.build, qfe: l.flags & 0x1FFF, approved: APPROVALS[l.flags >> 13 & 3].clone(),
+        debug_build: l.flags & 0x8000 != 0, version: "${l.major}.${l.minor}.${l.build}",
+    }
+}
+
+priv fn certificate(c: core.xbe.Certificate) -> Certificate {
+    Certificate {
+        size: c.size, timestamp: c.timestamp, timestamp_iso: time(c.timestamp), title_id: c.title_id, title_id_hex: core.xbe.hex(c.title_id),
+        publisher: core.xbe.letters(c.title_id, 2), serial: c.title_id & 0xFFFF, title_name: c.title.clone(),
+        alt_title_ids: [core.xbe.hex(id) for id in c.other_title_ids], allowed_media: core.xbe.hex(c.media), allowed_media_flags: flags(c.media, MEDIA),
+        game_region: core.xbe.hex(c.regions), game_region_flags: flags(c.regions, REGIONS), game_ratings: core.xbe.hex(c.ratings), disk_number: c.disc,
+        version: core.xbe.hex(c.version),
+    }
+}
+
+/// `file` is the whole path of the XBE.
+pub fn Report.of(x: core.xbe.Xbe, file: str, sdk: Sdk) -> Report fails { core.Problem } {
+    let .Some(found) = x.libraries else { fail core.Problem { why: "the XBE names no library, so the build of its XDK is not known" } }
+    let builds = distinct([l.build for l in found])
+    let build = if builds.is_empty() { 0 } else { builds[builds.len() - 1] }
+    let imports = [Import { ordinal: i.ordinal, thunk_addr: core.xbe.hex(i.at), name: sdk.names.get(i.ordinal) ?? "?", known_to_sdk: sdk.names.contains(i.ordinal) } for i in x.imports]
+    let sections = [section(x.sections[i], i) for i in 0..x.sections.len()]
+    let here = sdk.builds.get(build) ?? Files { layout_toml: false, signatures_toml: false }
+    let known: Map<str, Files> = Map.new()
+    sdk.builds.for_each { number, files => known.insert("$number", files) }
+    Report {
+        file: file.clone(), file_size: x.data.len(), sha1: std.enc.hex_str(std.crypto.sha1(x.data)),
+        build_type: match x.build { .Retail => "retail", .Debug => "debug", .Chihiro => "chihiro", .Unknown => "unknown" },
+        base_address: core.xbe.hex(x.base), entry_point: core.xbe.hex(x.entry), entry_point_raw: core.xbe.hex(x.stored_entry), kernel_thunk_addr: core.xbe.hex(x.imports_at),
+        size_of_image: x.image_size, size_of_headers: x.headers_size, timestamp: time(x.timestamp), pe_timestamp: time(x.pe_timestamp),
+        pe_base_address: core.xbe.hex(x.pe_base), pe_stack_commit: x.stack_commit, pe_heap_reserve: x.heap_reserve, pe_heap_commit: x.heap_commit,
+        init_flags: core.xbe.hex(x.init_flags), init_flag_names: flags(x.init_flags, INIT_FLAGS), debug_pathname: x.debug_path.clone(), debug_filename: x.debug_name.clone(),
+        logo_bitmap_size: x.logo_size, certificate: certificate(x.certificate), code_sections: [s.name.clone() for s in sections if s.executable], sections,
+        libraries: [library(l) for l in found], xdk_build: build, xdk_builds_present: builds,
+        tls: if x.tls is .Some(t) {
+            .Some(Tls { address: core.xbe.hex(x.tls_at), data_start: core.xbe.hex(t.data_start), data_end: core.xbe.hex(t.data_end), index_addr: core.xbe.hex(t.index_at), callback_addr: core.xbe.hex(t.callbacks_at), zero_fill: t.zero_fill, characteristics: core.xbe.hex(t.flags) })
+        } else { .None },
+        kernel_import_count: imports.len(), kernel_import_error: x.imports_note.clone(), unresolved_ordinals: distinct([i.ordinal for i in imports if !i.known_to_sdk]),
+        kernel_imports: imports, sdk_xdk_builds: known, sdk_supports_xdk_build: here.signatures_toml, sdk_has_layout_for_build: here.layout_toml,
+    }
+}
+
+pub fn Report.json(r: Report) -> str {
+    let options = std.json.PrettyOptions { escape_non_ascii: true }
+    // A DEL can stand only in a text. Python escapes it too.
+    "${std.json.encode_pretty_with(r, options).replace("\x7f", "\\u007f")}\n"
+}
+
+/// The text with spaces after it, for a column of `width` letters.
+pub fn left(text: str, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_end(mut out, text, width, std.text.Char(' '))
+    out
+}
+
+/// The text with spaces before it.
+pub fn right(text: str, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_start(mut out, text, width, std.text.Char(' '))
+    out
+}
+
+priv fn by_ordinal(imports: Vec<Import>) -> Vec<Import> {
+    let out = imports.clone()
+    std.sort.sort_by_key(mut out) { i => i.ordinal }
+    out
+}
+
+priv fn numbers(all: Vec<u64>) -> str { "[${std.text.join(["$n" for n in all], ", ")}]" }
+
+/// The XDK builds of the SDK, in the order of their digits.
+priv fn sdk_builds(r: Report) -> str {
+    let names = r.sdk_xdk_builds.keys()
+    names.sort()
+    if names.is_empty() { "none" } else { std.text.join(names, ", ") }
+}
+
+priv fn debug_name(r: Report) -> str { if r.debug_pathname.is_empty() { r.debug_filename.clone() } else { r.debug_pathname.clone() } }
+
+pub fn Report.text(r: Report) -> str {
+    let c = r.certificate
+    let out = """
+        file              ${r.file}
+        size / sha1       ${r.file_size} bytes / ${r.sha1}
+        title             ${c.title_name}  (${c.title_id_hex}, ${c.publisher}-${c.serial})
+        region / media    ${std.text.join(c.game_region_flags, ",")} / ${std.text.join(c.allowed_media_flags, ",")}
+        build type        ${r.build_type}
+        base / entry      ${r.base_address} / ${r.entry_point}
+        image size        ${r.size_of_image} bytes, headers ${r.size_of_headers}
+        built             ${r.timestamp} (cert ${c.timestamp_iso})
+        debug name        ${debug_name(r)}
+        kernel thunk      ${r.kernel_thunk_addr}, ${r.kernel_import_count} imports
+        XDK build         ${r.xdk_build}  (libraries: ${std.text.join(["$b" for b in r.xdk_builds_present], ", ")})
+        SDK support       signatures.toml=${if r.sdk_supports_xdk_build { "yes" } else { "NO" }}, layout.toml=${if r.sdk_has_layout_for_build { "yes" } else { "NO" }} (SDK has: ${sdk_builds(r)})
+
+        sections:
+          name              vaddr      vsize        raw    rawsize  flags
+
+        """
+    for s in r.sections {
+        out.push("  ${left(s.name, 12)} ${s.virtual_addr_hex} ${right("${s.virtual_size}", 10)} ${core.xbe.hex(s.raw_addr)} ${right("${s.raw_size}", 10)}  ${std.text.join(s.flag_names, ",")}\n")
+    }
+    out.push("\nlibraries:\n")
+    for l in r.libraries { out.push("  ${left(l.name, 10)} ${left(l.version, 10)} qfe=${left("${l.qfe}", 3)} ${l.approved}${if l.debug_build { " debug" } else { "" }}\n") }
+    out.push("\nkernel imports (${r.kernel_import_count}):\n")
+    for i in by_ordinal(r.kernel_imports) { out.push("  ${right("${i.ordinal}", 4)}  ${i.name}\n") }
+    if !r.unresolved_ordinals.is_empty() { out.push("  ordinals with no name in the SDK table: ${numbers(r.unresolved_ordinals)}\n") }
+    if r.kernel_import_error is .Some(why) { out.push("  note: $why\n") }
+    out
+}
+
+/// `xbe` is the name of the file.
+pub fn Report.markdown(r: Report, xbe: str) -> str {
+    let c = r.certificate
+    let init = if r.init_flag_names.is_empty() { "none" } else { std.text.join(r.init_flag_names, ", ") }
+    let out = """
+        # XBE analysis - ${c.title_name}
+
+        Generated by `recomp xbe info` from `$xbe`.
+
+        ## Identity
+
+        | Field | Value |
+        | --- | --- |
+        | Title | ${c.title_name} |
+        | Title ID | ${c.title_id_hex} (${c.publisher}-${c.serial}) |
+        | Region | ${std.text.join(c.game_region_flags, ", ")} |
+        | Allowed media | ${std.text.join(c.allowed_media_flags, ", ")} |
+        | Disc / version | ${c.disk_number} / ${c.version} |
+        | Certificate time | ${c.timestamp_iso} |
+        | File size | ${r.file_size} bytes |
+        | SHA-1 | `${r.sha1}` |
+
+        ## Image
+
+        | Field | Value |
+        | --- | --- |
+        | Build type (XOR key) | ${r.build_type} |
+        | Base address | ${r.base_address} |
+        | Entry point | ${r.entry_point} (stored ${r.entry_point_raw}) |
+        | Kernel thunk table | ${r.kernel_thunk_addr} |
+        | Size of image | ${r.size_of_image} bytes |
+        | Size of headers | ${r.size_of_headers} bytes |
+        | Linker timestamp | ${r.timestamp} |
+        | PE timestamp | ${r.pe_timestamp} |
+        | PE base address | ${r.pe_base_address} |
+        | Stack commit | ${r.pe_stack_commit} bytes |
+        | Heap reserve / commit | ${r.pe_heap_reserve} / ${r.pe_heap_commit} bytes |
+        | Init flags | ${r.init_flags} ($init) |
+        | Debug name | `${debug_name(r)}` |
+        | Logo bitmap | ${r.logo_bitmap_size} bytes |
+        | TLS directory | ${if r.tls is .Some(t) { t.address.clone() } else { "none" }} |
+
+        ## Sections
+
+        | # | Name | Virtual | Size | Raw offset | Raw size | Flags |
+        | --- | --- | --- | --- | --- | --- | --- |
+
+        """
+    for s in r.sections {
+        out.push("| ${s.index} | `${s.name}` | ${s.virtual_addr_hex} | ${s.virtual_size} | ${core.xbe.hex(s.raw_addr)} | ${s.raw_size} | ${std.text.join(s.flag_names, ", ")} |\n")
+    }
+    out.push("\nCode sections (recompiler input): ${std.text.join(["`$name`" for name in r.code_sections], ", ")}\n")
+    out.push("\n## XDK libraries\n\n| Library | Version | QFE | Approval | Debug |\n| --- | --- | --- | --- | --- |\n")
+    for l in r.libraries { out.push("| `${l.name}` | ${l.version} | ${l.qfe} | ${l.approved} | ${if l.debug_build { "True" } else { "False" }} |\n") }
+    let signatures = if r.sdk_supports_xdk_build { "present" } else { "**missing**" }
+    let layout = if r.sdk_has_layout_for_build { "present" } else { "**missing**" }
+    out.push("""
+
+        XDK build: **${r.xdk_build}**
+
+        SDK coverage for this build: `signatures.toml` $signatures, `layout.toml` $layout. SDK ships: ${sdk_builds(r)}.
+
+        ## Kernel imports (${r.kernel_import_count})
+
+        Ordinals taken from the XBE thunk table, named with the SDK's `runtime/kernel/ordinals.cpp`.
+
+        | Ordinal | Export | Thunk |
+        | --- | --- | --- |
+
+        """)
+    for i in by_ordinal(r.kernel_imports) { out.push("| ${i.ordinal} | `${i.name}` | ${i.thunk_addr} |\n") }
+    if !r.unresolved_ordinals.is_empty() { out.push("\nOrdinals the SDK name table does not cover: ${numbers(r.unresolved_ordinals)}\n") }
+    out
+}

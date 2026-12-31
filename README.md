@@ -82,6 +82,16 @@ blood run recomp.main -- xbe stand-in ..
 
 The second line writes `assets/<xbe>` of the game folder `..` as a stand-in, so that the game builds without the game. It never replaces a file that it did not write. The executable that comes out plays no other XBE.
 
+Three commands read the XBE of a game. Start them in the game folder:
+
+```
+blood run recomp.main -- xbe info assets/default.xbe
+blood run recomp.main -- xbe kernel assets/default.xbe
+blood run recomp.main -- xbe verify assets/default.xbe
+```
+
+`info` prints the header, the certificate, the sections, the libraries and the kernel imports, and writes them with `--json` or `--markdown`. `kernel` prints which of the imports the runtime of the SDK implements. `verify` checks the digest of each section and the signature of the header by Microsoft, and ends with 1 when one is wrong. Each ends with 1 for a file that is no whole XBE, and with 2 for a wrong command line.
+
 A command that judges ends with a `VERDICT` line and one of these exit codes: 0 passed, 1 failed, 2 wrong command line, 3 could not be judged, 4 nothing ran.
 
 ### Windows measurement round

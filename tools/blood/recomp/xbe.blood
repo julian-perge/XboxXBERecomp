@@ -8,11 +8,110 @@ pub enum Command {
         @cli.Command(positional: true, value_name: "GAME_FOLDER")
         game: str
     }
+    /// Print the header, the certificate, the sections, the libraries and the kernel imports of an XBE
+    Info {
+        /// The XBE
+        @cli.Command(positional: true, value_name: "XBE")
+        xbe: str
+        /// The SDK to read, by default the one of this folder
+        @cli.Command(value_name: "FOLDER", last_wins: true)
+        sdk: Option<str>
+        /// Also write the report as JSON
+        @cli.Command(value_name: "FILE", last_wins: true)
+        json: Option<str>
+        /// Also write the report as Markdown
+        @cli.Command(value_name: "FILE", last_wins: true)
+        markdown: Option<str>
+        /// Print no report
+        quiet: bool
+    }
+    /// Print which kernel imports of an XBE the runtime of the SDK implements
+    Kernel {
+        /// The XBE
+        @cli.Command(positional: true, value_name: "XBE")
+        xbe: str
+        /// The SDK to read, by default the one of this folder
+        @cli.Command(value_name: "FOLDER", last_wins: true)
+        sdk: Option<str>
+        /// Also write the report as Markdown
+        @cli.Command(value_name: "FILE", last_wins: true)
+        markdown: Option<str>
+    }
+    /// Check the digest of each section of an XBE and the signature of its header by Microsoft
+    Verify {
+        /// The XBE
+        @cli.Command(positional: true, value_name: "XBE")
+        xbe: str
+    }
 }
 
 pub fn run(command: Command) -> recomp.Done needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
-    match command { .StandIn(game) => stand_in(game)? }
-    .Data
+    if command is .StandIn(game) { stand_in(game)?; return .Data }
+    let is_yes = read_only(command) catch { core.Problem { why } => fail core.Problem { why: "error: $why" } }
+    if is_yes { .Data } else { .No }
+}
+
+/// Whether the XBE is what the command asks for. Only `verify` asks something.
+priv fn read_only(command: Command) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    match command {
+        .StandIn { .. } => true,
+        .Info { xbe, sdk, json, markdown, quiet } => {
+            let report = core.xbe_info.Report.of(read(xbe)?, host.files.full(xbe)?, known(sdk_of(sdk))?)?
+            if !quiet { recomp.print(report.text())? }
+            if json is .Some(path) && !path.is_empty() { host.files.write(path, report.json())? }
+            if markdown is .Some(path) && !path.is_empty() { host.files.write(path, report.markdown(host.files.name(xbe)))? }
+            true
+        }
+        .Kernel { xbe, sdk, markdown } => {
+            let image = read(xbe)?
+            let sdk = sdk_of(sdk)
+            let names = names(sdk)?
+            let exports = exports(sdk)?
+            if exports.len() == 0 { fail core.Problem { why: "no kernel export registrations found under $sdk/runtime/kernel" } }
+            let coverage = core.kernel_exports.Coverage.of(image, names, exports)
+            recomp.print(coverage.text(host.files.name(xbe)))?
+            if markdown is .Some(path) && !path.is_empty() { host.files.write(path, coverage.markdown(host.files.name(xbe)))? }
+            true
+        }
+        .Verify(xbe) => {
+            let result = core.xbe_verify.verify(read(xbe)?, xbe)?
+            recomp.print(result.text)?
+            result.is_signed
+        }
+    }
+}
+
+priv fn read(path: str) -> core.xbe.Xbe needs { std.sys.Fs } fails { core.Problem } { core.xbe.read(path, host.files.read(path)?)? }
+
+/// The SDK that the command line names, or the one of this folder.
+priv fn sdk_of(named: Option<str>) -> str needs { std.sys.Fs } {
+    if named is .Some(folder) { folder.clone() } else { host.sdk.folder() catch { core.Problem { .. } => "sdk" } }
+}
+
+/// The names of the kernel exports by ordinal. An SDK without the table knows none.
+priv fn names(sdk: str) -> Map<u64, str> needs { std.sys.Fs } fails { core.Problem } {
+    let path = std.path.join(sdk, "runtime/kernel/ordinals.cpp")
+    if !host.files.is_there(path)? { return Map.new() }
+    core.kernel_exports.names(host.files.read_text(path)?.replace("\r\n", "\n"))?
+}
+
+priv fn exports(sdk: str) -> Map<u64, core.kernel_exports.Export> needs { std.sys.Fs } fails { core.Problem } {
+    let folder = std.path.join(sdk, "runtime/kernel")
+    let found: Map<u64, core.kernel_exports.Export> = Map.new()
+    for name in host.files.names(folder)? {
+        if name.ends_with(".cpp") || name.ends_with(".h") { core.kernel_exports.add(mut found, std.text.from_utf8_lossy(host.files.read(std.path.join(folder, name))?))? }
+    }
+    found
+}
+
+priv fn known(sdk: str) -> core.xbe_info.Sdk needs { std.sys.Fs } fails { core.Problem } {
+    let builds: Map<u64, core.xbe_info.Files> = Map.new()
+    let xdk = std.path.join(sdk, "xdk")
+    for name in host.files.names(xdk)? {
+        let build = std.num.parse_u64(name) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
+        builds.insert(build, core.xbe_info.Files { layout_toml: host.files.is_there("$xdk/$name/layout.toml")?, signatures_toml: host.files.is_there("$xdk/$name/signatures.toml")? })
+    }
+    core.xbe_info.Sdk { names: names(sdk)?, builds }
 }
 
 /// Puts a config file on top of the layout of its XDK and of the files that it includes.

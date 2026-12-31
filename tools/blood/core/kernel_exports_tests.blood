@@ -1,0 +1,26 @@
+namespace core.kernel_exports
+
+const SOURCE: str = """
+    #define KERNEL_EXPORT(ord, name, args) RegisterExport(ord, #name, name##Entry)
+    kernel::RegisterExport(8, "DbgPrint", DbgPrintEntry);
+    KERNEL_EXPORT(0x0A, HalReadSMCTrayState, 8)
+    KERNEL_FASTCALL( 8 , KfLowerIrql)
+    KERNEL_DATA(17, ExEventObjectType, 4)
+    RegisterData(17, "Late", 4);
+    RegisterData(18, "XboxKrnlVersion", 8);
+    """
+
+test "a macro replaces an earlier registration, a direct call does not, and the macros themselves are none" {
+    let found: Map<u64, Export> = Map.new()
+    add(mut found, SOURCE)?
+    let all = [ "$at ${(found.get(at)?).kind} ${(found.get(at)?).name}" for at in found.keys() ]
+    all.sort()
+    assert all == ["10 export HalReadSMCTrayState", "17 data ExEventObjectType", "18 data XboxKrnlVersion", "8 fastcall KfLowerIrql"]
+}
+
+test "a name counts at its place in the table, and nullptr takes a place too" {
+    let names = names("static const char* const kNames[] = {\n    nullptr,\n    \"A\", nullptr, \"B\",\n};\nconst char* other[] = { \"C\" };\n")?
+    assert names.len() == 2
+    assert names.get(1)? == "A"
+    assert names.get(3)? == "B"
+}
