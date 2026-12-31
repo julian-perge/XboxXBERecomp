@@ -294,7 +294,7 @@ priv fn judged(mutations: Vec<core.mutations.Mutation>, systems: Systems, runs: 
             if one.check.side is .Faulty && one.check.mutation.name == m.name { faulty = run.clone(); ns = one.ns }
         }
         let seconds = std.text.fmt_f64_fixed(ns.to_f64() / 1000000000.0, 1)
-        let not_run = m.not_run(clean, systems.of(m).contains(std.os.target()))
+        let not_run = if systems.elsewhere(m) is .Some(why) { Option.Some(core.Verdict.NotRun { why }) } else { m.not_run(clean, systems.of(m).contains(std.os.target())) }
         criteria.push(core.Criterion { id: m.name.clone(), may_skip: if not_run is .Some(.NotRun(why)) { .Some(why.clone()) } else { .None } })
         let verdict = if not_run is .Some(verdict) { verdict.clone() } else {
             try {
@@ -308,13 +308,13 @@ priv fn judged(mutations: Vec<core.mutations.Mutation>, systems: Systems, runs: 
 }
 
 priv fn builds_in_checkout(mutations: Vec<core.mutations.Mutation>) -> Vec<Job> {
-    let jobs: Vec<Job> = []
-    for row in live.table() {
-        let cases: Vec<Option<str>> = []
-        for m in mutations { if m.checks_row(row.name) && !cases.contains(m.case) { cases.push(m.case.clone()) } }
-        if row.runs_here() && !cases.is_empty() { jobs.push(.BuildInCheckout { row: row.clone(), cases }) }
-    }
-    jobs
+    [Job.BuildInCheckout { row: row.clone(), cases: cases_of(row, mutations) } for row in live.table() if !cases_of(row, mutations).is_empty()]
+}
+
+priv fn cases_of(row: live.Test, mutations: Vec<core.mutations.Mutation>) -> Vec<Option<str>> {
+    let out: Vec<Option<str>> = []
+    for m in mutations { if m.checks_row(row.name) && !out.contains(m.case) { out.push(m.case.clone()) } }
+    out
 }
 
 priv fn build_row(sdk: str, row: live.Test, case: Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -323,12 +323,50 @@ priv fn build_row(sdk: str, row: live.Test, case: Option<str>) needs { std.sys.E
     let _ = failure_shows_in_the_run
 }
 
-pub struct Systems { priv of_rows: Map<str, Vec<std.os.Os>>, priv of_cases: Map<str, Vec<std.os.Os>> }
+/// `elsewhere` has the reason of each test and case that does not run on the asked system.
+pub struct Systems { priv of_rows: Map<str, Vec<std.os.Os>>, priv of_cases: Map<str, Vec<std.os.Os>>, priv rows_elsewhere: Map<str, str>, priv cases_elsewhere: Map<str, str> }
 
-pub fn Systems.known() -> Systems {
-    let out = Systems { of_rows: Map.new(), of_cases: Map.new() }
-    for row in live.table() { out.of_rows.insert(row.name.clone(), row.runs_on()) }
-    for tool in recomp.cases.all() { for case in tool.cases { out.of_cases.insert(core.compare.id(tool, case), case.runs_on()) } }
+pub fn Systems.known(here: std.os.Os) -> Systems {
+    let out = Systems { of_rows: Map.new(), of_cases: Map.new(), rows_elsewhere: Map.new(), cases_elsewhere: Map.new() }
+    for row in live.table() {
+        out.of_rows.insert(row.name.clone(), row.runs_on())
+        if row.why_not_on(here) is .Some(why) { out.rows_elsewhere.insert(row.name.clone(), why) }
+    }
+    for tool in recomp.cases.all() {
+        for case in tool.cases {
+            let id = core.compare.id(tool, case)
+            out.of_cases.insert(id.clone(), case.runs_on())
+            if case.other_system(here) is .Some(why) { out.cases_elsewhere.insert(id, why) }
+        }
+    }
+    out
+}
+
+pub fn Systems.elsewhere(s: Systems, m: core.mutations.Mutation) -> Option<str> {
+    if m.runs("test") { s.rows_elsewhere.lookup(m.criterion()) } else if m.runs("compare") { s.cases_elsewhere.lookup(m.criterion()) } else { .None }
+}
+
+priv fn that_start(mutations: Vec<core.mutations.Mutation>, systems: Systems) -> Vec<core.mutations.Mutation> { [m.clone() for m in mutations if systems.elsewhere(m).is_none()] }
+
+const PROCESSORS_ON_GITHUB: u64 = 4
+const SECONDS_OF_A_BUILD: u64 = 20
+const SECONDS_OF_A_UNIT_TEST: u64 = 5
+
+priv fn blocks(mutations: Vec<core.mutations.Mutation>, systems: Systems) -> Vec<core.mutations.Block> {
+    let out: Vec<core.mutations.Block> = []
+    for row in live.table() {
+        for case in cases_of(row, mutations) {
+            let faults = [m.clone() for m in mutations if m.checks_row(row.name) && m.case == case]
+            let runs = row.seconds_of(case) * (faults.len() + 1) * if row.turn is .Alone(_) { PROCESSORS_ON_GITHUB } else { 1 }
+            let seconds = if systems.elsewhere(faults[0]).is_some() { 0 } else { faults.len() * SECONDS_OF_A_BUILD + runs }
+            out.push(core.mutations.Block { faults, seconds })
+        }
+    }
+    for m in mutations {
+        if m.runs("test") { continue }
+        let seconds = if systems.elsewhere(m).is_some() { 0 } else if m.check is .UnitTest(_) { SECONDS_OF_A_UNIT_TEST } else { SECONDS_OF_A_BUILD }
+        out.push(core.mutations.Block { faults: [m.clone()], seconds })
+    }
     out
 }
 
@@ -347,7 +385,7 @@ pub fn chosen(options: Options, all: Vec<core.mutations.Mutation>, systems: Syst
     for name in options.names { if !known.contains(name) { fail cli.refuse("no fault `$name`. The faults are ${std.text.join(known, ", ")}") } }
     let named = [m.clone() for m in all if (options.names.is_empty() || options.names.contains(m.name)) && !(options.not_on_github && systems.has_github(m))]
     let part = core.part.Part.parse(options.part ?? "1/1") catch { core.Problem { why } => fail cli.refuse(why.clone()) }
-    core.mutations.share(part, named, [row.name.clone() for row in live.table() if row.turn is .Alone(_)])
+    core.mutations.share(part, blocks(named, systems))
 }
 
 priv fn prepare(w: Workspace, old_tools: Vec<str>, is_the_store: bool) -> Option<core.Problem> needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
@@ -359,20 +397,21 @@ priv fn prepare(w: Workspace, old_tools: Vec<str>, is_the_store: bool) -> Option
 pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
     let sdk = host.sdk.folder()?
     let all = read_all(sdk)?
-    let systems = Systems.known()
+    let systems = Systems.known(std.os.target())
     let mutations = chosen(options, all, systems)?
+    let here = that_start(mutations, systems)
     let vars = std.sys.EnvMap.set(std.sys.Env.snapshot(), live.place.BUILT, sdk) catch { std.Malformed { .. } => fail core.Problem { why: "$sdk is no value of a variable" } }
     let w = Workspace { files: [file.clone() for file in host.history.tracked(sdk)? if host.files.is_taken(std.path.join(sdk, file))?], vars, sdk }
     let ends: Vec<u64> = [std.sys.Clock.now()]
-    let old_tools = [m.criterion() for m in mutations if m.runs("compare")]
+    let old_tools = [m.criterion() for m in here if m.runs("compare")]
     let problems = std.tasks.for_n_bounded(2, 2) { i => prepare(w, old_tools, i == 0) }
     for problem in problems { if problem is .Some(problem) { fail problem.clone() } }
     ends.push(std.sys.Clock.now())
-    let beside_the_builds = builds_in_checkout(mutations)
-    beside_the_builds.append_cloned(jobs_of([m.clone() for m in mutations if !m.runs("test")]))
+    let beside_the_builds = builds_in_checkout(here)
+    beside_the_builds.append_cloned(jobs_of([m.clone() for m in here if !m.runs("test")]))
     let runs = beside_each_other(w, beside_the_builds)
     ends.push(std.sys.Clock.now())
-    runs.append_cloned(beside_each_other(w, jobs_of([m.clone() for m in mutations if m.runs("test")])))
+    runs.append_cloned(beside_each_other(w, jobs_of([m.clone() for m in here if m.runs("test")])))
     ends.push(std.sys.Clock.now())
     for i in 0..runs.len() { runs[i] = run_in_quiet(w, runs[i]) }
     ends.push(std.sys.Clock.now())

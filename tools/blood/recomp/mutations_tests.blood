@@ -10,6 +10,42 @@ test "a test that the VM of Blood cannot run is run natively, and one that does 
     }
 }
 
+test "nothing is built for a fault whose test or case does not run on this system, and it adds no time to a part" {
+    provide { std.sys.Host } {
+        let all = read_all(host.sdk.folder()?)?
+        for system in core.status.SYSTEMS {
+            let systems = Systems.known(system)
+            let started = [m.name.clone() for m in that_start(all, systems)]
+            assert !started.is_empty() && started.len() < all.len()
+            for m in all { if !systems.of(m).contains(system) && !(m.check is .UnitTest(_)) && systems.elsewhere(m).is_some() { assert !started.contains(m.name) } }
+            for row in live.table() {
+                let faults = [m.clone() for m in all if m.checks_row(row.name)]
+                if faults.is_empty() { continue }
+                assert [m.name.clone() for m in faults if started.contains(m.name)].is_empty() == row.why_not_on(system).is_some()
+                let blocks = blocks(faults, systems)
+                for block in blocks { assert (block.seconds == 0) == row.why_not_on(system).is_some() }
+            }
+        }
+    }
+}
+
+test "the faults of one case stay together, and those of two cases of a test can go into two parts" {
+    provide { std.sys.Host } {
+        let all = read_all(host.sdk.folder()?)?
+        let faults = [m.clone() for m in all if m.checks_row("visit")]
+        let blocks = blocks(faults, Systems.known(.Linux))
+        let starts: Set<str> = Set.new()
+        for block in blocks { starts.insert(block.faults[0].start_of_the_check()) }
+        assert blocks.len() > 1 && starts.len() == blocks.len()
+        let count: u64 = 0
+        for block in blocks {
+            count += block.faults.len()
+            for m in block.faults { assert m.start_of_the_check() == block.faults[0].start_of_the_check() }
+        }
+        assert count == faults.len()
+    }
+}
+
 test "a test that is too slow in the VM of Blood is run natively, and one that fails there is not" {
     let ended = [r#"{"name": "a.STOP", "refusal": "", "observation": {"stop": "STOP"}}"#.replace("STOP", stop) for stop in ["Complete", "Timeout", "Failure"]]
     assert refused_by_the_vm("{\"refusals\": [], \"choices\": [${std.text.join(ended, ", ")}]}")? == ["a.Timeout"]
