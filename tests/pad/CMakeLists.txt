@@ -8,6 +8,8 @@ if(NOT SDL3_FOUND)
     set(SDL_STATIC ON)
     set(SDL_TEST_LIBRARY OFF)
     # The test needs only the gamepads, and the rest is half of the compile.
+    # On Linux, SDL without a window needs SDL_UNIX_CONSOLE_BUILD.
+    set(SDL_UNIX_CONSOLE_BUILD ON)
     foreach(part AUDIO CAMERA DIALOG GPU OPENGL OPENGLES POWER RENDER SENSOR TRAY VIDEO VULKAN)
         set(SDL_${part} OFF)
     endforeach()
