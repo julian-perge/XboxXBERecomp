@@ -10,6 +10,8 @@ pub enum Command {
     Xbe(recomp.xbe.Command)
     /// A built game
     Check(recomp.check.Command)
+    /// A running game that was started with XBE_BRIDGE=1
+    Bridge(recomp.bridge.Command)
     /// Run old tools beside their Blood ports, on the cases of tools/blood/recomp/cases
     Compare(recomp.compare.Options)
     /// Run the tests that start real programs
@@ -32,10 +34,11 @@ pub enum Done {
     Data
 }
 
-priv fn run(command: Command) -> Done needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
+priv fn run(command: Command) -> Done needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
     match command {
         .Xbe(inner) => recomp.xbe.run(inner)?,
         .Check(inner) => .Judged(recomp.check.run(inner)?),
+        .Bridge(inner) => { recomp.bridge.run(inner)?; .Data }
         .Compare(options) => .Judged(recomp.compare.run(options)?),
         .Test(options) => .Judged(recomp.runner.run(options)?),
         .Mutations(options) => .Judged(recomp.mutations.run(options)?),
@@ -50,9 +53,10 @@ pub fn say(line: str) needs { std.sys.Stdio } fails { core.Problem } {
     std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { .. } => fail core.Problem { why: "stdout cannot be written" } }
 }
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    let args = std.os.args()
     try {
-        match provide { live.pipe.Kernel, std.tasks.PoolTasks } { run(cli.parse_versioned<Command>("recomp", "", std.os.args())?)? } {
+        match provide { live.pipe.Kernel, std.tasks.PoolTasks } { run(cli.parse_versioned<Command>("recomp", "", args)?)? } {
             .Data => 0,
             .Judged(report) => {
                 std.sys.Stdio.write_out(report.text())?
@@ -62,6 +66,11 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
     } catch {
         core.Problem { why } => { std.sys.Stdio.eprintln(why); 1 }
         std.sys.IoError { .. } => 1,
-        usage => cli.report(usage),
+        // `bridge` ends with 1 for every failure, and gives each one as an object.
+        usage => {
+            if usage.code == 0 || args.is_empty() || args[0] != "bridge" { return cli.report(usage) }
+            std.sys.Stdio.eprintln(recomp.bridge.refusal(usage))
+            1
+        }
     }
 }

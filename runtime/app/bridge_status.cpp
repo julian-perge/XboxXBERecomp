@@ -69,7 +69,7 @@ void SetPad(const bridge::PadState& pad) {
 void StartBridge() {
     if (!diag::Bridge()) return;
     bridge::Config config = {kGame.log, Status, ReadGuest, nullptr, SetPad};
-    if (bridge::Start(config)) LOGR("bridge: listening for tools/xbe-drive.py");
+    if (bridge::Start(config)) LOGR("bridge: listening for recomp bridge");
     else LOGE("bridge: could not start");
 }
 

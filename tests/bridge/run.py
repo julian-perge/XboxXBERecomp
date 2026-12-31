@@ -20,9 +20,9 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
-CLIENT = REPO / "tools" / "xbe-drive.py"
 OUT = REPO / "out" / "bridge"
 WINDOWS = os.name == "nt"
+CLIENT = OUT / ("recomp.exe" if WINDOWS else "recomp")
 RING = 4096
 PAGE = 1000
 WAIT_S = 10
@@ -158,6 +158,9 @@ def build():
     if result.returncode:
         sys.stderr.write(result.stdout + result.stderr)
         die("the host did not build")
+    client = ["blood", "--frozen", "build", "recomp.main", "-o", str(CLIENT)]
+    if subprocess.run(client, cwd=REPO, check=False).returncode:
+        die("the client did not build")
     return exe
 
 
@@ -223,7 +226,7 @@ class Host:
 
 def start_drive(env, *args, cwd=None):
     return subprocess.Popen(
-        [sys.executable, str(CLIENT), *args],
+        [str(CLIENT), "bridge", *args],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -274,6 +277,17 @@ def session_files(folder):
     return sorted(folder.glob("*")) if folder.exists() else []
 
 
+def unfiltered(kind, row, above):
+    """One row of RGB without its PNG filter (https://www.w3.org/TR/png-3/#9Filters)."""
+    out = bytearray()
+    for i, byte in enumerate(row):
+        a, b = out[i - 3] if i >= 3 else 0, above[i]
+        c = above[i - 3] if i >= 3 else 0
+        nearest = min((abs(b - c), 0, a), (abs(a - c), 1, b), (abs(a + b - 2 * c), 2, c))[2]
+        out.append((byte + (0, a, b, (a + b) // 2, nearest)[kind]) & 0xFF)
+    return bytes(out)
+
+
 def png_pixels(path):
     data = path.read_bytes()
     chunks, at = {}, 8
@@ -287,10 +301,10 @@ def png_pixels(path):
     stride = 1 + width * 3
     if data[:8] != b"\x89PNG\r\n\x1a\n" or (depth, color) != (8, 2):
         return None
-    if any(rows[y * stride] != 0 for y in range(height)):
-        return None
-    pixels = [rows[y * stride + 1 : (y + 1) * stride] for y in range(height)]
-    flat = b"".join(pixels)
+    flat, above = b"", bytes(stride - 1)
+    for y in range(height):
+        above = unfiltered(rows[y * stride], rows[y * stride + 1 : (y + 1) * stride], above)
+        flat += above
     rgb = [tuple(flat[i : i + 3]) for i in range(0, len(flat), 3)]
     return (width, height), rgb
 
