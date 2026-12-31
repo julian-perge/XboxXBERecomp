@@ -32,6 +32,23 @@ test "a record of another system reads as the output of Windows, with a backslas
     assert ran_on(.MacOs, record) == record
 }
 
+/// A host that removes its session file after the look at the folder and before the look at the file.
+layer HostThatStops: std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        if path.ends_with("alpha-1.json") { fail std.sys.io(.NotFound, path) }
+        std.sys.Fs.read(path)?
+    }
+    ..
+}
+
+test "a host that stops during the look at the files is no failure of the case" {
+    provide { std.sys.MemFs, HostThatStops } {
+        host.files.write("game/home/alpha-1.json", "{}")?
+        host.files.write("game/one.txt", "1")?
+        assert states("game", ["home/alpha-1.json"])?.keys() == ["one.txt"]
+    }
+}
+
 /// A git without a network.
 layer NoFetch: std.sys.Process needs { std.sys.Process } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {

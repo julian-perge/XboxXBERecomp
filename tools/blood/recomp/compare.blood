@@ -231,9 +231,10 @@ priv fn ran_on(system: std.os.Os, ran: core.compare.Ran) -> core.compare.Ran {
 @derive(Eq)
 priv struct State { modified: std.time.Timestamp, sha256: str, size: u64 }
 
-priv fn states(folder: str) -> Map<str, State> needs { std.sys.Fs } fails { core.Problem } {
+priv fn states(folder: str, of_the_hosts: Vec<str>) -> Map<str, State> needs { std.sys.Fs } fails { core.Problem } {
     let out: Map<str, State> = Map.new()
     for path in host.files.below(folder)? {
+        if of_the_hosts.contains(path) { continue }
         let bytes = if host.files.link_target(std.path.join(folder, path)) is .Some(to) { std.bytes.of_str(to) } else { host.files.read(std.path.join(folder, path))? }
         let modified = host.files.stat(std.path.join(folder, path))?.modified
         let seen = if path.ends_with(".png") { pixels(bytes) } else { bytes }
@@ -325,16 +326,15 @@ priv fn finish(case: core.compare.Case, places: Places, s: Setting, pids: Vec<(s
     let env = TERMINAL.to_vec()
     if case.bridge.is_some() { env.push(live.bridge_host.home(above)) }
     let words = [with_pids(word, pids) for word in s.line]
-    let before = states(s.game)?
+    // A host that stops removes its own session file at any time, also while this looks at the files.
+    let own = [ "${live.bridge_host.sessions("home")}/$name-$pid.json" for (name, pid) in pids ]
+    let before = states(s.game, own)?
     // The clock of a file system can stand still for 10 ms. A file that is written again needs a new time.
     std.sys.Clock.sleep(std.time.millis(20))
     let start = std.sys.Clock.now()
     let run = start_beside_site(case, host.program.Call { words, folder: s.start.clone(), env })?
     let ns = std.sys.Clock.now() - start
-    // A host that stops removes its own session file, before or after the client ends.
-    let own = [ "${live.bridge_host.sessions("home")}/$name-$pid.json" for (name, pid) in pids ]
-    let written = [w.clone() for w in changes(before, states(s.game)?) if !own.contains(w.path)]
-    Finished { ns, run, written, pids: pids.clone() }
+    Finished { ns, run, written: changes(before, states(s.game, own)?), pids: pids.clone() }
 }
 
 priv fn with_pids(word: str, pids: Vec<(str, u32)>) -> str {
