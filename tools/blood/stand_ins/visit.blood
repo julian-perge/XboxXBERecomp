@@ -1,0 +1,113 @@
+/// Runs a server that prints its address first, and shows what it answers.
+namespace stand_ins.visit
+
+@derive(cli.Command)
+pub struct Options {
+    /// The folder of the server
+    @cli.Command(positional: true)
+    folder: str
+    /// The time of a folder in it, as `<path>=<milliseconds since 1970>`
+    @cli.Command(value_name: "PATH=TIME")
+    time: Vec<str>
+    /// Words for curl. `{site}` is the address of the server
+    @cli.Command(value_name: "WORDS")
+    ask: Vec<str>
+    /// Put a file into a new folder of the year 2030 after the first question, as `<path>=<text>`
+    @cli.Command(value_name: "PATH=TEXT")
+    later: Option<str>
+    @cli.Command(positional: true, trailing_var_arg: true)
+    command: Vec<str>
+}
+
+const LIMIT_S: u64 = 60
+/// Longer bodies are shown by their size and their hash.
+const LONGEST: u64 = 4000
+
+priv fn problem(why: str) -> core.Problem { core.Problem { why: why.clone() } }
+
+priv fn at_time(folder: str, given: str) needs { std.sys.Fs } fails { core.Problem } {
+    let two = std.text.split_once(given, "=") catch { NotFound { .. } => fail problem("$given has no time") }
+    let ms = std.num.parse_i64(two.after) catch { _ => fail problem("$given has no time") }
+    let time = std.sys.FileTime.At { value: std.time.Timestamp { ns: ms * 1000000 } }
+    std.sys.Fs.set_times(std.path.join(folder, two.before), time, time) catch { std.sys.IoError { path, .. } => fail problem("$path keeps its time") }
+}
+
+/// The first line that the server prints.
+priv fn address(mut server: std.sys.IoChild, mut printed: std.bytes.Bytes) -> str needs { std.sys.Clock } fails { core.Problem } {
+    let end = std.sys.Clock.now() + LIMIT_S * 1000000000
+    while std.sys.Clock.now() < end {
+        let _ = server.read_stdout_within(mut printed, 200000000) catch { std.sys.IoError { kind: .TimedOut, .. } => 0, std.sys.IoError { .. } => fail problem("the output of the server cannot be read") }
+        let text = std.text.from_utf8_lossy(printed)
+        if text.contains("\n") { return text.lines()[0].trim() }
+        if (server.try_wait() ?? .None) is .Some(_) { break }
+    }
+    fail problem("the server gives no address: ${std.text.from_utf8_lossy(printed)}")
+}
+
+/// The headers of an answer, sorted, and its body. The header `Server` is left out: Python names its version in it, and
+/// the package `http` sends none.
+priv fn shown(answer: str) -> str {
+    let two = std.text.split_once(answer, "\n\n") ?? std.text.Pair { before: answer.clone(), after: "" }
+    let head = two.before.lines()
+    let headers: Vec<str> = []
+    for line in head.slice(1, std.num.max(head.len(), 1)) {
+        let name = std.text.ascii_lower_str(line.split(":")[0])
+        if name == "server" { continue }
+        headers.push(if name == "date" { "date: {now}" } else { "$name:${line[name.len() + 1..]}" })
+    }
+    headers.sort()
+    let body = if two.after.len() > LONGEST { "${two.after.len()} bytes, ${std.enc.hex_str(std.crypto.sha256(two.after))}" } else { two.after.clone() }
+    "${if head.is_empty() { "no answer" } else { head[0] }}\n${std.text.join(headers, "\n")}\n\n$body\n"
+}
+
+/// The time at the start of a line of the log, and the time in a catalog.
+priv fn plain(text: str, site: str) -> str {
+    let lines: Vec<str> = []
+    for line in text.replace(site, "{site}").split("\n") {
+        let is_log = line.len() > 9 && line.byte(2) == ':' && line.byte(5) == ':' && line.byte(8) == ' '
+        let at = line.find("\"updated\": \"") ?? line.len()
+        let end = line.find_from("\"", at + 12) ?? line.len()
+        lines.push(if is_log { "{time}${line[8..]}" } else if end < line.len() { "${line[..at]}\"updated\": \"{now}${line[end..]}" } else { line.clone() })
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn visits(options: Options, folder: str, site: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    for i in 0..options.ask.len() {
+        if i == 1 && options.later is .Some(given) {
+            let two = std.text.split_once(given, "=") catch { NotFound { .. } => fail problem("$given has no text") }
+            host.files.write(std.path.join(folder, two.before), two.after)?
+            at_time(folder, "${host.files.parent(two.before)}=1900000000000")?
+        }
+        let words: Vec<str> = ["curl", "--silent", "--show-error", "--include", "--noproxy", "*", "--max-time", "30"]
+        for word in options.ask[i].split(" ") { words.push(word.replace("{site}", site)) }
+        match host.program.start(host.program.Call { words, folder: folder.clone() })? {
+            .NotStarted(why) => fail problem(why),
+            .Ended(ended) => stand_ins.say("== ${options.ask[i]}\n${plain(shown(ended.stdout), site)}")?,
+        }
+    }
+}
+
+pub fn run(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let folder = host.files.absolute(options.folder)?
+    for given in options.time { at_time(folder, given)? }
+    let command = host.program.command(host.program.Call { words: options.command.clone() })?
+    let pipes = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+    let server = std.sys.spawn_io(command, pipes) catch { std.sys.IoError { .. } => fail problem("the server does not start") }
+    let printed = std.bytes.Bytes.new()
+    let done = try {
+        let site = address(mut server, mut printed)?
+        visits(options, folder, site)?
+        site
+    }
+    let ended = server.try_wait() ?? .None
+    let _ = server.read_stdout_within(mut printed, 300000000) ?? 0
+    std.sys.IoChild.abort(move server)
+    match done {
+        .Ok(site) => { stand_ins.say("== log\n${plain(std.text.from_utf8_lossy(printed), site)}")?; 0 }
+        .Err(problem) => match ended {
+            .Some(.Code(code)) => { stand_ins.say(std.text.from_utf8_lossy(printed))?; code }
+            _ => fail core.Problem { why: problem.why.clone() },
+        }
+    }
+}
