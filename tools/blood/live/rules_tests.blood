@@ -1,0 +1,61 @@
+/// tests/rules/run.py on small repositories that the tests make with git.
+namespace live.rules
+
+/// A git that reads no configuration of the computer.
+priv fn git(folder: str, words: Vec<str>) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let line: Vec<str> = ["git", "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "core.autocrlf=false"]
+    line.append_cloned(words)
+    let _ = host.program.must(line, folder, [("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")])?
+}
+
+priv fn commit(folder: str, file: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.write(std.path.join(folder, file), "a\n")?
+    git(folder, ["add", "."])?
+    git(folder, ["commit", "--quiet", "-m", "add $file"])?
+}
+
+/// Main and a branch that left it, each with a commit of its own.
+priv fn two_branches(folder: str, on_main: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    git(folder, ["init", "--quiet", "--initial-branch", "main", "."])?
+    commit(folder, "tools/old.py")?
+    git(folder, ["switch", "--quiet", "--create", "branch"])?
+    commit(folder, "tools/blood/new.blood")?
+    git(folder, ["switch", "--quiet", "main"])?
+    commit(folder, on_main)?
+    git(folder, ["update-ref", "refs/remotes/origin/main", "main"])?
+    git(folder, ["switch", "--quiet", "branch"])?
+}
+
+priv fn rules(folder: str) -> host.program.Start needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let run = std.path.join(host.sdk.folder()?, "tests/rules/run.py")
+    host.program.run(["uv", "run", "--quiet", run, "--root", folder.clone()], ".", [])?
+}
+
+test "a script that only the merge commit adds is found" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("rules")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let folder = t.path().clone()
+        two_branches(folder, "docs/main.md")?
+        git(folder, ["merge", "--quiet", "--no-ff", "--no-commit", "main"])?
+        host.files.write(std.path.join(folder, "tests/odd/run.py"), "a\n")?
+        git(folder, ["add", "."])?
+        git(folder, ["commit", "--quiet", "-m", "merge main"])?
+        let .Ended(ended) = rules(folder)? else { assert false; return }
+        assert ended.stdout == "the branch adds tests/odd/run.py: write a new tool or test in Blood, in tools/blood\nFAIL: 1 broken rules\n"
+        assert ended.exit == 1
+    }
+}
+
+test "a script that came in from main does not count" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("rules")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let folder = t.path().clone()
+        two_branches(folder, "tools/from_main.py")?
+        git(folder, ["merge", "--quiet", "--no-ff", "-m", "merge main", "main"])?
+        let .Ended(ended) = rules(folder)? else { assert false; return }
+        assert ended.stdout == "PASS\n"
+        assert ended.exit == 0
+    }
+}

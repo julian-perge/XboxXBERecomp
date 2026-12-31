@@ -118,16 +118,23 @@ def fixes_without_a_test(root: Path, base: str) -> list[str]:
 
 
 def new_scripts(root: Path, base: str) -> list[str]:
-    found = []
-    for commit in git(root, "rev-list", "--no-merges", f"{base}..HEAD").split():
-        options = ["-z", "--no-renames", "--diff-filter=A", "--name-only", "--format="]
-        added = git(root, "show", *options, commit, "--", "tools", "tests")
-        found += [
-            f"{commit[:7]} adds {name}: write a new tool or test in Blood, in tools/blood"
-            for name in added.split("\0")
-            if Path(name).suffix in SCRIPT_SUFFIXES
-        ]
-    return found
+    options = ["-z", "--no-renames", "--diff-filter=A", "--name-only"]
+    folders = ["--", "tools", "tests"]
+    added = {
+        commit[:7]: git(root, "show", "--format=", *options, commit, *folders)
+        for commit in git(root, "rev-list", "--no-merges", f"{base}..HEAD").split()
+    }
+    # A merge commit can add a file that none of its parents has.
+    added["the branch"] = git(root, "diff", *options, f"{base}...HEAD", *folders)
+    found = {}
+    for adds, names in added.items():
+        for name in names.split("\0"):
+            if Path(name).suffix in SCRIPT_SUFFIXES:
+                found.setdefault(name, adds)
+    return [
+        f"{adds} adds {name}: write a new tool or test in Blood, in tools/blood"
+        for name, adds in found.items()
+    ]
 
 
 def main() -> int:
