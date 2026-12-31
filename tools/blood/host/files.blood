@@ -118,13 +118,24 @@ pub fn stat(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { core.Problem
 /// The size of the file that is there when a link is followed. `.None` when there is no such file or folder.
 pub fn size_behind(path: str) -> Option<u64> needs { std.sys.Fs } fails { core.Problem } { followed(path)?.map { move stat => stat.len } }
 
-/// Whether the disk of a folder takes `a` and `A` for two names. It asks the disk with a folder that it removes again.
+const PROBE_NAMES: u64 = 64
+
+/// Whether the disk of a folder takes `a` and `A` for two names. It asks the disk with a new folder that it removes again,
+/// and leaves a folder that has the name already alone.
 pub fn has_case(folder: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
-    let probe = std.path.join(folder, ".Case-of-the-disk")
-    make_folder(probe)?
-    let same = is_taken(std.path.join(folder, ".case-of-the-disk"))?
-    std.sys.Fs.remove(probe) catch { e => fail problem(e) }
-    !same
+    make_folder(folder)?
+    let (pid, seed) = std.sys.Fs.temp_seed("Case")
+    for n in 0..PROBE_NAMES {
+        let nonce = std.u64.wrapping_add(seed, n)
+        let probe = std.path.join(folder, std.os.temp_name("", "Case", pid, nonce))
+        let other_case = std.path.join(folder, std.os.temp_name("", "case", pid, nonce))
+        if is_taken(other_case)? { continue }
+        std.sys.Fs.create_dir(probe) catch { std.sys.IoError { kind: .Exists, .. } => continue, e => fail problem(e) }
+        let same = try is_taken(other_case)
+        std.sys.Fs.remove(probe) catch { e => fail problem(e) }
+        return !same?
+    }
+    fail core.Problem { why: "$folder: no free name for a new folder in it" }
 }
 
 /// A piece of an open file, read in parts of 1 MiB: `while parts.next(file)? { ... parts.bytes ... }`.
