@@ -1,0 +1,38 @@
+/// Where a test works, and what it printed.
+namespace live.place
+
+pub struct Place {
+    /// The absolute path of the SDK, with `/`.
+    pub sdk: str
+    /// The folder of its build, out/<name> of the SDK.
+    pub out: str
+    /// The output of all programs that it started.
+    pub log: str = ""
+}
+
+pub fn Place.of(sdk: str, name: str) -> Place { Place { sdk: sdk.clone(), out: std.path.join(sdk, "out/$name") } }
+
+/// Runs a program to its end, with its output in the log, and gives the exit code.
+pub fn Place.start(mut p: Place, call: host.program.Call) -> u64 needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    match host.program.start(host.program.Call { merged: true, ..call.clone() })? {
+        .NotStarted(why) => fail core.Problem { why: why.clone() },
+        .Ended(ended) => {
+            p.log.push(ended.stdout)
+            ended.exit
+        }
+    }
+}
+
+/// Runs a program that must end with 0.
+pub fn Place.must(mut p: Place, call: host.program.Call) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let exit = p.start(call)?
+    if exit != 0 { fail core.Problem { why: "${std.text.join(call.words, " ")} ended with $exit" } }
+}
+
+/// A new empty folder in `out` of the test.
+pub fn Place.new_folder(p: Place, name: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let folder = std.path.join(p.out, name)
+    host.files.remove(folder)?
+    host.files.make_folder(folder)?
+    folder
+}

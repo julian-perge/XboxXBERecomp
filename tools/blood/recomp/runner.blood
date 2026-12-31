@@ -1,0 +1,188 @@
+/// Runs the tests of the table in `live`.
+namespace recomp.runner
+
+@derive(cli.Command)
+pub struct Options {
+    /// Run only these tests
+    @cli.Command(positional: true, value_name: "NAME")
+    names: Vec<str>
+}
+
+/// Folders of `tests` that hold no test: the records of `recomp compare`.
+const DATA: Vec<str> = ["compare"]
+/// The Blood tests, one file for each.
+const OWN: str = "tools/blood/live/own"
+
+/// What stands on the disk, for the check that each test has a row and each row its files.
+pub struct Found {
+    /// The files below `tests`, relative to it.
+    pub tests: Vec<str>
+    /// The files of OWN.
+    pub own: Vec<str>
+    /// The files of the rows that are not there, from the root of the SDK.
+    pub missing: Vec<str>
+}
+
+pub struct Plan {
+    pub criteria: Vec<core.Criterion>
+    /// The lines that need no run.
+    pub settled: Vec<core.Line>
+    /// The tests to run.
+    pub ready: Vec<live.Test>
+}
+
+priv fn name_of(system: std.os.Os) -> str {
+    match system { .MacOs => "macOS", .Windows => "Windows", .Linux => "Linux", .Wasm => "WebAssembly" }
+}
+
+/// The names of the tests that have files and no row. An old run.py beside a row of another kind is a test without a
+/// row too.
+priv fn strays(table: Vec<live.Test>, found: Found) -> Vec<str> {
+    let folders: Vec<str> = []
+    for path in found.tests {
+        let parts = path.split("/")
+        // Python leaves __pycache__ in the folder of a deleted test.
+        if parts.len() < 2 || parts.contains("__pycache__") || DATA.contains(parts[0]) || folders.contains(parts[0]) { continue }
+        folders.push(parts[0].clone())
+    }
+    let out = [folder.clone() for folder in folders if ![row.name.clone() for row in table].contains(folder)]
+    for row in table {
+        if !(row.how is .Script) && found.tests.contains("${row.name}/run.py") { out.push("${row.name}/run.py") }
+    }
+    for file in found.own {
+        let name = file.replace(".blood", "")
+        if ![row.name.clone() for row in table if row.files().contains("$OWN/$file")].contains(name) { out.push("$OWN/$file") }
+    }
+    out
+}
+
+/// Decides which tests run on this system. Without names, all of them do. A name that no test has is the caller's to
+/// refuse.
+pub fn plan(table: Vec<live.Test>, names: Vec<str>, system: std.os.Os, found: Found) -> Plan {
+    let plan = Plan { criteria: [], settled: [], ready: [] }
+    for row in table {
+        if !names.is_empty() && !names.contains(row.name) { continue }
+        let other: Option<str> = match row.only_on {
+            .Some(only) if only != system => .Some("needs ${name_of(only)}"),
+            _ => .None,
+        }
+        plan.criteria.push(core.Criterion { id: row.name.clone(), may_skip: other.clone() })
+        let gone = [file.clone() for file in row.files() if found.missing.contains(file)]
+        if !gone.is_empty() {
+            plan.settled.push(core.Line { criterion: row.name.clone(), verdict: .Fail("its row names ${std.text.join(gone, ", ")}, which is not there") })
+        } else if other is .Some(why) {
+            plan.settled.push(core.Line { criterion: row.name.clone(), verdict: .NotRun(why.clone()) })
+        } else {
+            plan.ready.push(row.clone())
+        }
+    }
+    for stray in strays(table, found) {
+        plan.criteria.push(core.Criterion { id: stray.clone() })
+        plan.settled.push(core.Line { criterion: stray.clone(), verdict: .Fail("a test without a row in tools/blood/live/table.blood") })
+    }
+    plan
+}
+
+/// The tests as lanes. Lanes run side by side, and the tests of one lane run one after the other.
+pub fn lanes(ready: Vec<live.Test>) -> Vec<Vec<live.Test>> {
+    let lanes: Vec<Vec<live.Test>> = [ [row.clone()] for row in ready if !(row.turn is .After(_)) ]
+    for row in ready {
+        let .After(first) = row.turn else { continue }
+        let at = loop (i: u64 = 0) {
+            if i == lanes.len() { break i }
+            if lanes[i][0].name == first { break i }
+            continue(i + 1)
+        }
+        if at == lanes.len() { lanes.push([row.clone()]) } else { lanes[at].push(row.clone()) }
+    }
+    lanes
+}
+
+priv fn seconds(ns: u64) -> str { "${std.text.fmt_f64_fixed(ns.to_f64() / 1000000000.0, 1)} s" }
+
+/// A test between its build and its run.
+priv struct Built {
+    row: live.Test
+    place: live.place.Place
+    verdict: Option<core.Verdict>
+    build_ns: u64
+}
+
+priv fn built(sdk: str, row: live.Test) -> Built needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let place = live.place.Place.of(sdk, row.name)
+    let start = std.sys.Clock.now()
+    let failed: Option<core.Verdict> = try { row.build(mut place)?; .None } catch { core.Problem { why } => .Some(.Fail("its build: $why")) }
+    Built { row: row.clone(), place, verdict: failed, build_ns: std.sys.Clock.now() - start }
+}
+
+/// Runs a built test, and gives its line and the text to print.
+priv fn ran(b: Built) -> (core.Line, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let place = b.place.clone()
+    let start = std.sys.Clock.now()
+    let verdict = match b.verdict {
+        .Some(failed) => failed.clone(),
+        .None => b.row.run(mut place) catch { core.Problem { why } => .Fail(why.clone()) },
+    }
+    let head = "== ${b.row.name}: built in ${seconds(b.build_ns)}, ran in ${seconds(std.sys.Clock.now() - start)}\n"
+    (core.Line { criterion: b.row.name.clone(), verdict }, "$head${place.log}")
+}
+
+/// Builds and runs the tests of one lane. A test that needs a quiet computer is only built. `vars` are the variables of
+/// this program, because std.sys.Env does not cross into a worker.
+priv fn work(sdk: str, vars: std.sys.EnvMap, lane: Vec<live.Test>, screen: std.sync.Mutex<u64>) -> Vec<Step> needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let steps: Vec<Step> = []
+    provide { std.sys.Env.Fixed(vars.clone()) } {
+        for row in lane {
+            let b = built(sdk, row)
+            if row.turn is .Alone(_) { steps.push(.Waits(b)); continue }
+            let (line, text) = ran(b)
+            screen.with { mut _ => steps.push(.Done(printed(line, text))) }
+        }
+    }
+    steps
+}
+
+/// First every build, and every test that may run beside others. Then the tests that need a quiet computer.
+priv fn drive(sdk: str, ready: Vec<live.Test>) -> Vec<core.Line> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    let lanes = lanes(ready)
+    let vars = std.sys.Env.snapshot()
+    let screen = std.sync.Mutex.new<u64>(0)
+    let done = std.tasks.for_n_bounded(lanes.len(), std.tasks.Tasks.width()) { i => work(sdk, vars, lanes[i], screen) }
+    let _ = std.sync.Mutex.into_inner<u64>(move screen)
+    let lines: Vec<core.Line> = []
+    for steps in done { for step in steps { if step is .Done(line) { lines.push(line.clone()) } } }
+    for steps in done {
+        for step in steps {
+            let .Waits(b) = step else { continue }
+            let (line, text) = ran(b)
+            lines.push(printed(line, text))
+        }
+    }
+    lines
+}
+
+/// Prints the output of a test in one piece.
+priv fn printed(line: core.Line, text: str) -> core.Line needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return core.Line { criterion: line.criterion.clone(), verdict: .Fail("stdout cannot be written") } }
+    line.clone()
+}
+
+priv enum Step { Done { line: core.Line }, Waits { built: Built } }
+
+pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
+    let table = live.table()
+    let known = [row.name.clone() for row in table]
+    for name in options.names {
+        if !known.contains(name) { fail cli.refuse("no test `$name`. The tests are ${std.text.join(known, ", ")}") }
+    }
+    let sdk = host.sdk.folder()?
+    let missing: Vec<str> = []
+    for row in table {
+        for file in row.files() { if !host.files.is_there(std.path.join(sdk, file))? { missing.push(file.clone()) } }
+    }
+    let found = Found { tests: host.files.below(std.path.join(sdk, "tests"))?, own: host.files.below(std.path.join(sdk, OWN))?, missing }
+    let plan = plan(table, options.names, std.os.target(), found)
+    let lines = plan.settled.clone()
+    lines.append_cloned(drive(sdk, plan.ready))
+    core.Report.of(game.GAME.program, plan.criteria, lines)
+}

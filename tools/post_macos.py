@@ -30,13 +30,14 @@ REPO_NAME = "XboxXBERecomp"
 GAMES = ("bustinout-recomp", "urbz-recomp")
 CONTEXT = "recomp-build/macos"
 # The steps of the job `tests` in .github/workflows/system.yml
-BLOOD = {
+STEPS = {
     "blood-fetch": ["blood", "pkg", "fetch"],
     "blood-check": ["blood", "--frozen", "check"],
     "blood-lint": ["blood", "--frozen", "lint"],
     "blood-test": ["blood", "--frozen", "test"],
     "blood-build": ["blood", "--frozen", "build", "recomp.main", "-o", "out/recomp"],
     "compare": ["blood", "--frozen", "run", "recomp.main", "--", "compare"],
+    "tests": ["blood", "--frozen", "run", "recomp.main", "--", "test"],
 }
 
 
@@ -125,7 +126,7 @@ def main() -> int:
         if not passes(game, ["./build.sh"], folder):
             failed = game
             break
-    for what, command in (BLOOD | {"tests": ["uv", "run", "tests/run.py"]}).items():
+    for what, command in STEPS.items():
         if not failed and not passes(what, command, REPO):
             failed = what
     if git(REPO, "rev-parse", "HEAD") != sha or not (args.no_status or is_clean()):

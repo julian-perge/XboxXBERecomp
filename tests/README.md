@@ -1,12 +1,15 @@
 # Tests
 
 ```
-uv run tests/run.py
+blood run recomp.main -- test
 ```
 
-This runs every `tests/*/run.py` that this computer can run. `blood test` in the root runs the tests of the tools in `tools/blood`. A merge into `main` needs it to pass on Windows, Linux and macOS, because `recomp-build/windows`, `recomp-build/linux` and `recomp-build/macos` cover it ([AGENTS.md](../AGENTS.md)).
-A new folder with a `run.py` needs no entry anywhere, unless it runs on one system only (`ONLY_ON` in `tests/run.py`).
-Name folders to run only those, such as `uv run tests/run.py memory files`.
+This runs every test of the table `tools/blood/live/table.blood` that this computer can run, and ends with one line for each. `blood test` in the root runs the tests of the tools in `tools/blood`. A merge into `main` needs both to pass on Windows, Linux and macOS, because `recomp-build/windows`, `recomp-build/linux` and `recomp-build/macos` cover them ([AGENTS.md](../AGENTS.md)).
+Name tests to run only those, such as `blood run recomp.main -- test memory files`.
+
+A row of the table is a C++ program with its sources, or a `run.py` that has no Blood port yet. A folder here without a row fails the run, and so does a row without its files. A test that needs another system is `not run`, and nothing else is: a missing program is a failure.
+The tests run side by side. One with time limits that a busy computer breaks has `turn: .Alone` in its row, and runs after the others.
+The exit code is 0 for a pass, 1 for a failure, 2 for a name that no test has, and 4 when nothing ran.
 
 The two shader tests and the x86 oracle compare a part of the SDK with an independent implementation. The others check what a part does.
 The shader oracle runs on Windows only and the stand-in test on macOS only, so a run on one computer alone does not check a shader change.
@@ -256,11 +259,11 @@ Run it before you merge a change in `tools/windows_round.py`. It needs `uv`, sta
 ## Parts of the renderers
 
 ```
-uv run tests/gpu/run.py
+blood run recomp.main -- test gpu
 ```
 
 It checks the parts of `runtime/gpu` that work without a GPU: the ranges of a memory block that textures share (`free_ranges.h`), and the list of pipelines that the Direct3D 12 renderer keeps between runs (`pipeline_list.cpp`).
-Run it before you merge a change in one of them. It needs `uv` and `clang++` on PATH, and takes about 10 seconds with the build.
+Run it before you merge a change in one of them. It needs `blood` and `clang++` on PATH, and takes about 10 seconds with the build.
 
 What it checks:
 
@@ -273,12 +276,12 @@ It does not make a pipeline or a texture. How long a frame takes with them shows
 ## Guest memory
 
 ```
-uv run tests/memory/run.py
+blood run recomp.main -- test memory
 ```
 
 It checks how `AllocateVirtual`, `FreeVirtual` and `QueryVirtual` of `runtime/kernel/memory.cpp` free a part of a block, the functions behind `NtAllocateVirtualMemory`, `NtFreeVirtualMemory` and `NtQueryVirtualMemory`.
 Run it before you merge a change in `runtime/kernel/memory.cpp`, on macOS and on Windows: each has its own code to give pages back.
-It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows).
+It needs `blood` and `clang++` on PATH (MSYS2 UCRT64 on Windows).
 A run builds `tests/memory/host.cpp` with `runtime/kernel/memory.cpp` into `out/memory` and takes a few seconds. Off Windows the build has AddressSanitizer, so a write past the page list of a block ends the run.
 
 What it checks:
@@ -296,25 +299,25 @@ What it checks:
 ## Texture coordinates
 
 ```
-uv run tests/texcoords/run.py
+blood run recomp.main -- test texcoords
 ```
 
 It checks `CopiedTexcoords` of `runtime/gpu/vertex_program.h`, which says which texture coordinates a vertex program passes on unchanged.
 The renderers read wrap as clamp only for those (`ClampedStages` in `runtime/gpu/backend_common.cpp`): a program that scrolls a texture needs the wrap that the title set.
 Each case is a small program in microcode with the register that each stage must report. One of them has the two layers of the limousine's tub in The Sims: Bustin' Out, where the clamp removed the ripples (julian-perge/bustinout-recomp#104).
 It does not draw, so it does not check the samplers of a renderer. The group `clamped stages` of the stand-in test checks `ClampedStages`.
-It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows), and takes a few seconds.
+It needs `blood` and `clang++` on PATH (MSYS2 UCRT64 on Windows), and takes a few seconds.
 
 ## Files
 
 ```
-uv run tests/files/run.py
+blood run recomp.main -- test files
 ```
 
 It checks what `NtWriteFile` of `runtime/kernel/files.cpp` leaves on the disk while the file is still open: another handle sees every byte of a finished write.
 On Linux it also writes to `/dev/full`, where the write itself has to fail with 0xC000007F (disk full). Neither Windows nor macOS has that file, so run the test on Linux too when you change `Transfer`.
 Run it before you merge a change in `runtime/kernel/files.cpp`.
-It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows), and takes a few seconds.
+It needs `blood` and `clang++` on PATH (MSYS2 UCRT64 on Windows), and takes a few seconds.
 
 ## Bridge
 

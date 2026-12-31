@@ -1,0 +1,83 @@
+namespace recomp.runner
+
+priv fn script(name: str) -> live.Test { live.Test { name: name.clone(), how: .Script } }
+
+priv fn on(system: std.os.Os, name: str) -> live.Test { live.Test { only_on: .Some(system), ..script(name) } }
+
+/// The disk of a table that is complete.
+priv fn whole(table: Vec<live.Test>) -> Found {
+    Found { tests: [ "${row.name}/run.py" for row in table ], own: [], missing: [] }
+}
+
+/// The report on Linux when each ready test ends with the exit code beside its name.
+priv fn report(table: Vec<live.Test>, names: Vec<str>, found: Found, exits: Vec<(str, u64)>) -> core.Report {
+    let plan = plan(table, names, .Linux, found)
+    let lines = plan.settled.clone()
+    for row in plan.ready {
+        for (name, exit) in exits {
+            if name == row.name { lines.push(core.Line { criterion: name.clone(), verdict: live.judge(exit) }) }
+        }
+    }
+    core.Report.of("game", plan.criteria, lines)
+}
+
+priv fn names(lanes: Vec<Vec<live.Test>>) -> Vec<Vec<str>> { [ [row.name.clone() for row in lane] for lane in lanes ] }
+
+priv fn left_out(system: std.os.Os) -> Vec<str> {
+    let lines = plan(live.table(), [], system, Found { tests: [], own: [], missing: [] }).settled
+    let names = [line.criterion.clone() for line in lines if line.verdict is .NotRun(_)]
+    names.sort()
+    names
+}
+
+test "a good test, a bad one, one of another system and nothing at all end with 0, 1, 0 and 4" {
+    let table: Vec<live.Test> = [script("good"), script("bad"), on(.MacOs, "mac")]
+    let exits: Vec<(str, u64)> = [("good", 0), ("bad", 3)]
+    let whole = whole(table)
+    assert report(table, ["good"], whole, exits).exit_code() == 0
+    assert report(table, [], whole, exits).exit_code() == 1
+    assert report(table, [], whole, exits).text().contains("FAIL game bad: it ended with 3\nNOT RUN game mac: needs macOS\nVERDICT fail: 1 passed, 1 failed, 0 could not be judged, 1 not run\n")
+    assert report(table, ["good", "mac"], whole, exits).exit_code() == 0
+    assert report(table, ["mac"], whole, exits).exit_code() == 4
+}
+
+test "no exit code but 0 is a pass" {
+    for exit in 1..256 { assert live.judge(exit) is .Fail(_) }
+    assert live.judge(0) == .passed(1)
+}
+
+test "a ready test without a verdict fails" {
+    let table: Vec<live.Test> = [script("good"), script("lost")]
+    assert report(table, [], whole(table), [("good", 0)]).text().contains("FAIL game lost: it has no line in the report\n")
+}
+
+test "a row whose file is gone fails, also on a system that cannot run it" {
+    let table: Vec<live.Test> = [script("good"), on(.MacOs, "mac")]
+    let found = Found { missing: ["tests/mac/run.py"], ..whole(table) }
+    let out = report(table, [], found, [("good", 0)])
+    assert out.exit_code() == 1
+    assert out.text().contains("FAIL game mac: its row names tests/mac/run.py, which is not there\n")
+}
+
+test "a test without a row fails: a folder, an old script beside a new row, and a Blood file" {
+    let host = live.Test { name: "files", how: .Host(live.cxx.Host { build: .Cmake }) }
+    let table: Vec<live.Test> = [script("good"), host]
+    let tests: Vec<str> = ["README.md", "good/run.py", "files/host.cpp", "files/run.py", "new/deep/host.cpp", "gone/__pycache__/run.pyc", "compare/tool/one.json"]
+    let out = report(table, ["good"], Found { tests, own: ["lost.blood"], missing: [] }, [("good", 0)])
+    assert out.exit_code() == 1
+    let row = "a test without a row in tools/blood/live/table.blood\n"
+    assert out.text() == "PASS game good: 1 compared\nFAIL game new: ${row}FAIL game files/run.py: ${row}FAIL game tools/blood/live/own/lost.blood: ${row}VERDICT fail: 1 passed, 3 failed, 0 could not be judged, 0 not run\n"
+}
+
+test "a test that needs the build of another starts after it, and alone when that one does not run" {
+    let after = live.Test { turn: .After("first"), ..script("after") }
+    assert names(lanes([after.clone(), script("other"), script("first")])) == [["other"], ["first", "after"]]
+    assert names(lanes([after, script("other")])) == [["other"], ["after"]]
+}
+
+/// The systems of ONLY_ON in the old tests/run.py.
+test "the table leaves out on each system what the old runner left out" {
+    assert left_out(.MacOs) == ["shader_oracle", "windows_paths"]
+    assert left_out(.Windows) == ["mac_app", "mac_package", "stand_in"]
+    assert left_out(.Linux) == ["mac_app", "mac_package", "shader_oracle", "stand_in", "windows_paths"]
+}

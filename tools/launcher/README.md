@@ -26,7 +26,7 @@ A `.exe` in `start.program` makes it a Windows package, a `.app` a macOS package
 For both steps, put the app beside `recomplauncher.json` in the zip. The app's `Contents/Info.plist` names the program in `CFBundleExecutable`.
 It must be an executable file in `Contents/MacOS`. Its name gives the setup stamp, for example `Urbz_built.txt`.
 
-`release_file.py` holds the launcher's rule for the last line, ported from `pick` in its `src-tauri/src/assets.rs`. When the launcher changes the rule or the schema, copy its `docs/release-file-cases.json` to `tests/launcher_file` and its schema to this folder, and run `uv run tests/run.py launcher_file`.
+`release_file.py` holds the launcher's rule for the last line, ported from `pick` in its `src-tauri/src/assets.rs`. When the launcher changes the rule or the schema, copy its `docs/release-file-cases.json` to `tests/launcher_file` and its schema to this folder, and run `blood run recomp.main -- test launcher_file`.
 
 ## Rehearse a release
 

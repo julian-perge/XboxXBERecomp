@@ -1,0 +1,67 @@
+/// Builds a C++ program with a part of the runtime in it, with the clang++ on PATH. Blood itself takes the one that
+/// BLOOD_CC names, which is another on GitHub's Windows.
+namespace live.cxx
+
+pub struct Host {
+    pub build: Build
+    /// Gives the program a new empty folder as its argument.
+    pub in_folder: bool = false
+    /// Off Windows, where the clang of MSYS2 has none.
+    pub address_sanitizer: bool = false
+    pub env: Vec<(str, str)> = []
+    /// 0 for no limit.
+    pub limit_s: u64 = 0
+}
+
+pub enum Build {
+    /// The sources, from the root of the SDK.
+    Clang { sources: Vec<str> }
+    /// The target `host` of tests/<name>/CMakeLists.txt.
+    Cmake
+}
+
+const FLAGS: [str; 7] = ["-std=c++20", "-O1", "-g", "-Wall", "-Wextra", "-I", "runtime"]
+
+/// The path of a program in the build folder.
+pub fn program(place: live.place.Place, name: str) -> str {
+    std.path.join(place.out, if std.os.target() is .Windows { "$name.exe" } else { name.clone() })
+}
+
+/// Compiles and links the sources to `name`, from the root of the SDK.
+pub fn compile(mut place: live.place.Place, name: str, flags: [str], sources: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.make_folder(place.out)?
+    let words: Vec<str> = ["clang++"]
+    for word in flags { words.push(word.clone()) }
+    for word in sources { words.push(word.clone()) }
+    words.push("-o")
+    words.push(program(place, name))
+    place.must(host.program.Call { words, folder: place.sdk.clone() })?
+}
+
+/// Builds targets of tests/<name>/CMakeLists.txt. Without a target it builds all of them.
+pub fn cmake(mut place: live.place.Place, name: str, targets: [str]) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let configure: Vec<str> = ["cmake", "-S", "tests/$name", "-B", place.out.clone(), "-G", "Ninja", "-DCMAKE_CXX_COMPILER=clang++"]
+    place.must(host.program.Call { words: configure, folder: place.sdk.clone() })?
+    let build: Vec<str> = ["cmake", "--build", place.out.clone()]
+    if !targets.is_empty() { build.push("--target") }
+    for target in targets { build.push(target.clone()) }
+    place.must(host.program.Call { words: build, folder: place.sdk.clone() })?
+}
+
+pub fn build(host: Host, name: str, mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    match host.build {
+        .Clang(sources) => {
+            let flags = FLAGS.to_vec()
+            if host.address_sanitizer && !(std.os.target() is .Windows) { flags.push("-fsanitize=address") }
+            compile(mut place, "host", flags, sources)?
+        }
+        .Cmake => cmake(mut place, name, ["host"])?,
+    }
+}
+
+/// Runs the program in its build folder, and gives its exit code.
+pub fn run(host: Host, mut place: live.place.Place) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let words: Vec<str> = [program(place, "host")]
+    if host.in_folder { words.push(place.new_folder("work")?) }
+    place.start(host.program.Call { words, folder: place.out.clone(), env: host.env.clone(), limit_s: host.limit_s })?
+}

@@ -12,11 +12,11 @@ These mistakes happened more than once. Each rule names what stops the mistake. 
 | `tools/windows_round.py` calls only modes that `tools/check_windows.sh` of the game has. | `problems()` in `tools/windows_round.py` stops the round before it builds. `tests/windows_round/run.py` checks that. |
 | A cause in an issue or a pull request names the run that showed it, or says that it is a guess. A timed run that failed says what else ran on the computer at that time. | Nothing. |
 
-`uv run tests/run.py` runs these checks and every test that this computer can run.
+`blood run recomp.main -- test` runs these checks and every test that this computer can run.
 
 A merge into `main` needs three results on the head of the pull request:
 
-- `recomp-build/windows` and `recomp-build/linux` come from `.github/workflows/build.yml`. Each covers a build of both games and of `templates/game`, the Blood checks, and `uv run tests/run.py`. The Blood checks are `blood --frozen check`, `lint`, `test` and `build recomp.main`, and `recomp compare`, which holds each ported tool to its old one. The games build with a stand-in XBE (`recomp xbe stand-in`), because no game file leaves the owner's computers. A pull request that changes only documents skips the builds.
+- `recomp-build/windows` and `recomp-build/linux` come from `.github/workflows/build.yml`. Each covers a build of both games and of `templates/game`, the Blood checks, and `blood run recomp.main -- test`. The Blood checks are `blood --frozen check`, `lint`, `test` and `build recomp.main`, and `recomp compare`, which holds each ported tool to its old one. The games build with a stand-in XBE (`recomp xbe stand-in`), because no game file leaves the owner's computers. A pull request that changes only documents skips the builds.
 - `recomp-build/macos` is a commit status. Push the head, then run `uv run tools/post_macos.py` on a Mac that has both games. It builds them from the real XBE, runs the Blood checks and the tests, and posts the status. GitHub's Macs cannot do this: the stand-in shader test fails on their GPU ([#204](https://github.com/julian-perge/XboxXBERecomp/issues/204)).
 
 A stand-in does not show a fault that only the bytes of a real game trigger in `xbe_recomp`. The macOS status is the one check before a merge that does.
