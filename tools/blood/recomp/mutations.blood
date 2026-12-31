@@ -21,6 +21,7 @@ priv enum Side { Clean, Faulty }
 priv struct Check { mutation: core.mutations.Mutation, side: Side }
 
 priv enum Job {
+    BuildInCheckout { row: live.Test }
     UnitTestsWithoutFault { mutations: Vec<core.mutations.Mutation> }
     Run { check: Check }
     BuildForQuiet { check: Check }
@@ -149,6 +150,10 @@ priv fn ran(w: Workspace, job: Job, folder: str) -> Vec<Ran> needs { std.sys.Clo
     let start = std.sys.Clock.now()
     provide { std.sys.Env.Fixed(w.vars.clone()) } {
         match job {
+            .BuildInCheckout(row) => {
+                build_row(w.sdk, row)
+                []
+            }
             .UnitTestsWithoutFault(mutations) => {
                 let run = unit_tests([m.criterion() for m in mutations], folder, w.sdk) catch { core.Problem { why } => .NoReport(why.clone()) }
                 [Ran { check: Check { mutation: m.clone(), side: .Clean }, result: .Done(m.own_part(run)), ns: 0 } for m in mutations]
@@ -176,6 +181,16 @@ priv fn jobs_until_none_is_left(w: Workspace, jobs: Vec<Job>, next: std.sync.Ato
             for one in done { out.push(Ran { result: .Done(.NoReport(problem.why.clone())), ..one.clone() }) }
         } else { out.append_cloned(done) }
     }
+}
+
+priv fn beside_each_other(w: Workspace, jobs: Vec<Job>) -> Vec<Ran> needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    if jobs.is_empty() { return [] }
+    let next = std.sync.Atomic.new(0)
+    let width = std.num.min(std.tasks.Tasks.width(), jobs.len())
+    let of_workers = std.tasks.for_n_bounded(width, width) { i => jobs_until_none_is_left(w, jobs, next, std.path.join(w.sdk, "$COPIES/worker-$i")) }
+    let out: Vec<Ran> = []
+    for group in of_workers { out.append_cloned(group) }
+    out
 }
 
 priv fn run_in_quiet(w: Workspace, first: Ran) -> Ran needs { std.sys.Clock, std.sys.Process } {
@@ -226,13 +241,8 @@ priv fn judged(mutations: Vec<core.mutations.Mutation>, runs: Vec<Ran>, mut crit
     }
 }
 
-priv fn build_in_checkout(w: Workspace, mutations: Vec<core.mutations.Mutation>) needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
-    let rows = [row.clone() for row in live.table() if row.runs_here() && [m.checks_row(row.name) for m in mutations].contains(true)]
-    std.tasks.for_n_unordered(rows.len(), std.tasks.Tasks.width()) { i => build_in_worker(w, rows[i]) }
-}
-
-priv fn build_in_worker(w: Workspace, row: live.Test) needs { std.sys.Fs, std.sys.Process } {
-    provide { std.sys.Env.Fixed(w.vars.clone()) } { build_row(w.sdk, row) }
+priv fn builds_in_checkout(mutations: Vec<core.mutations.Mutation>) -> Vec<Job> {
+    [Job.BuildInCheckout(row.clone()) for row in live.table() if row.runs_here() && [m.checks_row(row.name) for m in mutations].contains(true)]
 }
 
 priv fn build_row(sdk: str, row: live.Test) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
@@ -245,8 +255,7 @@ priv fn chosen(options: Options, all: Vec<core.mutations.Mutation>) -> Vec<core.
     let known = [m.name.clone() for m in all]
     for name in options.names { if !known.contains(name) { fail cli.refuse("no fault `$name`. The faults are ${std.text.join(known, ", ")}") } }
     let named = [m.clone() for m in all if options.names.is_empty() || options.names.contains(m.name)]
-    let .Some(text) = options.part else { return named }
-    let part = core.mutations.Part.parse(text) catch { core.Problem { why } => fail cli.refuse(why.clone()) }
+    let part = core.mutations.Part.parse(options.part ?? "1/1") catch { core.Problem { why } => fail cli.refuse(why.clone()) }
     part.of(named)
 }
 
@@ -256,15 +265,19 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, 
     let mutations = chosen(options, all)?
     let vars = std.sys.EnvMap.set(std.sys.Env.snapshot(), live.place.BUILT, sdk) catch { std.Malformed { .. } => fail core.Problem { why: "$sdk is no value of a variable" } }
     let w = Workspace { files: [file.clone() for file in host.history.tracked(sdk)? if host.files.is_there(std.path.join(sdk, file))?], vars, sdk }
-    build_in_checkout(w, mutations)
+    let ends: Vec<u64> = [std.sys.Clock.now()]
     recomp.compare.fetch([m.criterion() for m in mutations if m.runs("compare")], w.sdk)
-    let jobs = jobs_of(mutations)
-    let next = std.sync.Atomic.new(0)
-    let width = std.num.min(std.tasks.Tasks.width(), jobs.len())
-    let of_workers = std.tasks.for_n_bounded(width, std.num.max(width, 1)) { i => jobs_until_none_is_left(w, jobs, next, std.path.join(w.sdk, "$COPIES/worker-$i")) }
-    let runs: Vec<Ran> = []
-    for group in of_workers { runs.append_cloned(group) }
+    ends.push(std.sys.Clock.now())
+    let beside_the_builds = builds_in_checkout(mutations)
+    beside_the_builds.append_cloned(jobs_of([m.clone() for m in mutations if !m.runs("test")]))
+    let runs = beside_each_other(w, beside_the_builds)
+    ends.push(std.sys.Clock.now())
+    runs.append_cloned(beside_each_other(w, jobs_of([m.clone() for m in mutations if m.runs("test")])))
+    ends.push(std.sys.Clock.now())
     for i in 0..runs.len() { runs[i] = run_in_quiet(w, runs[i]) }
+    ends.push(std.sys.Clock.now())
+    let spent = [(ends[i + 1] - ends[i]) / 1000000000 for i in 0..ends.len() - 1]
+    recomp.say("fetching old tools took ${spent[0]} s, the builds beside commands and unit tests ${spent[1]} s, tests ${spent[2]} s, tests that run alone ${spent[3]} s")?
     let criteria: Vec<core.Criterion> = []
     let lines: Vec<core.Line> = []
     judged(mutations, runs, mut criteria, mut lines)
