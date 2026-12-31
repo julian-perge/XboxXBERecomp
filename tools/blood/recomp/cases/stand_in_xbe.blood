@@ -89,7 +89,24 @@ const NO_FOLDER: str = """
     """
 
 /// The old tool took the start folder. The new one starts in the SDK, where that is never the game.
+const FUNCTIONS: str = "[xbe]\npath = \"assets/default.xbe\"\n[functions]\n"
+/// Each form of a number that Python takes in a key.
+const ADDRESS_FORMS: str = """
+    "0x21000" = ""
+    "0X21010" = ""
+    "0x2_1020" = ""
+    "0x_21030" = ""
+    "0o410100" = ""
+    "0O41_0120" = ""
+    "0b100001000001100000" = ""
+    "0B_1000_0100_0001_110000" = ""
+    "135296" = ""
+    "135_312" = ""
+    "+0x210A0" = ""
+    " 0x210b0\\t" = ""
+    """
 const FOLDER_IS_REQUIRED: str = "the game folder is a required argument, because the tool starts in the SDK"
+const NO_TRACEBACK: str = "a sentence with the file or the value, and not a traceback"
 const OTHER_PARSER: str = "the usage text is the one of cli.Command and not of argparse"
 
 priv fn differs(part: core.compare.Part, old: str, new: str, why: str) -> core.compare.Difference {
@@ -144,6 +161,13 @@ pub fn stand_in_xbe() -> core.compare.Tool {
         case("no_xbe_path", .Empty, [file("config/game.toml", "[functions]\n\"0x30000\" = \"\"\n")]),
         case("no_config_folder", .Empty, []),
         case("below_the_first_section", .Empty, [file("config/game.toml", "[xbe]\npath = \"a.xbe\"\n[functions]\n\"0x10FFF\" = \"\"\n")]),
+        case("address_forms", .Empty, [file("config/game.toml", "$FUNCTIONS$ADDRESS_FORMS")]),
+        case("address_zero", .Empty, [file("config/game.toml", "$FUNCTIONS\"0_0\" = \"\"")]),
+        case("address_below_zero", .Empty, [file("config/game.toml", "$FUNCTIONS\"0x30000\" = \"\"\n\"-0x5\" = \"\"")]),
+        core.compare.Case {
+            wanted: [differs(.Stderr, "{traceback} ValueError: invalid literal for int() with base 0: '021000'\n", "`021000` is not an address\n", NO_TRACEBACK)],
+            ..case("address_with_a_leading_zero", .Empty, [file("config/game.toml", "$FUNCTIONS\"021000\" = \"\"")])
+        },
         case("another_xbe_in_the_way", .Empty, [small(), file("assets/default.xbe", "XBEH, and no mark of a stand-in")]),
         case("an_older_stand_in", .Empty, [small(), file("assets/default.xbe", "XBEH STAND-IN XBE, NOT THE GAME")]),
         core.compare.Case { runs: 2, ..case("second_run", .Empty, [small()]) },

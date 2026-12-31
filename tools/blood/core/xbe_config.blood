@@ -55,21 +55,48 @@ pub fn Config.path(c: Config) -> Option<str> {
 
 /// A number of 32 bits. `what` names it in the problem.
 pub fn number(v: toml.Value, what: str) -> u64 fails { core.Problem } {
-    if v is .Int(n) && n >= 0 && n <= 0xFFFFFFFF { return n.to_u64() }
+    let n = place(v, what)?
+    if n < 0 { fail core.Problem { why: "$what is below 0" } }
+    n.to_u64()
+}
+
+/// An address as the config gives it. One below the first section, also below 0, is refused when the XBE is built.
+pub fn place(v: toml.Value, what: str) -> i64 fails { core.Problem } {
+    if v is .Int(n) && n >= -0xFFFFFFFF && n <= 0xFFFFFFFF { return n }
     fail core.Problem { why: "$what is not a number of 32 bits" }
 }
 
 /// `key` of one item of a list, which must be there.
-pub fn field(item: toml.Value, key: str) -> u64 fails { core.Problem } {
+pub fn field(item: toml.Value, key: str) -> i64 fails { core.Problem } {
     let .Some(v) = item.get(key) else { fail core.Problem { why: "an entry with an address has no `$key`" } }
-    number(v, key)?
+    place(v, key)?
 }
 
-/// The address in a key, as in "0x0012ABCD" = "".
-pub fn address(text: str) -> u64 fails { core.Problem } {
-    let digits = if text.starts_with("0x") || text.starts_with("0X") { text[2..] } else { "" }
-    let n = try { if digits.is_empty() { std.num.parse_i64(text)? } else { std.num.parse_i64_radix(digits, 16)? } } catch {
-        std.Malformed { .. } | std.Overflow { .. } => fail core.Problem { why: "`$text` is not an address" },
+/// The digits of a number without the `_` between them. An `_` must stand between two digits, or after the 0x, 0o or
+/// 0b that `prefixed` says was there.
+priv fn digits(text: str, prefixed: bool) -> Option<str> {
+    let after_digit = prefixed
+    for i in 0..text.len() {
+        let underscore = text.byte(i) == '_'
+        if underscore && !after_digit { return .None }
+        after_digit = !underscore
     }
-    number(.Int(n), "`$text`")?
+    if after_digit && !text.is_empty() { .Some(text.replace("_", "")) } else { .None }
+}
+
+/// The address in a key, as in "0x0012ABCD" = "". It takes what `int(text, 0)` of Python takes in ASCII, as the configs
+/// of the games were written for it: a sign, 0x, 0o and 0b, `_` between digits, and no decimal with a leading zero.
+pub fn address(text: str) -> i64 fails { core.Problem } {
+    let wrong = core.Problem { why: "`$text` is not an address" }
+    let number = std.text.trim_bytes(text) { b => b == ' ' || (b >= '\t' && b <= '\r') }
+    let negative = number.starts_with("-")
+    if negative || number.starts_with("+") { number = number[1..].clone() }
+    let low = std.text.ascii_lower_str(number)
+    let radix: u8 = if low.starts_with("0x") { 16 } else if low.starts_with("0o") { 8 } else if low.starts_with("0b") { 2 } else { 10 }
+    let rest = if radix == 10 { number } else { number[2..].clone() }
+    let .Some(plain) = digits(rest, radix != 10) else { fail wrong }
+    if plain.starts_with("+") || plain.starts_with("-") { fail wrong }
+    let n = std.num.parse_i64_radix(plain, radix) catch { std.Malformed { .. } | std.Overflow { .. } => fail wrong }
+    if radix == 10 && plain.starts_with("0") && n != 0 { fail wrong }
+    place(.Int(if negative { -n } else { n }), "`$text`")?
 }
