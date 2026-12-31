@@ -7,8 +7,6 @@ pub const LISTS: str = "tools/release"
 pub const PRIVATE_HEADERS: [str; 1] = ["--private-headers"]
 pub const SYMBOLS: [str; 2] = ["--syms", "--dynamic-syms"]
 pub const SUMS: str = "SHA256SUMS.txt"
-const LARGEST_WITHOUT_GAME_CODE: u64 = 16000000
-const MACOS_FLOOR: str = "12.0"
 const LINUX_FLOOR: str = "Ubuntu 22.04"
 const GLIBC: str = "GLIBC"
 const FLOORS: [(str, str); 3] = [(GLIBC, "2.35"), ("GLIBCXX", "3.4.30"), ("CXXABI", "1.3.13")]
@@ -167,11 +165,11 @@ priv fn is_game_function(line: str) -> bool {
     true
 }
 
-pub fn game_code(size: u64, symbols: str) -> Vec<str> {
+pub fn game_code(size: u64, symbols: str, limit: values.Limit) -> Vec<str> {
     let functions = [true for line in symbols.lines() if is_game_function(line)].len()
     let out: Vec<str> = []
     if functions > 0 { out.push("the executable holds $functions sub_ symbols of the game's code") }
-    if size >= LARGEST_WITHOUT_GAME_CODE { out.push("the executable is $size bytes, too large to be without game code") }
+    if !limit.allows(size.to_f64()) { out.push("the executable is $size bytes, too large to be without game code") }
     out
 }
 
@@ -259,17 +257,20 @@ priv fn version_text(packed: u32) -> str {
     if version.patch == 0 { "${version.major}.${version.minor}" } else { "${version.major}.${version.minor}.${version.patch}" }
 }
 
-pub fn macos_floor() -> str { MACOS_FLOOR }
+pub fn macos_version(limit: values.Limit) -> str {
+    let text = "${limit.value}"
+    if text.contains(".") { text } else { "$text.0" }
+}
 
 pub fn homebrew_libraries(name: str, loads: Option<Loads>) -> Vec<str> {
     let .Some(own) = loads else { return ["$name is a Mach-O file whose headers cannot be read"] }
     ["$name loads $library from Homebrew" for library in own.libraries if library.contains(HOMEBREW[0]) || library.contains(HOMEBREW[1])]
 }
 
-pub fn newer_macos(name: str, loads: Option<Loads>) -> Vec<str> {
+pub fn newer_macos(name: str, loads: Option<Loads>, floor: str) -> Vec<str> {
     let .Some(own) = loads else { return ["$name is a Mach-O file whose headers cannot be read"] }
     let .Some(asked) = own.minos else { return ["$name does not say which macOS it asks for"] }
-    if is_newer(asked, MACOS_FLOOR) { ["$name asks for macOS $asked, above $MACOS_FLOOR"] } else { [] }
+    if is_newer(asked, floor) { ["$name asks for macOS $asked, above $floor"] } else { [] }
 }
 
 pub fn app_version(exe: str, package: str, info_plist: [u8]) -> Vec<str> fails { core.Problem } {

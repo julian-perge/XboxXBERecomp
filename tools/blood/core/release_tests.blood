@@ -63,6 +63,23 @@ test "a link leads to a file of the package" {
     assert wrong_links(files) == (0, [])
 }
 
+priv fn limit(value: f64, direction: values.Direction) -> values.Limit { values.Limit { value, direction, accepted: .NotAccepted, limits: "" } }
+
+test "the largest program and the oldest macOS are the limits of the game" {
+    let bytes = limit(1000.0, .Below)
+    assert game_code(999, "", bytes).is_empty()
+    assert game_code(1000, "", bytes) == ["the executable is 1000 bytes, too large to be without game code"].to_vec()
+    assert game_code(5, "0 T _sub_00012340\n0 T _subtract\n", bytes) == ["the executable holds 1 sub_ symbols of the game's code"].to_vec()
+    assert macos_version(limit(12.0, .AtMost)) == "12.0"
+    assert macos_version(limit(10.15, .AtMost)) == "10.15"
+    let floors: Vec<(str, bool)> = [("11.7", false), ("12.0", false), ("12.0.1", true), ("12.1", true), ("13.0", true)]
+    for (asked, is_refused) in floors {
+        let loads = Loads { libraries: [], minos: .Some(asked.clone()) }
+        assert newer_macos("Game", .Some(loads), "12.0").is_empty() != is_refused
+    }
+    assert newer_macos("Game", .Some(Loads { libraries: [], minos: .None }), "12.0") == ["Game does not say which macOS it asks for"].to_vec()
+}
+
 test "a compiler folder without a program fails, because no DLL was compared" {
     let folder: Map<str, Vec<u8>> = Map.new()
     let dlls = Dlls.of(folder)

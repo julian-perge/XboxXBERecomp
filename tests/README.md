@@ -85,6 +85,24 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - `walks_bustinout` and `walks_urbz` drive the walk functions of the old drivers and the new walk with the same list of answers and compare the calls to the bridge. The other cases of these tools read the calls of real walks, from `$RECOMP_RECORDS/walks/bustinout/{household,launcher,ab,speed}-walk.log` and `$RECOMP_RECORDS/walks/urbz/{scene,speed}-walk.log`.
 - A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
 
+- `release_bustinout` and `release_urbz` run in `stand_ins release-scene <game> <options> <command>`. It makes a Git checkout with made-up builds and packages, whose programs have real ELF, PE and Mach-O headers, and puts programs of its own before `cmake`, `ldd`, `ditto`, `podman`, `gh` and a part of `git` and `uv`. After the command it prints the names, modes, links and content of each package, and the call of each such program. `--fault` puts one fault into the scene.
+
+## A release of a game
+
+```
+blood run recomp.main -- release pack [linux|windows|mingw|macos]
+blood run recomp.main -- release check <package>...
+blood run recomp.main -- release build <tag>
+blood run recomp.main -- release publish <tag>
+```
+
+These run in the folder of a game. `release` in `tools/game/values.blood` holds the text of `assets/PUT_YOUR_GAME_HERE.txt`, the largest executable and the oldest macOS.
+
+- `pack` packs a build into the package of its system. The files of a package have the time of the commit and one order, so two packs of one build are the same bytes. The macOS app is signed before it is packed, and a signature has a time of its own.
+- `check` compares the files of a package with `tools/release/<system>-files.txt` of the game, and the libraries of the program with `linux-needed.txt`, `windows-imports.txt` or `mingw-imports.txt`. `--record` writes these lists. It reads the oldest system that the programs ask for, the modes, the links, `recomplauncher.json` and the XBE that the program was built from. On Windows the programs of `compiler` must find each DLL beside them or in Windows. Only a Mac checks the signature.
+- `build` first runs the modes of `recomp check` that have no pass in the ledger for this commit, and always `tools`, `package` and `firststart`. It says which modes come from the ledger. It refuses while Blood does not judge each criterion of the modes of this system.
+- `publish` needs a HEAD that is `origin/master` without changes. `--dry-run` prints the commands of `gh` instead of the upload, and `--draft` leaves the release a draft.
+
 ## The macOS status
 
 ```

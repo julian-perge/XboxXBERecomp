@@ -4,9 +4,16 @@ const SCHEMA: str = "tools/launcher/recomplauncher.schema.json"
 const LLVM: str = "/usr/lib"
 const GAME_FILE: str = ".recomp.json"
 
-pub struct Place { pub root: str, pub exe: str, pub record: bool = false }
+pub struct Place { pub root: str, pub exe: str, pub release: Option<values.Release>, pub record: bool = false }
 
-priv struct Check { place: Place, objdump: str, xbe_sha1: str, schema: std.json.Value, failed: u64 = 0 }
+pub fn Place.of(root: str, game: values.Game, record: bool) -> Place { Place { root: root.clone(), exe: game.program.clone(), release: game.release.clone(), record } }
+
+pub fn release_of(program: str, release: Option<values.Release>) -> values.Release fails { core.Problem } {
+    let .Some(own) = release else { fail core.Problem { why: "the values of $program have no `release`, which holds the text of the Linux package and the limits of its programs" } }
+    own.clone()
+}
+
+priv struct Check { place: Place, release: values.Release, objdump: str, xbe_sha1: str, schema: std.json.Value, failed: u64 = 0 }
 
 pub fn say(line: str) needs { std.sys.Stdio } fails { core.Problem } {
     std.sys.Stdio.write_out("$line\n") catch { std.sys.IoError { .. } => fail core.Problem { why: "stdout cannot be written" } }
@@ -153,17 +160,18 @@ priv fn Check.floors(mut c: Check, items: Vec<host.archive.Item>) needs { std.sy
 priv fn Check.executable(mut c: Check, items: Vec<host.archive.Item>, package: str, system: core.release.System, exe: Vec<u8>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let (passed, refusals) = core.release.made_for(exe, c.xbe_sha1)
     c.judge(passed, refusals)?
-    if system is .Macos | .Linux { c.judge("the executable holds no sub_ symbols and is ${exe.len()} bytes", core.release.game_code(exe.len(), c.dump(exe, core.release.SYMBOLS)?))? }
+    if system is .Macos | .Linux { c.judge("the executable holds no sub_ symbols and is ${exe.len()} bytes", core.release.game_code(exe.len(), c.dump(exe, core.release.SYMBOLS)?, c.release.executable_bytes))? }
     match system {
         .Macos => {
             let files = [(file.name.clone(), core.release.Loads.of(file.bytes)) for file in programs(items, core.release.is_mach_o)]
+            let floor = core.release.macos_version(c.release.oldest_macos)
             let (homebrew, newer): (Vec<str>, Vec<str>) = ([], [])
             for (name, loads) in files {
                 homebrew.append_move(core.release.homebrew_libraries(name, loads))
-                newer.append_move(core.release.newer_macos(name, loads))
+                newer.append_move(core.release.newer_macos(name, loads, floor))
             }
             c.judge("the ${files.len()} programs and libraries load nothing from Homebrew", homebrew)?
-            c.judge("the ${files.len()} programs and libraries run on macOS ${core.release.macos_floor()}", newer)?
+            c.judge("the ${files.len()} programs and libraries run on macOS $floor", newer)?
             if std.os.target() is .MacOs { c.judge("the signature of the app is valid", c.broken_signature(package)?)? } else { say("NOT CHECKED: the signature of the app, which only a Mac can check")? }
         }
         .Linux => c.libraries(core.release.libraries_of_elf(exe), "linux-needed.txt")?,
@@ -217,7 +225,7 @@ priv fn sha1_of_the_game(root: str) -> str needs { std.sys.Fs } fails { core.Pro
 
 pub fn check(place: Place, packages: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let xbe_sha1 = sha1_of_the_game(place.root)?
-    let check = Check { place: place.clone(), objdump: objdump()?, xbe_sha1, schema: json(std.path.join(host.sdk.folder()?, SCHEMA))? }
+    let check = Check { place: place.clone(), release: release_of(place.exe, place.release)?, objdump: objdump()?, xbe_sha1, schema: json(std.path.join(host.sdk.folder()?, SCHEMA))? }
     for package in packages { check.package(package)? }
     if check.failed > 0 { fail core.Problem { why: "see the FAIL lines above" } }
     if packages.is_empty() { fail core.Problem { why: "no package was given" } }
