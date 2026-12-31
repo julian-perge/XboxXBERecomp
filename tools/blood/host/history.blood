@@ -48,6 +48,8 @@ priv fn open_side_by_side(repo: git.Repo, stores: Vec<str>, folder: str) -> git.
 
 const MAIN: [str; 2] = ["refs/remotes/origin/main", "refs/remotes/origin/master"]
 
+priv fn person(s: git.object.Signature) -> str { "${s.name} <${s.email}>" }
+
 pub fn branch(root: str, base: Option<str>) -> core.rules.Branch needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     try {
         let repo = git.open(root)?
@@ -67,19 +69,34 @@ pub fn branch(root: str, base: Option<str>) -> core.rules.Branch needs { std.sys
         walk.push(head)
         walk.hide(start)
         let commits: Vec<core.rules.Commit> = []
+        let merges: Vec<core.rules.Commit> = []
         for entry in walk.walk(mut store)? {
             if store.is_shallow(entry.oid) { fail core.Problem { why: "$root: the clone is shallow and ends at ${entry.oid.to_hex()}, inside the branch. Fetch the history" } }
             let parents = entry.commit.parents
-            if parents.len() > 1 { continue }
+            let commit = core.rules.Commit { short_sha: short_sha(entry.oid), message: entry.commit.message.clone(), changes: [], people: "${person(entry.commit.author)}\n${person(entry.commit.committer)}" }
+            if parents.len() > 1 { merges.push(commit); continue }
             let old: Option<git.Oid> = if parents.is_empty() { .None } else { .Some(store.read_commit(parents[0])?.tree) }
-            commits.push(core.rules.Commit { short_sha: short_sha(entry.oid), message: entry.commit.message.clone(), changes: changes(mut store, old, entry.commit.tree)? })
+            commits.push(core.rules.Commit { changes: changes(mut store, old, entry.commit.tree)?, ..commit })
         }
         let old = store.read_commit(left)?.tree
         let new = store.read_commit(head)?.tree
-        core.rules.Branch { commits_without_merges: commits, base_to_head: changes(mut store, .Some(old), new)? }
+        core.rules.Branch { commits_without_merges: commits, merges, base_to_head: changes(mut store, .Some(old), new)? }
     } catch {
         core.Problem { why } => fail core.Problem { why: why.clone() },
         std.sys.IoError { path, .. } => fail problem(root, path),
+        _ => fail problem(root, "its history"),
+    }
+}
+
+/// `spec` is a file as Git names it in a commit, such as `64442d3:tools/a.sh`.
+pub fn holds(root: str, spec: str) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    try {
+        let repo = git.open(root)?
+        let store = open_with_stores_of_stores(root, repo)?
+        let found: Option<git.Oid> = try git.rev.rev_parse(repo, mut store, spec)
+        found.is_some()
+    } catch {
+        core.Problem { why } => fail core.Problem { why: why.clone() },
         _ => fail problem(root, "its history"),
     }
 }

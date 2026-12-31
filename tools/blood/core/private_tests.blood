@@ -2,11 +2,19 @@ namespace core.private
 
 priv fn found(list: str, path: str, text: str) -> Vec<str> fails { core.Problem } { find(names_in(list)?, [core.rules.Source { path: path.clone(), text: text.clone() }]).wrong }
 
-test "a private name is found in any case, in a text and in the name of a file, and the finding does not repeat it" {
+test "a private name is found in any case, in a text and in the name of a file, and no finding repeats it" {
     assert found("my-tool\n\nMy Vault\n", "a.md", "first\nrun MY-TOOL now\nsee my vault\n")? == [
         "a.md:2 holds the private name in line 1 of the list", "a.md:3 holds the private name in line 3 of the list",
     ]
-    assert found("my-tool", "docs/my-tool.md", "nothing")? == ["the name of docs/my-tool.md holds the private name in line 1 of the list"]
+    assert found("my-tool\nvault", "docs/My-Tool.md", "the vault")? == [
+        "the name of docs/***.md holds the private name in line 1 of the list", "docs/***.md:1 holds the private name in line 2 of the list",
+    ]
+}
+
+test "a name with a space is found over two spaces and over the end of a line, and not over an empty line" {
+    for same in ["my vault", "my  vault", "my\tvault", "a my\nvault"] { assert found("my vault", "a.md", same)? == ["a.md:1 holds the private name in line 1 of the list"] }
+    assert found("my   vault", "a.md", "my vault")?.len() == 1
+    assert found("my vault", "a.md", "my\n\nvault")?.is_empty()
 }
 
 test "a commit answers for the lines that it adds, and not for the ones that stood there before" {
@@ -17,12 +25,17 @@ test "a commit answers for the lines that it adds, and not for the ones that sto
 }
 
 test "a name inside a longer word is another word" {
-    for other in ["cat", "concatenate", "acct", "cct2", "\u{e9}cct"] { assert found("cct", "a.md", other)?.is_empty() }
-    for same in ["cct", "`cct sql`", "x-cct", "acct cct", "cct/"] { assert found("cct", "a.md", same)?.len() == 1 }
+    for other in ["qix", "unquxed", "aqux", "qux2", "\u{e9}qux"] { assert found("qux", "a.md", other)?.is_empty() }
+    for same in ["qux", "`qux run`", "x-qux", "aqux qux", "qux/"] { assert found("qux", "a.md", same)?.len() == 1 }
     assert found("~/notes/", "a.md", "in ~/notes/a")?.len() == 1
+    assert found("a.a", "b.md", "xa.a.a")?.len() == 1
 }
 
-test "a list without a name is an error, and no source is no pass" {
-    assert (try names_in("\n  \n")).is_err()
+test "a list with a byte order mark keeps its first name" {
+    assert found("\u{feff}qux\r\nother\r\n", "a.md", "qux")? == ["a.md:1 holds the private name in line 1 of the list"]
+}
+
+test "a list without a name or in another encoding is an error, and no source is no pass" {
+    for bad in ["\n  \n", "", "\u{feff}", "q\x00u\x00x\x00"] { assert (try names_in(bad)).is_err() }
     assert find(names_in("a")?, []).verdict() == .Fail("it compared nothing")
 }
