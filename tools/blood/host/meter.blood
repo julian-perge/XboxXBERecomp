@@ -185,9 +185,11 @@ pub fn Meter.sees(mut m: Meter, message: values.Message, rest: |Pause| -> Result
     }
 }
 
-pub fn Meter.picture(m: Meter, name: str, folder: str, rest: |Pause| -> Result<(), Halt>) -> core.record.Picture needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { Halt } {
-    let (png, _, _) = host.bridge.png_of(m.ask(["frame"], rest)?) catch { host.bridge.Refusal { why, .. } => fail problem(why), halt => fail halt }
+pub fn Meter.picture(mut m: Meter, name: str, folder: str, rest: |Pause| -> Result<(), Halt>) -> core.record.Picture needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { Halt } {
+    let at = m.now()
+    let (png, width, height) = host.bridge.png_of(m.ask(["frame"], rest)?) catch { host.bridge.Refusal { why, .. } => fail problem(why), halt => fail halt }
     let file = "$name.png"
     host.files.write(std.path.join(folder, file), png) catch { core.Problem { why } => fail problem(why) }
+    m.calls.push(core.record.Call { at, took: m.now() - at, words: ["frame", file.clone()], reply: "{\"path\": \"$file\", \"width\": $width, \"height\": $height}", is_answer: true })
     core.record.Picture { name: name.clone(), file, taken_as: .Bridge, draws: .None, draw_count: .None, shown: .None }
 }
