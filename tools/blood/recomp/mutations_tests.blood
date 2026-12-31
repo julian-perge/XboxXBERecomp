@@ -29,6 +29,19 @@ test "nothing is built for a fault whose test or case does not run on this syste
     }
 }
 
+test "a copied store has the files of the first one, and only its owner may read or write it" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-store")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let (store, copy) = ("${temp.path()}/store", "${temp.path()}/copy")
+        host.files.write("$store/objects/one", "compiled")?
+        copy_store(store, copy)?
+        assert host.files.read_text("$copy/objects/one")? == "compiled"
+        if std.os.target() is .Windows { return }
+        for path in [copy.clone(), "$copy/objects", "$copy/objects/one"] { assert host.files.stat(path)?.mode % 64 == 0 }
+    }
+}
+
 test "a test that is too slow in the VM of Blood is run natively, and one that fails there is not" {
     let ended = [r#"{"name": "a.STOP", "refusal": "", "observation": {"stop": "STOP"}}"#.replace("STOP", stop) for stop in ["Complete", "Timeout", "Failure"]]
     assert refused_by_the_vm("{\"refusals\": [], \"choices\": [${std.text.join(ended, ", ")}]}")? == ["a.Timeout"]
