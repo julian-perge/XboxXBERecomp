@@ -7,19 +7,27 @@ const BUILD_FAILS: str = "out/the-build-fails"
 layer ABuildScript: std.sys.Process needs { std.sys.Fs, std.sys.Process } {
     fn run_status(command: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
         if command.program != "./build.sh" { return std.sys.Process.run_status(command)? }
-        let is_built = command.args.is_empty() && !(host.files.is_there("${command.cwd}/$BUILD_FAILS") ?? true) && (try build(command.cwd)).is_ok()
+        let fails = host.files.is_there("${command.cwd}/$BUILD_FAILS") ?? true
+        let is_built = if fails { let _ = try commit_while_the_build_runs(command.cwd); false } else { command.args.is_empty() && (try build(command.cwd)).is_ok() }
         if command.stdout is .File { path, .. } { std.sys.Fs.write(path, std.bytes.of_str("a build"))? }
         std.sys.Output { status: .Code(if is_built { 0 } else { 1 }), stdout: "", stderr: "" }
     }
     ..
 }
 
-priv fn head_of(folder: str) -> str needs { std.sys.Process } fails { core.Problem } {
+priv fn git_of_the_build(folder: str, words: [str]) -> str needs { std.sys.Process } fails { core.Problem } {
     let command = std.sys.command("git")
-    for word in ["rev-parse", "HEAD"] { std.sys.arg(mut command, word) }
+    for word in words { std.sys.arg(mut command, word) }
     std.sys.in_dir(mut command, folder)
     let ended = std.sys.Process.run_status(command) catch { std.sys.IoError { .. } => fail core.Problem { why: "git does not start" } }
     ended.stdout.trim()
+}
+
+priv fn head_of(folder: str) -> str needs { std.sys.Process } fails { core.Problem } { git_of_the_build(folder, ["rev-parse", "HEAD"])? }
+
+priv fn commit_while_the_build_runs(checkout: str) needs { std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.write("$checkout/game.cpp", "committed while the build ran")?
+    let _ = git_of_the_build(checkout, ["-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "--quiet", "--all", "--message", "a change"])?
 }
 
 priv fn build(checkout: str) needs { std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -80,7 +88,7 @@ priv fn checkout_in(root: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.P
         let _ = git(folder, ["init", "--quiet", "--initial-branch", "main", "."])?
     }
     commit("$checkout/sdk", "sdk.cpp", "the sdk")?
-    host.files.write("$checkout/.gitignore", "/assets/\n/out/\n")?
+    host.files.write("$checkout/.gitignore", "/assets/\n/out\n")?
     host.files.write("$checkout/assets/default.xbe", TEXT_OF_THE_XBE)?
     commit(checkout, "game.cpp", "first")?
     checkout
@@ -117,6 +125,7 @@ test "a build that fails again, or that cannot be judged, withdraws the pass, an
             host.files.write("$checkout/$BUILD_FAILS", "")?
             let (again, _) = check_with(checkout, .Some("a doubt"))?
             host.files.remove_file("$checkout/$BUILD_FAILS")?
+            let _ = git(checkout, ["reset", "--quiet", "--hard", "HEAD~1"])?
             let (after_a_failure, said) = check(checkout)?
             assert first == 0 && again == 1 && after_a_failure == 0 && builds(checkout)? == 2
             assert said.starts_with("The ledger cannot skip build: the last run of it did not pass: VERDICT fail: 2 passed, 1 failed")
@@ -127,6 +136,31 @@ test "a build that fails again, or that cannot be judged, withdraws the pass, an
             let (after_a_problem, said) = check(checkout)?
             assert after_a_problem == 0 && builds(checkout)? == 3
             assert said.starts_with("The ledger cannot skip build: the last run of it did not pass: $checkout/assets/default.xbe is missing")
+        }
+    }
+}
+
+test "a run that a signal stopped says nothing about the game, and every other end but a pass does" {
+    let line = core.Line { criterion: "a", verdict: .Fail("black") }
+    let failed = core.Report.of("MyGame", [core.Criterion { id: "a" }], [line])
+    assert why_it_did_not_pass(.Err(.Interrupted(15))) is .None
+    assert why_it_did_not_pass(.Err(.Problem("no XBE"))) == .Some("no XBE")
+    let verdict = failed.verdict_line()
+    assert why_it_did_not_pass(.Ok(failed)) == .Some(verdict)
+}
+
+test "check build works with out on another disk, and its pass counts there" {
+    provide { std.sys.Host, host.system.System.Native, host.windows.Api, ABuildScript, AMadeUpProgram } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-twice")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = host.files.absolute(temp.path())?
+        provide { std.sys.Env.Overlay(home_in(root)?) } {
+            let checkout = checkout_in(root)?
+            host.files.make_folder("$root/another disk")?
+            host.system.System.link_folder("$checkout/out", "$root/another disk")?
+            let (first, _) = check(checkout)?
+            let (second, said) = check(checkout)?
+            assert first == 0 && second == 0 && builds(checkout)? == 1 && said.contains("(from the ledger, ")
         }
     }
 }

@@ -46,7 +46,7 @@ priv fn passed(mode: values.Mode, made: core.record.Made) -> Entry { .Passed(pas
 
 priv fn withdrawn(entries: Vec<Entry>, now: Now) -> Vec<Entry> {
     let out = entries.clone()
-    if withdrawal(entries, now, .Speed, "out/evidence/again", "VERDICT fail", .Some("a doubt")) is .Some(withdrawal) { out.push(.Withdrawn(withdrawal)) }
+    for withdrawal in withdrawals(entries, now, .Speed, "out/evidence/again", "VERDICT fail", .Some("a doubt")) { out.push(.Withdrawn(withdrawal.clone())) }
     out
 }
 
@@ -104,6 +104,8 @@ test "a program counts only with the bytes and the name that its build noted" {
     for (files, wanted) in cases { assert why(clean_checkout(), Program { files: files.clone(), ..good_program() }) == wanted }
     let without_hashes = std.text.join(note(A, SDK, "without changes").lines()[..6].to_vec(), "\n")
     assert why(clean_checkout(), program_with(without_hashes)) == "built_with.txt does not name Game as a file of its build"
+    let named_twice = "${note(A, SDK, "without changes")}built $LIBRARY Game\n"
+    assert why(clean_checkout(), program_with(named_twice)) == "built_with.txt does not name Game as a file of its build"
 }
 
 test "a program does not count when nobody knows its compiler" {
@@ -193,11 +195,17 @@ test "a run after a commit of documents withdraws the pass of the commit before 
     assert !is_proven(entries, Now { same_but_for_documents: [B], ..now_at(A) })
 }
 
-test "a failure of another commit, or with changes that no commit holds, withdraws nothing" {
+test "a failure of another commit, or without a pass before it, withdraws nothing" {
     let passes: Vec<Entry> = [passed(.Speed, made_at(A))]
     assert withdrawn(passes, now_at(B)) == passes
-    assert withdrawn(passes, Now { made: core.record.Made { has_changes: true, ..made_at(A) }, ..now_at(A) }) == passes
     assert withdrawn([], now_at(A)) == []
+}
+
+test "a failure withdraws the pass also with changes that no commit holds, and with another compiler" {
+    let passes: Vec<Entry> = [passed(.Speed, made_at(A))]
+    for made in [core.record.Made { has_changes: true, ..made_at(A) }, core.record.Made { compiler: "", ..made_at(A) }] {
+        assert !is_proven(withdrawn(passes, Now { made: made.clone(), ..now_at(A) }), now_at(A))
+    }
 }
 
 test "a document is what the build on GitHub takes for one" {
