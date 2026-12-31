@@ -121,22 +121,40 @@ priv fn known(sdk: str) -> core.xbe_info.Sdk needs { std.sys.Fs } fails { core.P
     core.xbe_info.Sdk { names: names(sdk)?, builds }
 }
 
-priv fn add_config(mut config: core.xbe_config.Config, path: str, xdk: Option<str>) needs { std.sys.Fs } fails { core.Problem } {
+priv fn config_of(path: str, xdk: Option<str>) -> core.xbe_config.Config needs { std.sys.Fs } fails { core.Problem } {
+    let config = core.xbe_config.Config.new()
+    add_config(mut config, path, xdk, [])?
+    config
+}
+
+priv struct Reading { file: str, path: str }
+
+priv fn with_another(above: Vec<Reading>, path: str) -> Vec<Reading> needs { std.sys.Fs } fails { core.Problem } {
+    let file = std.path.join(host.files.absolute(host.files.parent(path))?, host.files.name(path))
+    let out = above.clone()
+    out.push(Reading { file: file.clone(), path: std.path.normalize(path) })
+    for i in 0..above.len() {
+        if above[i].file == file { fail core.Problem { why: "these configs include each other in a circle: ${std.text.join([one.path.clone() for one in out.slice(i, out.len())], ", ")}" } }
+    }
+    out
+}
+
+priv fn add_config(mut config: core.xbe_config.Config, path: str, xdk: Option<str>, above: Vec<Reading>) needs { std.sys.Fs } fails { core.Problem } {
     let own = core.xbe_config.parse(path, host.files.read_text(path)?)?
+    let above = with_another(above, path)?
     if xdk is .Some(builds) && (own.get_table("xbe") ?? .Table([])).get("xdk") is .Some(build) {
         let build = core.xbe_config.number(build, "$path: xdk in [xbe]")?
-        if build != 0 { add_config(mut config, "$builds/$build/layout.toml", xdk)? }
+        if build != 0 { add_config(mut config, "$builds/$build/layout.toml", xdk, above)? }
     }
     for name in own.get_array("includes") ?? [] {
         let .Str(name) = name else { fail core.Problem { why: "$path: an entry of includes is not a text" } }
-        add_config(mut config, std.path.join(std.path.parent(path) ?? "", name), xdk)?
+        add_config(mut config, std.path.join(std.path.parent(path) ?? "", name), xdk, above)?
     }
     config.add(own)
 }
 
 priv fn to_pe(path: str, pe: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
-    let config = core.xbe_config.Config.new()
-    add_config(mut config, path, .None)?
+    let config = config_of(path, .None)?
     let game = host.files.parent(host.files.parent(host.files.absolute_without_following_links(path)?))
     let xbe = read_named_by(config, path, game)?
     let .Some(.Str(out)) = config.xbe("out") else { fail core.Problem { why: "$path: [xbe] has no out, the folder of the recompiled code" } }
@@ -173,8 +191,7 @@ priv fn stand_in(game: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Pro
     let xbes: Vec<(str, core.xbe_config.Config)> = []
     for name in host.files.names(folder)? {
         if !name.ends_with(".toml") { continue }
-        let config = core.xbe_config.Config.new()
-        add_config(mut config, std.path.join(folder, name), .Some(xdk.clone()))?
+        let config = config_of(std.path.join(folder, name), .Some(xdk.clone()))?
         if config.path() is .Some(xbe) { xbes.push((std.path.normalize(std.path.join(game, xbe)), config)) }
     }
     if xbes.is_empty() { fail core.Problem { why: "No file in $folder has [xbe] path." } }
