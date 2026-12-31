@@ -4,7 +4,7 @@ const SOURCES: [str; 4] = ["cmake", "runtime", "tests", "tools"]
 const NO_SOURCES: [str; 3] = ["tests/compare/", "tests/mutations/", "tools/blood/"]
 const NOT_COMPILED: [str; 4] = [".md", ".py", ".json", ".pyc"]
 
-pub struct Product { pub command: Vec<str>, pub folder: str, pub names: Vec<str> }
+pub struct Product { pub command: Vec<str>, pub folder: str, pub names: Vec<str>, pub other_sources: Vec<str> = [] }
 
 priv fn key(place: live.place.Place, product: Product) -> str needs { std.sys.Fs } fails { core.Problem } {
     let all = std.crypto.Sha256.new()
@@ -12,7 +12,7 @@ priv fn key(place: live.place.Place, product: Product) -> str needs { std.sys.Fs
     for folder in SOURCES {
         for name in host.files.below(std.path.join(place.sdk, folder))? {
             let path = "$folder/$name"
-            let is_other = false
+            let is_other = product.other_sources.contains(path)
             for start in NO_SOURCES { if path.starts_with(start) { is_other = true } }
             for end in NOT_COMPILED { if path.ends_with(end) { is_other = true } }
             if is_other { continue }
@@ -29,9 +29,11 @@ priv fn key_file(product: Product) -> str { std.path.join(product.folder, "${std
 pub fn take(place: live.place.Place, product: Product) -> bool needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
     let .Some(built) = std.sys.Env.var_non_empty(live.place.BUILT) else { return false }
     let there = product.folder.replace(place.sdk, built)
+    let is_own = there == product.folder
     let known = key_file(Product { folder: there.clone(), ..product.clone() })
     if !host.files.is_there(known)? { return false }
     if host.files.read_text(known)? != key(place, product)? { return false }
+    if is_own { return true }
     for name in product.names { host.files.copy(std.path.join(there, name), std.path.join(product.folder, name))? }
     true
 }

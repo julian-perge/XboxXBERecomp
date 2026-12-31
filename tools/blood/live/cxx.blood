@@ -35,15 +35,26 @@ pub fn compile(mut place: live.place.Place, name: str, more: [str], sources: [st
 /// The same with other variables for the compiler.
 pub fn compile_with(mut place: live.place.Place, name: str, more: [str], sources: [str], env: Vec<(str, str)>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     host.files.make_folder(place.out)?
-    let words: Vec<str> = ["clang++"]
-    for word in FLAGS { words.push(word.clone()) }
-    for word in more { words.push(word.clone()) }
-    for word in sources { words.push(word.clone()) }
-    words.push("-o")
-    words.push(program(place, name))
-    let product = live.built.Product { command: words.clone(), folder: place.out.clone(), names: [file_name(name)] }
+    let clang: Vec<str> = ["clang++"]
+    for word in FLAGS { clang.push(word.clone()) }
+    for word in more { clang.push(word.clone()) }
+    let link = clang.clone()
+    link.push("-o")
+    link.push(program(place, name))
+    for source in sources {
+        let object = "$name-${source.replace("/", "-")}.o"
+        let compile = clang.clone()
+        compile.append_move(["-c", source.clone(), "-o", std.path.join(place.out, object)])
+        link.push(std.path.join(place.out, object))
+        let others = [other.clone() for other in sources if other != source]
+        made(mut place, live.built.Product { command: compile, folder: place.out.clone(), names: [object], other_sources: others }, env)?
+    }
+    made(mut place, live.built.Product { command: link, folder: place.out.clone(), names: [file_name(name)] }, env)?
+}
+
+priv fn made(mut place: live.place.Place, product: live.built.Product, env: Vec<(str, str)>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     if live.built.take(place, product)? { return }
-    place.must(host.program.Call { words, folder: place.sdk.clone(), env: env.clone() })?
+    place.must(host.program.Call { words: product.command.clone(), folder: place.sdk.clone(), env: env.clone() })?
     live.built.keep(place, product)?
 }
 

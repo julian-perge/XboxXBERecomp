@@ -32,6 +32,7 @@ priv fn check_of(name: str, check: str) -> Check fails { core.Problem } {
             let (tool, case) = after_dot(name, rest)?
             .Command { words: ["compare", tool, case], criterion: rest }
         }
+        "facts" => .Command { words: ["facts", "--check"], criterion: check.clone() },
         _ => .Command { words: [command], criterion: check.clone() },
     }
 }
@@ -58,9 +59,11 @@ pub fn Mutation.refuse_file_outside_copy(m: Mutation, copied: Vec<str>) fails { 
 }
 
 pub fn Mutation.planted(m: Mutation, source: str) -> str fails { core.Problem } {
-    let count = source.split(m.search).len() - 1
+    let windows_lines = source.contains("\r\n")
+    let (search, replace) = if windows_lines { (m.search.replace("\n", "\r\n"), m.replace.replace("\n", "\r\n")) } else { (m.search.clone(), m.replace.clone()) }
+    let count = source.split(search).len() - 1
     if count != 1 { fail core.Problem { why: "the search text stands $count times in ${m.file}, not once" } }
-    source.replace(m.search, m.replace)
+    source.replace(search, replace)
 }
 
 pub struct Outcome { pub criterion: str, pub word: str, pub text: str }
@@ -95,6 +98,10 @@ pub fn Mutation.criterion(m: Mutation) -> str {
 priv fn outcome_of(run: Vec<Outcome>, criterion: str) -> Option<Outcome> {
     for outcome in run { if outcome.criterion == criterion { return .Some(outcome.clone()) } }
     .None
+}
+
+pub fn Mutation.own_part(m: Mutation, run: Run) -> Run {
+    if run is .Ended(outcomes) { .Ended([outcome.clone() for outcome in outcomes if outcome.criterion == m.criterion()]) } else { run.clone() }
 }
 
 pub fn Mutation.not_run_here(m: Mutation, clean: Run) -> Option<str> {
