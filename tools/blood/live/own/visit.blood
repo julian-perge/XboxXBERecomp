@@ -144,11 +144,12 @@ priv fn a_driver_that_gets_sigterm(place: live.place.Place, mut c: live.checks.C
     let driver = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail core.Problem { why: "the check does not start" } }
     let game = pid_in("${scene.stage("household")}/game.pid") catch { core.Problem { why } => { driver.abort(); fail core.Problem { why: why.clone() } } }
     std.sys.Clock.sleep(std.time.millis(500))
-    std.sys.Process.kill(driver.pid().to_u64(), SIGTERM) catch { std.os.Errno { .. } => {} }
+    let is_told = (try std.sys.Process.kill(driver.pid().to_u64(), SIGTERM)).is_ok()
     let exit = driver.wait_within(WAIT_S * SECOND) ?? .None
     driver.abort()
     let is_left = live.made_up_game.lives(game)
     if is_left { live.made_up_game.kill(game) }
+    c.that(is_told, "the check ended before it got SIGTERM, so this shows nothing")
     c.that(!is_left, "a check that gets SIGTERM in a walk leaves its game")
     c.that(exit == .Some(.Code(143)), "a check that gets SIGTERM in a walk does not end with 143")
     c.that(!host.files.is_there("${scene.stage("household")}/game.pid")? && !host.files.is_there("${scene.evidence()}/${core.record.FILE}")?, "a check that gets SIGTERM in a walk leaves the pid of its game or a record")
