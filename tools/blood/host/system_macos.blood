@@ -42,6 +42,21 @@ pub fn processes() -> Vec<host.system.Process> needs { std.sys.Env, std.sys.Proc
     out
 }
 
+pub fn mapped_files(pids: Vec<u64>) -> Vec<Vec<str>> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let words: Vec<str> = ["/usr/sbin/lsof", "-a", "-p", std.text.join(["$pid" for pid in pids], ","), "-d", "txt", "-Fn"]
+    let .Ended(listed) = host.program.start(host.program.Call { words, env: [("LC_ALL", LOCALE_THAT_KEEPS_EVERY_LETTER)] })? else { fail core.Problem { why: "lsof has no exit code" } }
+    files_in(listed.stdout)
+}
+
+pub fn files_in(listed: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for line in listed.lines() {
+        if line.starts_with("p") { out.push([]) }
+        if line.starts_with("n/") && !out.is_empty() { out[out.len() - 1].push(line[1..].clone()) }
+    }
+    [files.clone() for files in out if !files.is_empty()]
+}
+
 pub fn load() -> Option<f64> needs { std.sys.Env, std.sys.Process } {
     let text = host.posix.printed(["sysctl", "-n", "vm.loadavg"]) catch { core.Problem { .. } => return .None }
     for word in text.split(" ") { if (try std.num.parse_f64(word)) is .Ok(number) { return .Some(number) } }

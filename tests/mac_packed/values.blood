@@ -8,7 +8,9 @@ const BUILT: values.LogLine = values.LogLine { pattern: "^Game code: ready", aft
 const RENDERER: values.LogLine = values.LogLine { pattern: "^Vulkan device: ", after: .Some("^Game code: ready"), within: .Some(LINE_S) }
 const PLAY: values.LogLine = values.LogLine { pattern: "^launcher: PLAY$", within: .Some(LINE_S) }
 const RENDERER_AFTER_PLAY: values.LogLine = values.LogLine { after: .Some("^launcher: PLAY$"), ..RENDERER }
-const HIDDEN: Vec<str> = ["/Library/Developer", "/Applications/Xcode.app", "/opt/homebrew", "/usr/local"]
+const IN_THE_BUILD: str = "in the build"
+const IN_THE_PLAY: str = "in the play"
+const HIDDEN:Vec<str> = ["/Library/Developer", "/Applications/Xcode.app", "/opt/homebrew", "/usr/local"]
 const SCRIPT: Vec<str> = ["wait 10", "expect page home", "disc {disc}", "expect play on", "shot launcher-home", "pad start"]
 const PROGRAM: values.Judge = .All([.Program(.MachO), .Program(.ExecutableBit), .Program(.HoldsSha1), .Program(.NoHomebrew)])
 
@@ -22,9 +24,14 @@ const TOOLS: values.Check = values.Check {
         row("tools.hidden", .HiddenFolders(HIDDEN)),
         row("tools.prerequisites", .StageWithoutLibrary),
         row("tools.builds", .All([.Logged(COMPILING), .Logged(BUILT)])),
+        row("tools.compiler", .CompilerOfTheApp(IN_THE_BUILD)),
         row("tools.renderer", .Logged(RENDERER)),
+        row("tools.moltenvk", .RendererOfTheApp(IN_THE_PLAY)),
     ]
-    visit: .Some(values.Visit { settings: "fps_cap = 60\n", switches: [], code: .Compiler, hides: HIDDEN, acts: [.WaitForLine(COMPILING), .WaitForLine(BUILT), .WaitForLine(RENDERER)] })
+    visit: .Some(values.Visit {
+        settings: "fps_cap = 60\n", switches: [], code: .Compiler, hides: HIDDEN
+        acts: [.WaitForLine(COMPILING), .Build(.WatchCompilers { when: IN_THE_BUILD, until: BUILT }), .WaitForLine(RENDERER), .Build(.LookAtLibraries(IN_THE_PLAY))]
+    })
 }
 
 const PACKAGE: values.Check = values.Check {
@@ -38,14 +45,19 @@ const PACKAGE: values.Check = values.Check {
         row("package.launcher_script", .LauncherScript(SCRIPT)),
         row("package.launcher_pictures", .PictureExists("launcher-home")),
         row("package.library", .Files { when: "after the build", facts: [.HasLibrary, .HasStamp] }),
+        row("package.compiler", .CompilerOfTheApp(IN_THE_BUILD)),
         row("package.renderer", .Logged(RENDERER_AFTER_PLAY)),
+        row("package.moltenvk", .RendererOfTheApp(IN_THE_PLAY)),
         values.Row { starts: ["second"], ..row("package.second_play", .All([.Logged(PLAY), .Logged(RENDERER_AFTER_PLAY), .NotLogged { pattern: "^launcher: the game code is built first", before: .None }])) },
         row("package.signature", .Released(.Signature)),
         values.Row { starts: [values.FIRST_START, "second"], ..row("package.no_crash", .NoCrash) },
     ]
     visit: .Some(values.Visit {
         settings: "", switches: [], code: .Compiler, launcher_script: SCRIPT
-        acts: [.WaitForLine(COMPILING), .WaitForLine(PLAY), .KeepPicture { picture: "launcher-home", file: "launcher-home.bmp" }, .Build(.LookAtFiles("after the build")), .WaitForLine(RENDERER_AFTER_PLAY)]
+        acts: [
+            .WaitForLine(COMPILING), .Build(.WatchCompilers { when: IN_THE_BUILD, until: PLAY }), .KeepPicture { picture: "launcher-home", file: "launcher-home.bmp" }, .Build(.LookAtFiles("after the build")),
+            .WaitForLine(RENDERER_AFTER_PLAY), .Build(.LookAtLibraries(IN_THE_PLAY)),
+        ]
     })
     later: [values.Visit { settings: "", switches: [], start: "second", code: .OfTheStartBefore, launcher_script: ["wait 8", "expect play on", "pad start"], acts: [.WaitForLine(PLAY), .WaitForLine(RENDERER_AFTER_PLAY)] }]
 }

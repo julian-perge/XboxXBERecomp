@@ -185,6 +185,19 @@ test "a folder that must be hidden stands in the visit" {
     assert faults_of(packed(.Tools, ["/a"])) == ["Linux tools: tools.hidden needs the folder /b hidden from the game, and nothing in the visit gives it"]
 }
 
+test "a row about the compiler or the renderer of the app needs the look at the same moment" {
+    let acts: Vec<values.Act> = [.Build(.WatchCompilers { when: "in the build", until: values.LogLine { pattern: "ready" } }), .Build(.LookAtLibraries("in the play"))]
+    let with_rows: fn(Vec<values.Act>, str) -> values.Check = { acts, when => values.Check {
+        mode: .Tools, rows: [row("tools.compiler", .CompilerOfTheApp("in the build")), row("tools.moltenvk", .RendererOfTheApp(when.clone()))]
+        visit: .Some(values.Visit { settings: "", switches: [], acts: acts.clone() })
+    } }
+    assert faults_of(with_rows(acts, "in the play")) == []
+    assert faults_of(with_rows(acts, "later")) == ["Linux tools: tools.moltenvk needs the look at the libraries of the game later, and nothing in the visit gives it"]
+    assert faults_of(with_rows(acts[1..].to_vec(), "in the play")) == ["Linux tools: tools.compiler needs the look at the programs of the game in the build, and nothing in the visit gives it"]
+    let limited = values.LogLine { pattern: "ready", within: .Some(TIME) }
+    assert limits(with_rows([.Build(.WatchCompilers { when: "in the build", until: limited })], "")) == [TIME]
+}
+
 test "a step of the release belongs to the modes that take it" {
     let package = packed(.Package, ["/a", "/b"])
     package.rows.append_move([row("package.check", .Released(.ReleaseCheck)), row("package.signature", .Released(.Signature))])

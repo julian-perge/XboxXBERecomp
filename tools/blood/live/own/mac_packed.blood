@@ -58,7 +58,7 @@ priv fn put_the_build(place: live.place.Place, folder: str, fault: str) needs { 
     host.files.write("$build/sdk_dir.txt", place.sdk)?
     let version = core.mac_compiler.version_in(host.files.read_text("${place.sdk}/${core.mac_compiler.VERSION_FILE}")?)?
     host.files.make_folder("$folder/cache/xbe-recomp")?
-    host.files.rename("$made/llvm", "$folder/cache/xbe-recomp/${core.mac_compiler.program(version)}")?
+    host.files.copy(live.cxx.program(place, "host"), "$folder/cache/xbe-recomp/${core.mac_compiler.program(version)}")?
 }
 
 priv fn checked(place: live.place.Place, mode: str, fault: str) -> Scene needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -72,6 +72,7 @@ priv fn checked(place: live.place.Place, mode: str, fault: str) -> Scene needs {
         ("tools/release/recomplauncher-macos.json", MANIFEST), ("tools/release/macos-files.txt", if fault == CHECK_FAILS { list.replace("README.md\n", "") } else { list }),
     ]
     for (file, text) in files { host.files.write("$checkout/$file", text)? }
+    if fault == RELEASE_FAILS { host.files.write("$checkout/$ZIP", "the zip of an earlier run")? }
     host.files.link("$checkout/sdk", place.sdk)?
     host.program.must(["git", "init", "--quiet", "."], checkout, [])?
     host.program.must(["git", "add", "--all", "."], checkout, [])?
@@ -98,7 +99,7 @@ priv fn Scene.fails(s: Scene, mut c: live.checks.Checks, what: str, line: str) {
 
 priv fn without_the_tools_of_the_mac(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let scene = checked(place, "tools", "")?
-    scene.passes(mut c, "an app without the tools of the Mac", 8)
+    scene.passes(mut c, "an app without the tools of the Mac", 10)
     let log = scene.log("run.log")?
     for folder in ["/Library/Developer", "/usr/local"] { c.that(log.contains("cannot read $folder"), "the app itself can read $folder: ${std.text.fmt_quoted(log)}") }
     c.that(!host.files.is_there("${scene.checkout}/$ZIP")?, "the zip of the check is left in the checkout")
@@ -106,14 +107,26 @@ priv fn without_the_tools_of_the_mac(place: live.place.Place, mut c: live.checks
 
 priv fn from_the_launcher(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let scene = checked(place, "package", "")?
-    scene.passes(mut c, "a package", 12)
+    scene.passes(mut c, "a package", 14)
     let log = scene.log("release-check.log")?
     c.that(log.starts_with("== $ZIP (macos)\n") && log.contains("PASS: the signature of the app is valid\n") && log.ends_with("all checks passed\n"), "the release check says ${std.text.fmt_quoted(log)}")
     c.that(scene.log("run.log")?.contains("launcher-script: PASS expect play on"), "the launcher of the first start ran no script")
     c.that(scene.log("second.log")?.contains("launcher: PLAY"), "the second start has no PLAY in its log")
+    an_app_changed_after_its_signature(place, scene, mut c)?
 }
 
-const FAULTS: [(str, str, str); 5] = [
+priv fn an_app_changed_after_its_signature(place: live.place.Place, scene: Scene, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let (whole, changed) = ("${scene.checkout}/out/check/unpacked/$ZIP", "${scene.folder}/changed")
+    host.program.must(["/usr/bin/ditto", "-x", "-k", whole, changed.clone()], ".", [])?
+    host.files.append("$changed/Game.app/Contents/Resources/compiler/clang_link.txt", "changed")?
+    host.program.must(["/usr/bin/zip", "-qryX", "${scene.folder}/$ZIP", "."], changed, [])?
+    let checked = place.ended(host.program.Call { words: [tools().path(place.sdk), "release", "check", "${scene.folder}/$ZIP"], folder: scene.checkout.clone(), limit_s: 60 })?
+    let fails = [line.clone() for line in checked.stdout.lines() if line.starts_with("FAIL: ")]
+    c.that(checked.exit == 1 && fails.len() == 1 && fails[0].starts_with("FAIL: codesign refuses the app: Game.app: "), "an app changed after its signature: exit ${checked.exit}, ${std.text.fmt_quoted("${checked.stdout}${checked.stderr}")}")
+}
+
+const FAULTS: [(str, str, str); 6] = [
+    ("tools", "outside-the-app", "tools.compiler: the game ran "),
     ("package", "builds-again", "package.second_play: "),
     ("package", "writes-into-the-app", "package.signature: the signature of the app after the play: exit code 1"),
     ("package", "play on", "package.launcher_script: the launcher says FAIL expect play on"),
@@ -128,6 +141,8 @@ pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.E
         if !c.starts(fault) { continue }
         let scene = checked(place, mode, fault)?
         scene.fails(mut c, fault, line)
+        if fault == "outside-the-app" { scene.fails(mut c, "MoltenVK outside of the app", "tools.moltenvk: the game loaded ") }
+        c.that(!host.files.is_there("${scene.checkout}/$ZIP")?, "$fault: the zip of an earlier run or of this one is left in the checkout")
         let starts = fault != CHECK_FAILS && fault != RELEASE_FAILS
         c.that(scene.log("run.log")?.is_empty() != starts, "$fault: the app ${if starts { "did not start" } else { "started after a step that failed" }}: ${scene.shown()}")
     }
