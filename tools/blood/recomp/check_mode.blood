@@ -65,12 +65,13 @@ priv fn in_turn(checkout: str, game: values.Game, check: values.Check, options: 
     let asked = ask_the_ledger(checkout, game, check, options)?
     if asked.plan is .Proven(pass_of_the_run_before) { return from_the_ledger(pass_of_the_run_before)? }
     let before = asked.now
-    let place = place(game, check, checkout, options, before.made)?
+    let another = another_program(game, check.mode, .here())
+    let place = place(game, check, checkout, options, proof_of(before.made, another))?
     let ran: Result<core.Report, core.run.Broken> = try { .Ok(drive_and_judge(check, place, options)?) } catch {
         core.Problem { why } => .Err(.Problem(why)),
         core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
     }
-    if why_it_did_not_pass(ran) is .Some(why) {
+    if why_the_pass_goes(ran, another) is .Some(why) {
         host.ledger.withdraw(before, check.mode, place.folder, why, options.again) catch {
             core.Problem { why } => recomp.say("The ledger still holds an older pass of ${check.mode.name()}: $why")?
         }
@@ -78,7 +79,17 @@ priv fn in_turn(checkout: str, game: values.Game, check: values.Check, options: 
     match move ran { .Ok(report) => .Judged(report), .Err(broken) => broken.raise()? }
 }
 
-priv fn why_it_did_not_pass(ran: Result<core.Report, core.run.Broken>) -> Option<str> {
+priv fn another_program(game: values.Game, mode: values.Mode, system: values.System) -> Option<str> needs { std.sys.Env } {
+    if mode is .Build || !(system is .Macos) { .None } else { std.sys.Env.var_non_empty("${game.env_prefix}BIN") }
+}
+
+priv fn proof_of(made: core.record.Made, another_program: Option<str>) -> core.record.Made {
+    let .Some(program) = another_program else { return made.clone() }
+    core.record.Made { built: .Some(.Unproven("the run took $program, and not the program of the build")), ..made.clone() }
+}
+
+priv fn why_the_pass_goes(ran: Result<core.Report, core.run.Broken>, another_program: Option<str>) -> Option<str> {
+    if another_program.is_some() { return .None }
     match ran {
         .Ok(report) => if report.exit_code() == 0 { .None } else { .Some(report.verdict_line()) },
         .Err(.Problem(why)) => .Some(why.clone()),
@@ -144,8 +155,7 @@ pub fn program(game: values.Game, mode: values.Mode, checkout: str, options: Opt
         if builds_what_it_judges { fail core.Problem { why: "the mode ${mode.name()} judges the program that it builds, so it takes no package" } }
         return program_of_package(game, package)?
     }
-    let other = "${game.env_prefix}BIN"
-    if !builds_what_it_judges && values.System.here() is .Macos && std.sys.Env.var_non_empty(other) is .Some(path) { return host.files.absolute(path)? }
+    if another_program(game, mode, .here()) is .Some(path) { return host.files.absolute(path)? }
     built_program(game, checkout)
 }
 
