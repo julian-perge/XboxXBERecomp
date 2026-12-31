@@ -288,7 +288,21 @@ priv fn checks_of_the_dlls(r: ReleaseOf) -> Vec<core.compare.Case> {
     let missing = NewLines { dlls: "FAIL: clang.exe loads libclang-cpp.dll, which is not beside it and not a part of Windows", ..windows.clone() }
     [
         r.check("windows_without_the_dlls_of_clang", .Windows, ["compiler-imports-missing"], missing.refused()),
-        r.check("windows_with_the_dlls_of_clang", .Windows, ["compiler-imports"], windows.with_names(46, "FAIL: ${ADDED_DLLS[1]} is not in tools/release/windows-files.txt").all()),
+        r.check("windows_with_the_dlls_of_clang", .Windows, ["compiler-imports"], takes_the_two_dlls(windows)),
+    ]
+}
+
+const TWO_DLLS_ARE_TAKEN: str = "the clang of Visual Studio loads two DLLs, and the old check refused each Windows package that was built with it"
+
+priv fn takes_the_two_dlls(windows: NewLines) -> Vec<core.compare.Difference> {
+    let refused = ["FAIL: $path is not in tools/release/windows-files.txt" for path in ADDED_DLLS]
+    let accepted = "ACCEPTED: ${std.text.join(ADDED_DLLS.to_vec(), " and ")}, not in tools/release/windows-files.txt, because a program of the compiler loads it"
+    [
+        after("== ${windows.package} (windows)", windows.name, NAME_IS_CHECKED),
+        core.compare.Difference { part: .Stdout, old: refused[0].clone(), new: accepted, why: TWO_DLLS_ARE_TAKEN, one_line: true },
+        core.compare.Difference { part: .Stdout, old: refused[1].clone(), new: "${windows.last_of_files}\n${right_links(46, .Windows)}\n${windows.commands}", why: TWO_DLLS_ARE_TAKEN, one_line: true },
+        after(windows.last_of_imports, "${windows.dlls}\nall checks passed", DLLS_ARE_CHECKED),
+        exit_becomes(1, 0, TWO_DLLS_ARE_TAKEN), differs(.Stderr, "refused: see the FAIL lines above\n", "", TWO_DLLS_ARE_TAKEN),
     ]
 }
 
