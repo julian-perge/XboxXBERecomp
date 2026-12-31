@@ -1,0 +1,81 @@
+namespace core.rows
+
+priv struct Place { table: str, id: str }
+
+const TABLE: str = r"(?ms)^(?:pub )?const (\w+):\s*Vec<values\.Check> = \[(.*?)^\]"
+const ROW: str = "\\brow\\(\\s*\"([^\"]+)\"|\\bid:\\s*\"([^\"]+)\""
+const ACCEPTED: str = r"(?m)^Accepted: (.*[0-9]{4}-[0-9]{2}-[0-9]{2}.*)$"
+
+priv fn places(source: str) -> Vec<Place> fails { core.Problem } {
+    let (table, row) = (core.rules.matcher(TABLE)?, core.rules.matcher(ROW)?)
+    let out: Vec<Place> = []
+    for found in table.captures_all(source) {
+        let body = found.text(source, 2) ?? ""
+        for one in row.captures_all(body) { out.push(Place { table: found.text(source, 1) ?? "", id: one.text(body, 1) ?? one.text(body, 2) ?? "" }) }
+    }
+    out
+}
+
+pub fn count(source: str) -> u64 fails { core.Problem } { places(source)?.len() }
+
+priv fn names_of(changes: Vec<core.rules.Change>, newer: bool) -> Vec<str> fails { core.Problem } {
+    let out: Vec<str> = []
+    for change in changes {
+        if !core.limits.holds_values(change.path) { continue }
+        for one in places((if newer { change.new.clone() } else { change.old.clone() }) ?? "")? { out.push("${one.id} from ${one.table}") }
+    }
+    out
+}
+
+priv fn takes(mut left: Vec<str>, name: str) -> bool {
+    for i in 0..left.len() {
+        if left[i] == name {
+            left.swap_remove(i) catch { NotFound { .. } => return false }
+            return true
+        }
+    }
+    false
+}
+
+priv fn lost(changes: Vec<core.rules.Change>) -> Vec<str> fails { core.Problem } {
+    let left = names_of(changes, true)?
+    let out: Vec<str> = []
+    for name in names_of(changes, false)? { if !takes(mut left, name) { out.push(name.clone()) } }
+    out
+}
+
+priv fn allows(line: str, name: str) -> bool {
+    let id = name.split(" ")[0].clone()
+    line.replace(",", " ").replace(":", " ").replace("`", " ").split(" ").contains(id)
+}
+
+pub fn removed(branch: core.rules.Branch) -> Vec<str> fails { core.Problem } {
+    let accepted = core.rules.matcher(ACCEPTED)?
+    let wrong: Vec<str> = []
+    let made: Vec<str> = []
+    for commit in branch.commits_without_merges {
+        let lines = [found.text(commit.message, 1) ?? "" for found in accepted.captures_all(commit.message)]
+        for name in lost(commit.changes)? {
+            made.push(name.clone())
+            if [allows(line, name) for line in lines].contains(true) { continue }
+            wrong.push("${commit.short_sha} removes the criterion $name: a line `Accepted: <place>, <date>: <id>` of the message must say where the removal was accepted")
+        }
+    }
+    for name in lost(branch.base_to_head)? { if !takes(mut made, name) { wrong.push("a merge commit removes the criterion $name: remove it in a commit of its own") } }
+    wrong
+}
+
+pub fn unseen(game: values.Game, sources: Vec<core.rules.Source>) -> Vec<str> fails { core.Problem } {
+    let left: Vec<str> = []
+    for source in sources { for one in places(source.text)? { left.push(one.id.clone()) } }
+    let wrong: Vec<str> = []
+    for checks in [game.checks.macos.clone(), game.checks.windows.clone(), game.checks.linux.clone()] {
+        for check in checks {
+            for row in check.rows {
+                if takes(mut left, row.id) { continue }
+                wrong.push("the criterion ${row.id} stands in no `const <NAME>: Vec<values.Check> = [` of tools/game with its closing bracket at the start of a line, as `row(\"${row.id}\", ...)` or `id: \"${row.id}\"`, so nobody sees when it goes")
+            }
+        }
+    }
+    wrong
+}
