@@ -132,7 +132,12 @@ pub fn judge(part: values.SpeedPart, speed: values.Speed, start: core.record.Sta
         .CapSet => caps_set(speed, start, log)?,
         .HudClockRuns => hud_clock_runs(speed, measured(speed, start)?)?,
         .IntervalLogged => intervals_logged(measured(speed, start)?, log),
-        .CapRate(limit) => cap_rate(speed, measured(speed, start)?, log, limit),
+        .CapRate(limit) => cap_rate(speed, measured(speed, start)?, [], log, limit),
+        .CapRateAt { settings, limit } => {
+            let all = measured(speed, start)?
+            let judged = [one.clone() for one in all if settings.contains(one.cap.setting)]
+            cap_rate(speed, judged, [setting for setting in settings if ![one.cap.setting == setting for one in judged].contains(true)], log, limit)
+        }
         .HudRate(limit) => hud_rate(measured(speed, start)?, limit)?,
         .GameSpeed(limit) => game_speed(measured(speed, start)?, log, limit),
         .SoundRate(limit) => sound_rate(speed, measured(speed, start)?, log, limit)?,
@@ -215,8 +220,8 @@ priv fn intervals_logged(all: Vec<Measured>, log: [core.log.Line]) -> core.Verdi
     c.verdict()
 }
 
-priv fn cap_rate(speed: values.Speed, all: Vec<Measured>, log: [core.log.Line], limit: values.Limit) -> core.Verdict {
-    let r = Rates {}
+priv fn cap_rate(speed: values.Speed, all: Vec<Measured>, not_measured: Vec<u64>, log: [core.log.Line], limit: values.Limit) -> core.Verdict {
+    let r = Rates { wrong: ["$setting: not measured" for setting in not_measured] }
     for one in all {
         let .FramesPerSecond(count) = one.cap.rate else { continue }
         let .Some(fps) = one.fps(speed.averages, log) else { r.wrong.push("${one.label}: no fps"); continue }
