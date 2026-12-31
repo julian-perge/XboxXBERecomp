@@ -5,7 +5,7 @@ pub fn record(game: values.Game, mode: values.Mode) -> core.record.Record needs 
     let found = starts_in(names, mode)
     if found.is_empty() && mode != .Build { fail core.Problem { why: "the folder has no log of the mode ${mode.name()}: no ${mode.name()}*.log and no run.log" } }
     if core.old_labels.has_labels(mode) && !found.is_empty() { return record_of_a_label(game, mode, names, found)? }
-    let system = if found.is_empty() { values.System.here() } else { system_in(found[0].log)? }
+    let system = if found.is_empty() { values.System.here() } else { system_of_each([one.log.clone() for one in found])? }
     let visits = visits_of(game, mode, system)
     core.record.Record {
         version: core.record.VERSION, writer: .OldTool(files_of(found)), mode, system, game: game.program.clone(), options: [], made: .None, build: .None,
@@ -47,6 +47,16 @@ pub fn record_in(game: values.Game, mode: values.Mode, renderer: values.Renderer
         version: core.record.VERSION, writer: .OldTool(files_of(mine)), mode, system, game: game.program.clone(), options: [values.RENDERER_OPTION.clone(), renderer.key()], made: .None, build: .None
         starts: [start]
     }
+}
+
+/// A folder can hold a log that somebody put there from another computer.
+priv fn system_of_each(logs: Vec<str>) -> values.System needs { core.evidence.Evidence } fails { core.Problem } {
+    let first = system_in(logs[0])?
+    for log in logs[1..] {
+        let other = system_in(log)?
+        if other != first { fail core.Problem { why: "${logs[0]} is of ${first.name()}, and $log is of ${other.name()}: these are no starts of one run" } }
+    }
+    first
 }
 
 priv fn system_in(log: str) -> values.System needs { core.evidence.Evidence } fails { core.Problem } {
