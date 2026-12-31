@@ -1,0 +1,43 @@
+namespace recomp.rules
+
+@derive(cli.Command)
+pub struct Options {
+    /// Check another checkout
+    root: Option<str>
+    /// The commit that the branch started from, by default its last one in common with origin/main
+    base: Option<str>
+}
+
+const NO_COMMITS: str = "the branch has no commit of its own"
+const NO_RUNTIME: str = "this repository has no runtime"
+
+priv fn sources(root: str) -> Vec<core.rules.Source> needs { std.sys.Fs } fails { core.Problem } {
+    let folder = std.path.join(root, "runtime")
+    [
+        core.rules.Source { path: "runtime/$path", text: host.files.read_text(std.path.join(folder, path))? }
+        for path in host.files.below(folder)?
+        if path.ends_with(".cpp") || path.ends_with(".h")
+    ]
+}
+
+pub fn run(options: Options) -> core.Report needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let root = host.files.absolute(options.root ?? ".")?
+    let branch = host.history.branch(root, options.base)?
+    let sources = sources(root)?
+    let no_commits: Option<str> = if branch.commits_without_merges.is_empty() { .Some(NO_COMMITS) } else { .None }
+    let no_runtime: Option<str> = if host.files.is_there(std.path.join(root, "runtime"))? { .None } else { .Some(NO_RUNTIME) }
+    let rules: Vec<(str, Option<str>, core.rules.Found)> = [
+        ("calls", no_runtime, core.rules.calls(sources)?),
+        ("fixes", no_commits.clone(), core.rules.fixes(branch)?),
+        ("scripts", no_commits, core.rules.scripts(branch)),
+    ]
+    let criteria: Vec<core.Criterion> = []
+    let lines: Vec<core.Line> = []
+    for (id, no_input, found) in rules {
+        for what in found.wrong { recomp.say(what)? }
+        let verdict = if no_input is .Some(why) && found.wrong.is_empty() { core.Verdict.NotRun { why: why.clone() } } else { found.verdict() }
+        criteria.push(core.Criterion { id: id.clone(), may_skip: no_input.clone() })
+        lines.push(core.Line { criterion: id.clone(), verdict })
+    }
+    core.Report.of(game.GAME.program, criteria, lines)
+}

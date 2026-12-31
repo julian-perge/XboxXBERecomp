@@ -1,0 +1,61 @@
+namespace host.history
+
+priv fn problem(root: str, what: str) -> core.Problem { core.Problem { why: "$root: git cannot read $what" } }
+
+priv fn short_sha(oid: git.Oid) -> str { oid.to_hex()[..7].clone() }
+
+priv fn text(mut store: git.object.Store, oid: Option<git.Oid>, mode: u32) -> Option<str> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let .Some(id) = oid else { return .None }
+    if mode == 0o160000 { return .Some("Subproject commit ${id.to_hex()}\n") }
+    .Some(std.text.from_utf8_lossy(store.read_blob(id)?))
+}
+
+priv fn changes(mut store: git.object.Store, old: Option<git.Oid>, new: git.Oid) -> Vec<core.rules.Change> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let out: Vec<core.rules.Change> = []
+    for f in git.diff.diff_trees(mut store, old, .Some(new), git.diff.TreeDiffOptions.default())? {
+        out.push(core.rules.Change { path: f.path.clone(), old: text(mut store, f.old_oid, f.old_mode)?, new: text(mut store, f.new_oid, f.new_mode)? })
+    }
+    out
+}
+
+const MAIN: [str; 2] = ["refs/remotes/origin/main", "refs/remotes/origin/master"]
+
+pub fn branch(root: str, base: Option<str>) -> core.rules.Branch needs { std.sys.Fs } fails { core.Problem } {
+    try {
+        let repo = git.open(root)?
+        let store = git.object.Store.open(repo)?
+        let head = git.rev.rev_parse(repo, mut store, "HEAD")?
+        let names = [name.clone() for name in MAIN]
+        if base is .Some(name) { names = [name.clone()] }
+        let from_commit: Option<git.Oid> = .None
+        for name in names {
+            if from_commit is .None { from_commit = (try git.rev.rev_parse(repo, mut store, name)).ok() }
+        }
+        let .Some(start) = from_commit else { fail core.Problem { why: "$root: no commit ${std.text.join(names, " or ")}" } }
+        let .Some(left) = git.rev.merge_base(mut store, start, head)? else {
+            fail core.Problem { why: "$root: HEAD and ${start.to_hex()} have no commit in common. A shallow clone lacks it: fetch the history" }
+        }
+        let walk = git.rev.Walk.new(git.rev.WalkOptions.default())
+        walk.push(head)
+        walk.hide(start)
+        let commits: Vec<core.rules.Commit> = []
+        for entry in walk.walk(mut store)? {
+            if store.is_shallow(entry.oid) { fail core.Problem { why: "$root: the clone is shallow and ends at ${entry.oid.to_hex()}, inside the branch. Fetch the history" } }
+            let parents = entry.commit.parents
+            if parents.len() > 1 { continue }
+            let old: Option<git.Oid> = if parents.is_empty() { .None } else { .Some(store.read_commit(parents[0])?.tree) }
+            commits.push(core.rules.Commit { short_sha: short_sha(entry.oid), message: entry.commit.message.clone(), changes: changes(mut store, old, entry.commit.tree)? })
+        }
+        let old = store.read_commit(left)?.tree
+        let new = store.read_commit(head)?.tree
+        core.rules.Branch { commits_without_merges: commits, base_to_head: changes(mut store, .Some(old), new)? }
+    } catch {
+        core.Problem { why } => fail core.Problem { why: why.clone() },
+        std.sys.IoError { path, .. } => fail problem(root, path),
+        _ => fail problem(root, "its history"),
+    }
+}
+
+pub fn tracked(root: str) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
+    git.index.tracked_under(root, git.index.Options.default()) catch { _ => fail problem(root, "its index") }
+}

@@ -113,14 +113,22 @@ priv fn inputs(case: core.compare.Case, places: Places) -> Vec<Input> needs { st
             .Kept(path) => host.files.read(std.path.join(places.kept ?? "", path))?,
         })
     }
+    if !case.history.is_empty() {
+        let folder = std.path.join(places.root, "$RUN/history")
+        recomp.history.make(case.history, folder)?
+        for path in host.files.below(folder)? { files.insert(path.clone(), host.files.read(std.path.join(folder, path))?) }
+    }
     let paths = files.keys()
     paths.sort()
     [Input { path: path.clone(), bytes: files.get(path) ?? [] } for path in paths]
 }
 
-priv fn digest(files: Vec<Input>) -> str {
+priv fn digest(case: core.compare.Case, files: Vec<Input>) -> str {
     let all = std.crypto.Sha256.new()
+    if !case.history.is_empty() { all.update(std.json.encode(case.history)) }
     for file in files {
+        let stands_in_history = !case.history.is_empty() && file.path.starts_with(".git/")
+        if stands_in_history { continue }
         all.update("${file.path}\n${file.bytes.len()}\n")
         all.update(file.bytes)
     }
@@ -130,7 +138,7 @@ priv fn digest(files: Vec<Input>) -> str {
 priv fn verdict(tool: core.compare.Tool, case: core.compare.Case, places: Places, record: bool) -> core.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     if case.needs_game() && places.kept.is_none() { return .NotRun(core.compare.NO_GAME) }
     let files = inputs(case, places)?
-    let input = digest(files)
+    let input = digest(case, files)
     let old = side(case, places, files, "old", case.old)?
     let new = side(case, places, files, "new", new_words(case)?)?
 
