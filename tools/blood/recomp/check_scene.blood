@@ -14,7 +14,17 @@ pub fn drive(check: values.Check, place: recomp.check_mode.Place) -> core.record
         return record
     }
     recomp.say("The game starts in ${stage.folder()}")?
-    let stage = stage.clone()
+    host.sound.mute() catch { core.Problem { why } => recomp.say("The sound of this computer stays on: $why")? }
+    let driven: Result<core.record.Record, core.run.Broken> = try { .Ok(with_its_starts(record, check, place, stage)?) } catch {
+        core.Problem { why } => .Err(.Problem(why)),
+        core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
+    }
+    host.sound.put_back() catch { core.Problem { why } => recomp.say("The sound of this computer can still be off: $why")? }
+    match move driven { .Ok(whole) => whole, .Err(broken) => broken.raise()? }
+}
+
+priv fn with_its_starts(before: core.record.Record, check: values.Check, place: recomp.check_mode.Place, of_the_mode: host.stage.Stage) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+    let (record, stage) = (before.clone(), of_the_mode.clone())
     for one in check.visits() {
         if record.starts.len() > 0 { recomp.say("The start ${one.start}")? }
         let driven = host.visit.drive(place.game, check, one, staging(place, one)?, mut stage, place.round, place.folder, place.words)?

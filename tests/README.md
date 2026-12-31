@@ -406,6 +406,24 @@ When you fix one, remove the `KnownDifference` of its group in `main` of `test.c
 | `--show N` | Differences to print for each group (default 3) |
 | `--timeout SECONDS` | Stop the test and report `FAIL` after this time, without the build (default 600) |
 
+## Checks of Windows
+
+```
+blood run recomp.main -- test windows_visit
+```
+
+It runs `check household`, `perf`, `ab` and `firststart` against a made-up game with a real window, and checks that a game with faults fails in the right rows. It runs on Windows only.
+Run it before you merge a change in what a check of Windows does with a game. The window lies above all others for some seconds, and the mouse moves to it and back, so do not use the computer during the test. The steps for a display in HDR run only on a computer that has one.
+
+## Sound of the computer
+
+```
+blood run recomp.main -- test sound
+```
+
+It checks that the checks mute the output device and put its state back: two checks that overlap, a check that crashes and one that is killed. A file takes the place of the device.
+Run it before you merge a change in `tools/blood/host/sound.blood`.
+
 ## Windows round
 
 ```

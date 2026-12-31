@@ -1,0 +1,96 @@
+/// Checks that mute the output device of the computer, with a file in its place.
+namespace live.own.sound
+
+const PATIENCE_NS: u64 = 30000000000
+
+priv struct Scene { program: str, folder: str, device: str }
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { live.stand_ins.build(place.sdk)? }
+
+priv fn Scene.of(place: live.place.Place, name: str, device: str) -> Scene needs { std.sys.Fs } fails { core.Problem } {
+    let folder = place.new_folder(name)?
+    host.files.write("$folder/log.txt", "")?
+    let file = "$folder/device"
+    if !device.is_empty() { host.files.write(file, device)? }
+    Scene { program: live.stand_ins.path(place.sdk), folder, device: file }
+}
+
+priv fn Scene.state(s: Scene) -> str needs { std.sys.Fs } fails { core.Problem } { if host.files.is_there(s.device)? { host.files.read_text(s.device)? } else { "" } }
+
+priv fn Scene.has_a_note(s: Scene) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    for file in host.files.below(s.folder)? { if host.files.name(file) == "sound.json" { return true } }
+    false
+}
+
+priv fn Scene.begin(s: Scene, name: str, more: Vec<str>) -> std.sys.IoChild needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let words: Vec<str> = [s.program.clone(), "sound", name.clone(), s.folder.clone()]
+    words.append_cloned(more)
+    let home = live.place.native(s.folder)
+    let env: Vec<(str, str)> = [("HOME", home.clone()), ("LOCALAPPDATA", home.clone()), ("XDG_STATE_HOME", home), (host.sound.STAND_IN, s.device.clone())]
+    let child = host.program.in_background(host.program.Call { words, env }, "${s.folder}/output.txt")?
+    let until = std.sys.Clock.now() + PATIENCE_NS
+    while !(host.files.read_text("${s.folder}/log.txt") ?? "").contains("$name begins\n") {
+        if std.sys.Clock.now() > until { child.abort(); fail core.Problem { why: "$name did not begin: ${host.files.read_text("${s.folder}/output.txt") ?? ""}" } }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    child
+}
+
+priv fn Scene.end(s: Scene, name: str, move child: std.sys.IoChild) -> Option<std.sys.Exit> needs { std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let told = try host.files.write("${s.folder}/$name.end", "")
+    let seen = child.wait_within(PATIENCE_NS) catch { std.sys.IoError { .. } => .None }
+    child.abort()
+    told?
+    seen
+}
+
+priv fn a_check_alone(place: live.place.Place, mut c: live.checks.Checks, before: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let s = Scene.of(place, "alone-${if before.is_empty() { "without-a-device" } else { before }}", before)?
+    let one = s.begin("one", [])?
+    let during = s.state() ?? "unreadable"
+    let noted = s.has_a_note() ?? false
+    c.that(s.end("one", move one)? == .Some(.Code(0)), "a check alone does not end with 0: ${host.files.read_text("${s.folder}/output.txt")?}")
+    c.equal("the device `$before` during a check", during, if before.is_empty() { "" } else { "muted" })
+    c.equal("the device `$before` after a check", s.state()?, before)
+    c.that(noted == !before.is_empty() && !s.has_a_note()?, "a check alone with the device `$before` leaves a note, or wrote none")
+}
+
+priv fn two_checks(place: live.place.Place, mut c: live.checks.Checks, first_to_end: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let s = Scene.of(place, "two-$first_to_end", "on")?
+    let one = s.begin("one", [])?
+    let two = s.begin("two", []) catch { e => { one.abort(); fail e } }
+    if first_to_end == "one" {
+        let ended = try s.end("one", move one)
+        c.equal("the device after the first of two checks ended", s.state() ?? "unreadable", "muted")
+        let last = s.end("two", move two)?
+        c.that(ended? == .Some(.Code(0)) && last == .Some(.Code(0)), "two checks do not both end with 0")
+    } else {
+        let ended = try s.end("two", move two)
+        c.equal("the device after the second of two checks ended", s.state() ?? "unreadable", "muted")
+        let last = s.end("one", move one)?
+        c.that(ended? == .Some(.Code(0)) && last == .Some(.Code(0)), "two checks do not both end with 0")
+    }
+    c.equal("the device after both checks", s.state()?, "on")
+    c.that(!s.has_a_note()?, "two checks leave a note")
+}
+
+/// `is_killed`: the check gets no chance to put the state back. The other one stops on a fault of its own.
+priv fn a_check_that_dies(place: live.place.Place, mut c: live.checks.Checks, is_killed: bool) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let what = if is_killed { "killed" } else { "crashed" }
+    let s = Scene.of(place, what, "on")?
+    let dead = s.begin("dead", if is_killed { [] } else { ["--traps"] })?
+    if is_killed { dead.abort() } else { let exit = s.end("dead", move dead)?; c.that(exit != .Some(.Code(0)), "a check that crashes ended with 0, so this shows nothing") }
+    c.equal("the device after a check that was $what", s.state()?, "muted")
+    c.that(s.has_a_note()?, "a check that was $what left no note, so the next one cannot know the state before")
+    let next = s.begin("next", [])?
+    c.that(s.end("next", move next)? == .Some(.Code(0)), "the check after one that was $what does not end with 0")
+    c.equal("the device after the check that follows one that was $what", s.state()?, "on")
+    c.that(!s.has_a_note()?, "the check after one that was $what leaves a note")
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    for before in ["on", "muted", ""] { if c.starts("a check alone${if before.is_empty() { " without a device" } else { " with the device $before" }}") { a_check_alone(place, mut c, before)? } }
+    for first in ["one", "two"] { if c.starts("two checks, and $first ends first") { two_checks(place, mut c, first)? } }
+    if c.starts("a killed check") { a_check_that_dies(place, mut c, true)? }
+    if c.starts("a check that crashes") { a_check_that_dies(place, mut c, false)? }
+}
