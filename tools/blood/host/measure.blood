@@ -216,15 +216,16 @@ priv fn close_messages(speed: values.Speed, pace: values.Pace, mut m: host.meter
     }
 }
 
-priv fn shots(trip: values.Trip, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> Vec<Vec<core.record.Counted>> needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
-    let out: Vec<Vec<core.record.Counted>> = []
+priv fn shots(trip: values.Trip, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> Vec<core.record.NewShot> needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    let out: Vec<core.record.NewShot> = []
     for _ in 0..trip.shots {
-        if !m.wait("${core.walk.address(trip.shot)}>=${trip.shot_from}", trip.shot_within, rest)?.matched { return out }
-        let shot: Vec<core.record.Counted> = []
-        count_into(mut shot, trip.shot, mut m, rest)?
+        let new = m.wait("${core.walk.address(trip.shot)}>=${trip.shot_from}", trip.shot_within, rest)?
+        if !new.matched { return out }
+        let reads: Vec<core.record.Counted> = []
+        count_into(mut reads, trip.shot, mut m, rest)?
         m.sleep(HALF_A_SECOND_OF_A_SHOT, rest)?
-        count_into(mut shot, trip.shot, mut m, rest)?
-        out.push(shot)
+        count_into(mut reads, trip.shot, mut m, rest)?
+        out.push(core.record.NewShot { began_with: new.value, reads })
     }
     out
 }

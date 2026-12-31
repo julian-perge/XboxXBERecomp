@@ -283,13 +283,13 @@ priv fn trip(speed: values.Speed, start: core.record.Start) -> Trip fails { core
 }
 
 @derive(Copy)
-priv struct Shot { new: core.record.Counted, later: core.record.Counted }
+priv struct Shot { began_with: Option<f64>, new: core.record.Counted, later: core.record.Counted }
 
 priv fn Trip.shots_at(t: Trip, setting: u64) -> Vec<Shot> {
     let out: Vec<Shot> = []
     for one in t.seen.shots {
         if one.setting != setting { continue }
-        for shot in one.shots { if shot.get_cloned(0) is .Some(new) && shot.get_cloned(1) is .Some(later) { out.push(Shot { new, later }) } }
+        for shot in one.shots { if shot.reads.get_cloned(0) is .Some(new) && shot.reads.get_cloned(1) is .Some(later) { out.push(Shot { began_with: shot.began_with, new, later }) } }
     }
     out
 }
@@ -297,7 +297,7 @@ priv fn Trip.shots_at(t: Trip, setting: u64) -> Vec<Shot> {
 priv fn trip_shots(t: Trip) -> core.Verdict {
     let c = Compared {}
     for setting in t.wanted.caps {
-        let whole = [shot for shot in t.shots_at(setting) if shot.new.value >= t.wanted.shot_from.to_f64()]
+        let whole = [shot for shot in t.shots_at(setting) if shot.began_with is .Some(ticks) && ticks >= t.wanted.shot_from.to_f64()]
         c.that(whole.len() == t.wanted.shots, "limit $setting: ${whole.len()} new shots of the trip camera, not ${t.wanted.shots}")
         c.saw.push("limit $setting: ${whole.len()} new shots")
     }
