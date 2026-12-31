@@ -1,9 +1,9 @@
 name: unicorn
+# Builds the archives of the release unicorn-2.1.4 again, to show where they come from. Start it by hand.
+# The published files never change: tools/blood/unicorn/package.blood of each commit names their SHA-256, so a changed
+# file stops every checkout. It fails when a build gives other bytes. Another archive needs a release with a new name.
 on:
   workflow_dispatch:
-  push:
-    branches: [feat/blood-oracles]
-    paths: [.github/workflows/unicorn.yml]
 permissions:
   contents: read
 env:
@@ -90,14 +90,12 @@ jobs:
           name: ${{ env.NAME }}
           path: out/${{ env.NAME }}.tar.gz
           if-no-files-found: error
-      - name: Name the archive in the package and put it where Blood keeps a fetched one
+      - name: Compare the archive with the published one, and put it where Blood keeps a fetched one
         run: |
-          package=tools/blood/unicorn/package.blood
-          if grep -q archives: "$package"; then grep "\"${{ matrix.target }}\"" "$package" | grep "$SHA"
-          else
-            entry="        archives: [Archive { target: \"${{ matrix.target }}\", url: \"https://github.com/$GITHUB_REPOSITORY/releases/download/unicorn-2.1.4/$NAME.tar.gz\", sha256: \"$SHA\" }]"
-            awk -v entry="$entry" '{ print } /symbols:/ { print entry }' "$package" > out/with-archive
-            mv out/with-archive "$package"
+          published=$(grep "\"${{ matrix.target }}\"" tools/blood/unicorn/package.blood | grep -oE '[0-9a-f]{64}')
+          if [ "$published" != "$SHA" ]; then
+            echo "this build gives $SHA, and the published archive is $published. The published file stays as it is" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
           mkdir -p "$BLOOD_PKG_CACHE/native/$SHA"
           (cd "$BLOOD_PKG_CACHE/native/$SHA" && tar -xzf - < "$GITHUB_WORKSPACE/out/$NAME.tar.gz")
@@ -113,31 +111,3 @@ jobs:
         run: |
           MSYS_NO_PATHCONV=1 dumpbin /directives out/first/lib/unicorn.lib | grep -i defaultlib | sort | uniq -c
           MSYS_NO_PATHCONV=1 dumpbin /dependents out/inc.exe | grep -i '\.dll'
-      - name: Build the x86 oracle in Blood
-        run: blood --frozen build oracle.main -o out/oracle.exe
-      - uses: ./.github/actions/compilers
-      - if: runner.os == 'macOS'
-        run: command -v ninja || brew install ninja
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
-      - name: Compare the x86 oracle in Blood with tests/x86_oracle/run.py
-        run: |
-          same() { diff --strip-trailing-cr "out/old/$1" "out/new/$1" && echo "same $1, $(wc -c < "out/new/$1") bytes"; }
-          for seed in 1 7; do
-            rm -rf out/old out/new/stage out/new/localize
-            new=0; old=0
-            time out/oracle.exe --seed "$seed" --work out/new > out/new.log || new=$?
-            time uv run tests/x86_oracle/run.py --seed "$seed" --recomp out/new/host-tools/xbe_recomp${{ runner.os == 'Windows' && '.exe' || '' }} --work out/old > out/old.log || old=$?
-            cat out/new.log
-            echo "seed $seed: exit code of run.py $old, of the oracle in Blood $new"
-            test "$old" = "$new"
-            if [ "$seed" = 1 ]; then test "$new" = 0; fi
-            for side in old new; do sed 's/^Cases are in .*/Cases are in failures/' "out/$side.log" > "out/$side/text"; done
-            same text
-            cmp out/old/stage/oracle.xbe out/new/stage/oracle.xbe
-            same stage/runs.txt
-            same report.json
-            diff -r --strip-trailing-cr out/old/failures out/new/failures
-            echo "same failures, $(find out/new/failures -type f | wc -l) files"
-          done
