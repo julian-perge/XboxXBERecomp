@@ -222,9 +222,16 @@ priv fn Release.packed(r: Release) -> Vec<core.release_origin.Packed> needs { st
     [core.release_origin.Packed { name: one.name.clone(), origin: if one.given.is_some() { .Given } else { .Built }, sha256: host.files.sha256(r.at("${r.folder()}/${one.name}"))? } for one in r.wanted()]
 }
 
-priv fn say_what_is_not_checked(packed: Vec<core.release_origin.Packed>) needs { std.sys.Stdio } fails { core.Problem } { for line in core.release_origin.not_checked(packed) { host.release_check.say(line)? } }
+priv fn Release.say_what_is_not_checked(r: Release) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    for line in core.release_origin.not_checked(r.packed()?, system_of_this_computer().package(r.game.program, r.tag)) { host.release_check.say(line)? }
+}
 
-pub fn Release.make<E>(r: Release, record: bool, check_modes: |Vec<values.Mode>| -> bool from { check_modes } fails E) needs { host.mac_app.Maker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted, E } {
+pub fn Release.build_alone<E>(r: Release, record: bool, check_modes: |Vec<values.Mode>| -> bool from { check_modes } fails E) needs { host.mac_app.Maker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted, E } {
+    r.make<E>(record) { modes => check_modes(modes)? }?
+    if !record { r.say_what_is_not_checked()? }
+}
+
+priv fn Release.make<E>(r: Release, record: bool, check_modes: |Vec<values.Mode>| -> bool from { check_modes } fails E) needs { host.mac_app.Maker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted, E } {
     r.refuse_before_a_build()?
     let folder = r.at(r.folder())
     if !host.files.is_file("$folder/$MADE_FROM")? { host.files.remove(folder)? }
@@ -249,7 +256,6 @@ pub fn Release.make<E>(r: Release, record: bool, check_modes: |Vec<values.Mode>|
     host.files.write("$folder/${core.release.SUMS}", sums)?
     host.files.write("$folder/$MADE_FROM", core.release_origin.Note { commit: commit.clone(), packages: packed.clone() }.text())?
     host.release_check.say("wrote ${r.folder()}/ from commit $commit:\n${sums.trim()}")?
-    say_what_is_not_checked(packed)?
 }
 
 priv fn Release.commit(r: Release) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -300,12 +306,11 @@ pub fn Release.publish<E>(r: Release, ending: Ending, check_modes: |Vec<values.M
     create.append_cloned(files)
     let commands: Vec<Vec<str>> = [create]
     if !draft { commands.push(["gh", "release", "edit", r.tag.clone(), "--repo", repo.clone(), "--draft=false", "--latest"]) }
-    let packed = r.packed()?
     host.release_check.say("== publish ${r.tag}")?
     r.must_still_be(head, "while the packages were checked, so nothing is uploaded")?
     for i in 0..commands.len() {
         host.release_check.say("${if dry_run { "would run: " } else { "$$ " }}${core.release.command_line(commands[i])}")?
-        if i == 0 { say_what_is_not_checked(packed)? }
+        if i == 0 { r.say_what_is_not_checked()? }
         if !dry_run { host.release_pack.must_end_well(commands[i], r.root)? }
     }
     host.release_check.say(
