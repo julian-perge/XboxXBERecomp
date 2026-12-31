@@ -93,9 +93,8 @@ layer Server(folder: str, token: str): http.App needs { std.sys.Fs } {
 
 /// The variables that a launcher gets from `start`, without the ones of the computer.
 priv fn own_variables() -> str needs { std.sys.Env } {
-    let names: Vec<str> = ["HOME", "RL_API", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XBE_MUTE"]
     let shown: Vec<str> = []
-    for name in names { if variable(name) != variable("STAND_IN_$name") { shown.push("$name=${variable(name)}\n") } }
+    for name in VARIABLES { if variable(name) != variable("STAND_IN_$name") { shown.push("$name=${variable(name)}\n") } }
     std.text.join(shown, "")
 }
 
@@ -182,11 +181,7 @@ priv fn shown(path: str, title: str, folder: str) needs { std.sys.Fs, std.sys.St
 pub fn run(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let folder = host.files.absolute(options.folder)?
     let scene = "$folder/scene"
-    host.files.write("$scene/$ANSWERS", options.answers)?
-    host.files.write("$scene/$REQUESTS", "")?
-    stand_ins.copy_as("$scene/launcher/$NAME.exe")?
-    let env: Vec<(str, str)> = [(FOLDER_VARIABLE.clone(), scene.clone())]
-    for name in ["HOME", "RL_API", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XBE_MUTE"] { env.push(("STAND_IN_$name", variable(name))) }
+    let env = environment(scene, options.answers)?
     let own: Option<(u64, u64)> = .None
     if !options.not_running {
         let child = started(folder, scene, env)?
@@ -199,21 +194,44 @@ pub fn run(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
     let exit = stand_ins.passed_on(call, { text => plain(text, folder, port) })?
     if options.not_running { own = session(folder)? }
     if options.command.contains("stop") { until_it_is_gone(own)? }
-    if own is .Some((port, pid)) {
-        stand_ins.say("--- the launcher ${if serves(port) { "runs" } else { "has ended" }}\n")?
-        if serves(port) { host.program.stop_group(pid)? }
-    }
-    shown("$scene/$REQUESTS", "requests", folder)?
-    shown("$scene/variables.txt", "variables", folder)?
-    shown("$folder/state/launcher-output.txt", "output of the launcher", folder)?
-    for path in host.files.below("$folder/home")? { shown("$folder/home/$path", "home/${path.replace("Library/Application Support/", "{data}/").replace(".local/share/", "{data}/")}", folder)? }
-    let log = "$folder/state/log.jsonl"
-    if host.files.is_there(log)? { host.files.write(log, plain_log(host.files.read_text(log)?)?)? }
-    shown(log, "log", folder)?
-    host.files.remove_file("$folder/state/rlctl.json")?
+    show(folder, scene, folder)?
     host.files.remove(scene)?
     exit
 }
+
+const VARIABLES: [str; 8] = ["HOME", "RL_API", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XBE_MUTE", "XBE_VIRTUAL_PAD"]
+
+/// Makes the stand-in ready, and gives the variables that it needs beside the ones of `start`.
+pub fn environment(scene: str, answers: str) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.write("$scene/$ANSWERS", answers)?
+    host.files.write("$scene/$REQUESTS", "")?
+    stand_ins.copy_as("$scene/launcher/$NAME.exe")?
+    let env: Vec<(str, str)> = [(FOLDER_VARIABLE.clone(), scene.clone())]
+    for name in VARIABLES { env.push(("STAND_IN_$name", variable(name))) }
+    env
+}
+
+/// Starts the stand-in for a command that needs one, with its state in `<folder>/state`.
+pub fn run_beside(folder: str, scene: str, env: Vec<(str, str)>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { core.Problem } { host.program.leave(started(folder, scene, env)?) }
+
+/// Prints what the launcher got, stops it, and removes the files with its state. `root` stands as {folder} in the texts,
+/// and has the folder `home`.
+pub fn show(folder: str, scene: str, root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    if session(folder)? is .Some((port, pid)) {
+        stand_ins.say("--- the launcher ${if serves(port) { "runs" } else { "has ended" }}\n")?
+        if serves(port) { host.program.stop_group(pid)? }
+    }
+    shown("$scene/$REQUESTS", "requests", root)?
+    shown("$scene/variables.txt", "variables", root)?
+    shown("$folder/state/launcher-output.txt", "output of the launcher", root)?
+    for data in ["Library/Application Support", ".local/share"] { shown("$root/home/$data/$LIBRARY", "home/{data}/$LIBRARY", root)? }
+    let log = "$folder/state/log.jsonl"
+    if host.files.is_there(log)? { host.files.write(log, plain_log(host.files.read_text(log)?)?)? }
+    shown(log, "log", root)?
+    host.files.remove_file("$folder/state/rlctl.json")?
+}
+
+const LIBRARY: str = "com.recomplauncher.app/library.json"
 
 /// The text without the folder, the port and the number that this system has for a refused connection.
 priv fn plain(text: str, folder: str, port: str) -> str {
