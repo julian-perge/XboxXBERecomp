@@ -80,15 +80,19 @@ priv fn is_not_reached(row: values.Row, verdict: core.Verdict) -> bool {
 /// What a row says while the game still runs. A line before which it wants to see nothing may still come.
 pub fn so_far(id: str, input: Input) -> core.Verdict needs { core.evidence.Evidence } {
     for row in input.check.rows {
-        if row.id != id { continue }
-        let judges: Vec<values.Judge> = []
-        for leaf in row.leaves() {
-            let waits = if leaf is .NotLogged { before: .Some(line), .. } { !has_line(input, line) } else { false }
-            judges.push(if waits && leaf is .NotLogged { pattern, .. } { values.Judge.NotLogged { pattern: pattern.clone(), before: .None } } else { leaf.clone() })
-        }
-        return all_in_start(judges, Seen { name: input.start.name.clone(), input: input.clone(), has_start: true })
+        if row.id == id { return all_in_start([as_far_as_it_came(row.judge, input)], Seen { name: input.start.name.clone(), input: input.clone(), has_start: true }) }
     }
     .CouldNotJudge("the table has no row $id")
+}
+
+priv fn as_far_as_it_came(judge: values.Judge, input: Input) -> values.Judge {
+    match judge {
+        .All(of) => .All([as_far_as_it_came(one, input) for one in of]),
+        .OnlyWith { option, of } => .OnlyWith { option: option.clone(), of: [as_far_as_it_came(one, input) for one in of] },
+        .OnlyWithout { option, of } => .OnlyWithout { option: option.clone(), of: [as_far_as_it_came(one, input) for one in of] },
+        .NotLogged { pattern, before: .Some(line) } if !has_line(input, line) => .NotLogged { pattern: pattern.clone(), before: .None },
+        _ => judge.clone(),
+    }
 }
 
 priv fn has_line(input: Input, pattern: str) -> bool { if input.log is .Some(log) { ((try core.run.line_with(log, 0, pattern)).ok() ?? .None).is_some() } else { false } }

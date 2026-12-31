@@ -212,13 +212,17 @@ test "a row behind the end of a visit is not reached, and one that found a fault
 
 test "a row judges what the check has seen so far, before the line comes that it waits for" {
     let input: fn(str) -> Input = { log =>
-        let rows: Vec<values.Row> = [criterion("household.waits", .NotLogged { pattern: "Vulkan", before: .Some("a press") })]
+        let rows: Vec<values.Row> = [
+            criterion("household.waits", .NotLogged { pattern: "Vulkan", before: .Some("a press") })
+            criterion("household.capped", .OnlyWithout { option: "--uncapped", of: [.NotLogged { pattern: "Vulkan", before: .Some("a press") }] })
+        ]
         let game = game_with(rows)
-        Input { check: game.checks.linux[0].clone(), game: game.clone(), run: run(), record: record_of([start("first")]), start: start("first"), log: .Some(core.log.lines(log)) }
+        Input { check: game.checks.linux[0].clone(), game: game.clone(), run: run(), record: core.record.Record { options: ["--uncapped"], ..record_of([start("first")]) }, start: start("first"), log: .Some(core.log.lines(log)) }
     }
     provide { Files([]) } {
         assert so_far("household.waits", input("ready\n")) is .Pass(_) && so_far("household.waits", input("ready\nVulkan\n")) is .Fail(_)
         assert so_far("household.waits", input("ready\na press\nVulkan\n")) is .Pass(_) && so_far("household.other", input("ready\n")) is .CouldNotJudge(_)
+        assert so_far("household.capped", input("ready\nVulkan\n")) is .NotRun(_)
     }
 }
 
