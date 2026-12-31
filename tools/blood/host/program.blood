@@ -79,3 +79,41 @@ pub fn must(words: [str], folder: str, env: [(str, str)]) -> str needs { std.sys
         .Ended(e) => e.stdout.clone(),
     }
 }
+
+/// Starts a program that goes on after this one, with both its texts at the end of the file `output`.
+pub fn in_background(call: Call, output: str) -> std.sys.IoChild needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let to_file = std.sys.Stream.File { path: output.clone(), append: true }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: to_file.clone(), stderr: to_file, own_group: true, reset_sigpipe: true, detached: true }
+    let command = command(call)?
+    std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail core.Problem { why: "${call.words[0]} does not start" } }
+}
+
+/// The exit code of a program that ended, and 128 with the number of the signal that stopped it.
+pub fn ended_with(mut child: std.sys.IoChild) -> Option<u64> fails { core.Problem } {
+    let ended = child.try_wait() catch { std.sys.IoError { .. } => fail core.Problem { why: "a program of this one is lost" } }
+    match ended { .Some(.Code(code)) => .Some(code.to_u64()), .Some(.Signal(number)) => .Some(128 + number.to_u64()), .Some(.Unknown) => .Some(1), .None => .None }
+}
+
+/// Lets a program of `in_background` go on alone.
+pub fn leave(move child: std.sys.IoChild) needs { std.sys.Process } {
+    match move std.sys.IoChild.detach(move child) { .Ok { .. } => {}, .Err { error } => { let std.sys.IoDetachError { child: stuck, .. } = move error; std.sys.IoChild.abort(move stuck) } }
+}
+
+/// Runs a program in place of this one, with its input and its texts, and gives its exit code.
+pub fn instead(words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Process } fails { core.Problem } { instead_in(words, ".")? }
+
+pub fn instead_in(words: Vec<str>, folder: str) -> u8 needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let command = command(Call { words: words.clone(), folder: folder.clone() })?
+    let ended = try { std.sys.IoChild.wait(std.sys.spawn_io(command, options)?)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail core.Problem { why: "${words[0]} is not on PATH" },
+        std.sys.IoError { .. } => fail core.Problem { why: "${words[0]} does not start" },
+    }
+    match ended { .Code(code) => code, .Signal(number) => 128 + number, .Unknown => 1 }
+}
+
+/// Asks a program and the ones that it started to end. One that is gone already is no failure.
+pub fn stop_group(pid: u64) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let words: Vec<str> = if std.os.target() is .Windows { ["taskkill", "/PID", "$pid", "/T", "/F"] } else { ["kill", "-TERM", "--", "-$pid"] }
+    if start(Call { words })? is .NotStarted(why) { fail core.Problem { why: why.clone() } }
+}

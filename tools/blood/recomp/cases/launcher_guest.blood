@@ -1,0 +1,138 @@
+/// tools/launcher/clean_mac/lab.sh and vm.sh, and `recomp launcher lab` and `vm`, with stand-ins for limactl, hdiutil,
+/// pgrep and the launcher. The site and `ctl` are the real ones of each side.
+namespace recomp.cases
+
+const ONE_PROGRAM: str = "the guest gets one program in place of a Python and three scripts"
+const SHELL_WORDS: str = "the sentence of the new tool in place of the one of bash, mkdir or find"
+const NO_CALL: str = "without a disk image the new tool stops before it calls hdiutil with a name that is no file"
+const VM: str = "{sdk}/tools/launcher/clean_mac/vm.sh"
+const LAB: str = "{folder}/share/tools/lab.sh"
+const VM_COMMANDS: str = "Usage: recomp launcher vm <COMMAND>\n\nFor more information, try '--help'.\n"
+
+priv struct InGuest {
+    name: str
+    /// More words for the stand-in.
+    scene: Vec<str> = []
+    script: str
+    words: Vec<str>
+    wanted: Vec<core.compare.Difference> = []
+}
+
+/// `start` needs xattr, and the others end with an exit code or a text that bash, mkdir or find gives on macOS only. The
+/// two scripts ran on no other system.
+const ONLY_MACOS: [str; 8] = [
+    "vm_without_a_guest", "vm_shot_without_a_path", "vm_sh_without_a_command", "lab_start", "lab_start_again", "lab_rl_without_a_command", "lab_hashes_without_a_save",
+    "lab_hashes_of_a_game_that_is_not_there",
+]
+
+priv fn in_guest(c: InGuest) -> core.compare.Case {
+    let through: Vec<str> = ["{stand_ins}", "guest", "{game}"]
+    through.append_cloned(c.scene)
+    through.push("--")
+    let old: Vec<str> = ["/bin/bash", "{sdk}/tools/launcher/clean_mac/${c.script}.sh"]
+    let new: Vec<str> = ["launcher", c.script.clone()]
+    old.append_cloned(c.words)
+    new.append_cloned(c.words)
+    core.compare.Case { name: "${c.script}_${c.name}", input: .Empty, through, old, new, systems: [.MacOs], wanted: c.wanted.clone() }
+}
+
+const GUEST: str = "--guest=launcher-test"
+
+priv fn vm(name: str, scene: Vec<str>, words: Vec<str>, wanted: Vec<core.compare.Difference>) -> core.compare.Case {
+    in_guest(InGuest { name: name.clone(), scene: scene.clone(), script: "vm", words: words.clone(), wanted: wanted.clone() })
+}
+
+/// A command of `vm` that runs `lab` in the guest.
+priv fn vm_lab(name: str, words: Vec<str>) -> core.compare.Case {
+    let start = "--- calls\nlimactl \"shell\" \"--workdir\" \"/\" \"launcher-test\""
+    let rest = std.text.join([std.json.encode(word) for word in words], " ")
+    vm(name, [GUEST], words, [differs(.Stdout, "$start \"/bin/bash\" \"/Users/Shared/share/tools/lab.sh\" $rest\n", "$start \"/Users/Shared/share/recomp\" \"launcher\" \"lab\" $rest\n", ONE_PROGRAM)])
+}
+
+priv fn lab(name: str, scene: Vec<str>, words: Vec<str>, wanted: Vec<core.compare.Difference>) -> core.compare.Case {
+    in_guest(InGuest { name: name.clone(), scene: scene.clone(), script: "lab", words: words.clone(), wanted: wanted.clone() })
+}
+
+priv fn other_words(old: str, new: str) -> core.compare.Difference { differs(.Stderr, "$old\n", "$new\n", SHELL_WORDS) }
+
+/// The log of the clicks, which `show` of the stand-in prints before the list of ~/lab.
+priv fn logged(before: str, log: str, after: str) -> core.compare.Difference { differs(.Stdout, "$before$after", "$before--- log\n$log$after", CLICK_LOG) }
+
+/// What the launcher got in a folder where it runs already.
+priv fn snapshot_asked(text: str) -> str { "--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot $text\n--- variables\nHOME={folder}/home\n" }
+
+const STARTED: str = """
+    {"version": "1"}
+    --- calls
+    hdiutil "attach" "-nobrowse" "-quiet" "-mountpoint" "{folder}/home/lab/disk" "{folder}/share/RecompLauncher_1.0.dmg"
+    hdiutil "detach" "-quiet" "{folder}/home/lab/disk"
+    --- log of the site
+    http://127.0.0.1:47820
+    {time} "GET /pc-catalog.json HTTP/1.1" 200 -
+    --- the launcher runs
+    --- requests
+    initialize 2025-06-18
+    notifications/initialized
+    launcher_status {}
+    ui_eval {"code": "return (document.getElementById('main')||{dataset:{}}).dataset.v||''"}
+    --- variables
+    HOME={folder}/home
+    RL_API=http://127.0.0.1:47820
+    XDG_CONFIG_HOME={folder}/home/.config
+    XDG_DATA_HOME={folder}/home/.local/share
+    XDG_CACHE_HOME={folder}/home/.cache
+    XDG_STATE_HOME={folder}/home/.local/state
+    XBE_MUTE=1
+    XBE_VIRTUAL_PAD=pad.txt
+    --- output of the launcher
+    the stand-in started
+    --- home/{data}/com.recomplauncher.app/library.json
+    {"format": 4, "installed": {}, "settings": {"library_dir": "{folder}/home/lab/library", "setup_done": true, "asked_location": true, "data_asked": true}}
+
+    """
+
+pub fn launcher_guest() -> core.compare.Tool {
+    let guest: Vec<str> = [GUEST]
+    let there: Vec<str> = ["--lab"]
+    let running: Vec<str> = ["--lab", "--running"]
+    let use_one = "Use assistant, shot, sh, start, rl, quit or hashes.\n"
+    let urbz = "{folder}/home/lab/library/local-urbz-recomp/recompdata"
+    let no_image = "--- calls\nhdiutil \"attach\" \"-nobrowse\" \"-quiet\" \"-mountpoint\" \"{folder}/home/lab/disk\" \"{folder}/share/RecompLauncher*.dmg\"\n"
+    let cases: Vec<core.compare.Case> = [
+        vm("without_a_guest", [], ["start"], [other_words("$VM: line 4: GUEST: Set GUEST to a running clone of macbase", "Set GUEST to a running clone of macbase")]),
+        vm("with_the_template", ["--guest=macbase"], ["start"], []),
+        vm("without_a_command", guest, [], [differs(.Stderr, use_one, "error: 'recomp launcher vm' requires a subcommand but one was not provided\n\n$VM_COMMANDS", OTHER_PARSER)]),
+        vm("unknown_command", guest, ["nope"], [differs(.Stderr, use_one, "error: unrecognized subcommand 'nope'\n\n$VM_COMMANDS", OTHER_PARSER)]),
+        vm("assistant", guest, ["assistant"], []),
+        vm("shot", guest, ["shot", "a b.png"], []),
+        vm("shot_without_a_path", guest, ["shot"], [other_words("$VM: line 29: 2: Give a PNG path", "Give a PNG path")]),
+        vm("sh", guest, ["sh", "sw_vers; echo \"$$HOME\""], []),
+        vm("sh_without_a_command", guest, ["sh"], [other_words("$VM: line 32: 2: Give a guest command", "Give a guest command")]),
+        vm("gives_the_exit_code_of_limactl", [GUEST, "--exit=7"], ["sh", "false"], []),
+        vm_lab("start", ["start"]),
+        vm_lab("rl", ["rl", "pick", "Frame rate limit", "60"]),
+        vm_lab("rl_with_an_option", ["rl", "snap", "--text"]),
+        vm_lab("quit", ["quit", "urbz"]),
+        vm_lab("hashes", ["hashes", "bustinout"]),
+        lab("start", [], ["start"], [logged(STARTED, "start {folder}/home/lab/RecompLauncher.app/Contents/MacOS/recomplauncher: ready\n", "~/lab/RecompLauncher.app\n~/lab/disk\n~/lab/library\n~/lab/site.log\n~/lab/state\n")]),
+        lab("start_again", there, ["start"], [other_words("mkdir: {folder}/home/lab: File exists", "{folder}/home/lab is there already. Make a new clone")]),
+        lab("start_without_a_disk_image", ["--no-image"], ["start"], [
+            differs(.Stdout, "$no_image~/lab/disk\n", "", NO_CALL), differs(.Stderr, "", "{folder}/share has 0 disk images of RecompLauncher, not one\n", NO_CALL),
+        ]),
+        lab("rl", running, ["rl", "snap", "--text"], []),
+        lab("rl_wait", running, ["rl", "wait", "5", "None", "Ready"], [logged("saw Ready\n${snapshot_asked("{\"text\": true}")}", "wait \"None\" or \"Ready\": saw \"Ready\" after N s\n", "~/lab/library\n~/lab/state\n")]),
+        lab("rl_that_fails", running, ["rl", "click", "Play"], [
+            logged(snapshot_asked("{}"), "click Play: no enabled control starts with \"Play\"\n", "~/lab/library\n~/lab/state\n"), fails_with("no enabled element starting with 'Play'", "no enabled control starts with \"Play\""),
+        ]),
+        lab("rl_without_a_command", there, ["rl"], [other_words("$LAB: line 33: 2: Give an rlctl command", "Give a command of launcher ctl")]),
+        lab("hashes", there, ["hashes", "urbz"], []),
+        lab("hashes_without_a_save", there, ["hashes", "bustinout"], [other_words("find: hdd/E: No such file or directory", "No save files")]),
+        lab("hashes_without_a_game", there, ["hashes"], []),
+        lab("hashes_of_a_game_that_is_not_there", [], ["hashes", "urbz"], [other_words("$LAB: line 44: cd: $urbz: No such file or directory", "$urbz is not there")]),
+        core.compare.Case { timed: true, ..lab("quit", ["--lab", "--game=SimsBustinOut"], ["quit", "bustinout"], []) },
+        lab("quit_of_a_game_that_does_not_run", there, ["quit", "urbz"], []),
+        lab("quit_of_a_game_that_stays", ["--lab", "--game=Urbz", "--stuck"], ["quit", "urbz"], []),
+        lab("quit_without_a_game", there, ["quit", "sims"], []),
+    ]
+    core.compare.Tool { name: "launcher_guest", commit: LAUNCHER_COMMIT, cases: [if ONLY_MACOS.to_vec().contains(case.name) { case.clone() } else { core.compare.Case { systems: [.MacOs, .Linux], ..case.clone() } } for case in cases] }
+}

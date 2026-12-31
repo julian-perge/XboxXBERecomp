@@ -16,6 +16,8 @@ pub enum Command {
     Check(recomp.check.Command)
     /// A running game that was started with XBE_BRIDGE=1
     Bridge(recomp.bridge.Command)
+    /// What RecompLauncher needs of a release, and a rehearsal of one
+    Launcher(recomp.launcher.Command)
     /// Run old tools beside their Blood ports, on the cases of tools/blood/recomp/cases
     Compare(recomp.compare.Options)
     /// Run the tests that start real programs
@@ -42,15 +44,18 @@ pub enum Done {
     Data
     /// It has printed its data, and they answer its question with no.
     No
+    /// A command that ran another program ends with its exit code.
+    Ended { exit: u8 }
 }
 
-priv fn run(command: Command) -> Done needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
+priv fn run(command: Command) -> Done needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
     match command {
         .Xbe(inner) => recomp.xbe.run(inner)?,
         .Config(inner) => { recomp.config.run(inner)?; .Data }
         .Disc(inner) => recomp.disc.run(inner)?,
         .Check(inner) => .Judged(recomp.check.run(inner)?),
         .Bridge(inner) => { recomp.bridge.run(inner)?; .Data }
+        .Launcher(inner) => recomp.launcher.run(inner)?,
         .Compare(options) => .Judged(recomp.compare.run(options)?),
         .Test(options) => .Judged(recomp.runner.run(options)?),
         .Mutations(options) => .Judged(recomp.mutations.run(options)?),
@@ -70,12 +75,13 @@ pub fn print(text: str) needs { std.sys.Stdio } fails { core.Problem } {
     std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => fail core.Problem { why: "stdout cannot be written" } }
 }
 
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio } {
     let args = std.os.args()
     try {
         match provide { live.pipe.Kernel, std.tasks.PoolTasks } { run(cli.parse_versioned<Command>("recomp", "", args)?)? } {
             .Data => 0,
             .No => 1,
+            .Ended(exit) => exit,
             .Judged(report) => {
                 std.sys.Stdio.write_out(report.text())?
                 report.exit_code()

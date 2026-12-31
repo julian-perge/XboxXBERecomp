@@ -62,8 +62,10 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - `history` makes the game folder a Git repository, from commits that the case lists.
 - `site` lists the pages of a made-up site. Both sides reach it through the variable `http_proxy`, so a case with an `http` link needs no network.
 - `bridge` starts hosts of `tests/bridge` beside each side, for a client that needs a game that runs. The process of the host NAME is `{pid.NAME}` in the words and in the record.
-- The cases of a tool run beside each other, each in a folder of its own. `--time` runs them one after the other.
+- The cases of a tool run beside each other, each in a folder of its own, so a case must not need a fixed port or folder that another one uses. `--time` runs them one after the other.
 - A PNG in the written files has the size and the hash of its pixels.
+- `through` puts a program before both commands, which sets the scene and then runs them. `{stand_ins}` in it is the program of `tools/blood/stand_ins`: it makes release packages, and it stands in for RecompLauncher, a game with only its setup step, `limactl`, `hdiutil` and `pgrep`.
+- `systems` names the systems that can run the case. On another one it is `not run`.
 - A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
 
 ## The macOS status

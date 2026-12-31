@@ -1,0 +1,217 @@
+/// The rules for the recomplauncher.json in a release package. RecompLauncher skips a file that it cannot read, and the
+/// game then loses its setup page.
+namespace core.launcher_file
+
+pub const MANIFEST: str = "recomplauncher.json"
+const DISC: str = "--game={input:game}"
+const RELEASE_FILE: str = "release_file"
+const NO_SETTINGS: str = "no --settings file was given"
+const NONE_NAMED: str = "the manifest names none"
+const CRITERIA: [str; 13] = [
+    MANIFEST, "schema", "start.args", "start.program", RELEASE_FILE, "prepare.args", "prepare.program", "prepare.done",
+    "saves", "config", "folders", "exit_codes", "settings",
+]
+
+pub enum Entry { Folder, File { bytes: Vec<u8>, mode: u32 } }
+
+pub struct Package {
+    /// Every path in the package, with `/`.
+    pub entries: Map<str, Entry>
+    pub name: str
+    /// The names of all files in its folder, which must be the files of one release.
+    pub release: Vec<str>
+}
+
+/// A path as the package may write it: `./a//b/` is `a/b`.
+pub fn plain_path(path: str) -> str { std.text.join([part.clone() for part in path.split("/") if !part.is_empty() && part != "."], "/") }
+
+pub fn criteria() -> Vec<core.Criterion> {
+    [core.Criterion { id: id.clone(), may_skip: may_skip(id) } for id in CRITERIA]
+}
+
+priv fn may_skip(id: str) -> Option<str> {
+    match id { "settings" => .Some(NO_SETTINGS), "saves" | "config" | "folders" | "exit_codes" => .Some(NONE_NAMED), _ => .None }
+}
+
+/// What the check found for each criterion so far.
+priv struct Findings { compared: Map<str, u64>, wrong: Map<str, Vec<str>>, open: Map<str, str> }
+
+priv fn Findings.compare(mut f: Findings, id: str, ok: bool, wrong: str) {
+    f.compared.insert(id.clone(), (f.compared.lookup(id) ?? 0) + 1)
+    if ok { return }
+    let all = f.wrong.remove(id) ?? Vec<str>.new()
+    all.push(wrong.clone())
+    f.wrong.insert(id.clone(), all)
+}
+
+priv fn Findings.verdict(f: Findings, id: str, otherwise: str) -> core.Verdict {
+    if f.wrong.lookup(id) is .Some(wrong) { return .Fail(std.text.join(wrong, "; ")) }
+    if f.open.lookup(id) is .Some(why) { return .CouldNotJudge(why.clone()) }
+    if f.compared.lookup(id) is .Some(count) { return .passed(count) }
+    if !otherwise.is_empty() { return .CouldNotJudge(otherwise.clone()) }
+    match may_skip(id) { .Some(why) => .NotRun(why.clone()), .None => .passed(0) }
+}
+
+/// A line for each criterion. `otherwise` says why the ones without a finding stay open.
+priv fn Findings.lines(f: Findings, otherwise: str) -> Vec<core.Line> {
+    [core.Line { criterion: id.clone(), verdict: f.verdict(id, otherwise) } for id in CRITERIA]
+}
+
+priv fn parent(path: str) -> str { let at = std.text.rsplit_once(path, "/") catch { NotFound { .. } => return "" }; at.before.clone() }
+
+priv fn file_name(path: str) -> str { let parts = path.split("/"); parts[parts.len() - 1].clone() }
+
+/// The paths after the install: the launcher removes a folder that holds the whole package.
+priv fn installed(entries: Map<str, Entry>) -> Map<str, Entry> {
+    let now = entries.clone()
+    loop {
+        let tops: Set<str> = Set.new()
+        for path in now.keys() { tops.insert(path.split("/")[0].clone()) }
+        if tops.len() != 1 { return now }
+        let top = tops.items_view()[0].clone()
+        if top.ends_with(".app") || now.lookup(top) is .Some(.File { .. }) { return now }
+        let inner: Map<str, Entry> = Map.new()
+        for path in now.keys() {
+            if path == top { continue }
+            inner.insert(path[top.len() + 1..].clone(), now.lookup(path) ?? .Folder)
+        }
+        now = inner
+    }
+}
+
+const FILE_TYPE: u32 = 0o170000
+const REGULAR: u32 = 0o100000
+const OWNER_MAY_RUN: u32 = 0o100
+
+/// The name of the program in an app of the package.
+priv fn check_app(entries: Map<str, Entry>, app: str) -> str fails { core.Problem } {
+    if entries.lookup(app) is .Some(.File { .. }) { fail core.Problem { why: "$app is not a folder" } }
+    let plist = "$app/Contents/Info.plist"
+    let .Some(.File { bytes, .. }) = entries.lookup(plist) else { fail core.Problem { why: "missing $plist" } }
+    let name = core.app.executable(bytes)?
+    let path = "$app/Contents/MacOS/$name"
+    let .Some(.File { mode, .. }) = entries.lookup(path) else { fail core.Problem { why: "missing regular file $path" } }
+    if mode & FILE_TYPE != 0 && mode & FILE_TYPE != REGULAR { fail core.Problem { why: "missing regular file $path" } }
+    if mode & OWNER_MAY_RUN == 0 { fail core.Problem { why: "$path is not executable" } }
+    name
+}
+
+priv fn is_below_data(path: str) -> bool {
+    let parts = path.replace("\\", "/").split("/")
+    while parts.len() > 1 && parts[parts.len() - 1].is_empty() { let _ = parts.pop() ?? "" }
+    parts[0] == "{data}" && parts.len() > 1 && !parts.contains("..")
+}
+
+priv fn below_data(mut f: Findings, id: str, shown: str, path: str) { f.compare(id, is_below_data(path), "$shown$path is not below {data}") }
+
+priv fn written_paths(manifest: std.json.Value, mut f: Findings) {
+    for path in core.json.texts(core.json.field(manifest, "saves")) { below_data(mut f, "saves", "", path) }
+    for path in core.json.texts(core.json.field(core.json.field(manifest, "prepare"), "done")) { below_data(mut f, "prepare.done", "", path) }
+    for config in core.json.items(core.json.field(manifest, "config")) {
+        for place in core.json.items(core.json.field(config, "file")) { for (_, path) in core.json.members(place) { below_data(mut f, "config", "", path.as_str() ?? "") } }
+    }
+    for (name, places) in core.json.members(core.json.field(manifest, "folders")) {
+        for place in core.json.items(places) { for (_, path) in core.json.members(place) { below_data(mut f, "folders", "$name: ", path.as_str() ?? "") } }
+    }
+}
+
+/// Every key of settings.toml that the manifest sets or reads, sorted.
+priv fn setting_keys(manifest: std.json.Value) -> Vec<str> {
+    let keys: Set<str> = Set.new()
+    for config in core.json.items(core.json.field(manifest, "config")) {
+        for part in ["ensure", "always", "new"] { for (key, _) in core.json.members(core.json.field(config, part)) { keys.insert(key.clone()) } }
+        if core.json.field(config, "game_path") is .Str(key) { keys.insert(key.clone()) }
+    }
+    for row in core.json.items(core.json.field(manifest, "settings")) {
+        for part in ["defaults", "when"] { for (key, _) in core.json.members(core.json.field(row, part)) { keys.insert(key.clone()) } }
+        for choice in core.json.items(core.json.field(row, "choices")) { for (key, _) in core.json.members(core.json.field(choice, "set")) { keys.insert(key.clone()) } }
+        if core.json.field(core.json.field(row, "slider"), "key") is .Str(key) { keys.insert(key.clone()) }
+        for action in core.json.items(core.json.field(core.json.field(row, "bindings"), "actions")) { if core.json.field(action, "key") is .Str(key) { keys.insert(key.clone()) } }
+    }
+    let out = keys.items_view().to_vec()
+    out.sort()
+    out
+}
+
+priv fn system_of(program: str) -> core.release_file.System {
+    if program.ends_with(".exe") { .Windows } else if program.ends_with(".app") { .MacOs } else { .Linux }
+}
+
+priv fn check_release(package: Package, system: core.release_file.System, mut f: Findings) fails { core.Problem } {
+    let found = core.release_file.best(package.release, system, .None)?
+    let taken = if found.is_empty() { "no file" } else { std.text.join(found, " or ") }
+    f.compare(RELEASE_FILE, found == [package.name.clone()], "for ${system.name()} the launcher takes $taken")
+}
+
+/// The program that a step starts must be in the package.
+priv fn check_step(package: Package, entries: Map<str, Entry>, name: str, step: std.json.Value, mut f: Findings) fails { core.Problem } {
+    f.compare("$name.args", core.json.texts(core.json.field(step, "args")).contains(DISC), "$DISC is not there as one word")
+    let after = if name == "start" { RELEASE_FILE } else { "prepare.done" }
+    let programs = core.json.texts(core.json.field(step, "program"))
+    let files = [path.clone() for path in entries.keys() if entries.lookup(path) is .Some(.File { .. })]
+    for path in entries.keys() { let top = path.split("/")[0].clone(); if top.ends_with(".app") { files.push(top) } }
+    let there = [program.clone() for program in programs if files.contains(program)]
+    if there.is_empty() {
+        let elsewhere = [path.clone() for path in entries.keys() if programs.contains(file_name(path))]
+        let but = if elsewhere.is_empty() { "" } else { ", but at ${std.text.join(elsewhere, ", ")}" }
+        f.compare("$name.program", false, "none of ${std.text.join(programs, ", ")} is beside $MANIFEST$but")
+        f.open.insert(after, "the package has no program for the step $name")
+        return
+    }
+    let program = there[0].clone()
+    let executable = std.text.strip_suffix(file_name(program), ".exe") ?? file_name(program)
+    if program.ends_with(".app") {
+        executable = check_app(entries, program) catch {
+            core.Problem { why } => {
+                f.compare("$name.program", false, why)
+                f.open.insert(after, "the app of the step $name is broken")
+                return
+            }
+        }
+    }
+    f.compare("$name.program", true, "")
+    if name == "start" { return check_release(package, system_of(program), mut f)? }
+    let stamp = "{data}/build/${executable}_built.txt"
+    f.compare("prepare.done", core.json.texts(core.json.field(step, "done")).contains(stamp), "it does not name $stamp")
+}
+
+/// A crash can come in as 3, 5 or 9, and a signal or a cut code as more than 125.
+priv fn is_exit_code(code: str) -> bool {
+    let number = std.num.parse_u64(code) catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }
+    "$number" == code && number >= 1 && number <= 125 && number != 3 && number != 5 && number != 9
+}
+
+/// The manifest as JSON. The launcher reads UTF-8 only, with or without a byte order mark.
+priv fn read(package: Package, entries: Map<str, Entry>) -> std.json.Value fails { core.Problem } {
+    let .Some(.File { bytes, .. }) = entries.lookup(MANIFEST) else {
+        let elsewhere = [path.clone() for path in package.entries.keys() if file_name(path) == MANIFEST]
+        if elsewhere.is_empty() { fail core.Problem { why: "it is not in the package" } }
+        fail core.Problem { why: "it lies at ${std.text.join(elsewhere, ", ")}, not beside the program" }
+    }
+    let start: u64 = if bytes.len() >= 3 && bytes[0..3].eq(b"\xEF\xBB\xBF") { 3 } else { 0 }
+    let text = std.text.from_utf8_slice(bytes[start..]) catch { std.Malformed { at } => fail core.Problem { why: "it is not JSON in UTF-8: byte ${at + start} is not UTF-8" } }
+    std.json.Value.parse(text) catch { std.json.Bad { at, expected, .. } => fail core.Problem { why: "it is not JSON in UTF-8: at byte $at it needs $expected" } }
+}
+
+/// `settings` is a settings.toml that the game saved.
+pub fn judge(package: Package, schema: std.json.Value, settings: Option<toml.Value>) -> Vec<core.Line> fails { core.Problem } {
+    let f = Findings { compared: Map.new(), wrong: Map.new(), open: Map.new() }
+    let entries = installed(package.entries)
+    let manifest = read(package, entries) catch {
+        core.Problem { why } => { f.compare(MANIFEST, false, why); return f.lines("the manifest cannot be read") }
+    }
+    f.compare(MANIFEST, true, "")
+    let checked = core.json_schema.check(schema, manifest)?
+    f.compared.insert("schema", if checked.rules == 0 { 0 } else { 1 })
+    for failure in checked.failures { f.compare("schema", false, "${if failure.path.is_empty() { "top" } else { failure.path }}: ${failure.why}") }
+    if !checked.failures.is_empty() { return f.lines("the manifest does not fit the schema") }
+
+    for name in ["start", "prepare"] { check_step(package, entries, name, core.json.field(manifest, name), mut f)? }
+    written_paths(manifest, mut f)
+    for (code, _) in core.json.members(core.json.field(manifest, "exit_codes")) { f.compare("exit_codes", is_exit_code(code), "$code is not allowed, use 1 to 125 without 3, 5 and 9") }
+    if settings is .Some(saved) {
+        for key in setting_keys(manifest) { f.compare("settings", saved.get(key).is_some(), "the game did not save the key $key") }
+        if f.compared.lookup("settings").is_none() { f.compared.insert("settings", 0) }
+    }
+    f.lines("")
+}

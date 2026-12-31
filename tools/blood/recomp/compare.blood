@@ -38,6 +38,8 @@ priv struct Places {
     bridge_host: str = ""
     /// The Python that `uv` runs, for a case with another home folder, where `uv` would find nothing.
     python: str = ""
+    /// The program of tools/blood/stand_ins, when a case of the tool needs it.
+    stand_ins: str = ""
 }
 
 pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
@@ -131,6 +133,7 @@ priv fn at_commit(tool: core.compare.Tool, sdk: str) -> Places needs { std.sys.E
     Places {
         bridge_host: if needs_bridge { bridge_host(sdk)? } else { "" },
         python: if needs_bridge { host.program.must(["uv", "run", "--quiet", "--no-project", "--python", "3.15", "python", "-c", "import sys; print(sys.executable)"], root, [])?.trim() } else { "" },
+        stand_ins: if tool.needs_stand_ins() { live.stand_ins.program(sdk)? } else { "" },
         records: records(tool, sdk),
         kept: std.sys.Env.var_non_empty("RECOMP_RECORDS"),
         commits,
@@ -305,7 +308,7 @@ priv fn setting(case: core.compare.Case, places: Places, files: Vec<Input>, belo
 }
 
 priv fn filled(words: Vec<str>, places: Places, game: str) -> Vec<str> {
-    [word.replace("{game}", game).replace("{sdk}", places.sdk).replace("{repo}", places.root).replace("{records}", places.kept ?? "{records}").replace("{python}", places.python) for word in words]
+    [word.replace("{game}", game).replace("{sdk}", places.sdk).replace("{repo}", places.root).replace("{records}", places.kept ?? "{records}").replace("{python}", places.python).replace(core.compare.STAND_INS, places.stand_ins) for word in words]
 }
 
 priv fn through(case: core.compare.Case, words: Vec<str>) -> Vec<str> {
