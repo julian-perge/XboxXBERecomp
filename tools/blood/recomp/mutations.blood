@@ -17,6 +17,7 @@ const COPIES: str = "out/mutations"
 const STORE: str = "$COPIES/store"
 const ONLY_NATIVE: [str; 2] = ["require native execution", "VM byte cap spent"]
 const LEAST_LIMIT_S: u64 = 300
+const MEMORY_KB: u64 = 4000000
 
 @derive(Copy, Eq)
 priv enum Side { Clean, Faulty }
@@ -141,6 +142,16 @@ priv fn outcomes_of(done: host.program.Ended) -> core.mutations.Run {
     unit_outcomes(done.stdout, done.exit) catch { std.json.Bad { .. } => .NoReport("blood test gives no JSON: ${first_line(done.stderr)}") }
 }
 
+/// A computer of GitHub has 16 GB for its four workers. macOS does not enforce `ulimit -v`, and Windows has no such command.
+/// The AddressSanitizer maps terabytes of addresses: https://clang.llvm.org/docs/AddressSanitizer.html#limitations
+priv fn within_memory(m: core.mutations.Mutation, words: Vec<str>, system: std.os.Os) -> Vec<str> {
+    if !(system is .Linux) { return words.clone() }
+    for row in live.table() { if m.checks_row(row.name) && row.how is .Host(host) && host.address_sanitizer { return words.clone() } }
+    let all: Vec<str> = ["sh", "-c", "ulimit -v $MEMORY_KB && exec \"$$0\" \"$$@\""]
+    all.append_cloned(words)
+    all
+}
+
 priv fn check(m: core.mutations.Mutation, copy: Copy, program: str, built: str) -> core.mutations.Run needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     match m.check {
         .UnitTest(name) => unit_tests([name.clone()], copy, built)?,
@@ -149,7 +160,7 @@ priv fn check(m: core.mutations.Mutation, copy: Copy, program: str, built: str) 
             line.append_cloned(words)
             let record_file = std.path.join(copy.folder, "out/record.json")
             host.files.remove_file(record_file)?
-            let done = ended(line, copy.folder, [(live.place.BUILT, built.clone()), (host.program.RECORD_TO, record_file.clone())], limit_s(m))?
+            let done = ended(within_memory(m, line, std.os.target()), copy.folder, [(live.place.BUILT, built.clone()), (host.program.RECORD_TO, record_file.clone())], limit_s(m))?
             let record: Option<str> = if host.files.is_there(record_file)? { .Some(host.files.read_text(record_file)?) } else { .None }
             core.mutations.Process { exit: done.exit, output: "${done.stdout}${done.stderr}", record }.judged(game.GAME.program)
         }
