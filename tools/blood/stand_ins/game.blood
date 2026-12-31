@@ -23,12 +23,10 @@ priv fn why_no_disc(disc: str) -> Option<str> needs { std.sys.Fs } fails { core.
 }
 
 /// The first folder that cannot be written.
-priv fn blocked(folders: Vec<str>) -> Option<str> needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+priv fn blocked(folders: Vec<str>) -> Option<str> needs { std.sys.Clock, std.sys.Fs } {
     for folder in folders {
-        // Two setups at once must not remove the probe of each other.
-        let probe = std.path.join(folder, ".probe-${std.sys.Clock.now()}")
-        if (try host.files.write(probe, "a")) is .Err(_) { return .Some(folder.clone()) }
-        host.files.remove_file(probe)?
+        // Two setups at once each have a probe of their own. It stays, because Windows can refuse to remove a new file.
+        if (try host.files.write(std.path.join(folder, ".probe-${std.sys.Clock.now()}"), "a")) is .Err(_) { return .Some(folder.clone()) }
     }
     .None
 }
@@ -84,7 +82,7 @@ pub fn prepare() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.P
         .None => Place { data: own.clone(), build: own.clone(), work: "$own/compiler/work" },
     }
     if given.is_some() {
-        if blocked([at.data.clone(), at.build.clone(), at.work.clone(), "${at.data}/logs"])? is .Some(folder) { stand_ins.say("The game cannot write to its folder: $folder\n")?; return 6 }
+        if blocked([at.data.clone(), at.build.clone(), at.work.clone(), "${at.data}/logs"]) is .Some(folder) { stand_ins.say("The game cannot write to its folder: $folder\n")?; return 6 }
     }
     try { std.sys.Fs.with_lock("${at.data}/lock", .Exclusive) { built(fault, program, at)? }? } catch {
         core.Problem { why } => fail core.Problem { why: why.clone() },
