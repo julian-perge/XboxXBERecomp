@@ -130,7 +130,7 @@ priv fn ReleaseOf.modes(r: ReleaseOf, from_ledger: str, to_run: str) -> core.com
 
 const ALL_THE_MODES: str = "build, speed, tools"
 const ORIGIN_IS_NOTED: str = "the old commit.txt named the commit of the build also for a package that was given, and publish took it"
-const GIVEN_IS_NAMED: str = "the old build did not say that no check of the game ran on a package that was given"
+const NOT_CHECKED_IS_NAMED: str = "the old tool did not say that no check of the game ran on a package that was given, or built for another system"
 
 priv fn ReleaseOf.commit_of_the_scene(r: ReleaseOf) -> str { match r { .Bustinout => "a4b81418fbfdae26abc256eb78539059d66cfe3b", .Urbz => "3a57087ee63ba9d37d1478b4cfa5c6274d00ab4b" } }
 
@@ -149,8 +149,15 @@ priv fn ReleaseOf.origins(r: ReleaseOf, lines: Vec<str>, changes: str = "") -> c
     core.compare.Difference { part: .Stdout, old: commit.clone(), new: "${std.text.join(lines, "\n")}\nfrom commit  $commit", why: ORIGIN_IS_NOTED, one_line: true }
 }
 
-priv fn ReleaseOf.names_the_given(r: ReleaseOf, first_listed: str, systems: Vec<core.release.System>) -> core.compare.Difference {
-    before("$first_listed holds:", std.text.join(["NOT CHECKED: ${system.package(r.exe(), RELEASE_TAG)} was given, no mode of recomp check ran on it" for system in systems], "\n"), GIVEN_IS_NAMED)
+priv fn ReleaseOf.given(r: ReleaseOf, system: core.release.System) -> str { "NOT CHECKED: ${system.package(r.exe(), RELEASE_TAG)} was given, no mode of recomp check ran on it" }
+
+priv fn ReleaseOf.built_for_windows(r: ReleaseOf) -> str { "NOT CHECKED: ${core.release.System.Windows.package(r.exe(), RELEASE_TAG)} was built here for another system, no mode of recomp check ran on it" }
+
+priv fn at_the_end_of_the_build(first_listed: str, lines: Vec<str>) -> core.compare.Difference { before("$first_listed holds:", std.text.join(lines, "\n"), NOT_CHECKED_IS_NAMED) }
+
+priv fn ReleaseOf.upload(r: ReleaseOf) -> str {
+    let files = ["{game}/out/dist/$RELEASE_TAG/$file" for file in [core.release.System.Linux.package(r.exe(), RELEASE_TAG), core.release.System.Windows.package(r.exe(), RELEASE_TAG), core.release.SUMS.clone()]]
+    "gh release create $RELEASE_TAG --repo julian-perge/${r.name()}-recomp --draft --target ${r.commit_of_the_scene()} --notes-file {game}/docs/release-notes.md --title $RELEASE_TAG ${std.text.join(files, " ")}"
 }
 
 priv fn ReleaseOf.built_without_a_note(r: ReleaseOf) -> Vec<core.compare.Difference> {
@@ -163,11 +170,15 @@ priv fn ReleaseOf.built_without_a_note(r: ReleaseOf) -> Vec<core.compare.Differe
 priv fn ReleaseOf.built(r: ReleaseOf) -> Vec<core.compare.Difference> {
     let out = r.built_without_a_note()
     out.push(r.origins([r.built_line(.Linux), r.built_line(.Windows)]))
+    out.push(at_the_end_of_the_build("${r.exe()}-linux-x64.tar.zst", [r.built_for_windows()]))
     out
 }
 
-priv fn ReleaseOf.built_and_checked_again(r: ReleaseOf) -> Vec<core.compare.Difference> {
-    [core.compare.Difference { times: if d.why == MODES_FROM_THE_LEDGER || d.why == ORIGIN_IS_NOTED { 1 } else { 2 }, ..d.clone() } for d in r.built()]
+priv fn ReleaseOf.built_and_checked_again(r: ReleaseOf, before_the_command: str = "$$ ") -> Vec<core.compare.Difference> {
+    let out = [core.compare.Difference { times: if d.why == MODES_FROM_THE_LEDGER { 1 } else { 2 }, ..d.clone() } for d in r.built_without_a_note()]
+    out.push(r.origins([r.built_line(.Linux), r.built_line(.Windows)]))
+    out.push(after("$before_the_command${r.upload()}", r.built_for_windows(), NOT_CHECKED_IS_NAMED))
+    out
 }
 
 priv fn ReleaseOf.build(r: ReleaseOf, name: str, scene: Vec<str>, words: Vec<str>, wanted: Vec<core.compare.Difference>) -> core.compare.Case {
@@ -310,7 +321,7 @@ priv fn builds(r: ReleaseOf) -> Vec<core.compare.Case> {
     let (tar, zip, app) = (core.release.System.Linux.package(r.exe(), RELEASE_TAG), core.release.System.Windows.package(r.exe(), RELEASE_TAG), core.release.System.Macos.package(r.exe(), RELEASE_TAG))
     let with_macos = r.built_without_a_note()
     with_macos.append_move(r.accepted(.Macos))
-    with_macos.push(r.names_the_given("SimsBustinOut-linux-x64.tar.zst", [.Macos]))
+    with_macos.push(at_the_end_of_the_build("SimsBustinOut-linux-x64.tar.zst", [r.given(.Macos), r.built_for_windows()]))
     with_macos.push(r.origins([r.given_line(.Macos), r.built_line(.Linux), r.built_line(.Windows)]))
     let linux_alone: Vec<core.compare.Difference> = [r.modes("none", ALL_THE_MODES)]
     linux_alone.append_move(r.accepted(.Linux))
@@ -320,11 +331,12 @@ priv fn builds(r: ReleaseOf) -> Vec<core.compare.Case> {
     let given_both: Vec<core.compare.Difference> = [before("== $tar (linux)", "NOT CHECKED: the modes of recomp check, because this run does not build the linux package", NOTHING_BUILT_HERE)]
     given_both.append_move(r.accepted(.Linux))
     given_both.append_move(r.accepted(.Windows))
-    given_both.push(r.names_the_given("out/dist/$RELEASE_TAG/$tar", [.Linux, .Windows]))
+    given_both.push(at_the_end_of_the_build("out/dist/$RELEASE_TAG/$tar", [r.given(.Linux), r.given(.Windows)]))
     given_both.push(r.origins([r.given_line(.Linux), r.given_line(.Windows)]))
     let windows_alone: Vec<core.compare.Difference> = [before("== Windows build and package (windows-cross preset)", "NOT CHECKED: the modes of recomp check, because this run does not build the linux package", NOTHING_BUILT_HERE)]
     windows_alone.append_move(r.accepted(.Windows))
     windows_alone.push(r.origins([r.built_line(.Windows)]))
+    windows_alone.push(at_the_end_of_the_build("SimsBustinOut.zip", [r.built_for_windows()]))
     let from_the_ledger: Vec<core.compare.Difference> = [r.modes("build, speed", "tools")]
     from_the_ledger.append_move(r.accepted(.Linux))
     from_the_ledger.push(r.origins([r.built_line(.Linux)]))
@@ -360,7 +372,7 @@ priv fn builds(r: ReleaseOf) -> Vec<core.compare.Case> {
 
 priv fn publishes(r: ReleaseOf) -> Vec<core.compare.Case> {
     [
-        r.publish("dry_run", [], ["--dry-run"], r.built_and_checked_again()),
+        r.publish("dry_run", [], ["--dry-run"], r.built_and_checked_again("would run: ")),
         r.publish("release", [], [], r.built_and_checked_again()),
         r.publish("draft", [], ["--draft"], r.built_and_checked_again()),
         r.publish("that_gh_refuses", ["--fault", "gh-fails"], [], r.built_and_checked_again()),
