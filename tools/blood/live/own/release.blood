@@ -105,6 +105,12 @@ priv fn a_head_that_moves(mut place: live.place.Place, mut c: live.checks.Checks
     c.that(!all.contains("gh release create"), "a commit during the publish does not stop the upload: ${std.text.fmt_quoted(all)}")
 }
 
+priv fn a_tracked_file_that_changes(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let (exit, all) = said(mut place, "changes", ["--fault", "file-changes"], ["release build $TAG --only linux > /dev/null; release publish $TAG --only linux"])?
+    c.that(exit == 1 && all.contains("refused: the checkout went from ") && all.contains(" with changes while the packages were checked, so nothing is uploaded\n"), "a tracked file that changes during the publish: exit $exit, ${std.text.fmt_quoted(all)}")
+    c.that(!all.contains("gh release create"), "a tracked file that changes during the publish does not stop the upload: ${std.text.fmt_quoted(all)}")
+}
+
 priv fn a_stop_in_the_middle(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let scene: Vec<str> = ["--fault", "stopped"]
     if std.os.target() is .Linux { scene.push("--emulated") }
@@ -141,6 +147,7 @@ pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.s
     if c.starts("a pid of another program") { a_pid_of_another_program(mut place, mut c)? }
     if c.starts("a program that ignores the stop") { a_program_that_ignores_the_stop(mut place, mut c)? }
     if c.starts("a head that moves") { a_head_that_moves(mut place, mut c)? }
+    if c.starts("a tracked file that changes") { a_tracked_file_that_changes(mut place, mut c)? }
     if c.starts("a stop in the middle") { a_stop_in_the_middle(mut place, mut c)? }
     if c.starts("a half-finished folder") { a_half_finished_folder(mut place, mut c)? }
     if c.starts("a compiler in a circle") { a_compiler_in_a_circle(mut place, mut c)? }
