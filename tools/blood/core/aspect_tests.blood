@@ -139,14 +139,13 @@ test "a circle that is stretched by 4/3 is reported with that ratio" {
 
 test "a part that reaches the edge of the region has no shape, and one at the edge of the picture has" {
     for stretched in [box(150, 60, 80, 48), box(190, 60, 80, 48), box(186, 30, 48, 80), box(186, 70, 48, 80)] {
-        let cut = compare(with_ellipse(NARROW, box(136, 60, 48, 48)), with_ellipse(WIDE, stretched), box(130, 50, 60, 68), .Centre)?
-        assert cut.narrow.width_to_height == .Some(1.0)
-        assert cut.wide.lit.is_some() && cut.wide.width_to_height == .None
+        let cut = region_of(with_ellipse(WIDE, stretched), box(180, 50, 60, 68))
+        assert cut.lit.is_some() && cut.width_to_height == .None
     }
-    let edge = compare(with_box(NARROW, box(0, 0, 30, 20)), with_box(WIDE, box(0, 0, 30, 20)), box(0, 0, 40, 40), .Left)?
-    assert edge.wide.width_to_height == .Some(1.5)
-    let dark = compare(with_box(NARROW, box(0, 0, 0, 0)), with_box(WIDE, box(0, 0, 0, 0)), box(0, 0, 40, 40), .Left)?
-    assert dark.wide == Region { lit: .None, width_to_height: .None }
+    for (corner, part) in [(box(0, 0, 30, 20), box(0, 0, 40, 40)), (box(390, 160, 30, 20), box(380, 140, 40, 40))] {
+        assert region_of(with_box(WIDE, corner), part) == Region { lit: .Some(corner), width_to_height: .Some(1.5) }
+    }
+    assert region_of(with_box(WIDE, box(0, 0, 0, 0)), box(0, 0, 40, 40)) == Region { lit: .None, width_to_height: .None }
 }
 
 test "a region follows a picture of twice the height" {
@@ -165,15 +164,19 @@ test "the middle of the wider picture is compared, and its sides are not" {
     assert compare(scene(NARROW, 0, 0), scene(NARROW, 0, 0), region_of_all, .Centre)?.centre_difference == 0.0
 }
 
+priv fn plain(size: values.Size, light: u8) -> image.Image {
+    image.Image { w: size.width.to_u32(), h: size.height.to_u32(), pixels: Vec.filled((4 * size.width * size.height).to_u64(), light) }
+}
+
 priv fn refusal(narrow: values.Size, wide: values.Size, part: values.Box) -> str {
-    if (try compare(with_box(narrow, box(0, 0, 0, 0)), with_box(wide, box(0, 0, 0, 0)), part, .Left)) is .Err(problem) { problem.why } else { "no refusal" }
+    if (try compare(plain(narrow, 0), plain(wide, 0), part, .Left)) is .Err(problem) { problem.why } else { "no refusal" }
 }
 
 test "pictures of the wrong shape and a region outside are refused" {
     let part = box(0, 0, 10, 10)
     assert refusal(size(240, 180), WIDE, part) == "the first picture must be 16:9, and it is 240x180"
     assert refusal(NARROW, size(240, 180), part) == "the second picture must be at least as wide as 16:9, and it is 240x180"
-    assert refusal(size(1366, 768), size(1366, 768), part) == "no refusal"
+    assert refusal(size(142, 80), size(142, 80), part) == "no refusal" && refusal(size(144, 80), size(144, 80), part).starts_with("the first picture ")
     for outside in [box(-1, 0, 10, 10), box(0, 0, 0, 10), box(311, 0, 10, 10), box(0, 171, 10, 10), box(std.i64.MAX, 0, 1, 1)] {
         assert refusal(NARROW, WIDE, outside).starts_with("the region ")
     }
@@ -186,45 +189,46 @@ test "a sheet has the pictures at the height of the lowest one, under their name
     for (x, y, light) in [(8i64, 0i64, 200u8), (107, 59, 200), (108, 0, PAPER), (116, 0, 200), (255, 59, 200), (256, 0, PAPER), (8, 60, PAPER)] {
         assert made.pixels[4 * ((top + y) * made.w.to_i64() + x).to_u64()] == light
     }
-    assert written(made, 1, 8, 8) == "A" && written(made, 6, 8, 26) == "100X60"
-    assert written(made, 5, 116, 8) == "B.PNG" && written(made, 7, 116, 26) == "280X120"
+    for (text, x, y) in [("a", 8u64, 8u64), ("100x60", 8, 26), ("b.png", 116, 8), ("280x120", 116, 26)] { assert shows(made, text, x, y) }
+    assert !shows(made, "b", 8, 8)
 }
 
 test "a name that is wider than its picture gets its whole width" {
     let made = sheet([("a long name.png", with_box(size(4, 20), box(0, 0, 4, 20)))])?
     assert made.w.to_u64() == 2 * GAP + core.letters.width("a long name.png")
-    assert written(made, 15, 8, 8) == "A LONG NAME.PNG"
+    assert shows(made, "A LONG NAME.PNG", 8, 8)
 }
 
 test "a sheet without a picture is refused" {
     assert (try sheet([])) is .Err(problem) && problem.why == "a sheet needs a picture"
 }
 
-priv fn written(on: view image.Image, count: u64, x: u64, y: u64) -> str {
-    let known = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:/ "
-    let out = ""
-    for place in 0..count {
-        let at = x + 12 * place
-        let found = "?"
-        for i in 0..known.len() {
-            let letter = known[i..i + 1].clone()
-            let one = image.Image { w: 12, h: 14, pixels: Vec.filled(4 * 12 * 14, PAPER) }
-            core.letters.draw(mut one, letter, 0, 0)
-            let same = true
-            for row in 0..14 { for column in 0..12 { if one.pixels[4 * (row * 12 + column)] != on.pixels[4 * ((y + row) * on.w.to_u64() + at + column)] { same = false } } }
-            if same { found = letter }
+priv fn lettering(text: str) -> image.Image {
+    let on = plain(size(core.letters.width(text).to_i64(), 14), PAPER)
+    core.letters.draw(mut on, text, 0, 0)
+    on
+}
+
+priv fn shows(on: view image.Image, text: str, x: u64, y: u64) -> bool {
+    let wanted = lettering(text)
+    let width = wanted.w.to_u64()
+    for row in 0..14 {
+        for column in 0..width {
+            if wanted.pixels[4 * (row * width + column)] != on.pixels[4 * ((y + row) * on.w.to_u64() + x + column)] { return false }
         }
-        out.push(found)
     }
-    out
+    true
 }
 
 test "each letter has a drawing of its own, and another character is a block" {
-    let known = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:/"
-    let on = image.Image { w: core.letters.width(known).to_u32(), h: 14, pixels: Vec.filled(core.letters.width(known) * 14 * 4, PAPER) }
-    core.letters.draw(mut on, known, 0, 0)
-    assert written(on, known.len(), 0, 0) == known
-    let block = image.Image { w: 12, h: 14, pixels: Vec.filled(12 * 14 * 4, PAPER) }
-    core.letters.draw(mut block, "%", 0, 0)
-    assert [byte for byte in block.pixels if byte == 255].len() == 3 * 10 * 14
+    let known = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:/ %"
+    let drawings: Vec<Vec<u8>> = []
+    for i in 0..known.len() {
+        let drawing = lettering(known[i..i + 1].clone()).pixels.clone()
+        assert !drawings.contains(drawing)
+        drawings.push(drawing)
+    }
+    let ink = [[byte for byte in drawing if byte == 255].len() for drawing in drawings]
+    assert ink[known.len() - 2] == 0 && ink[known.len() - 1] == 3 * 10 * 14
+    assert shows(lettering("a-z"), "A-Z", 0, 0)
 }
