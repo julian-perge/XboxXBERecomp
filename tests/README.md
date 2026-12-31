@@ -185,6 +185,10 @@ Run it before you merge a change in `tools/recomp` or `runtime/cpu`.
 It needs `uv`, `clang`, `cmake` and `ninja` on PATH.
 The first run builds `xbe_recomp` from this checkout into `out/x86_oracle`, which takes about 1 minute. A later run takes about 40 seconds on a 16-core PC and about 50 seconds on an M2 Pro.
 
+The same oracle in Blood is `blood run oracle.main`, with the same options, cases, texts and files. `--states <file>` also writes what Unicorn and the recompiled code left after each run. It links Capstone and Unicorn as static libraries, which `Ffi.archives` in `tools/blood/capstone` and `tools/blood/unicorn` names. The archives of Unicorn come from `.github/workflows/unicorn.yml`, which also compares both oracles on macOS, Linux and Windows. `run.py` stays the test of the runner until these archives are released.
+
+The test `static_libraries` builds a program with the archive of Capstone, and checks that a build stops on a system without one. On Windows, Blood unpacks an archive with the first `tar` on PATH. The one of Git Bash or MSYS2 takes `D:` for a host, so run `blood pkg fetch` once from PowerShell.
+
 The result depends on the host CPU, because the translated code runs on it. Run the oracle on an x86-64 host and on an arm64 host before you merge.
 
 What it runs:

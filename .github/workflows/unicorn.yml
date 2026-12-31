@@ -26,7 +26,7 @@ jobs:
             runner: windows-2025
             library: unicorn.lib
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       NAME: unicorn-2.1.4-${{ matrix.target }}
     defaults:
@@ -81,6 +81,7 @@ jobs:
         run: |
           sum() { if command -v sha256sum >/dev/null; then sha256sum < "$1" | cut -c1-64; else shasum -a 256 < "$1" | cut -c1-64; fi; }
           echo "SHA=$(sum "out/$NAME.tar.gz")" >> "$GITHUB_ENV"
+          echo "BLOOD_PKG_CACHE=$RUNNER_TEMP/packages" >> "$GITHUB_ENV"
           echo "$NAME.tar.gz $(sum "out/$NAME.tar.gz") $(wc -c < "out/$NAME.tar.gz") bytes" | tee -a "$GITHUB_STEP_SUMMARY"
           if cmp "out/$NAME.tar.gz" out/second.tar.gz; then echo "the second build gives the same bytes" | tee -a "$GITHUB_STEP_SUMMARY"
           else echo "the second build gives other bytes: $(sum out/second.tar.gz)" | tee -a "$GITHUB_STEP_SUMMARY"; fi
@@ -89,26 +90,50 @@ jobs:
           name: ${{ env.NAME }}
           path: out/${{ env.NAME }}.tar.gz
           if-no-files-found: error
-      - uses: ./.github/actions/blood
-      - name: Link a Blood program with the archive and run inc eax
+      - name: Name the archive in the package and put it where Blood keeps a fetched one
         run: |
-          mkdir "$RUNNER_TEMP/linked"
-          cp -R tools/blood/unicorn tools/blood/inc_eax "$RUNNER_TEMP/linked"
-          cd "$RUNNER_TEMP/linked"
-          echo 'Workspace { members: ["*"] }' > workspace.blood
-          entry="        archives: [Archive { target: \"${{ matrix.target }}\", url: \"https://github.com/$GITHUB_REPOSITORY/releases/download/unicorn-2.1.4/$NAME.tar.gz\", sha256: \"$SHA\" }]"
-          awk -v entry="$entry" '/archives:/ { next } { print } /symbols:/ { print entry }' unicorn/package.blood > with-archive
-          mv with-archive unicorn/package.blood
-          export BLOOD_PKG_CACHE="$RUNNER_TEMP/packages"
+          package=tools/blood/unicorn/package.blood
+          if grep -q archives: "$package"; then grep "\"${{ matrix.target }}\"" "$package" | grep "$SHA"
+          else
+            entry="        archives: [Archive { target: \"${{ matrix.target }}\", url: \"https://github.com/$GITHUB_REPOSITORY/releases/download/unicorn-2.1.4/$NAME.tar.gz\", sha256: \"$SHA\" }]"
+            awk -v entry="$entry" '{ print } /symbols:/ { print entry }' "$package" > out/with-archive
+            mv out/with-archive "$package"
+          fi
           mkdir -p "$BLOOD_PKG_CACHE/native/$SHA"
           (cd "$BLOOD_PKG_CACHE/native/$SHA" && tar -xzf - < "$GITHUB_WORKSPACE/out/$NAME.tar.gz")
           printf %s "$SHA" > "$BLOOD_PKG_CACHE/native/$SHA/.archive-sha256"
-          blood pkg lock
-          blood --frozen build inc_eax.main -o inc.exe
-          ./inc.exe
-          test "$(./inc.exe | tr -d '\r')" = "inc eax: 41 becomes 42"
+      - uses: ./.github/actions/blood
+      - name: Link a Blood program with the archive and run inc eax
+        run: |
+          blood --frozen build inc_eax.main -o out/inc.exe
+          out/inc.exe
+          test "$(out/inc.exe | tr -d '\r')" = "inc eax: 41 becomes 42"
       - if: runner.os == 'Windows'
         name: Show the C runtime of the library and of the program
         run: |
           MSYS_NO_PATHCONV=1 dumpbin /directives out/first/lib/unicorn.lib | grep -i defaultlib | sort | uniq -c
-          MSYS_NO_PATHCONV=1 dumpbin /dependents "$RUNNER_TEMP/linked/inc.exe" | grep -i '\.dll'
+          MSYS_NO_PATHCONV=1 dumpbin /dependents out/inc.exe | grep -i '\.dll'
+      - name: Build the x86 oracle in Blood
+        run: blood --frozen build oracle.main -o out/oracle.exe
+      - uses: ./.github/actions/compilers
+      - if: runner.os == 'macOS'
+        run: command -v ninja || brew install ninja
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Compare the x86 oracle in Blood with tests/x86_oracle/run.py
+        run: |
+          same() { diff --strip-trailing-cr "out/old/$1" "out/new/$1" && echo "same $1, $(wc -c < "out/new/$1") bytes"; }
+          for seed in 1 7; do
+            rm -rf out/old out/new/stage out/new/localize
+            time out/oracle.exe --seed "$seed" --work out/new > out/new.log || { cat out/new.log; exit 1; }
+            tool=$(ls out/new/host-tools/xbe_recomp out/new/host-tools/xbe_recomp.exe 2>/dev/null | head -1)
+            time uv run tests/x86_oracle/run.py --seed "$seed" --recomp "$tool" --work out/old > out/old.log
+            cat out/new.log
+            diff --strip-trailing-cr out/old.log out/new.log
+            cmp out/old/stage/oracle.xbe out/new/stage/oracle.xbe
+            same stage/runs.txt
+            same report.json
+            diff -r --strip-trailing-cr out/old/failures out/new/failures
+            echo "same failures, $(find out/new/failures -type f | wc -l) files"
+          done
