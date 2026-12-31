@@ -54,6 +54,19 @@ test "a run counts only for the table of its own system" {
     assert of_another_system("ub/speed/1", .Linux, .Windows) == .Some("the log of ub/speed/1 is of Linux, and old/CRITERIA-windows.tsv has the results of Windows")
 }
 
+test "a run whose starts are of two systems is named, and not left out like a run without a log" {
+    provide { std.sys.MemFs } {
+        let (windows, linux) = ("[ 0.1] OS: Windows 11 Pro 25H2\n", "[ 0.1] OS: Ubuntu 26.04 LTS\n")
+        for (run, d3d12) in [("mixed", linux), ("whole", windows.clone())] {
+            host.files.write("${folder_of("/kept", run)}/scene-vulkan.log", windows)?
+            host.files.write("${folder_of("/kept", run)}/scene-d3d12.log", d3d12)?
+        }
+        host.files.make_folder(folder_of("/kept", "empty"))?
+        assert has_a_run("/kept", "whole", .Scene)? && !has_a_run("/kept", "empty", .Scene)? && !has_a_run("/kept", "missing", .Scene)?
+        assert (try has_a_run("/kept", "mixed", .Scene)) is .Err(core.Problem { why }) && why.starts_with("mixed: ") && why.ends_with(": these are no starts of one run")
+    }
+}
+
 test "only the camera, and the first start on Windows, have no kept run" {
     assert without_a_run(.Camera, .Linux).is_some() && without_a_run(.FirstStart, .Windows).is_some()
     assert without_a_run(.FirstStart, .Macos).is_none() && without_a_run(.Household, .Windows).is_none()

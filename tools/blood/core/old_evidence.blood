@@ -5,7 +5,8 @@ pub fn record(game: values.Game, mode: values.Mode) -> core.record.Record needs 
     let found = starts_in(names, mode)
     if found.is_empty() && mode != .Build { fail core.Problem { why: "the folder has no log of the mode ${mode.name()}: no ${mode.name()}*.log and no run.log" } }
     if core.old_labels.has_labels(mode) && !found.is_empty() { return record_of_a_label(game, mode, names, found)? }
-    let system = if found.is_empty() { values.System.here() } else { system_of_each([one.log.clone() for one in found])? }
+    if of_two_systems(mode) is .Some(why) { fail core.Problem { why } }
+    let system = if found.is_empty() { values.System.here() } else { system_in(found[0].log)? }
     let visits = visits_of(game, mode, system)
     core.record.Record {
         version: core.record.VERSION, writer: .OldTool(files_of(found)), mode, system, game: game.program.clone(), options: [], made: .None, build: .None,
@@ -49,14 +50,15 @@ pub fn record_in(game: values.Game, mode: values.Mode, renderer: values.Renderer
     }
 }
 
-/// A folder can hold a log that somebody put there from another computer.
-priv fn system_of_each(logs: Vec<str>) -> values.System needs { core.evidence.Evidence } fails { core.Problem } {
-    let first = system_in(logs[0])?
-    for log in logs[1..] {
-        let other = system_in(log)?
-        if other != first { fail core.Problem { why: "${logs[0]} is of ${first.name()}, and $log is of ${other.name()}: these are no starts of one run" } }
+/// Why the logs of the folder are no starts of one run: somebody put a log of another computer there.
+pub fn of_two_systems(mode: values.Mode) -> Option<str> needs { core.evidence.Evidence } {
+    let first: Option<(str, values.System)> = .None
+    for one in starts_in(core.evidence.Evidence.names(), mode) {
+        let system = system_in(one.log) catch { core.Problem { .. } => continue }
+        if first is .Some((log, of_the_first)) && of_the_first != system { return .Some("$log is of ${of_the_first.name()}, and ${one.log} is of ${system.name()}: these are no starts of one run") }
+        if first.is_none() { first = .Some((one.log.clone(), system)) }
     }
-    first
+    .None
 }
 
 priv fn system_in(log: str) -> values.System needs { core.evidence.Evidence } fails { core.Problem } {
