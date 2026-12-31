@@ -35,6 +35,7 @@ priv fn acts() -> Vec<values.Act> {
     [
         .Walk(values.Walk { name: "family", steps: [.Tap { button: .Start, times: 1 }, .Tap { button: .A, times: 1 }] }),
         .Walk(values.Walk { name: "close", steps: [.Tap { button: .A, times: 1 }, .HoldNoButton { time: hold }] }),
+        .PanelPicture("panel"),
     ]
 }
 
@@ -232,12 +233,33 @@ test "a crash word fails also when nobody knows how the game ended, and so does 
     assert told(.NoCrash, gone(.Some(.Killed(seconds(10.0))))).starts_with("FAIL had to kill it") && told_of(record_of(whole_start()), .NoCrash, .Some("")) == "FAIL it compared nothing"
 }
 
-priv fn with_answer(after: Option<f64>) -> str { told(.PanelTook(limit(10.0, .AtMost)), core.record.Start { panel: .Some([core.record.PanelCall { at: 1.0, commands: ["open", "close"], answered_after: after }]), ..whole_start() }) }
+priv fn with_answer(after: Option<f64>) -> str { told(.PanelTook(limit(10.0, .AtMost)), core.record.Start { panel: .Some([core.record.PanelCall { at: 1.0, commands: ["open"], answered_after: after }]), ..whole_start() }) }
 
 test "a panel command that the game took late or not fails, and the quit has its own rows" {
-    assert with_answer(.Some(10.0)) == "pass" && with_answer(.Some(10.5)) == "FAIL the game took a panel command too late: open close 10.50 s (at most 10 s)"
-    assert with_answer(.None) == "FAIL the game did not take the panel command open close (at most 10 s)"
-    assert told(.PanelTook(limit(10.0, .AtMost)), core.record.Start { panel: .Some([core.record.PanelCall { at: 1.0, commands: ["quit"], answered_after: .Some(0.1) }]), ..whole_start() }) == "FAIL it compared nothing"
+    assert with_answer(.Some(10.0)) == "pass" && with_answer(.Some(10.5)) == "FAIL the game took a panel command too late: open 10.50 s (at most 10 s)"
+    assert with_answer(.None) == "FAIL the game did not take the panel command open (at most 10 s)"
+    assert with_answer(.Some(-0.5)) == "open: the clock runs backwards: the panel command open at 1.00 s, and its answer at 0.50 s"
+    assert told(.PanelTook(limit(10.0, .AtMost)), core.record.Start { panel: .Some([core.record.PanelCall { at: 1.0, commands: ["quit"], answered_after: .Some(0.1) }]), ..whole_start() }) == "FAIL the game took 0 panel commands, and the check asks for 1: `open` is missing"
+}
+
+priv fn setting(key: str, value: str) -> values.Setting { values.Setting { key: key.clone(), value: value.clone() } }
+
+const CHANGES_OF_THE_DISPLAY: values.Act = .DisplayRows(values.Display { at_start: [], opens_with: ["open", "vsync=0"], panel_picture: "panel", changes: [setting("aspect_ratio", "4:3"), setting("ultrawide", "1")], saved_as: "display" })
+
+priv fn took(acts: Vec<values.Act>, batches: Vec<str>) -> str {
+    let calls = [core.record.PanelCall { at: 1.0, commands: batch.split(" "), answered_after: .Some(0.1) } for batch in batches]
+    try { panel(calls, commands_asked(acts), limit(10.0, .AtMost))?.text() } catch { core.Problem { why } => why.clone() }
+}
+
+test "the panel takes each command of the table in its order: the opening ones, each change, Save and the look at the cursor" {
+    let all: Vec<str> = ["open vsync=0", "open aspect_ratio=4:3 apply close", "open ultrawide=1 apply close", "open save close", "close", "open", "close", "quit"]
+    let acts: Vec<values.Act> = [CHANGES_OF_THE_DISPLAY, .Cursor, .Quit]
+    assert took(acts, all).starts_with("open vsync=0 0.10 s, open aspect_ratio=4:3 apply close 0.10 s, ")
+    assert took(acts, ["open vsync=0"]) == "the game took 2 panel commands, and the check asks for 16: `open` is missing"
+    assert took(acts, all.slice(0, 3)) == "the game took 10 panel commands, and the check asks for 16: `open` is missing"
+    assert took([CHANGES_OF_THE_DISPLAY], all.slice(0, 3)) == "the game took 10 panel commands, and the check asks for 13: `open` is missing"
+    assert took(acts, [all[0].clone(), all[2].clone()]) == "panel command 4 is `ultrawide=1`, and the check asks for `aspect_ratio=4:3`"
+    assert took([CHANGES_OF_THE_DISPLAY], all) == "the game took the panel command `close`, for which the check does not ask"
 }
 
 priv fn followed(shown: (Option<bool>, Option<bool>, Option<bool>), after: f64) -> str { told(WITHIN_5_S, core.record.Start { cursor: .Some(looks(shown, after)), ..whole_start() }) }

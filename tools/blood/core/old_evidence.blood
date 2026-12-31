@@ -15,8 +15,10 @@ pub fn record(game: values.Game, mode: values.Mode) -> core.record.Record needs 
         for one in [found[i].calls.clone(), found[i].cursor.clone()] { if one is .Some(file) { used.push(file.clone()) } }
     }
     let visits = visits_of(game, mode, system)
+    let told = if mode is .Ab { options_of_ab(names) } else { ToldOptions { given: [], not_written_down: [] } }
     core.record.Record {
-        version: core.record.VERSION, writer: .OldTool(used), mode, system, game: game.program.clone(), options: if mode is .Ab { options_of_ab(names) } else { [] }, made: .None, build: .None,
+        version: core.record.VERSION, writer: .OldTool(used), mode, system, game: game.program.clone(), options: told.given.clone(), made: .None, build: .None,
+        options_nobody_wrote_down: if told.not_written_down.is_empty() { .None } else { .Some(told.not_written_down.clone()) }
         starts: [start(one, found, names, acts_of(visits, one.name), game.program)? for one in found],
     }
 }
@@ -25,19 +27,26 @@ pub fn record(game: values.Game, mode: values.Mode) -> core.record.Record needs 
 priv struct KeptWindow { code: str }
 
 @derive(std.Json)
-priv struct KeptAb { seconds: u64, uncapped: bool, paused: Option<bool>, windows: Vec<KeptWindow> }
+priv struct KeptAb { seconds: u64, uncapped: bool, paused: Option<bool>, switches: Option<Vec<str>>, windows: Vec<KeptWindow> }
 
-priv fn options_of_ab(names: Vec<str>) -> Vec<str> needs { core.evidence.Evidence } {
+priv struct ToldOptions { given: Vec<str>, not_written_down: Vec<str> }
+
+priv fn options_of_ab(names: Vec<str>) -> ToldOptions needs { core.evidence.Evidence } {
     let out: Vec<str> = []
+    let says_still = false
     for path in names {
         if !file_name(path).starts_with("ab-") || !path.ends_with(".json") { continue }
         let text = core.evidence.Evidence.text(path) catch { core.evidence.Absent { .. } => continue }
         let kept = std.json.decode<KeptAb>(text) catch { std.json.Bad { .. } => continue }
         out.append_move([core.ab.SECONDS.clone(), std.text.show(kept.seconds), core.ab.WINDOWS.clone(), std.text.show(kept.windows.len() / 2)])
-        if kept.uncapped { out.push("--uncapped") }
-        if kept.paused == .Some(true) { out.push("--still") }
+        for name in kept.switches ?? [] { out.append_move([core.ab.SWITCH.clone(), name.clone()]) }
+        if kept.uncapped { out.push(core.ab.UNCAPPED.clone()) }
+        if kept.paused is .Some(is_still) {
+            says_still = true
+            if is_still { out.push(core.ab.STILL.clone()) }
+        }
     }
-    out
+    ToldOptions { given: out, not_written_down: if says_still { [core.ab.WANTED_DRAWS.clone()] } else { [core.ab.WANTED_DRAWS.clone(), core.ab.STILL.clone()] } }
 }
 
 priv fn prefix(mode: values.Mode) -> str { if mode is .Package { "launcher" } else { mode.name() } }
@@ -417,7 +426,7 @@ priv fn stopped(log: [core.log.Line]) -> Option<core.run.Stopped> {
     .None
 }
 
-priv struct PanelGroup { first_line: u64, line_after: u64, asked: f64, closed: f64, commands: Vec<str> }
+priv struct PanelGroup { first_line: u64, line_after: u64, asked: f64, applied: f64, closed: f64, commands: Vec<str> }
 
 const PANEL: str = core.log.PANEL_COMMAND
 
@@ -428,9 +437,11 @@ priv fn panel_groups(log: [core.log.Line]) -> Vec<PanelGroup> {
         if !log[i].text.starts_with(PANEL) { continue }
         let command = log[i].text[PANEL.len()..].clone()
         let at = log[i].at ?? 0.0
-        if command == "open" || !is_open { out.push(PanelGroup { first_line: i, line_after: i, asked: at, closed: at, commands: [] }) }
+        if command == "open" || !is_open { out.push(PanelGroup { first_line: i, line_after: i, asked: at, applied: at, closed: at, commands: [] }) }
         let last = out.len() - 1
         is_open = command != "close"
+        let was_applied = out[last].commands.contains("apply") || out[last].commands.contains("save")
+        if !was_applied { out[last].applied = at }
         out[last].commands.push(command)
         out[last].line_after = i + 1
         out[last].closed = at
@@ -521,7 +532,7 @@ priv struct Window { from_line: u64, to_line: u64, calls: Vec<core.record.Call> 
 
 priv fn window(groups: Vec<PanelGroup>, i: u64, log: [core.log.Line], calls: Vec<core.record.Call>, ahead: Option<core.frames.Ahead>) -> Window {
     let is_last = i + 1 == groups.len()
-    let (from_time, to_time) = (groups[i].asked, if is_last { std.f64.INFINITY } else { groups[i + 1].asked })
+    let (from_time, to_time) = (groups[i].applied, if is_last { std.f64.INFINITY } else { groups[i + 1].asked })
     Window {
         from_line: groups[i].line_after
         to_line: if is_last { log.len() } else { groups[i + 1].first_line }

@@ -32,7 +32,7 @@ pub fn run(game: values.Game, mode: values.Mode, options: Options) -> recomp.Don
 /// `words` are the options that only this mode has. They go into the record and into the ledger.
 pub fn run_with(game: values.Game, mode: values.Mode, options: Options, words: Vec<str>) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, core.Problem, core.run.Interrupted } {
     let check = check_of(game, mode)?
-    if options.replay is .Some(folder) { return .Judged(replay(game, mode, folder)?) }
+    if options.replay is .Some(folder) { return .Judged(replay(game, mode, folder, words)?) }
     refuse_what_nothing_drives(check)?
     refuse_another_program(game, mode)?
     run_in(host.sdk.game_folder()?, game, check, options, words)?
@@ -118,11 +118,22 @@ priv fn drive_and_judge(check: values.Check, place: Place, options: Options) -> 
     report
 }
 
-pub fn replay(game: values.Game, mode: values.Mode, folder: str) -> core.Report needs { std.sys.Fs, std.sys.Stdio } fails { cli.Usage, core.Problem } {
+priv fn as_asked(game: values.Game, record: core.record.Record, words: Vec<str>) -> core.record.Record fails { cli.Usage } {
+    if words.is_empty() { return record.clone() }
+    let .Some(check) = core.criteria.find(game, record.mode, record.system) else { return record.clone() }
+    core.ab.asked_in_a_replay(record, check, words) catch { core.Problem { why } => fail cli.refuse(why.clone()) }
+}
+
+priv fn of_another_system(system: values.System) -> Option<str> { if system == .here() { .None } else { .Some("a record of ${system.name()}, judged on ${values.System.here().name()}") } }
+
+pub fn replay(game: values.Game, mode: values.Mode, folder: str, words: Vec<str>) -> core.Report needs { std.sys.Fs, std.sys.Stdio } fails { cli.Usage, core.Problem } {
     let root = folder.clone()
     let record = host.evidence.load(folder)? ?? provide { host.evidence.Folder(move root) } { core.old_evidence.record(game, mode)? }
     if record.mode != mode || record.game != game.program { fail cli.refuse("$folder holds a record of ${record.mode.name()} of ${record.game}, and this command judges ${mode.name()} of ${game.program}") }
-    judged(game, record, folder)?
+    let asked = as_asked(game, record, words)?
+    let .Some(other) = of_another_system(record.system) else { return judged(game, asked, folder)? }
+    recomp.say("This is $other. It says nothing about ${game.program} on ${values.System.here().name()}")?
+    judged(game, asked, folder)?.with_share(other)
 }
 
 priv fn judged(game: values.Game, record: core.record.Record, folder: str) -> core.Report needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
