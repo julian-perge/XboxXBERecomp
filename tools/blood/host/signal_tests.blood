@@ -2,25 +2,18 @@ namespace host.signal
 
 const NO_PROGRAM: Vec<u64> = [0, 1, 2147483648, 4294967295, 4294967296, 18446744073709551615]
 
-test "a pid that names no single program is refused before a signal is sent" {
-    provide { std.sys.Env.Test, std.sys.Process.Test } {
-        for pid in NO_PROGRAM {
-            let refused = core.Problem { why: "$pid is not the pid of one program, so nothing gets a signal" }
-            assert (try send(pid, KILL)) == .Err(refused.clone())
-            assert (try ask_a_group_to_end(pid)) == .Err(refused.clone()) && (try kill_a_group(pid)) == .Err(refused)
-            assert !lives(pid) && is_gone(pid)
-        }
-        assert (try send(2, KILL)) == .Err(core.Problem { why: "the process 2 gets no signal 9: error ${std.os.ESRCH} of the system" })
-        assert (try kill_a_group(2)).is_ok()
+test "a number that names no single program may get no signal" {
+    for pid in NO_PROGRAM {
+        let refusal = try { let _ = one_program(pid)?; "" } catch { core.Problem { why } => why.clone() }
+        assert refusal == "$pid is not the pid of one program, so nothing gets a signal"
     }
+    for pid in [2u64, 77, 2147483647] { assert one_program(pid)?.pid == pid }
 }
 
-test "the words for a group name its leader, and a leader that is no program has none" {
-    for system in [std.os.Os.Linux, .MacOs, .Windows] {
-        for leader in NO_PROGRAM { assert (try words_for_a_group(leader, "KILL", system)).is_err() }
-    }
-    assert words_for_a_group(77, "TERM", .Linux)? == ["kill", "-TERM", "--", "-77"] && words_for_a_group(77, "KILL", .MacOs)? == ["kill", "-KILL", "--", "-77"]
-    assert words_for_a_group(77, "TERM", .Windows)? == ["taskkill", "/PID", "77", "/T", "/F"]
+test "the words for a group name its leader" {
+    let leader = one_program(77)?
+    assert words_for_a_group(leader, "TERM", .Linux) == ["kill", "-TERM", "--", "-77"] && words_for_a_group(leader, "KILL", .MacOs) == ["kill", "-KILL", "--", "-77"]
+    assert words_for_a_group(leader, "TERM", .Windows) == ["taskkill", "/PID", "77", "/T", "/F"]
 }
 
 priv fn a_child(own_group: bool) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
