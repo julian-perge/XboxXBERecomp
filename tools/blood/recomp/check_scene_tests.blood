@@ -12,9 +12,11 @@ priv fn why(build: core.record.Build) -> str {
     wrong_facts(values.Check { mode: .Scene, rows }, build, XBE) ?? "starts"
 }
 
-priv fn staged(root: str, visit: values.Visit) -> host.visit.Staging needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+priv fn staged(root: str, visit: values.Visit) -> host.visit.Staging needs { std.sys.Env, std.sys.Fs } fails { core.Problem } { staged_in(.None, root, visit)? }
+
+priv fn staged_in(stage: Option<host.stage.Stage>, root: str, visit: values.Visit) -> host.visit.Staging needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
     staging(recomp.check_mode.Place {
-        game: host.run.game(.Names([])), checkout: "$root/checkout", program: "$root/built/Game", made: core.record.Made { computer: "", commit: "", sdk: "", has_changes: false, compiler: "", date: "", built: .None }, stage: .None, folder: "$root/evidence"
+        game: host.run.game(.Names([])), checkout: "$root/checkout", program: "$root/built/Game", made: core.record.Made { computer: "", commit: "", sdk: "", has_changes: false, compiler: "", date: "", built: .None }, stage: stage.clone(), folder: "$root/evidence"
         round: host.walker.Round.of(.None, "$root/walks.txt")
     }, visit)?
 }
@@ -37,6 +39,8 @@ test "each start of a visit gets the contents that its values name" {
         assert (try staged("/a", values.Visit { hard_disk_of: .Some(.Scene), ..launcher })).is_err()
         host.files.write("/a/checkout/out/check/household/unfinished.txt", "")?
         assert (try staged("/a", visit)) is .Err(core.Problem { why }) && why.contains("was cut off, so its hard disk in /a/checkout/out/check/household proves nothing")
+        assert (try staged_in(.Some(host.stage.Stage.of("/a/checkout", "perf")?), "/a", visit)).is_err()
+        assert staged_in(.Some(host.stage.Stage.of("/a/checkout", "household")?), "/a", visit)? is .Filled(contents) && contents.hard_disk == .Some("/a/checkout/out/check/household/hdd")
     }
 }
 

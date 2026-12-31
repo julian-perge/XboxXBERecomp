@@ -56,7 +56,7 @@ pub fn staging(place: recomp.check_mode.Place, visit: values.Visit) -> host.visi
     if place.words.contains(core.ab.UNCAPPED) && !turns_it_off_later { settings = uncapped(settings)? }
     .Filled(host.stage.Contents {
         program: place.program.clone(), code, xbe: if visit.has_other_xbe { .Bytes(other_xbe(place.checkout)?) } else { .OfTheOwner }
-        settings: if keeps_the_defaults { .None } else { .Some(settings) }, hard_disk: if visit.hard_disk_of is .Some(mode) { .Some(hard_disk_of(place.checkout, mode)?) } else { .None }, launcher_script
+        settings: if keeps_the_defaults { .None } else { .Some(settings) }, hard_disk: if visit.hard_disk_of is .Some(mode) { .Some(hard_disk_of(place, mode)?) } else { .None }, launcher_script
     })
 }
 
@@ -77,10 +77,12 @@ priv fn other_xbe(checkout: str) -> Vec<u8> needs { std.sys.Fs } fails { core.Pr
     bytes
 }
 
-priv fn hard_disk_of(checkout: str, mode: values.Mode) -> str needs { std.sys.Fs } fails { core.Problem } {
-    let stage = host.stage.Stage.of(checkout, mode.name())?
+/// A later start of a mode can take the hard disk that the start before it left. The check is not over then, and its stage says so.
+priv fn hard_disk_of(place: recomp.check_mode.Place, mode: values.Mode) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let stage = host.stage.Stage.of(place.checkout, mode.name())?
     let folder = stage.hard_disk()
-    if stage.is_unfinished()? { fail core.Problem { why: "the last run of `recomp check ${mode.name()}` was cut off, so its hard disk in ${stage.folder()} proves nothing: run it again first" } }
+    let is_of_this_check = place.stage is .Some(own) && own.folder() == stage.folder()
+    if !is_of_this_check && stage.is_unfinished()? { fail core.Problem { why: "the last run of `recomp check ${mode.name()}` was cut off, so its hard disk in ${stage.folder()} proves nothing: run it again first" } }
     if !host.files.is_folder(folder)? { fail core.Problem { why: "no hard disk at $folder: run `recomp check ${mode.name()}` first" } }
     folder
 }
