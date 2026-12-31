@@ -1370,7 +1370,11 @@ int Scan(const fs::path& xbe_path, const fs::path& xdk, const fs::path& out, con
 
     uint16_t build = 0;
     fs::path dir = SignatureDir(x, xdk, build);
-    if (dir.empty()) return 1;
+    if (dir.empty()) {
+        std::fprintf(stderr, "no signatures to use: %s has no <build>/signatures.toml, or the XBE names no library\n",
+                     xdk.string().c_str());
+        return 1;
+    }
     SigFile sf;
     if (!LoadSigs(dir / "signatures.toml", sf)) return 1;
     std::fprintf(stderr, "  using %s\n", dir.string().c_str());
