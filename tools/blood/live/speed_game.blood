@@ -1,0 +1,133 @@
+namespace live.speed_game
+
+const SECOND: u64 = 1000000000
+const WAIT_S: u64 = 20
+const PAD_IS_THERE: str = "input: virtual pad attached"
+const BUILD_FILES: str = """
+    rule library
+      command = clang++ -shared $$in -o $$out
+    rule program
+      command = clang++ $$in -o $$out
+    build Game.so: library obj/x86_recomp.0.cpp.o
+    build Game: program obj/main.cpp.o
+
+    """
+
+pub struct Scene { pub folder: str, pub checkout: str, pub checker: str }
+
+@derive(Copy)
+pub enum Values { Urbz, Bustinout }
+
+@derive(Copy)
+pub enum FrameLimits { All, Few }
+
+pub fn tools(game: Values, limits: FrameLimits) -> live.blood_program.Program {
+    let name = match game { .Urbz => "urbz", .Bustinout => "bustinout" }
+    let of_the_limits = match limits { .All => "all_frame_limits", .Few => "few_frame_limits" }
+    live.blood_program.of_a_game("speed-$name-$of_the_limits", [
+        ("tests/speed/$name.blood", "tools/game/values.blood"),
+        ("tests/speed/parts.blood", "tools/game/parts.blood"),
+        ("tests/speed/$of_the_limits.blood", "tools/game/frame_limits.blood"),
+    ])
+}
+
+pub fn build(mut place: live.place.Place, game: Values, case: Option<str>, case_with_all_limits: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    live.cxx.compile(mut place, "host", ["-pthread"], ["tests/speed/host.cpp", "runtime/bridge/bridge.cpp"])?
+    let limits: Vec<FrameLimits> = if case is .Some(only) { [if only == case_with_all_limits { .All } else { .Few }] } else { [.All, .Few] }
+    for one in limits { tools(game, one).build(place.sdk)? }
+}
+
+const PHASE_OF_THE_TRIP: str = "address = 0x00321CF4\noffsets = [0x54, 0x8C]"
+
+priv struct State { name: str, place: str, op: str, value: str }
+
+priv fn State.text(s: State) -> str { "[${s.name}]\ntype = \"u32\"\n${s.place}\nop = \"${s.op}\"\nvalue = ${s.value}\n" }
+
+// But for title and in_play these are the states of https://github.com/julian-perge/bustinout-recomp, tools/states.toml
+priv fn states() -> str {
+    let all = [
+        State { name: "title", place: "address = 0x00012000", op: ">=", value: "1" },
+        State { name: "in_play", place: "address = 0x00012000", op: ">=", value: "2" },
+        State { name: "vehicle_trip", place: PHASE_OF_THE_TRIP, op: "==", value: "3" },
+        State { name: "vehicle_arrived", place: PHASE_OF_THE_TRIP, op: ">=", value: "5" },
+        State { name: "trip_destination", place: "address = 0x00310D3C", op: "!=", value: "0xFFFFFFFF" },
+        State { name: "live_dialogue", place: "address = 0x00322E8C", op: "!=", value: "0" },
+    ]
+    let texts: Vec<str> = []
+    for s in all { texts.push(s.text()) }
+    std.text.join(texts, "\n")
+}
+
+priv fn git(folder: str, words: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let all: Vec<str> = ["git", "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "advice.addEmbeddedRepo=false"]
+    all.append_cloned(words)
+    host.program.must(all, folder, [])?.trim()
+}
+
+priv fn commit_of(folder: str) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let _ = git(folder, ["init", "--quiet", "."])?
+    let _ = git(folder, ["add", "--all", "."])?
+    let _ = git(folder, ["commit", "--quiet", "--message", "a commit"])?
+    git(folder, ["rev-parse", "HEAD"])?
+}
+
+pub fn Scene.of(place: live.place.Place, name: str, tools: live.blood_program.Program) -> Scene needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = place.new_folder(name)?
+    let checkout = "$folder/checkout"
+    for (file, text) in [("sdk/sdk.cpp", "the sdk"), ("assets/default.xbe", "a made-up XBE"), ("tools/states.toml", states()), ("workspace.blood", ""), ("tools/game/values.blood", ""), (".gitignore", "/out/\n")] {
+        host.files.write("$checkout/$file", text)?
+    }
+    let sdk = commit_of("$checkout/sdk")?
+    let commit = commit_of(checkout)?
+    let built = host.ledger.build_folder(checkout)
+    host.files.copy(live.cxx.program(place, "host"), "$built/Game")?
+    host.files.write("$built/Game.so", "a library")?
+    host.files.write("$built/build.ninja", BUILD_FILES)?
+    let files: Vec<str> = []
+    for file in ["Game", "Game.so"] { files.push("built ${host.files.sha256("$built/$file")?} $file\n") }
+    host.files.write("$built/${core.ledger.NOTE}", "a compiler\nbuilt from commit $commit with sdk $sdk\nbuilt from a checkout without changes\n${std.text.join(files, "")}")?
+    Scene { folder, checkout, checker: tools.path(place.sdk) }
+}
+
+pub fn Scene.program(s: Scene) -> str { "${host.ledger.build_folder(s.checkout)}/Game" }
+
+pub fn Scene.call(s: Scene, words: Vec<str>, more: Vec<(str, str)>) -> host.program.Call {
+    let all: Vec<str> = [s.checker.clone(), "check"]
+    all.append_cloned(words)
+    let env: Vec<(str, str)> = [("HOME", s.folder.clone()), ("XDG_STATE_HOME", "${s.folder}/state"), (host.turn.OWNER, "")]
+    env.append_cloned(more)
+    host.program.Call { words: all, folder: s.checkout.clone(), env, limit_s: 180 }
+}
+
+pub fn shown(ended: host.program.Ended) -> str { std.text.fmt_quoted("${ended.stdout}${ended.stderr}") }
+
+pub fn wrong_lines(ended: host.program.Ended) -> str {
+    std.text.join([line.clone() for line in ended.stdout.lines() if line.starts_with("FAIL ") || line.starts_with("COULD NOT JUDGE ")], "; ")
+}
+
+pub fn has_line(ended: host.program.Ended, start: str, has: str) -> bool {
+    for line in ended.stdout.lines() { if line.starts_with(start) && line.contains(has) { return true } }
+    false
+}
+
+pub linear struct Game { priv child: std.sys.IoChild, pub pid: u64 }
+
+pub fn Scene.start_game(s: Scene, name: str, env: Vec<(str, str)>) -> Game needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = "${s.folder}/$name"
+    host.files.make_folder(folder)?
+    let all: Vec<(str, str)> = [("HOME", s.folder.clone()), ("XBE_BRIDGE", "1"), ("XBE_VIRTUAL_PAD", "pad.txt"), ("STAND_IN_PLAYS", "1")]
+    all.append_cloned(env)
+    let child = host.program.in_background(host.program.Call { words: [s.program()], folder: folder.clone(), env: all }, "$folder/run.log")?
+    let until = std.sys.Clock.now() + WAIT_S * SECOND
+    while !(host.files.read_text("$folder/run.log") ?? "").contains(PAD_IS_THERE) {
+        if std.sys.Clock.now() > until { child.abort(); fail core.Problem { why: "the stand-in game $name did not start" } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    let pid = child.pid().to_u64()
+    Game { child, pid }
+}
+
+pub fn Game.end(move g: Game) needs { std.sys.Process } {
+    let Game { child, pid: _ } = move g
+    child.abort()
+}

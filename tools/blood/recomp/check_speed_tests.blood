@@ -1,0 +1,94 @@
+namespace recomp.check_speed
+
+priv fn s(count: f64) -> values.Seconds { values.Seconds { count } }
+
+const NUMBER: values.GuestNumber = values.GuestNumber { kind: .U32, base: 0 }
+
+priv fn within(value: f64) -> values.Limit { values.Limit { value, direction: .Within, accepted: .NotAccepted, limits: "a" } }
+
+priv fn job() -> Job {
+    let camera = values.Camera {
+        caps: [60], ready: [], distance: NUMBER, nearest: NUMBER, yaw: NUMBER, free: [], target: .None, menu_is_open: [], menu: .Falls { number: NUMBER, button: .Down }
+        zoom: s(0.12), turn: s(0.5), menu_time: s(1.0), holds: 5, neutral: .Seconds(s(0.25))
+    }
+    let speed = values.Speed {
+        caps: [], hud: .Waited { hour: NUMBER, minute: NUMBER }, hud_runs: s(1.0), hud_within: s(1.0), hud_stands_still: s(1.0)
+        message: .State("a"), sound: NUMBER, averages: .Means, applied: .SettingsFile, camera: .Some(camera.clone())
+    }
+    let most = values.Limit { direction: .AtMost, ..within(10.0) }
+    let parts: Vec<(str, values.SpeedPart)> = [
+        ("caps", .CapSet), ("interruptions", .CameraInterruptions(most)), ("motion", .CameraMotion),
+        ("zoom", .CameraZoom(within(1.0))), ("turn", .CameraTurn(within(1.0))), ("menu", .CameraMenu(within(1.0))),
+    ]
+    let check = values.Check {
+        mode: .Speed
+        rows: [values.Row { id: name.clone(), judge: .Speed(part.clone()) } for (name, part) in parts]
+        visit: .Some(values.Visit { settings: "", switches: [], acts: [.Measure(speed.clone())] })
+    }
+    Job { check, speed, camera }
+}
+
+priv fn at(fps: f64, turn: f64) -> core.record.CameraAtCap { core.record.CameraAtCap { setting: 0, fps, zoom: 5.0, turn, menu_moves: 6.0, menu_held: .Some(1.0) } }
+
+priv fn seen(one: core.record.CameraAtCap) -> Seen { Seen { one, interruptions: 1, disturbed: [] } }
+
+priv fn text(seen: Seen, base: Option<core.record.CameraAtCap>) -> (str, u8) {
+    let report = judge(job(), seen, base, "MyGame")
+    (report.text(), report.exit_code())
+}
+
+test "without --base the camera must move, and its rates are not run" {
+    let (told, exit) = text(seen(at(60.0, 60.0)), .None)
+    assert exit == 0 && told.contains("VERDICT pass: 2 passed, 0 failed, 0 could not be judged, 3 not run")
+    assert told.contains("NOT RUN MyGame zoom: --base was not given") && !told.contains("caps")
+    let (still, failed) = text(seen(at(60.0, 0.0)), .None)
+    assert failed == 1 && still.contains("FAIL MyGame motion: ")
+}
+
+test "with --base each rate is within the step of one frame of the slower run" {
+    let (told, exit) = text(seen(at(144.0, 61.9)), .Some(at(60.0, 60.0)))
+    assert exit == 0 && told.contains("VERDICT pass: 5 passed")
+    assert told.contains("PASS MyGame turn: turn: 61.90 at 144 fps, 60.00 at 60 fps, one step is 2.00, 0.95 (within 1) steps apart")
+    assert told.contains("PASS MyGame interruptions: 1 interrupted holds of the camera (at most 10)")
+    let (faster, failed) = text(seen(at(144.0, 62.1)), .Some(at(60.0, 60.0)))
+    assert failed == 1 && faster.contains("FAIL MyGame turn: turn: 62.10 at 144 fps, 60.00 at 60 fps, one step is 2.00")
+}
+
+test "a camera beside a compiler could not be judged, and a failure still wins" {
+    let disturbed: Vec<core.record.Disturbance> = [core.record.Disturbance { at: 1.0, load: .None, programs: ["ninja"] }]
+    let (told, exit) = text(Seen { disturbed: disturbed.clone(), ..seen(at(60.0, 60.0)) }, .None)
+    assert exit == 3 && told.contains("COULD NOT JUDGE MyGame motion: a compiler or a game ran beside the measurement: ninja at 1 s")
+    assert text(Seen { disturbed, ..seen(at(60.0, 0.0)) }, .None).1 == 1
+}
+
+test "the numbers of --out come back with --base" {
+    let numbers = Numbers { fps: 60.0, zoom: 5.0, turn: 59.5, menu_moves: 6.0 }
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let file = "${dir.path()}/60.json"
+        defer std.r#test.TempDir.close_quiet(move dir)
+        host.files.write(file, "${std.json.encode(numbers)}\n")?
+        assert numbers_in(file)? == numbers
+        host.files.write(file, "{\"fps\": 60.0}")?
+        assert (try numbers_in(file)).is_err()
+    }
+}
+
+test "a base with a number that is not above 0 is refused with its file and its field" {
+    let good = Numbers { fps: 60.0, zoom: 5.0, turn: 59.5, menu_moves: 6.0 }
+    let wrong: Vec<(str, Numbers, str)> = [
+        ("fps", Numbers { fps: 0.0, ..good }, "0"), ("fps", Numbers { fps: -60.0, ..good }, "-60"), ("zoom", Numbers { zoom: 0.0, ..good }, "0"),
+        ("turn", Numbers { turn: -1.0, ..good }, "-1"), ("menu_moves", Numbers { menu_moves: 0.0, ..good }, "0"),
+    ]
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let file = "${dir.path()}/60.json"
+        defer std.r#test.TempDir.close_quiet(move dir)
+        for (field, numbers, shown) in wrong {
+            host.files.write(file, std.json.encode(numbers))?
+            assert (try numbers_in(file)) == .Err(core.Problem { why: "$file is no base for a camera: its $field is $shown, and not a number above 0" })
+        }
+        host.files.write(file, "{\"fps\": 1e999, \"zoom\": 5.0, \"turn\": 59.5, \"menu_moves\": 6.0}")?
+        assert (try numbers_in(file)) is .Err(problem) && problem.why.starts_with("$file ")
+    }
+}

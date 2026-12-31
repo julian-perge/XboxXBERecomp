@@ -647,21 +647,21 @@ priv fn library(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sy
             c.equal("status of the library", game.status()?.encode(), "{\"host\":\"bridge test\",\"pid\":${a.pid}}")
             let flag = host.bridge.Condition.of_state("flag_set", STATES, "states.toml")?
             a.tell("reset")?
-            let held = game.press([.A, .Up], host.bridge.Frames { count: 100 }, .Some(flag.clone()))?
+            let held = game.press([.A, .Up], values.Frames { count: 100 }, .Some(flag.clone()))?
             c.that(held == host.bridge.Held { frames: HOLD_FOR_FLAG, matched: true, value: .Some(1.0) }, "press of the library: $held")
-            let held = game.press([], host.bridge.Frames { count: 3 }, .None)?
+            let held = game.press([], values.Frames { count: 3 }, .None)?
             c.that(held == host.bridge.Held { frames: 3, matched: true, value: .None }, "a press of no button: $held")
             let never = host.bridge.Condition.written("u8@$FLAG==2")
-            let held = game.wait_frames(never, host.bridge.Frames { count: 4 })?
+            let held = game.wait_frames(never, values.Frames { count: 4 })?
             c.that(held == host.bridge.Held { frames: 4, matched: false, value: .Some(1.0) }, "a wait for 4 frames: $held")
             a.tell("frame us 1000")?
             let start = std.sys.Clock.now()
-            let held = game.wait_seconds(never, host.bridge.Seconds { count: 1.2 })?
+            let held = game.wait_seconds(never, values.Seconds { count: 1.2 })?
             let took = seconds_since(start)
             c.that(!held.matched && held.frames > 30 && took >= 1.2 && took < 4.0, "a wait for 1.2 s: $held after $took s")
             a.tell("frame us 16667")?
             let start = std.sys.Clock.now()
-            let held = game.wait_seconds(flag, host.bridge.Seconds { count: 60.0 })?
+            let held = game.wait_seconds(flag, values.Seconds { count: 60.0 })?
             c.that(held.matched && held.frames == 1 && seconds_since(start) < 4.0, "a wait of seconds for what is true: $held")
             let picture = game.frame("${at.home}/library.png")?
             c.that(picture.width == 3 && picture.height == 2 && is_picture("${at.home}/library.png")?, "the picture of the library: ${picture.path}")
@@ -674,7 +674,24 @@ priv fn library(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sy
 
 @derive(Copy)
 priv enum Part { Games, Stale, Log, Requests, SlowClient, Memory, Presses, Overlap, States, Frame, GameEnds, ClientEnds, PressWithoutFrames, FrameWithoutFrames, Answers, Library }
-const PARTS: [Part; 16] = [.PressWithoutFrames, .FrameWithoutFrames, .SlowClient, .Games, .Stale, .Log, .Requests, .Memory, .Presses, .Overlap, .States, .Frame, .GameEnds, .ClientEnds, .Answers, .Library]
+const PARTS: [(str, Part); 16] = [
+    ("a press without frames", .PressWithoutFrames),
+    ("a picture without frames", .FrameWithoutFrames),
+    ("a slow client", .SlowClient),
+    ("two games", .Games),
+    ("stale sessions", .Stale),
+    ("the log", .Log),
+    ("requests", .Requests),
+    ("memory", .Memory),
+    ("presses", .Presses),
+    ("two clients", .Overlap),
+    ("states", .States),
+    ("a picture", .Frame),
+    ("a game that ends in a picture", .GameEnds),
+    ("a client that ends in a picture", .ClientEnds),
+    ("answers of another program", .Answers),
+    ("the library", .Library),
+]
 
 priv fn checked(part: Part, at: At, vars: std.sys.EnvMap) -> live.checks.Checks needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
     let c = live.checks.Checks.new()
@@ -705,15 +722,19 @@ priv fn checked(part: Part, at: At, vars: std.sys.EnvMap) -> live.checks.Checks 
 
 pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
     let work = place.new_folder("work")?
-    let ats: Vec<At> = []
-    for i in 0..PARTS.len() {
-        let home = "$work/$i"
+    let started: Vec<(str, Part, At)> = []
+    for (name, part) in PARTS {
+        if !c.starts(name) { continue }
+        let home = "$work/${started.len()}"
         host.files.make_folder(home)?
-        ats.push(At { host: live.cxx.program(place, "host"), recomp: live.place.recomp()?, home })
+        started.push((name.clone(), part, At { host: live.cxx.program(place, "host"), recomp: live.place.recomp()?, home }))
     }
     let vars = std.sys.Env.snapshot()
-    let parts = std.tasks.for_n_bounded(PARTS.len(), PARTS.len()) { i => checked(PARTS[i], ats[i], vars) }
-    for part in parts { c.add(part) }
-    let all: Vec<host.bridge.Button> = [.A, .B, .X, .Y, .Black, .White, .Lt, .Rt, .Up, .Down, .Left, .Right, .Start, .Back, .Ls, .Rs]
+    if !started.is_empty() {
+        let parts = std.tasks.for_n_bounded(started.len(), started.len()) { i => checked(started[i].1, started[i].2, vars) }
+        for i in 0..started.len() { c.add_to(started[i].0, parts[i]) }
+    }
+    if !c.starts("the names of the buttons") { return }
+    let all: Vec<values.Button> = [.A, .B, .X, .Y, .Black, .White, .Lt, .Rt, .Up, .Down, .Left, .Right, .Start, .Back, .Ls, .Rs]
     c.equal("the names of the buttons", std.text.join([b.name() for b in all], ","), ALL_BUTTONS)
 }

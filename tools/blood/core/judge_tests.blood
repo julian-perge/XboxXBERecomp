@@ -1,0 +1,177 @@
+namespace core.judge
+
+layer Files(move files: Vec<(str, str)>): core.evidence.Evidence {
+    fn names() -> Vec<str> { [name.clone() for (name, _) in files] }
+    fn text(file: str) -> str fails { core.evidence.Absent } {
+        for (name, text) in files { if name == file { return text.clone() } }
+        fail core.evidence.Absent { field: file.clone() }
+    }
+    fn picture(file: str) -> image.Image fails { core.evidence.Absent } {
+        fail core.evidence.Absent { field: if [name.clone() for (name, _) in files].contains(file) { "picture in $file that can be read" } else { file.clone() } }
+    }
+}
+
+const LOG: str = """
+    [ 0.1] render thread: XBE_STATE_VERIFY compares each state
+    [ 0.2] perf: late frame 3: guest 98.0 ms, present 0.5 ms
+    [ 20.0] perf: per frame 9 draws (9 raw) | 34 shaders 39 psos this second, 0 stand-in draws 0 waits
+    [ 40.0] perf: late frame 2200: guest 79.5 ms, present 0.5 ms
+    """
+
+priv fn limit(value: f64, direction: values.Direction) -> values.Limit { values.Limit { value, direction, accepted: .NotAccepted, limits: "a" } }
+
+priv fn borders() -> values.FrameBorders {
+    values.FrameBorders { loading_from: "load", play_from: "no_overlay", closed_at: "closed", end_at: "end", not_judged: limit(60.0, .AtMost), span: limit(60.0, .AtLeast) }
+}
+
+priv fn play(longest_ms: f64) -> values.Judge {
+    .LateFrames { part: .Play, limits: values.FrameLimits { late_in_span: .None, late: .None, longest_ms: .Some(limit(longest_ms, .Below)), warn_from_ms: 0.0 }, borders: borders() }
+}
+
+priv fn criterion(id: str, judge: values.Judge) -> values.Row { values.Row { id: id.clone(), judge: judge.clone() } }
+
+pub fn run() -> values.Run {
+    let second = values.Seconds { count: 1.0 }
+    let frame = values.Frames { count: 1 }
+    values.Run {
+        stop: values.PerSystem { macos: .Terminate(second), windows: .Terminate(second), linux: .Terminate(second) }
+        crash_words: values.PerSystem { macos: "a", windows: "a", linux: "a" }
+        taken_out: values.PerSystem { macos: .Names([]), windows: .Names([]), linux: .Names([]) }
+        shader_cache: values.PerSystem { macos: .Cold, windows: .Cold, linux: .Cold }
+        kept_captures: values.PerSystem { macos: .All, windows: .All, linux: .All }
+        log: values.PerSystem { macos: .Output("run.log"), windows: .Output("run.log"), linux: .Output("run.log") }
+        icon_lines: values.PerSystem { macos: [], windows: [], linux: [] }
+        pace: values.Pace { connect: second, press: frame, gap_after_tap: second, slice_after_press: frame, slice_in_wait: frame, cuts_last_slice_to_the_limit: true }
+    }
+}
+
+priv fn game_with(rows: Vec<values.Row>) -> values.Game {
+    values.Game {
+        program: "Game", title: "", repo: "", app: values.App { name: "", identifier: "" }, xbe: values.Xbe { sha1: "", also_accepted: [] }, env_prefix: "",
+        modes: values.PerSystem { macos: [], windows: [], linux: [] }, walks_per_round: values.PerSystem { macos: .None, windows: .None, linux: .None }, limits: [], places: [],
+        run: .Some(run()), checks: values.PerSystem { macos: [], windows: [], linux: [values.Check { mode: .Household, rows: rows.clone() }] },
+    }
+}
+
+priv fn call(at: f64, words: str, reply: str) -> core.record.Call { core.record.Call { at, took: 0.0, words: words.split(" "), reply: reply.clone(), is_answer: true } }
+
+priv fn start(name: str) -> core.record.Start {
+    core.record.Start {
+        log: .Some("$name.log")
+        calls: .Some([call(0.0, "status", "{\"uptime_s\": 0.0}"), call(30.0, "wait --until no_overlay --frames 600", "{\"frames\": 2, \"matched\": true}")])
+        marks: .Some([core.record.Mark { name: "load", log_line: 2, at: 1.0 }, core.record.Mark { name: "closed", log_line: 4, at: 41.0 }, core.record.Mark { name: "end", log_line: 4, at: 42.0 }])
+        ..core.record.Start.with_nothing(name)
+    }
+}
+
+priv fn record_of(starts: Vec<core.record.Start>) -> core.record.Record {
+    core.record.Record { version: core.record.VERSION, writer: .Driver, mode: .Household, system: .Linux, game: "Game", options: [], made: .None, build: .None, starts: starts.clone() }
+}
+
+priv fn judged(rows: Vec<values.Row>, starts: Vec<core.record.Start>) -> Judged fails { core.Problem } {
+    provide { Files([("first.log", LOG.clone()), ("second.log", LOG.replace("79.5", "9.5")), ("cut.png", "")]) } { record(game_with(rows), record_of(starts))? }
+}
+
+priv fn outcomes(j: Judged) -> Vec<str> { ["${one.word} ${one.criterion}: ${one.text}" for one in j.report.record().outcomes] }
+
+test "each criterion has its line, and the late frames are told" {
+    let got = judged([criterion("household.play", play(66.7)), criterion("household.waits", .Waits { limit: limit(0.0, .AtMost), borders: borders() }), criterion("household.marks", .StateMarks), criterion("household.logged", .LateFramesLogged(borders()))], [start("first")])?
+    assert outcomes(got) == [
+        "FAIL household.play: frames on time: play: the longest 80.0 ms (below 66.7 ms): frame 2200 80.0 ms",
+        "PASS household.waits: 0 waits (at most 0), counted in 1 seconds of the log",
+        "PASS household.marks: no change without a mark in 4 lines of the log",
+        "PASS household.logged: 2 late frames in the log",
+    ]
+    assert got.told == [
+        "late frames, menus: 0", "late frames, loading screen: 0", "late frames, play: 1, the longest frame 2200 80.0 ms",
+        "shader cache (0 compiled is a warm one): 34 shaders compiled",
+    ]
+}
+
+test "a build passes with 0 only, and one that did not run is not judged" {
+    let game = game_with([criterion("household.exit", .BuildExit)])
+    let cases: Vec<(Option<u64>, str)> = [
+        (.Some(0), "PASS household.exit: exit code 0"),
+        (.Some(7), "FAIL household.exit: ./build.sh exited 7"),
+        (.None, "COULD NOT JUDGE household.exit: the record has no exit code of the build"),
+    ]
+    for (exit, wanted) in cases {
+        let built = core.record.Record { build: .Some(core.record.Build { exit, xbe_sha1: .None, program: .None }), ..record_of([start("first")]) }
+        let got = provide { Files([("first.log", LOG)]) } { record(game, built)? }
+        assert outcomes(got) == [wanted.clone()]
+    }
+}
+
+test "a late frame that fails nothing is a warning" {
+    let got = judged([criterion("household.play", play(80.1))], [start("first")])?
+    assert outcomes(got) == ["PASS household.play: the longest 80.0 ms (below 80.1 ms)"]
+    assert got.told.contains("WARN: frames on time: play: frame 2200 80.0 ms")
+}
+
+test "a field that the record does not have is not judged, and never passes" {
+    let whole = start("first")
+    let cases: Vec<(core.record.Start, str)> = [
+        (core.record.Start { log: .None, ..whole.clone() }, "log of the game"),
+        (core.record.Start { log: .Some("gone.log"), ..whole.clone() }, "log of the game"),
+        (core.record.Start { calls: .None, ..whole.clone() }, "calls of the bridge"),
+        (core.record.Start { marks: .None, ..whole }, "marks of a walk"),
+    ]
+    for (one, field) in cases {
+        let got = judged([criterion("household.play", play(66.7))], [one.clone()])?
+        assert outcomes(got) == ["COULD NOT JUDGE household.play: the record has no $field"]
+        assert got.report.exit_code() == 3 && got.told == ["late frames: not counted, the record has no $field"]
+    }
+}
+
+test "a picture that is not there or is cut is not judged" {
+    let picture = core.record.Picture { name: "a", file: "cut.png", taken_as: .Bridge, draws: .None, draw_count: .None, shown: .None }
+    let with = core.record.Start { pictures: [picture.clone(), core.record.Picture { name: "b", file: "gone.png", ..picture }], ..start("first") }
+    assert outcomes(judged([criterion("household.a", .PictureExists("a")), criterion("household.b", .PictureExists("b")), criterion("household.c", .PictureExists("c"))], [with])?) == [
+        "COULD NOT JUDGE household.a: the record has no picture in cut.png that can be read",
+        "COULD NOT JUDGE household.b: the record has no gone.png",
+        "COULD NOT JUDGE household.c: the record has no picture `c`",
+    ]
+}
+
+test "a row must hold in each start that it names" {
+    let both = values.Row { starts: ["second", "first"], ..criterion("household.play", play(66.7)) }
+    assert outcomes(judged([both.clone()], [start("first"), start("second")])?) == ["FAIL household.play: start first: frames on time: play: the longest 80.0 ms (below 66.7 ms): frame 2200 80.0 ms"]
+    assert outcomes(judged([both.clone()], [start("second")])?) == ["COULD NOT JUDGE household.play: start first: the record has no start `first`"]
+    assert outcomes(judged([values.Row { judge: play(80.1), ..both }], [start("first"), start("second")])?) == ["PASS household.play: start second: the longest 10.0 ms (below 80.1 ms); start first: the longest 80.0 ms (below 80.1 ms)"]
+}
+
+test "a pass of a disturbed run is not judged, and a failure stays one" {
+    let disturbed = core.record.Start { disturbed: .Some([core.record.Disturbance { at: 7.0, load: .None, programs: ["clang"] }]), ..start("first") }
+    let got = outcomes(judged([criterion("household.marks", .StateMarks), criterion("household.play", play(66.7))], [disturbed])?)
+    assert got[0].starts_with("COULD NOT JUDGE household.marks: a compiler or a game ran beside the measurement: clang")
+    assert got[1].starts_with("FAIL household.play: ")
+}
+
+test "a row that names no start compared nothing" {
+    assert outcomes(judged([values.Row { starts: [], ..criterion("household.marks", .StateMarks) }], [start("first")])?) == ["FAIL household.marks: it compared nothing"]
+}
+
+test "a row that is only told is not run, and only where its row allows it" {
+    let told = criterion("household.late_frames", .LateFramesToldOnly(borders()))
+    let allowed = judged([values.Row { may_skip: .Some(.NoLimitForLateFrames), ..told.clone() }], [start("first")])?
+    assert outcomes(allowed) == ["NOT RUN household.late_frames: no limit is accepted for the late frames on this system"] && allowed.told.len() == 4
+    assert outcomes(judged([told], [start("first")])?) == ["FAIL household.late_frames: it must run here: no limit is accepted for the late frames on this system"]
+}
+
+test "a criterion that stands twice fails" {
+    assert judged([criterion("household.marks", .StateMarks), criterion("household.marks", .StateMarks)], [start("first")])?.report.exit_code() == 1
+}
+
+test "a row without a judge is not judged" {
+    assert outcomes(judged([criterion("household.walk", .Later("each state in time"))], [start("first")])?) == ["COULD NOT JUDGE household.walk: no judge is written yet for: each state in time"]
+}
+
+test "a record of another game, mode or system is refused" {
+    provide { Files([]) } {
+        let game = game_with([criterion("household.marks", .StateMarks)])
+        let of_the_game = record_of([])
+        assert (try record(game, core.record.Record { game: "Other", ..of_the_game.clone() })) is .Err(problem) && problem.why == "the record is of Other, not of Game"
+        assert (try record(game, core.record.Record { mode: .City, ..of_the_game.clone() })) is .Err(problem) && problem.why == "Game has no mode city on Linux"
+        assert (try record(game, core.record.Record { system: .Macos, ..of_the_game })) is .Err(problem) && problem.why == "Game has no mode household on macOS"
+    }
+}

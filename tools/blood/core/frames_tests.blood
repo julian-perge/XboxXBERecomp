@@ -1,0 +1,335 @@
+namespace core.frames
+
+priv fn limit(value: f64, direction: values.Direction) -> values.Limit { values.Limit { value, direction, accepted: .NotAccepted, limits: "a" } }
+
+priv fn below(value: f64) -> Option<values.Limit> { .Some(limit(value, .Below)) }
+
+const JUDGED: Vec<values.FramePart> = [.Menus, .Loading, .Play]
+
+priv fn borders(rows_from: Option<str>) -> values.FrameBorders {
+    values.FrameBorders { loading_from: "load", play_from: "no_overlay", closed_at: "closed", rows_from: rows_from.clone(), end_at: "end", not_judged: limit(60.0, .AtMost), span: span() }
+}
+
+priv fn span() -> values.Limit { limit(60.0, .AtLeast) }
+
+priv fn limits(part: values.FramePart) -> values.FrameLimits {
+    match part {
+        .Play => values.FrameLimits { late_in_span: below(5.0), late: below(6.0), longest_ms: below(66.7), warn_from_ms: 0.0 },
+        .Loading => values.FrameLimits { late_in_span: below(5.0), late: .None, longest_ms: below(1000.0), warn_from_ms: 66.7 },
+        _ => values.FrameLimits { late_in_span: below(5.0), late: .None, longest_ms: .None, warn_from_ms: 66.7 },
+    }
+}
+
+@derive(Copy, Eq, Show)
+priv struct Frame { number: u64, ms: f64 }
+
+const FPS: f64 = 60.0
+const WALK: u64 = 900
+const MENUS: u64 = 1000
+const LOAD: u64 = 1800
+const LOADING: u64 = 1900
+const NO_OVERLAY: u64 = 2100
+const PLAY: u64 = 2200
+const CLOSED: u64 = 2520
+const END: u64 = 3780
+const AFTER_END: u64 = 3900
+const CALL_RETURNS_LATE_S: f64 = 0.2
+
+priv fn frame(number: u64, ms: f64) -> Vec<Frame> { [Frame { number, ms }] }
+
+priv fn spread(first: u64, last: u64, count: u64) -> Vec<Frame> { [Frame { number: first + (last - first) * n / (count - 1), ms: 30.0 } for n in 0..count] }
+
+priv struct Run {
+    late: Vec<Frame>
+    walk: u64 = WALK
+    rows: Option<u64> = .None
+    perf: str = "893 stand-in draws 0 waits"
+    status: Option<str> = .None
+    no_overlay: str = "{\"frames\": 9, \"matched\": true, \"value\": 0}"
+}
+
+priv fn started_late(others: Vec<Frame>) -> Run {
+    let late = frame(3, 98.5)
+    late.append_cloned(others)
+    Run { late }
+}
+
+priv fn seconds(frame: u64) -> f64 { frame.to_f64() / FPS }
+
+priv struct Event { frame: u64, text: str }
+
+priv fn Run.log(r: Run) -> Vec<core.log.Line> {
+    let events = [Event { frame: one.number, text: "perf: late frame ${one.number}: guest ${std.text.fmt_f64_fixed(one.ms - 0.5, 1)} ms, present 0.5 ms" } for one in r.late]
+    events.push(Event { frame: PLAY, text: "perf: per frame 2080 draws (2080 raw) | 0 shaders 0 psos, ${r.perf}" })
+    events.sort_by() { (a: Event, b: Event) -> Ordering => a.frame.cmp(b.frame) }
+    core.log.lines(std.text.join(["[${std.text.fmt_f64_fixed(seconds(one.frame), 3)}] ${one.text}" for one in events], "\n"))
+}
+
+priv fn mark(name: str, frame: u64, log: Vec<core.log.Line>) -> core.record.Mark {
+    core.record.Mark { name: name.clone(), log_line: core.log.line_at(log, seconds(frame) - 0.001), at: seconds(frame) }
+}
+
+priv fn call(words: str, at: f64, took: f64, reply: str) -> core.record.Call { core.record.Call { at, took, words: words.split(" "), reply: reply.clone(), is_answer: true } }
+
+priv fn matched(frames: u64) -> str { "{\"frames\": $frames, \"matched\": true, \"value\": 0}" }
+
+priv fn Run.start(r: Run) -> core.record.Start {
+    let log = r.log()
+    let marks: Vec<core.record.Mark> = [mark("load", LOAD, log),mark("closed", CLOSED, log), mark("end", END, log)]
+    if r.rows is .Some(rows) { marks.push(mark("rows", rows, log)) }
+    let answered = seconds(r.walk)
+    let late = CALL_RETURNS_LATE_S - (answered - 0.5)
+    let calls: Vec<core.record.Call> = [
+        call("status",answered + late - 0.24, 0.24, r.status ?? "{\"game\": \"simsbo\", \"uptime_s\": $answered, \"frames\": ${r.walk}}"),
+        call("wait --until household_loaded --frames 150", seconds(NO_OVERLAY) - 0.3 + late - 1.5, 1.5, matched(90)),
+        call("wait --until no_overlay --frames 600", seconds(NO_OVERLAY) + late - 0.35, 0.35, r.no_overlay),
+        call("status", seconds(CLOSED) + late - 0.24, 0.24, "{\"game\": \"simsbo\", \"uptime_s\": ${seconds(CLOSED)}, \"frames\": $CLOSED}"),
+    ]
+    core.record.Start { calls: .Some(calls), marks: .Some(marks), ..core.record.Start.with_nothing("first") }
+}
+
+priv fn Run.borders(r: Run) -> values.FrameBorders { borders(if r.rows.is_some() { .Some("rows") } else { .None }) }
+
+priv fn Run.late_frames(r: Run) -> Vec<Late> fails { core.evidence.Absent } { late(r.start(), r.log(), r.borders())? }
+
+@derive(Eq, Show)
+priv struct Seen { word: str, text: str }
+
+priv fn seen(late: Vec<Late>, others: Vec<core.Verdict>) -> Seen {
+    let all = [one.must_say() for one in others]
+    let warned: Vec<str> = []
+    for part in JUDGED {
+        all.push(judge(late, part, limits(part), span()).must_say())
+        warned.append_cloned(warnings(late, part, limits(part), span()))
+    }
+    let why = [failure(one) for one in all if one is .Fail(_)]
+    if !why.is_empty() { return Seen { word: "FAIL", text: std.text.join(why, "\n") } }
+    Seen { word: if warned.is_empty() { "PASS" } else { "WARN" }, text: std.text.join(warned, "\n") }
+}
+
+priv fn failure(verdict: core.Verdict) -> str { if verdict is .Fail(why) { why.clone() } else { "" } }
+
+priv fn Run.judged(r: Run) -> Seen fails { core.evidence.Absent } {
+    let late = r.late_frames()?
+    seen(late, [judge_logged(late), judge_waits(r.start(), r.log(), limit(0.0, .AtMost), r.borders())?])
+}
+
+priv struct Case { name: str, want: str, late: Vec<Frame> }
+
+priv fn check(cases: Vec<Case>, part: str) fails { core.evidence.Absent } {
+    for one in cases {
+        let run = started_late(one.late)
+        let got = run.judged()?
+        assert "${one.name}: ${got.word}" == "${one.name}: ${one.want}"
+        assert got.word == "PASS" || got.text.contains("frames on time: $part: ")
+        let most = one.late[0]
+        for late in one.late { if late.ms > most.ms { most = late } }
+        assert told(run.late_frames()?).contains("late frames, $part: ${one.late.len()}, the longest frame ${most.number} ${std.text.fmt_f64_fixed(most.ms, 1)} ms")
+    }
+}
+
+test "the menus at each border" {
+    check([
+        Case { name: "4 in 60", want: "PASS", late: spread(MENUS, MENUS + 59, 4) },
+        Case { name: "5 in 60", want: "FAIL", late: spread(MENUS, MENUS + 59, 5) },
+        Case { name: "5 in 61", want: "PASS", late: spread(MENUS, MENUS + 60, 5) },
+        Case { name: "66.6 ms", want: "PASS", late: frame(MENUS, 66.6) },
+        Case { name: "66.7 ms", want: "WARN", late: frame(MENUS, 66.7) },
+        Case { name: "1000 ms", want: "WARN", late: frame(MENUS, 1000.0) },
+    ], "menus")?
+}
+
+test "the loading screen at each border" {
+    check([
+        Case { name: "4 in 60", want: "PASS", late: spread(LOADING, LOADING + 59, 4) },
+        Case { name: "5 in 60", want: "FAIL", late: spread(LOADING, LOADING + 59, 5) },
+        Case { name: "5 in 61", want: "PASS", late: spread(LOADING, LOADING + 60, 5) },
+        Case { name: "66.6 ms", want: "PASS", late: frame(LOADING, 66.6) },
+        Case { name: "66.7 ms", want: "WARN", late: frame(LOADING, 66.7) },
+        Case { name: "999.9 ms", want: "WARN", late: frame(LOADING, 999.9) },
+        Case { name: "1000 ms", want: "FAIL", late: frame(LOADING, 1000.0) },
+    ], "loading screen")?
+}
+
+test "play at each border" {
+    check([
+        Case { name: "1", want: "WARN", late: frame(PLAY, 25.1) },
+        Case { name: "4 in 60", want: "WARN", late: spread(PLAY, PLAY + 59, 4) },
+        Case { name: "5 in 60", want: "FAIL", late: spread(PLAY, PLAY + 59, 5) },
+        Case { name: "5 in 61", want: "WARN", late: spread(PLAY, PLAY + 60, 5) },
+        Case { name: "5 on both sides of A on the message", want: "WARN", late: spread(PLAY, END - 1, 5) },
+        Case { name: "6 on both sides of A on the message", want: "FAIL", late: spread(PLAY, END - 1, 6) },
+        Case { name: "66.6 ms", want: "WARN", late: frame(PLAY, 66.6) },
+        Case { name: "66.7 ms", want: "FAIL", late: frame(PLAY, 66.7) },
+        Case { name: "66.7 ms in the last frame", want: "FAIL", late: frame(END - 1, 66.7) },
+    ], "play")?
+}
+
+test "a frame of 80 ms in play fails by its rule" {
+    assert started_late(frame(PLAY, 80.0)).judged()? == Seen { word: "FAIL", text: "frames on time: play: the longest 80.0 ms (below 66.7 ms): frame 2200 80.0 ms" }
+}
+
+test "a part in time says its frames beside each of its limits" {
+    let late = started_late(spread(PLAY, PLAY + 60, 5)).late_frames()?
+    assert judge(late, .Play, limits(.Play), span()).text() == "4 late frames in 60 frames (below 5), 5 late frames (below 6), the longest 30.0 ms (below 66.7 ms)"
+    assert judge(late, .Menus, limits(.Menus), span()).text() == "0 late frames in 60 frames (below 5)"
+    assert judge(late, .Loading, limits(.Loading), span()).text() == "0 late frames in 60 frames (below 5), the longest 0.0 ms (below 1000 ms)"
+}
+
+test "each broken limit of a part is named" {
+    let got = started_late([Frame { number: PLAY + n, ms: 70.0 } for n in 0..12]).judged()?
+    let listed = "${std.text.join(["frame ${PLAY + n} 70.0 ms" for n in 0..10], ", ")} and 2 more"
+    assert got.text == "frames on time: play: 12 late frames in 60 frames (below 5): $listed; frames on time: play: 12 late frames (below 6): $listed; frames on time: play: the longest 70.0 ms (below 66.7 ms): $listed"
+}
+
+test "no late frame in a judged part passes with a count of each" {
+    let run = started_late([])
+    assert run.judged()? == Seen { word: "PASS", text: "" }
+    assert told(run.late_frames()?) == ["late frames, menus: 0", "late frames, loading screen: 0", "late frames, play: 0"]
+}
+
+test "a span of 60 frames stays in one part" {
+    let late = spread(LOAD - 20, LOAD - 1, 3)
+    late.append_cloned(spread(LOAD, LOAD + 20, 3))
+    assert started_late(late).judged()?.word == "PASS"
+}
+
+test "play begins when no_overlay holds and not at the next step" {
+    let before = started_late(frame(NO_OVERLAY - 24, 95.5)).judged()?
+    assert before.word == "WARN" && before.text.starts_with("WARN: frames on time: loading screen: frame ${NO_OVERLAY - 24} ")
+    let after = started_late(frame(NO_OVERLAY + 3, 95.5)).judged()?
+    assert after.word == "FAIL" && after.text.contains("frames on time: play: ")
+}
+
+test "the first 60 frames are listed only" {
+    let early = Run { late: [Frame { number, ms: 900.0 } for number in 3..61], walk: 0 }
+    assert early.judged()?.word == "PASS"
+    assert early.late_frames()?[57] == Late { frame: 60, ms: 900.0, part: .First }
+    assert Run { late: [Frame { number, ms: 30.0 } for number in 57..65], walk: 0 }.judged()?.word == "PASS"
+    assert Run { late: [Frame { number, ms: 30.0 } for number in 57..66], walk: 0 }.judged()?.word == "FAIL"
+}
+
+test "the intro before the walk counts as menus" {
+    let got = started_late(spread(WALK - 60, WALK - 1, 5)).judged()?
+    assert got.word == "FAIL" && got.text.starts_with("frames on time: menus: ")
+}
+
+test "display rows after the walk do not count" {
+    let run = started_late([Frame { ms: 290.0, ..one } for one in spread(END, AFTER_END, 7)])
+    assert run.judged()?.word == "PASS"
+    assert [one for one in run.late_frames()? if one.part is .Rows].len() == 7
+}
+
+test "display rows before A closes the message are not play" {
+    let rows = CLOSED - 100
+    let late: Vec<Frame> = [Frame { number: rows - 1, ms: 30.0 }, Frame { number: rows, ms: 290.0 }, Frame { number: CLOSED - 1, ms: 290.0 }, Frame { number: CLOSED, ms: 31.0 }, Frame { number: END, ms: 290.0 }]
+    let run = Run { rows: .Some(rows), ..started_late(late) }
+    assert run.late_frames()? == [
+        Late { frame: 3, ms: 98.5, part: .First }, Late { frame: rows - 1, ms: 30.0, part: .Play }, Late { frame: rows, ms: 290.0, part: .Rows },
+        Late { frame: CLOSED - 1, ms: 290.0, part: .Rows }, Late { frame: CLOSED, ms: 31.0, part: .Play }, Late { frame: END, ms: 290.0, part: .End },
+    ]
+}
+
+test "play keeps its limits when rows stand before the closed message" {
+    let rows = CLOSED - 100
+    let cases: Vec<(f64, str)> = [(52.7, "WARN"), (66.7, "FAIL")]
+    for (ms, want) in cases {
+        let run = Run { rows: .Some(rows), perf: "", ..started_late([Frame { number: PLAY, ms }, Frame { number: rows, ms: 290.0 }]) }
+        assert seen(run.late_frames()?, []).word == want
+    }
+}
+
+test "a draw that waits fails, and so does a log without a count of waits" {
+    let waits = Run { perf: "893 stand-in draws 1 waits", ..started_late([]) }.judged()?
+    assert waits.word == "FAIL" && waits.text.starts_with("frames on time: 1 waits (at most 0): ")
+    let uncounted = Run { perf: "", ..started_late([]) }.judged()?
+    assert uncounted.word == "FAIL" && uncounted.text.starts_with("frames on time: the log has no 'stand-in draws ... waits' count")
+}
+
+priv fn between(from_line: u64, to_line: u64) -> core.record.Start {
+    core.record.Start { marks: .Some([core.record.Mark { name: "load", log_line: from_line, at: 0.0 }, core.record.Mark { name: "end", log_line: to_line, at: 0.0 }]), ..core.record.Start.with_nothing("first") }
+}
+
+test "a wait before the load of the household and after the end does not count" {
+    let log = core.log.lines(std.text.join(["[ 1.0] perf: per frame 9 draws (9 raw), 0 stand-in draws $waits waits" for waits in ["5", "0", "5"]], "\n"))
+    assert judge_waits(between(1, 2), log, limit(0.0, .AtMost), borders(.None))? == core.Verdict.passed(1).saw("0 waits (at most 0), counted in 1 seconds of the log")
+    assert judge_waits(between(0, 2), log, limit(0.0, .AtMost), borders(.None))? is .Fail(_)
+    assert judge_waits(between(1, 3), log, limit(0.0, .AtMost), borders(.None))? is .Fail(_)
+}
+
+test "a log with no late frame line fails" {
+    let got = Run { late: [] }.judged()?
+    assert got.word == "FAIL" && got.text.contains("frames on time: the log has no 'perf: late frame' line")
+}
+
+test "a part without a limit compares nothing" {
+    assert judge([Late { frame: 9, ms: 30.0, part: .Play }], .Play, values.FrameLimits { late_in_span: .None, late: .None, longest_ms: .None, warn_from_ms: 0.0 }, span()) == .passed(0)
+}
+
+test "calls that do not say when play began are absent, and no pass" {
+    for run in [Run { status: .Some("{\"game\": \"simsbo\", \"frames\": 13}"), ..started_late([]) }, Run { no_overlay: "{\"frames\": 600, \"matched\": false}", ..started_late([]) }] {
+        let refused = try run.late_frames()
+        assert refused is .Err(absent) && absent.field.starts_with("time at which play began")
+    }
+    let start = started_late([]).start()
+    for name in ["load", "closed", "end"] {
+        let without = core.record.Start { marks: .Some([mark.clone() for mark in start.marks ?? [] if mark.name != name]), ..start.clone() }
+        assert (try late(without, [], borders(.None))) == .Err(core.evidence.Absent { field: "mark `$name`" })
+    }
+}
+
+priv struct Recorded { status_took: f64, uptime: f64, loaded_began: f64, loaded_frames: u64, wait_began: f64, wait_took: f64, wait_frames: u64, late_at: f64, late_frame: u64, late_ms: f64 }
+
+// The Direct3D 12 runs of https://github.com/julian-perge/bustinout-recomp/issues/126
+const BESIDE_A_BUILD: Vec<Recorded> = [
+    Recorded { status_took: 0.17, uptime: 1.178, loaded_began: 33.23, loaded_frames: 77, wait_began: 34.75, wait_took: 0.37, wait_frames: 1, late_at: 36.093, late_frame: 2100, late_ms: 91.2 },
+    Recorded { status_took: 0.15, uptime: 1.155, loaded_began: 33.29, loaded_frames: 74, wait_began: 34.84, wait_took: 0.36, wait_frames: 1, late_at: 36.174, late_frame: 2105, late_ms: 85.9 },
+    Recorded { status_took: 0.14, uptime: 1.354, loaded_began: 33.54, loaded_frames: 68, wait_began: 34.97, wait_took: 0.37, wait_frames: 1, late_at: 36.518, late_frame: 2123, late_ms: 87.7 },
+]
+const ON_A_QUIET_PC: Vec<Recorded> = [
+    Recorded { status_took: 0.18, uptime: 1.185, loaded_began: 32.26, loaded_frames: 69, wait_began: 33.60, wait_took: 0.21, wait_frames: 2, late_at: 34.891, late_frame: 2034, late_ms: 46.5 },
+    Recorded { status_took: 0.17, uptime: 1.167, loaded_began: 32.21, loaded_frames: 70, wait_began: 33.56, wait_took: 0.23, wait_frames: 3, late_at: 34.864, late_frame: 2031, late_ms: 48.8 },
+    Recorded { status_took: 0.14, uptime: 1.337, loaded_began: 32.08, loaded_frames: 71, wait_began: 33.46, wait_took: 0.21, wait_frames: 2, late_at: 34.943, late_frame: 2034, late_ms: 51.7 },
+]
+
+priv fn Recorded.judged(r: Recorded) -> Seen fails { core.evidence.Absent } {
+    let log = core.log.lines("[    0.982] perf: late frame 3: guest 45.5 ms, present 0.1 ms\n[${r.late_at}] perf: late frame ${r.late_frame}: guest ${r.late_ms} ms, present 0.0 ms")
+    let calls: Vec<core.record.Call> = [
+        call("status",0.0, r.status_took, "{\"uptime_s\": ${r.uptime}, \"frames\": 13}"),
+        call("press a --frames 8 --until household_loaded", 31.7, 0.33, "{\"frames\": 8, \"matched\": false, \"value\": 0}"),
+        call("wait --until household_loaded --frames 150", r.loaded_began, r.wait_began - r.loaded_began, matched(r.loaded_frames)),
+        call("wait --until no_overlay --frames 600", r.wait_began, r.wait_took, matched(r.wait_frames)),
+    ]
+    let marks: Vec<core.record.Mark> = [core.record.Mark { name: "load", log_line: 1, at: 0.0 }, core.record.Mark { name: "closed", log_line: 2, at: 0.0 }, core.record.Mark { name: "end", log_line: 2, at: 0.0 }]
+    seen(late(core.record.Start { calls: .Some(calls), marks: .Some(marks), ..core.record.Start.with_nothing("first") }, log, borders(.None))?, [])
+}
+
+test "the first frame of the household is play beside a build" {
+    for run in BESIDE_A_BUILD {
+        let got = run.judged()?
+        assert got.word == "FAIL" && got.text.contains("frames on time: play: the longest ") && got.text.contains(" ms (below 66.7 ms): frame ")
+    }
+}
+
+test "the first frame of the household warns on a quiet PC" {
+    for run in ON_A_QUIET_PC {
+        let got = run.judged()?
+        assert got.word == "WARN" && got.text.contains("WARN: frames on time: play: frame ${run.late_frame} ")
+    }
+}
+
+test "a frame before the wait is play when the state held already" {
+    let run = BESIDE_A_BUILD[0]
+    let before_the_wait = Recorded { late_at: run.wait_began + run.uptime - run.status_took - 0.02, ..run }
+    assert before_the_wait.judged()?.text.contains("frames on time: play: ")
+    let both_held = Recorded { loaded_began: 35.13, loaded_frames: 1, wait_began: 35.40, ..run }
+    let got = both_held.judged()?
+    assert got.word == "FAIL" && got.text.contains("frames on time: play: ")
+}
+
+test "a change of draw state with no mark fails, and so does a log that never checked" {
+    let on = "[ 0.1] render thread: XBE_STATE_VERIFY compares each state"
+    assert judge_state_marks(core.log.lines("$on\n[ 0.2] a")) == core.Verdict.passed(2).saw("no change without a mark in 2 lines of the log")
+    assert judge_state_marks(core.log.lines("[ 0.2] a")) is .Fail(why) && why.contains("XBE_STATE_VERIFY")
+    assert judge_state_marks(core.log.lines("$on\n[ 0.2] d3d: state 7 changed with no mark")) == .Fail("1 log lines name a change of draw state with no mark: d3d: state 7 changed with no mark")
+}

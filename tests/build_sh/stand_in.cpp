@@ -7,7 +7,9 @@
 #include <vector>
 
 #ifdef _WIN32
+#define NOMINMAX
 #include <process.h>
+#include <windows.h>
 #else
 #include <unistd.h>
 #endif
@@ -30,6 +32,16 @@ constexpr int kFailsAsAsked = 7;
 std::string Var(const char* name) {
     const char* value = std::getenv(name);
     return value ? value : "";
+}
+
+// CMake starts a compiler in a folder with a space by its 8.3 name, such as CLANG_~1.EXE, on a disk that has them.
+fs::path WithLongName(const fs::path& program) {
+#ifdef _WIN32
+    std::wstring name(32768, L'\0');
+    const DWORD length = GetLongPathNameW(program.c_str(), name.data(), static_cast<DWORD>(name.size()));
+    if (length > 0 && length < name.size()) return name.substr(0, length);
+#endif
+    return program;
 }
 
 fs::path FirstFolderOnPathWithClang() {
@@ -106,6 +118,13 @@ int StartRealCompiler(const std::string& name, char** argv) {
 #endif
 }
 
+// As choice.exe: the place of the pressed key among the keys of /c, or the code that ends it from outside.
+int Choice(const std::vector<std::string>& args) {
+    const std::string answer = Var("STAND_IN_CHOICE");
+    const size_t place = answer.empty() ? std::string::npos : After(args, "/c").find(answer);
+    return place == std::string::npos ? std::atoi(answer.c_str()) : static_cast<int>(place) + 1;
+}
+
 void LogCall(const std::string& name, const std::string& line) {
     std::ofstream log(Var("STAND_IN_LOG"), std::ios::app);
     log << line << "\n  in " << fs::current_path().string() << "\n";
@@ -115,7 +134,7 @@ void LogCall(const std::string& name, const std::string& line) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string name = fs::path(argv[0]).filename().string();
+    std::string name = WithLongName(argv[0]).filename().string();
     if (!kProgramSuffix.empty() && name.ends_with(kProgramSuffix)) name.resize(name.size() - kProgramSuffix.size());
     const std::vector<std::string> args(argv + 1, argv + argc);
 
@@ -125,7 +144,13 @@ int main(int argc, char** argv) {
     if (name == "clang" || name == "clang++") {
         if (args == std::vector<std::string>{"--version"}) return PrintClangVersion(argv[0]);
         if (Compiles(args, Var("STAND_IN_CUT_AT"))) return kFailsAsAsked;
+        if (const std::string file = Var("STAND_IN_CHANGES"); !file.empty()) std::ofstream(file) << "changed while the build runs\n";
         return StartRealCompiler(name, argv);
+    }
+    if (name == "choice") return Choice(args);
+    if (name == Var("STAND_IN_GAME")) {
+        LogCall(name, name);
+        return 0;
     }
     if (name != "cmake" && name != "xbe_symbols") {
         std::fprintf(stderr, "no build script starts %s\n", name.c_str());

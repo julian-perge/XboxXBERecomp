@@ -81,11 +81,34 @@ if [ "$(uname -s)" = "Darwin" ]; then
     fi
 fi
 
+built_from() {
+    local game sdk changes="without changes" every_change="--porcelain --untracked-files=all --ignore-submodules=none"
+    game="$(git rev-parse --verify HEAD 2>/dev/null)" || return 0
+    sdk="$(git -C "$SDK" rev-parse --verify HEAD 2>/dev/null)" || return 0
+    if [ -n "$(git status ${every_change} 2>&1; git -C "$SDK" status ${every_change} 2>&1)" ]; then changes="with changes"; fi
+    printf 'built from commit %s with sdk %s\nbuilt from a checkout %s\n' "$game" "$sdk" "$changes"
+}
+
+built_files() {
+    local name library_suffix=".so" hash="shasum -a 256"
+    case "$(uname -s)" in
+        Darwin) library_suffix=".dylib" ;;
+        MINGW*|MSYS*) library_suffix=".dll" ;;
+    esac
+    if command -v sha256sum >/dev/null 2>&1; then hash="sha256sum"; fi
+    for name in "${GAME_EXE}${EXE_SUFFIX}" "${GAME_EXE}${library_suffix}"; do
+        if [ -f "${OUT}/${name}" ]; then printf 'built %s %s\n' "$(${hash} < "${OUT}/${name}" | cut -d ' ' -f 1)" "$name"; fi
+    done
+}
+
 echo "[2/3] XDK symbols"
 BUILT_WITH="${OUT}/built_with.txt"
+BUILT_FROM="$(built_from)"
+START_OF_BUILT_FROM=$'\nbuilt from '
 COMPILERS="$(for tool in clang clang++; do command -v "$tool"; "$tool" --version; done)"
+LAST_BUILT_WITH="$(cat "$BUILT_WITH" 2>/dev/null || true)"
 FRESH=""
-if [ "$(cat "$BUILT_WITH" 2>/dev/null || true)" != "$COMPILERS" ]; then
+if [ "${LAST_BUILT_WITH%%"$START_OF_BUILT_FROM"*}" != "$COMPILERS" ]; then
     if [ -f "${OUT}/.ninja_log" ]; then
         echo "      the last build had another compiler, or did not name it, so all of it is built again"
     fi
@@ -105,6 +128,7 @@ fi
 echo "[3/3] Game code"
 echo "      first build recompiles ${GAME_XBE}, expect a long build ..."
 cmake --build --preset "${PRESET}"
+if [ -n "$BUILT_FROM" ] && [ "$(built_from)" = "$BUILT_FROM" ]; then printf '%s\n%s\n' "$BUILT_FROM" "$(built_files)" >> "$BUILT_WITH"; fi
 
 echo
 echo "  ${GAME_TITLE} built."

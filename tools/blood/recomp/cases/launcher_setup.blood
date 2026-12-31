@@ -126,6 +126,17 @@ priv fn filler_held(name: str, held_ms: u64, exit: str, out: str) -> core.compar
     }) }
 }
 
+const OLD_WAITS_FOR_THE_WORD: str = "the old tool kills at the progress text Linking, which a short link never prints. The new one kills when the build before is gone"
+
+priv fn link_without_a_word() -> core.compare.Case {
+    let old = "     killed: exit {killed}, {time} s, $READY\n     run after the kill: exit 0, {time} s, $BUILT\nFAIL kill-link\n     killed: it had finished before the kill\n     killed: not in the step 'Linking': $READY\nFAIL: 0 of 1 cases passed\n"
+    let new = "     killed: exit {killed}, {time} s, progress 0.900 Linking\n     run after the kill: exit 0, {time} s, $READY\nPASS Game kill-link: 10 compared\nVERDICT pass: 1 passed, 0 failed, 0 could not be judged, 0 not run\n"
+    core.compare.Case {
+        wanted: [differs(.Exit, "1", "0", OLD_WAITS_FOR_THE_WORD), differs(.Stdout, old, new, OLD_WAITS_FOR_THE_WORD)],
+        ..rehearsal(Rehearsal { name: "a_link_without_a_word", scene: ["--fault=links-without-a-word"], words: ["kill-link"], out: [] })
+    }
+}
+
 priv fn first_with(last: str, old: Vec<str>, new: str) -> Vec<Rehearsed> { [Rehearsed { name: "first", runs: [ended("first setup", 0, last)], compared: 0, old_faults: old.clone(), new_faults: new.clone() }] }
 
 priv fn wrong_code(r: Rehearsed) -> Rehearsed {
@@ -155,6 +166,7 @@ pub fn launcher_setup() -> core.compare.Tool {
             out: [Rehearsed { name: "full-drive", runs: [], compared: 0, old_faults: ["it needs --small-drive"], new_faults: "it needs --small-drive" }],
         }),
         rehearsal(Rehearsal { name: "second_alone", words: ["second"], out: [Rehearsed { name: "second", runs: [ended("first setup", 0, READY), ended("second setup", 0, BUILT)], compared: 14 }] }),
+        link_without_a_word(),
         faulty("wrong-code", [wrong_code(all[7]), wrong_code(all[8])]),
         faulty("noisy", first_with(READY, ["first setup: other lines on stdout: ['a line of the log']"], "first setup: other lines on stdout: [\"a line of the log\"]")),
         faulty("stderr", first_with(READY, ["first setup: stderr has b'a warning'"], "first setup: stderr has \"a warning\"")),

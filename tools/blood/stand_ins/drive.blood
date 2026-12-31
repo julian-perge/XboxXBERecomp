@@ -1,0 +1,85 @@
+namespace stand_ins.drive
+
+@derive(cli.Command)
+pub struct Options {
+    /// The folder of the made-up checkout
+    @cli.Command(positional: true)
+    checkout: str
+    /// The made-up game that was built
+    @cli.Command(positional: true)
+    program: str
+    /// Wait for this text in the log of the game
+    @cli.Command(value_name: "TEXT")
+    text: Option<str>
+    /// The longest wait
+    @cli.Command(value_name: "SECONDS")
+    limit: Option<u64>
+    /// Start the game this many times
+    @cli.Command(value_name: "COUNT")
+    rounds: Option<u64>
+    /// Start with a copy of this folder as the hard disk of the game
+    @cli.Command(value_name: "FOLDER")
+    hard_disk: Option<str>
+    /// Stop on an index out of range while the game runs
+    trap: bool
+    @cli.Command(positional: true, trailing_var_arg: true)
+    words: Vec<str>
+}
+
+const TIME_TO_END: values.Seconds = values.Seconds { count: 1.0 }
+
+priv fn per_system<T: std.Clone>(all: T) -> values.PerSystem<T> { values.PerSystem { macos: all.clone(), windows: all.clone(), linux: all.clone() } }
+
+priv fn game() -> values.Game {
+    let one: values.FrameCount = 1
+    let pace = values.Pace {
+        connect: TIME_TO_END, press: values.Frames { count: one }, gap_after_tap: TIME_TO_END, slice_after_press: values.Frames { count: one },
+        slice_in_wait: values.Frames { count: one }, cuts_last_slice_to_the_limit: true,
+    }
+    let run = values.Run {
+        stop: values.PerSystem { macos: .Terminate(TIME_TO_END), windows: .CloseWindow(TIME_TO_END), linux: .Interrupt(TIME_TO_END) }
+        crash_words: per_system("guest trap")
+        taken_out: per_system(values.TakenOut.Names { names: ["XBE_NO_DRAW_REUSE"] })
+        shader_cache: per_system(values.ShaderCache.OfTheBuild)
+        kept_captures: per_system(values.KeptCaptures.All)
+        log: values.PerSystem { macos: .Output("run.log"), windows: .Written("logs/game.log"), linux: .Output("run.log") }
+        icon_lines: per_system(Vec.new<str>())
+        pace
+    }
+    values.Game {
+        program: "Game", title: "Game", repo: "", app: values.App { name: "", identifier: "" }, xbe: values.Xbe { sha1: "", also_accepted: [] }, env_prefix: "GAME_",
+        modes: per_system(Vec.new<str>()), walks_per_round: per_system(Option<values.Limit>.None), limits: [], places: [], run: .Some(run),
+    }
+}
+
+priv fn drive(options: Options) needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+    let stage = host.stage.Stage.of(options.checkout, "drive")?
+    stage.wipe()?
+    stage.fill(host.stage.Contents { program: options.program.clone(), hard_disk: options.hard_disk.clone() }, .OfTheBuild)?
+    let r = host.run.start(game(), stage, host.run.Start { words: options.words.clone(), switches: [("XBE_BRIDGE", "1")] })?
+    let text = options.text.clone() ?? "a line that no game writes"
+    let looked:Result<core.run.Waited, core.run.Broken> = try {
+        stand_ins.say("started ${r.pid()}\n")?
+        if options.trap { let nothing: Vec<u64> = []; stand_ins.say("${nothing[r.pid()]}")? }
+        .Ok(r.wait(.Text(text), 0, values.Seconds { count: (options.limit ?? 60).to_f64() })?)
+    } catch {
+        core.Problem { why } => .Err(.Problem(why)),
+        core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
+    }
+    let log = try r.log()
+    let stopped = r.stop().stopped
+    let waited: core.run.Waited = match looked { .Ok(waited) => waited.clone(), .Err(broken) => broken.raise()? }
+    stand_ins.say("waited $waited\n")?
+    stand_ins.say("stopped $stopped\nfault ${stopped.fault() ?? "none"}\n")?
+    for line in log? { stand_ins.say("log ${line.text}\n")? }
+}
+
+pub fn run(options: Options) -> u8 needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem } {
+    try {
+        for _ in 0..options.rounds ?? 1 { drive(options)? }
+        0
+    } catch {
+        core.Problem { why } => { stand_ins.say("problem $why\n")?; 1 }
+        core.run.Interrupted { signal } => core.run.Interrupted { signal }.exit_code(),
+    }
+}

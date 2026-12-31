@@ -1,0 +1,91 @@
+namespace core.old_captures
+
+pub const FINISHED: str = "final.bmp"
+const CAPTURED: str = ": frame captured to "
+
+pub struct Shot { pub at: f64, pub folder: str }
+
+pub fn shots(folders: Vec<str>, log: [core.log.Line]) -> Vec<Shot> {
+    let out: Vec<Shot> = []
+    for line in log {
+        let at = std.text.find(line.text, CAPTURED) catch { NotFound { .. } => continue }
+        let taken = name_of(line.text[at + CAPTURED.len()..].clone().replace("\\", "/"))
+        for folder in folders { if name_of(folder) == taken && line.at is .Some(time) { out.push(Shot { at: time, folder: folder.clone() }) } }
+    }
+    out
+}
+
+priv fn name_of(path: str) -> str {
+    let at = std.text.rfind(path, "/") catch { NotFound { .. } => return path.clone() }
+    path[at + 1..].clone()
+}
+
+priv struct Viewer { shots: Vec<Shot>, next: u64 = 0 }
+
+pub fn walks(wanted: Vec<values.Walk>, shots: Vec<Shot>, after: f64) -> Vec<core.record.WalkEnd> needs { core.evidence.Evidence } {
+    let v = Viewer { shots: [shot.clone() for shot in shots if shot.at >= after] }
+    let out: Vec<core.record.WalkEnd> = []
+    for walk in wanted {
+        for step in walk.steps { if !v.shows(step) { return out } }
+        out.push(core.record.WalkEnd { name: walk.name.clone(), steps: walk.steps.len(), missed: .None })
+    }
+    out
+}
+
+priv fn Viewer.shows(mut v: Viewer, step: values.Step) -> bool needs { core.evidence.Evidence } {
+    match step {
+        .Choose(choice) => v.reaches(choice.control),
+        .Answer { until, .. } => v.reaches(until),
+        .LeavePage(page) => v.reaches(page.leave_by.control) && v.leaves(page),
+        .StandStill { still, limit, .. } => v.stands_still(still, limit),
+        _ => false,
+    }
+}
+
+priv fn Viewer.has_chosen(v: Viewer, i: u64, control: values.Control) -> bool needs { core.evidence.Evidence } {
+    (try core.evidence.Evidence.picture("${v.shots[i].folder}/$FINISHED")) is .Ok(picture) && core.picture.is_chosen(picture, control)
+}
+
+priv fn Viewer.draws(v: Viewer, i: u64) -> u64 needs { core.evidence.Evidence } {
+    if (try core.evidence.Evidence.text("${v.shots[i].folder}/frame.txt")) is .Ok(list) { core.picture.draws_in(list) } else { 0 }
+}
+
+priv fn Viewer.reaches(mut v: Viewer, control: values.Control) -> bool needs { core.evidence.Evidence } {
+    for i in v.next..v.shots.len() { if v.has_chosen(i, control) { v.next = i; return true } }
+    false
+}
+
+priv fn Viewer.leaves(mut v: Viewer, page: values.Page) -> bool needs { core.evidence.Evidence } {
+    let last_on_the_page = v.next
+    for i in v.next + 1..v.shots.len() {
+        if v.has_chosen(i, page.leave_by.control) { last_on_the_page = i; continue }
+        let (has_left, in_time) = match page.left_when {
+            .Draws { limit, within } => (v.draws(i) > 0 && limit.allows(v.draws(i).to_f64()), v.shots[i].at - v.shots[last_on_the_page].at <= within.count),
+            .Chosen { control, captures } => (v.has_chosen(i, control), i - last_on_the_page <= captures),
+        }
+        if has_left { v.next = i; return in_time }
+    }
+    false
+}
+
+priv fn Viewer.stands_still(mut v: Viewer, still: values.Still, limit: values.Seconds) -> bool needs { core.evidence.Evidence } {
+    let began = v.next
+    let draws: Vec<u64> = []
+    for i in v.next..v.shots.len() {
+        if v.shots[i].at - v.shots[began].at > limit.count { return false }
+        draws.push(v.draws(i))
+        if draws.len() < still.captures || !is_steady(draws.slice(draws.len() - still.captures, draws.len()), still) { continue }
+        let has_bars = if (try core.evidence.Evidence.picture("${v.shots[i].folder}/$FINISHED")) is .Ok(picture) { core.picture.has_bars(picture, still.bars) } else { true }
+        if !has_bars { v.next = i; return true }
+    }
+    false
+}
+
+priv fn is_steady(draws: Vec<u64>, still: values.Still) -> bool {
+    let (least, most) = (draws[0], draws[0])
+    for count in draws {
+        least = std.num.min(least, count)
+        most = std.num.max(most, count)
+    }
+    still.draws.allows(least.to_f64()) && still.spread.allows((most - least).to_f64() / least.to_f64())
+}

@@ -1,0 +1,26 @@
+namespace host.panel
+
+pub struct Panel { priv file: str, priv hands: host.walker.Hands, priv sent: u64 }
+
+pub const FILE: str = "panel.txt"
+const TAKEN: str = "overlay: panel command "
+const SECOND: f64 = 1000000000.0
+const BETWEEN_TWO_LOOKS: values.Seconds = values.Seconds { count: 0.1 }
+
+pub fn Panel.of(stage: host.stage.Stage, hands: host.walker.Hands) -> Panel { Panel { file: std.path.join(stage.data(), FILE), hands: hands.clone(), sent: 0 } }
+
+priv fn taken(log: [core.log.Line]) -> u64 { [line.text.len() for line in log if line.text.contains(TAKEN)].len() }
+
+pub fn Panel.send(mut p: Panel, commands: Vec<str>, mut game: host.run.Running, limit: values.Seconds) -> core.record.PanelCall needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let at = p.hands.now()
+    let until = std.sys.Clock.now() + (limit.count * SECOND).to_u64()
+    host.files.append(p.file, "${std.text.join(commands, "\n")}\n")?
+    p.sent += commands.len()
+    let has_ended = false
+    loop {
+        let is_late = std.sys.Clock.now() >= until
+        if taken(game.log()?) >= p.sent { return core.record.PanelCall { at, commands: commands.clone(), answered_after: .Some(p.hands.now() - at) } }
+        if is_late || has_ended { return core.record.PanelCall { at, commands: commands.clone(), answered_after: .None } }
+        has_ended = game.wait_for_end(BETWEEN_TWO_LOOKS)? is .Ended(_)
+    }
+}

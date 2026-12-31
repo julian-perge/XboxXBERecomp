@@ -23,6 +23,7 @@ priv struct Places {
     records: str
     kept: Option<str>
     commits: str
+    is_shared: bool = false
     game_folders: str
     root: str
     sdk: str
@@ -31,9 +32,10 @@ priv struct Places {
     stand_ins: str = ""
 }
 
-pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
+pub fn run(options: Options) -> core.Report needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
     let tools = recomp.cases.all()
     let names = [tool.name.clone() for tool in tools]
+    names.push(recomp.replay.TOOL.clone())
     if options.tool is .Some(name) && !names.contains(name) {
         fail cli.refuse("no cases for `$name`. The tools are ${std.text.join(names, ", ")}")
     }
@@ -41,23 +43,34 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, 
         let cases = [case.name.clone() for case in tool.cases]
         if options.tool == .Some(tool.name.clone()) && options.case is .Some(name) && !cases.contains(name) { fail cli.refuse("${tool.name} has no case `$name`. Its cases are ${std.text.join(cases, ", ")}") }
     }
+    let asks_for_a_replay = !options.time && (options.tool ?? recomp.replay.TOOL) == recomp.replay.TOOL
+    let modes = recomp.replay.modes()
+    if options.tool == .Some(recomp.replay.TOOL.clone()) && options.case is .Some(name) && !modes.contains(name) { fail cli.refuse("${recomp.replay.TOOL} has no case `$name`. Its cases are ${std.text.join(modes, ", ")}") }
     let sdk = host.sdk.folder()?
+    let named = [tool.clone() for tool in tools if (options.tool ?? tool.name) == tool.name]
+    let placed = places_of(named, sdk)?
+    let jobs: Vec<Job> = []
+    for i in 0..named.len() {
+        for case in named[i].cases {
+            if (options.time && !case.timed) || (options.case ?? case.name) != case.name { continue }
+            jobs.push(Job { tool: named[i].clone(), case: case.clone(), places: placed[i].clone() })
+        }
+    }
+    let verdicts = if options.time { [job.timed() for job in jobs] } else { beside_each_other(jobs, options.record) }
+    for there in placed { if there is .Ok(places) && places.is_shared { host.files.remove(std.path.join(places.root, host.files.parent(places.game_folders)))? } }
+
     let criteria: Vec<core.Criterion> = []
     let lines: Vec<core.Line> = []
-    for tool in tools {
-        if options.tool is .Some(name) && name != tool.name { continue }
-        let places = try at_commit(tool, sdk)
-        let cases = [case.clone() for case in tool.cases if (!options.time || case.timed) && (options.case ?? case.name) == case.name]
-        let verdicts = match places {
-            .Ok(there) => {
-                let out = if options.time { [timed(case, there) catch { core.Problem { why } => .Fail(why.clone()) } for case in cases] } else { beside_each_other(tool, cases, there, options.record) }
-                if there.game_folders != RUN { host.files.remove(std.path.join(there.root, there.game_folders))? }
-                out
-            }
-            .Err(problem) => [core.Verdict.Fail(problem.why.clone()) for _ in cases],
+    if asks_for_a_replay {
+        for one in recomp.replay.run(std.sys.Env.var_non_empty("RECOMP_RECORDS"), sdk, options.case) {
+            lines.push(core.Line { criterion: one.criterion.id.clone(), verdict: one.verdict.clone() })
+            criteria.push(one.criterion.clone())
         }
-        for i in 0..cases.len() {
-            let want = core.compare.criterion(tool, cases[i])
+    }
+    for tool in named {
+        for i in 0..jobs.len() {
+            if jobs[i].tool.name != tool.name { continue }
+            let want = core.compare.criterion(tool, jobs[i].case)
             lines.push(core.Line { criterion: want.id.clone(), verdict: verdicts[i].clone() })
             criteria.push(want)
         }
@@ -70,16 +83,40 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, 
     core.Report.of(game.GAME.program, criteria, lines)
 }
 
-pub fn prepare_old_tools(criteria: Vec<str>, sdk: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    for tool in recomp.cases.all() {
-        if ![criteria.contains("${tool.name}.${case.name}") for case in tool.cases].contains(true) { continue }
-        let _ = at_commit(tool, sdk) catch { core.Problem { .. } => continue }
+pub fn prepare_old_tools(criteria: Vec<str>, sdk: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { core.Problem } {
+    let _ = places_of([tool.clone() for tool in recomp.cases.all() if [criteria.contains(core.compare.id(tool, case)) for case in tool.cases].contains(true)], sdk)?
+}
+
+priv fn places_of(tools: Vec<core.compare.Tool>, sdk: str) -> Vec<Result<Places, core.Problem>> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { core.Problem } {
+    let vars = std.sys.Env.snapshot()
+    let out = std.tasks.for_n_bounded(tools.len(), std.tasks.Tasks.width()) { i => at_commit_with(vars, tools[i], sdk) }
+    for i in 0..out.len() {
+        if out[i] is .Ok(there) { recomp.say("${tools[i].name}: the old tool runs from commit ${tools[i].commit}, fetched into ${there.root}")? }
+    }
+    out
+}
+
+priv fn at_commit_with(vars: std.sys.EnvMap, tool: core.compare.Tool, sdk: str) -> Result<Places, core.Problem> needs { std.sys.Fs, std.sys.Process } {
+    provide { std.sys.Env.Fixed(vars.clone()) } { try at_commit(tool, sdk) }
+}
+
+priv struct Job { tool: core.compare.Tool, case: core.compare.Case, places: Result<Places, core.Problem> }
+
+priv fn Job.timed(job: Job) -> core.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    match job.places {
+        .Ok(there) => timed(job.case, there) catch { core.Problem { why } => .Fail(why.clone()) },
+        .Err(problem) => .Fail(problem.why.clone()),
     }
 }
 
-priv fn beside_each_other(tool: core.compare.Tool, cases: Vec<core.compare.Case>, places: Places, record: bool) -> Vec<core.Verdict> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
+priv fn beside_each_other(jobs: Vec<Job>, record: bool) -> Vec<core.Verdict> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
     let vars = std.sys.Env.snapshot()
-    std.tasks.for_n_bounded(cases.len(), std.tasks.Tasks.width()) { i => alone(tool, cases[i], places, record, vars) }
+    std.tasks.for_n_bounded(jobs.len(), std.tasks.Tasks.width()) { i =>
+        match jobs[i].places {
+            .Ok(there) => alone(jobs[i].tool, jobs[i].case, there, record, vars),
+            .Err(problem) => .Fail(problem.why.clone()),
+        }
+    }
 }
 
 priv fn alone(tool: core.compare.Tool, case: core.compare.Case, places: Places, record: bool, vars: std.sys.EnvMap) -> core.Verdict needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
@@ -92,27 +129,30 @@ priv fn alone(tool: core.compare.Tool, case: core.compare.Case, places: Places, 
     }
 }
 
+priv fn folders_of(tool: core.compare.Tool, run: str) -> str { "$run/${tool.name}" }
+
 priv fn folder_of(case: core.compare.Case, places: Places) -> str { "${places.game_folders}/${case.name}" }
 
 priv fn records(tool: core.compare.Tool, sdk: str) -> str { std.path.join(sdk, "tests/compare/${tool.name}") }
 
-priv fn at_commit(tool: core.compare.Tool, sdk: str) -> Places needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+priv fn at_commit(tool: core.compare.Tool, sdk: str) -> Places needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let shared = std.sys.Env.var_non_empty(live.place.BUILT)
     let commits = std.path.join(shared ?? sdk, "out/compare")
     let root = match tool.game {
         .Some(game) => host.checkout.game_at(game, tool.commit, commits)?,
         .None => host.checkout.at(host.checkout.SDK, tool.commit, commits)?,
     }
-    recomp.say("${tool.name}: the old tool runs from commit ${tool.commit}, fetched into $root")?
     let needs_bridge = ![case.name.clone() for case in tool.cases if case.bridge.is_some()].is_empty()
+    if tool.needs_stand_ins() { live.stand_ins.build(sdk)? }
     Places {
         bridge_host: if needs_bridge { bridge_host(sdk)? } else { "" },
         python: if needs_bridge { host.program.must(["uv", "run", "--quiet", "--no-project", "--python", "3.15", "python", "-c", "import sys; print(sys.executable)"], root, [])?.trim() } else { "" },
-        stand_ins: if tool.needs_stand_ins() { live.stand_ins.program(sdk)? } else { "" },
+        stand_ins: if tool.needs_stand_ins() { live.stand_ins.path(sdk) } else { "" },
         records: records(tool, sdk),
         kept: std.sys.Env.var_non_empty("RECOMP_RECORDS"),
         commits,
-        game_folders: if shared.is_some() { "$RUN/of-${std.sys.Process.pid()}" } else { RUN.clone() },
+        is_shared: shared.is_some(),
+        game_folders: folders_of(tool, if shared.is_some() { "$RUN/of-${std.sys.Process.pid()}" } else { RUN.clone() }),
         sdk: if tool.game.is_some() { std.path.join(root, "sdk") } else { root.clone() },
         root,
     }
@@ -261,6 +301,7 @@ priv fn changes(before: Map<str, State>, after: Map<str, State>) -> Vec<core.com
 }
 
 priv fn own_words(after_name: Vec<str>) -> Vec<str> needs { std.sys.Process } fails { core.Problem } {
+    if !after_name.is_empty() && after_name[0] == core.compare.STAND_INS { return after_name.clone() }
     let words = [std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail core.Problem { why: "this program does not know its own path" } }]
     words.append_cloned(after_name)
     words

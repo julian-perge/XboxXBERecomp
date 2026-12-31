@@ -1,0 +1,124 @@
+namespace host.windows
+
+pub shareable extern service Api {
+    fn open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess"
+    fn close_handle(handle: u64) -> i32 = "CloseHandle"
+    fn exit_code_of(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess"
+    fn list_processes(@ptr mut pids: [u32], bytes: u32, mut needed: u32) -> i32 = "K32EnumProcesses"
+    fn path_of(process: u64, flags: u32, @ptr mut path: [u16], mut length: u32) -> i32 = "QueryFullProcessImageNameW"
+    fn stay_awake(state: u32) -> u32 = "SetThreadExecutionState"
+    fn next_window(parent: u64, behind: u64, class_name: u64, title: u64) -> u64 = "FindWindowExW"
+    fn owner_of(window: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId"
+    fn is_visible(window: u64) -> i32 = "IsWindowVisible"
+    fn box_of(window: u64, @ptr mut edges: [i32]) -> i32 = "GetWindowRect"
+    fn post(window: u64, message: u32, wide: u64, long: i64) -> i32 = "PostMessageW"
+    fn count_real_pixels(context: i64) -> i32 = "SetProcessDpiAwarenessContext"
+}
+
+const WM_CLOSE: u32 = 0x0010
+const ES_CONTINUOUS_SYSTEM_DISPLAY: u32 = 0x80000003
+const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000
+const PER_MONITOR_AWARE_V2: i64 = -4
+const LONGEST_PATH: u64 = 32768
+const FIRST_PIDS: u64 = 1024
+
+pub fn windows(pid: u64) -> host.system.Windows needs { Api } {
+    let out: Vec<host.system.Window> = []
+    let _ = Api.count_real_pixels(PER_MONITOR_AWARE_V2)
+    let window = Api.next_window(0, 0, 0, 0)
+    while window != 0 {
+        let owner: u32 = 0
+        let _ = Api.owner_of(window, mut owner)
+        if owner.to_u64() == pid && Api.is_visible(window) != 0 {
+            let edges: Vec<i32> = Vec.filled(4, 0)
+            if Api.box_of(window, mut edges) != 0 {
+                let (left, top) = (edges[0].to_i64(), edges[1].to_i64())
+                out.push(host.system.Window { id: window, box: values.Box { x: left, y: top, width: edges[2].to_i64() - left, height: edges[3].to_i64() - top } })
+            }
+        }
+        window = Api.next_window(0, window, 0, 0)
+    }
+    host.system.Windows.Listed { windows: out }
+}
+
+pub fn ask_to_end(pid: u64, how: values.Stop) needs { Api } fails { core.Problem } {
+    if !(how is .CloseWindow { .. }) { fail core.Problem { why: "Windows has no signal that asks a game to end" } }
+    let .Listed(windows) = windows(pid) else { return }
+    for window in windows { let _ = Api.post(window.id, WM_CLOSE, 0, 0) }
+}
+
+pub fn exit_code(mut child: std.sys.IoChild) -> Option<u64> needs { Api } fails { core.Problem } {
+    let opened_before_std_forgets_the_pid = Api.open_process(PROCESS_QUERY_LIMITED_INFORMATION, 0, child.pid())
+    defer { let _ = Api.close_handle(opened_before_std_forgets_the_pid) }
+    let .Some(seen) = host.posix.ended(mut child)? else { return .None }
+    let code: u32 = 0
+    let is_known = Api.exit_code_of(opened_before_std_forgets_the_pid, mut code) != 0
+    .Some(if is_known { code.to_u64() } else { host.posix.exit_code(seen) })
+}
+
+priv fn pids() -> Vec<u32> needs { Api } fails { core.Problem } {
+    let room = FIRST_PIDS
+    loop {
+        let found: Vec<u32> = Vec.filled(room, 0)
+        let bytes: u32 = 0
+        if Api.list_processes(mut found, (room * 4).to_u32(), mut bytes) == 0 { fail core.Problem { why: "Windows does not list its processes" } }
+        let count = bytes.to_u64() / 4
+        if count < room { return found.slice(0, count) }
+        room *= 2
+    }
+}
+
+priv fn program_of(pid: u32) -> str needs { Api } {
+    let process = Api.open_process(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+    if process == 0 { return "" }
+    let path: Vec<u16> = Vec.filled(LONGEST_PATH, 0)
+    let length = LONGEST_PATH.to_u32()
+    let is_known = Api.path_of(process, 0, mut path, mut length) != 0
+    let _ = Api.close_handle(process)
+    if is_known { (std.sys.utf16_to_utf8(path.slice(0, length.to_u64())) ?? "").replace("\\", "/") } else { "" }
+}
+
+pub fn processes() -> Vec<host.system.Process> needs { Api } fails { core.Problem } {
+    [host.system.Process { pid: pid.to_u64(), program: program_of(pid) } for pid in pids()? if pid != 0]
+}
+
+pub fn load() -> Option<f64> { .None }
+
+pub fn os() -> Option<str> needs { std.sys.Env } { std.sys.Env.var_non_empty("OS") }
+
+pub fn keep_awake(_pid: u64) needs { Api } { let _ = Api.stay_awake(ES_CONTINUOUS_SYSTEM_DISPLAY) }
+
+pub fn mute() {}
+
+pub fn put_sound_back() {}
+
+pub fn link_folder(link: str, to: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.make_folder(host.files.parent(link))?
+    let native: fn(str) -> str = { path => path.replace("/", "\\") }
+    let command = std.sys.Command.win_shell(std.sys.Env.var_non_empty("ComSpec") ?? "cmd.exe", "mklink /J \"${native(link)}\" \"${native(to)}\"")
+    let made = std.sys.Process.run_status(command) catch { std.sys.IoError { .. } => fail core.Problem { why: "$link: cmd.exe does not start" } }
+    if made.status != .Code(0) || !is_link(link)? { fail core.Problem { why: "$link: Windows makes no junction to $to: ${made.stderr.trim()}" } }
+}
+
+pub fn is_link(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } { host.posix.is_link(path)? }
+
+pub fn remove_link(path: str) needs { std.sys.Fs } fails { core.Problem } { host.posix.remove_link(path)? }
+
+pub fn clone(from_path: str, to_path: str) needs { std.sys.Fs } fails { core.Problem } { host.posix.copy(from_path, to_path)? }
+
+pub fn program(path: str, _build_folder: str, xbe: values.Xbe) -> core.record.Program needs { std.sys.Fs } fails { core.Problem } {
+    let bytes = host.files.read(path)?
+    let is_program = bytes.len() > 1 && bytes[0] == 'M' && bytes[1] == 'Z'
+    let library = "${std.text.strip_suffix(path, ".exe") ?? path}.dll"
+    core.record.Program {
+        kind: if is_program { "a program for Windows" } else { "no program for Windows" }
+        is_executable: is_program
+        bytes: bytes.len()
+        sha1_texts: core.program.sha1_texts(bytes, xbe)
+        game_symbols: []
+        libraries: []
+        macos_floor: .None
+        beside: if host.files.is_file(library)? { [host.files.name(library)] } else { [] }
+        objects: .None
+    }
+}

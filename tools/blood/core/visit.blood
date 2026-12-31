@@ -1,0 +1,206 @@
+namespace core.visit
+
+const STAGES: str = "/out/check/"
+const LAST_COMMAND: str = "quit"
+const CLEAN_EXIT: str = "Exit (0)"
+const ICON: str = "icon: "
+const CURSOR_FOLLOWS: [(str, bool); 3] = [("close", false), ("open", true), ("close", false)]
+
+pub fn judge(judge: values.Judge, input: core.judge.Input) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    match judge {
+        .Host => host(input)?,
+        .StageReady => stage(core.record.needed(input.start.stage, "the stage")?)?,
+        .BridgeAnswers(within) => bridge(core.record.needed(input.start.calls, "the calls of the bridge")?, within),
+        .Walk(walk) => {
+            let steps = step_count(input.check, walk)
+            let shown: Vec<str> = [if steps == 1 { "1 step" } else { "$steps steps" }]
+            shown.append_move(reached(input, walk))
+            walked(ended(input.start, walk)?, steps).saw(std.text.join(shown, ", "))
+        }
+        .RanWithoutButton { walk, frames } => ran_without_button(input, walk, frames)?,
+        .StateAt { name, holds } => state(input.start, name, holds)?,
+        .NoCrash => no_crash(input)?,
+        .PanelTook(within) => panel(core.record.needed(input.start.panel, "the calls of the panel")?, within),
+        .Cursor(within) => cursor(core.record.needed(input.start.cursor, "the look at the cursor")?, within)?,
+        .Icon => icon(log(input)?, input.run.icon_lines.on(input.record.system)),
+        .Quit(part) => quit(part, input)?,
+        _ => fail core.Problem { why: "this criterion is not one of a visit" },
+    }
+}
+
+priv fn log(input: core.judge.Input) -> Vec<core.log.Line> fails { core.evidence.Absent } { core.record.needed(input.log, "the log of the game")? }
+
+priv fn is_right(yes: bool, saw: str, why: str) -> core.Verdict { if yes { core.Verdict.passed(1).saw(saw) } else { .Fail(why.clone()) } }
+
+priv fn host(input: core.judge.Input) -> core.Verdict fails { core.evidence.Absent } {
+    let system = input.record.system
+    if input.record.mode is .Build {
+        let ran_on = core.record.needed(core.record.needed(input.record.build, "the build")?.ran_on, "the system that the build ran on")?
+        let named = core.record.needed(core.log.system_named(ran_on), "the name of the system that the build ran on")?
+        return is_right(named == system, "the build ran on ${named.name()}", "the build ran on ${named.name()}, and the record is of ${system.name()}")
+    }
+    let named = core.record.needed(core.log.system(log(input)?), "the line `OS: ...` of the log")?
+    is_right(named == system, "the log is of ${named.name()}", "the log is of ${named.name()}, and the record of ${system.name()}")
+}
+
+priv fn stage(stage: core.record.Staged) -> core.Verdict fails { core.evidence.Absent } {
+    if !stage.folder.replace("\\", "/").contains(STAGES) { return .Fail("the game ran in ${stage.folder}, and a stage lies in out/check") }
+    if !core.record.needed(stage.has_library, "the library with the game code in the stage")? { return .Fail("the library with the game code was not beside the program") }
+    core.Verdict.passed(2).saw("a stage in out/check, with the library of the game code")
+}
+
+priv fn bridge(calls: Vec<core.record.Call>, within: values.Limit) -> core.Verdict {
+    for call in calls {
+        if call.words != ["status"] || !call.is_answer { continue }
+        let time = core.measured.one(call.at + call.took, .Seconds, [within.clone()])
+        return time.or("the bridge answered after ${time.text}")
+    }
+    .Fail("the bridge did not answer (${core.measured.wanted(within, .Seconds)})")
+}
+
+priv fn ended(start: core.record.Start, walk: str) -> core.record.WalkEnd fails { core.evidence.Absent } {
+    let ends = core.record.needed(start.walks, "the end of the walk `$walk`")?
+    let mine = [end.clone() for end in ends if end.name == walk]
+    if mine.len() == 1 { return mine[0].clone() }
+    if mine.len() > 1 { fail core.evidence.Absent { field: "single end of the walk `$walk`, but ${mine.len()}" } }
+    for end in ends { if end.missed.is_some() { fail core.evidence.Absent { field: "end of the walk `$walk`: the walk `${end.name}` before it missed a step" } } }
+    fail core.evidence.Absent { field: "end of the walk `$walk`" }
+}
+
+priv fn step_count(check: values.Check, name: str) -> u64 {
+    for walk in core.criteria.walks(if check.visit is .Some(visit) { visit.acts.clone() } else { [] }) { if walk.name == name { return walk.steps.len() } }
+    0
+}
+
+priv fn walked(end: core.record.WalkEnd, steps: u64) -> core.Verdict {
+    if end.missed is .Some(missed) { return .Fail("the walk `${end.name}` missed step ${missed.step + 1} of $steps: ${missed.why}") }
+    if end.steps != steps { return .Fail("the walk `${end.name}` ended after ${end.steps} of $steps steps") }
+    core.Verdict.passed(steps)
+}
+
+priv struct Reached { state: str, from: f64, to: f64, presses: u64 = 0 }
+
+priv fn state_of(call: core.record.Call) -> Option<str> {
+    for i in 1..call.words.len() { if call.words[i - 1] == "--until" { return .Some(call.words[i].clone()) } }
+    .None
+}
+
+priv fn each_wait(calls: Vec<core.record.Call>) -> Vec<Reached> {
+    let out: Vec<Reached> = []
+    let before: Option<str> = .None
+    for call in calls {
+        let state = state_of(call)
+        if state is .Some(name) {
+            if before != state { out.push(Reached { state: name.clone(), from: call.at, to: call.at }) }
+            let last = out.len() - 1
+            out[last].to = call.at + call.took
+            if call.words[0] == "press" { out[last].presses += 1 }
+        }
+        before = state
+    }
+    out
+}
+
+priv fn Reached.text(r: Reached) -> str {
+    let presses = if r.presses == 0 { "" } else if r.presses == 1 { " (1 press)" } else { " (${r.presses} presses)" }
+    "${r.state} ${std.text.fmt_f64_fixed(r.to - r.from, 1)} s$presses"
+}
+
+priv fn reached(input: core.judge.Input, name: str) -> Vec<str> {
+    let waits = each_wait(input.start.calls ?? [])
+    let at: u64 = 0
+    let out: Vec<str> = []
+    for walk in core.criteria.walks(if input.check.visit is .Some(visit) { visit.acts.clone() } else { [] }) {
+        for state in core.walk.states_of(walk) {
+            while at < waits.len() && waits[at].state != state { at += 1 }
+            if at == waits.len() { return out }
+            if walk.name == name { out.push(waits[at].text()) }
+            at += 1
+        }
+    }
+    out
+}
+
+priv fn presses_no_button(call: core.record.Call) -> bool { call.words.len() > 1 && call.words[0] == "press" && call.words[1] == "none" }
+
+priv fn ran_without_button(input: core.judge.Input, walk: str, frames: values.Limit) -> core.Verdict fails { core.evidence.Absent } {
+    let whole = walked(ended(input.start, walk)?, step_count(input.check, walk))
+    if whole is .Fail(_) { return whole }
+    let longest: u64 = 0
+    for call in core.record.needed(input.start.calls, "the calls of the bridge")? {
+        if call.words[0] == "press" && !presses_no_button(call) { longest = 0 }
+        if presses_no_button(call) && core.frames.answer(call) is .Some(answer) { longest = std.num.max(longest, answer.frames ?? 0) }
+    }
+    let ran = core.measured.one(longest.to_f64(), .Count("frames"), [frames.clone()])
+    if ran.holds() { core.Verdict.passed(longest).saw(ran.text) } else { .Fail("after the last press the game ran ${ran.text} without a button") }
+}
+
+priv fn state(start: core.record.Start, name: str, holds: bool) -> core.Verdict fails { core.evidence.Absent } {
+    let mine = [one.clone() for one in core.record.needed(start.states, "the answer `$name`")? if one.name == name]
+    if mine.len() != 1 { fail core.evidence.Absent { field: if mine.is_empty() { "answer `$name`" } else { "single answer `$name`, but ${mine.len()}" } } }
+    let got = "the state ${mine[0].state} ${if mine[0].holds { "holds" } else { "does not hold" }}"
+    is_right(mine[0].holds == holds, got, "$got, and it must${if holds { "" } else { " not" }}")
+}
+
+priv fn no_crash(input: core.judge.Input) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let log = log(input)?
+    if core.run.crash(log, input.run.crash_words.on(input.record.system))? is .Some(line) { return .Fail(core.run.crashed(line)) }
+    if core.record.needed(input.start.stopped, "the end of the game")?.fault() is .Some(why) { return .Fail(why.clone()) }
+    core.Verdict.passed(log.len()).saw("no crash in ${log.len()} lines of the log")
+}
+
+priv fn panel(calls: Vec<core.record.PanelCall>, within: values.Limit) -> core.Verdict {
+    let taken: Vec<(str, f64)> = []
+    for call in calls {
+        if call.commands == [LAST_COMMAND] || call.commands.is_empty() { continue }
+        let words = std.text.join(call.commands, " ")
+        let .Some(after) = call.answered_after else { return .Fail("the game did not take the panel command $words (${core.measured.wanted(within, .Seconds)})") }
+        taken.push((words, after))
+    }
+    let times = core.measured.each(taken, .Seconds, [within.clone()])
+    times.or("the game took a panel command too late: ${std.text.join(times.wrong, ", ")}")
+}
+
+priv fn cursor_text(shown: Option<bool>) -> str {
+    match shown { .Some(true) => "shown", .Some(false) => "hidden", .None => "not in the bridge status, so the SDK is too old" }
+}
+
+priv fn cursor(seen: Vec<core.record.CursorSeen>, within: values.Limit) -> core.Verdict fails { core.evidence.Absent } {
+    let followed: Vec<(str, f64)> = []
+    for i in 0..CURSOR_FOLLOWS.len() {
+        let (command, want) = CURSOR_FOLLOWS[i]
+        if i >= seen.len() || seen[i].command != command { fail core.evidence.Absent { field: "look at the cursor after the panel command $command, number ${i + 1} of ${CURSOR_FOLLOWS.len()}" } }
+        let got = seen[i].clone()
+        if got.shown != .Some(want) { return .Fail("after the panel command $command the mouse cursor is ${cursor_text(got.shown)}, expected ${cursor_text(.Some(want))}") }
+        followed.push(("${cursor_text(got.shown)} after $command", got.after))
+    }
+    let times = core.measured.each(followed, .Seconds, [within.clone()])
+    times.or("the mouse cursor was late: ${std.text.join(times.wrong, ", ")}")
+}
+
+priv fn icon(log: Vec<core.log.Line>, accepted: Vec<str>) -> core.Verdict {
+    let found: Vec<str> = []
+    for line in log {
+        let at = std.text.find(line.text, ICON) catch { NotFound { .. } => continue }
+        found.push(line.text[at..].trim())
+    }
+    for line in found { if accepted.contains(line) { return core.Verdict.passed(1).saw(line) } }
+    let says = if found.is_empty() { "it has no icon line, so the SDK is too old" } else { "it says `${std.text.join(found, "`, `")}`" }
+    .Fail("the log does not say `${std.text.join(accepted, "` or `")}`: $says")
+}
+
+priv fn quit(part: values.QuitPart, input: core.judge.Input) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let quit = core.record.needed(input.start.quit, "the quit")?
+    let .Some(after) = quit.after else { return .Fail("the game did not end after the panel command quit") }
+    match part {
+        .Time(limit) => {
+            let time = core.measured.one(after, .Seconds, [limit.clone()])
+            time.or("the game ended ${time.text} after the panel command quit")
+        }
+        .Code => {
+            let code = core.record.needed(quit.code, "the exit code of the game")?
+            is_right(code == 0, "exit code $code", "the panel command quit ended the game with exit code $code")
+        }
+        .Log => is_right(core.run.find(log(input)?, .Text(CLEAN_EXIT), 0)?.is_some(), "the log has `$CLEAN_EXIT`", "the log does not have `$CLEAN_EXIT`"),
+    }
+}

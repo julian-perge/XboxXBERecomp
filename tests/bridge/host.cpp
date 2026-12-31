@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <mutex>
 #include <string>
@@ -10,8 +11,10 @@
 #include <vector>
 
 #ifdef _WIN32
+#include <direct.h>
 #include <process.h>
 #else
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -79,9 +82,21 @@ bool PadHeld() {
     return g_pad.held;
 }
 
+// Sleep of Windows rounds up to its clock tick, by default 15.6 ms, so a frame under a millisecond waits without it:
+// https://learn.microsoft.com/windows/win32/api/synchapi/nf-synchapi-sleep
+void WaitOneFrame() {
+    const std::chrono::microseconds frame(g_frame_us.load());
+    if (frame >= std::chrono::milliseconds(1)) {
+        std::this_thread::sleep_for(frame);
+        return;
+    }
+    const auto end = std::chrono::steady_clock::now() + frame;
+    while (std::chrono::steady_clock::now() < end) std::this_thread::yield();
+}
+
 void Frames() {
     while (!g_quit.load()) {
-        std::this_thread::sleep_for(std::chrono::microseconds(g_frame_us.load()));
+        WaitOneFrame();
         if ((g_stop_on_frame.load() && bridge::FrameWanted()) || (g_stop_on_press.load() && PadHeld())) bridge::Stop();
         if (!g_framing.load()) continue;
         if (bridge::FrameWanted()) bridge::DeliverFrame(Picture(), kFrameWidth, kFrameHeight);
@@ -138,10 +153,65 @@ std::string FromHex(const std::string& hex) {
     return bytes;
 }
 
+struct Way {
+    std::string scene, button, to;
+};
+
+void MakeFolder(const std::string& path) {
+#ifdef _WIN32
+    _mkdir(path.c_str());
+#else
+    mkdir(path.c_str(), 0777);
+#endif
+}
+
+void Copy(const std::string& from, const std::string& to) {
+    std::ifstream in(from, std::ios::binary);
+    std::ofstream out(to, std::ios::binary);
+    out << in.rdbuf();
+}
+
+std::string PressedOnThePad(const std::string& file, unsigned long* times) {
+    std::string word;
+    std::getline(std::ifstream(file), word);
+    size_t x = word.find('x');
+    *times = x == std::string::npos ? 1 : std::strtoul(word.c_str() + x + 1, nullptr, 10);
+    return word.substr(0, x);
+}
+
+void Menu(const std::string& scenes) {
+    const std::string captures = std::getenv("XBE_CAPTURE_DIR"), pad = std::getenv("GAME_STEP");
+    std::vector<Way> ways;
+    std::ifstream file(scenes + "/ways.txt");
+    for (Way way; file >> way.scene >> way.button >> way.to;) ways.push_back(way);
+    std::string scene = ways.at(0).scene;
+    bool was_pressed = false;
+    for (unsigned number = 0;; number++) {
+        unsigned long times = 0;
+        const std::string button = PressedOnThePad(pad, &times);
+        const bool is_pressed = !button.empty() && button != "NONE";
+        for (; is_pressed && !was_pressed && times; times--)
+            for (const Way& way : ways)
+                if (way.scene == scene && way.button == button) {
+                    scene = way.to;
+                    break;
+                }
+        was_pressed = is_pressed;
+        char name[16];
+        std::snprintf(name, sizeof(name), "/%06u/", number);
+        MakeFolder(captures + name);
+        Copy(scenes + "/" + scene + ".txt", captures + name + "frame.txt");
+        Copy(scenes + "/" + scene + ".bmp", captures + name + "final.bmp");
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 3) return 2;
+    if (argc != 3 && argc != 4) return 2;
+    std::ifstream script(argc == 4 ? argv[3] : "");
+    std::istream& commands = argc == 4 ? script : std::cin;
     Reset();
     const bool native = std::strcmp(argv[2], "native") == 0;
     bridge::Config config = {argv[1], Status, native ? nullptr : ReadGuest, NamedValue, SetPad};
@@ -150,7 +220,7 @@ int main(int argc, char** argv) {
     std::printf("ready\n");
     std::fflush(stdout);
     std::string command;
-    while (std::getline(std::cin, command) && command != "quit") {
+    while (std::getline(commands, command) && command != "quit") {
         if (command.compare(0, 4, "add ") == 0) {
             for (unsigned long n = std::strtoul(command.c_str() + 4, nullptr, 10); n; n--)
                 Add("line " + std::to_string(g_added + 1));
@@ -172,10 +242,19 @@ int main(int argc, char** argv) {
             Poke(command.substr(5));
         } else if (command == "seen") {
             Seen();
+        } else if (command.compare(0, 4, "log ") == 0) {
+            std::printf("%s\n", command.c_str() + 4);
+        } else if (command.compare(0, 6, "sleep ") == 0) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(std::strtoul(command.c_str() + 6, nullptr, 10)));
+        } else if (command.compare(0, 5, "menu ") == 0) {
+            std::thread(Menu, command.substr(5)).detach();
+        } else if (command.compare(0, 5, "exit ") == 0) {
+            std::_Exit(std::atoi(command.c_str() + 5));
         }
         std::printf("ok\n");
         std::fflush(stdout);
     }
+    if (argc == 4 && command != "quit") std::this_thread::sleep_for(std::chrono::minutes(5));
     g_quit = true;
     frames.join();
     return 0;

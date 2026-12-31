@@ -1,0 +1,49 @@
+namespace recomp.check_mode
+
+priv fn program_name() -> str { match values.System.here() { .Macos => "MyGame.app/Contents/MacOS/MyGame", .Linux => "MyGame", .Windows => "MyGame.exe" } }
+
+priv fn my_game() -> values.Game { values.Game { program: "MyGame", env_prefix: "MYGAME_", ..game.GAME.clone() } }
+
+priv fn with_package(package: Option<str>) -> Options { Options { replay: .None, again: .None, evidence: .None, package: package.clone() } }
+
+test "a mode judges the program of the build, and with a package the one in it" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let unpacked = with_package(.Some(root.clone()))
+        assert program(my_game(), .Household, root, with_package(.None))? == built_program(my_game(), root)
+        assert (try program(my_game(), .Household, root, unpacked)) == .Err(core.Problem { why: "$root holds ${program_name()} 0 times, and an unpacked package holds it once" })
+        host.files.write("$root/MyGame-package/${program_name()}", "a program")?
+        assert program(my_game(), .Household, root, unpacked)? == "$root/MyGame-package/${program_name()}"
+        assert program(my_game(), .Household, root, with_package(.Some("$root/MyGame-package")))? == "$root/MyGame-package/${program_name()}"
+        host.files.write("$root/another/${program_name()}", "a program")?
+        assert (try program(my_game(), .Household, root, unpacked)).is_err()
+    }
+}
+
+priv fn refusal(mode: values.Mode, record: core.record.Record) -> str needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    host.evidence.save("/evidence", record)?
+    try { "judged with ${replay(my_game(), mode, "/evidence")?.exit_code()}" } catch { cli.Usage { message, code, .. } => "$code: $message", core.Problem { why } => why.clone() }
+}
+
+test "a replay judges only a record of its own mode and game" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let of_a_scene = core.record.Record { version: core.record.VERSION, writer: .Driver, mode: .Scene, system: .here(), game: "MyGame", options: [], made: .None, build: .None, starts: [] }
+        host.files.make_folder("/evidence")?
+        assert refusal(.Build, of_a_scene)? == "2: /evidence holds a record of scene of MyGame, and this command judges build of MyGame"
+        assert refusal(.Scene, core.record.Record { game: "Other", ..of_a_scene })? == "2: /evidence holds a record of scene of Other, and this command judges scene of MyGame"
+    }
+}
+
+test "the mode that builds judges what it built, and takes no package" {
+    provide { std.sys.Host } {
+        assert (try program(my_game(), .Build, "/checkout", with_package(.Some("/package")))) == .Err(core.Problem { why: "the mode build judges the program that it builds, so it takes no package" })
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("MYGAME_BIN", "/another/program")?) } {
+            assert program(my_game(), .Build, "/checkout", with_package(.None))? == built_program(my_game(), "/checkout")
+            let other = program(my_game(), .Speed, "/checkout", with_package(.None))?
+            assert other == if values.System.here() is .Macos { "/another/program" } else { built_program(my_game(), "/checkout") }
+        }
+    }
+}

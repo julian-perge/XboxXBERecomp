@@ -1,0 +1,49 @@
+namespace live.own.driver_ends
+
+const SIGHUP: i32 = 1
+const SIGINT: i32 = 2
+const SIGKILL: i32 = 9
+const SIGTERM: i32 = 15
+const EXIT_OF_A_TRAP: u8 = 101
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { live.made_up_game.build(mut place)? }
+
+priv fn shown(exit: Option<std.sys.Exit>) -> str {
+    match exit { .Some(.Code(code)) => "code $code", .Some(.Signal(number)) => "signal $number", .Some(.Unknown) => "an unknown end", .None => "no end" }
+}
+
+priv fn a_signal(scene: live.made_up_game.Scene, mut c: live.checks.Checks, name: str, number: i32) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let driver = scene.begin([])?
+    let game = driver.game
+    let exit = driver.end(.Some(number))
+    let is_left = live.made_up_game.lives(game)
+    if is_left { live.made_up_game.kill(game) }
+    c.that(!is_left, "a driver that gets $name leaves its game")
+    c.that(exit == .Some(.Code((128 + number).to_u8())), "a driver that gets $name ends with ${shown(exit)}, not code ${128 + number}")
+    c.that(!host.files.is_there("${scene.stage()}/game.pid")?, "a driver that gets $name leaves the pid of its game")
+    host.files.remove(scene.checkout)?
+    host.files.write("${scene.checkout}/assets/default.xbe", "a made-up XBE")?
+}
+
+pub fn a_sudden_end(place: live.place.Place, mut c: live.checks.Checks, name: str, options: [str], signal: Option<i32>, wanted: std.sys.Exit) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = live.made_up_game.Scene.of(place, name)?
+    let driver = scene.begin(options)?
+    let game = driver.game
+    let exit = driver.end(signal)
+    let is_left = live.made_up_game.lives(game)
+    let next = try scene.drive(place, [], ["ends", "0"])
+    live.made_up_game.kill(game)
+    c.that(exit == .Some(wanted), "$name ends with ${shown(exit)}, not ${shown(.Some(wanted))}")
+    c.that(is_left, "$name: the game is gone, so this shows nothing")
+    live.made_up_game.refuses(mut c, "the start after $name", next?, "problem a game of an earlier run is left: pid $game (")
+    c.that(live.made_up_game.ends_soon(game), "$name: the game does not end after the test")
+    live.made_up_game.says(mut c, "the start after the end of that game", scene.drive(place, [], ["ends", "0"])?, ["waited Waited.Ended { code: 0 }"])
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = live.made_up_game.Scene.of(place, "signals")?
+    for (name, number) in [("SIGTERM", SIGTERM), ("SIGHUP", SIGHUP), ("SIGINT", SIGINT)] { a_signal(scene, mut c, name, number)? }
+    a_sudden_end(place, mut c, "a killed driver", [], .Some(SIGKILL), .Signal(9))?
+    a_sudden_end(place, mut c, "a driver that traps", ["--trap"], .None, .Code(EXIT_OF_A_TRAP))?
+    live.own.turn.a_step_that_outlives_its_owner(place, mut c)?
+}

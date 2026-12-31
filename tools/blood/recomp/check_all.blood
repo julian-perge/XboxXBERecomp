@@ -1,0 +1,117 @@
+namespace recomp.check_all
+
+const NAME: str = "all"
+const SECOND: u64 = 1000000000
+const BETWEEN_TWO_LOOKS: u64 = SECOND / 10
+const NO_LIMIT_FOR_WALKS: str = "no limit is accepted for the walks of a round on this system"
+
+@derive(Copy)
+pub struct Ended { mode: values.Mode, exit: u8 }
+
+pub fn modes_of(game: values.Game) -> Vec<values.Mode> fails { cli.Usage } {
+    let here = values.System.here()
+    let modes: Vec<values.Mode> = []
+    for name in game.modes.on(here) {
+        let .Some(mode) = values.Mode.named(name) else { fail cli.refuse("the values of ${game.program} name the mode $name, which no check has") }
+        if core.criteria.find(game, mode, here) is .None { fail cli.refuse("the values of ${game.program} name the mode $name for a round on ${here.name()}, and have no criteria for it") }
+        if modes.contains(mode) { fail cli.refuse("the values of ${game.program} name the mode $name twice for a round") }
+        modes.push(mode)
+    }
+    if modes.is_empty() { fail cli.refuse("${game.program} has no mode for a round on ${here.name()}") }
+    modes
+}
+
+pub fn judge(game: values.Game, modes: Vec<values.Mode>, ended: Vec<Ended>, walks: u64) -> core.Report {
+    let wrong: Vec<str> = []
+    for mode in modes {
+        let exits = [one.exit for one in ended if one.mode == mode]
+        if exits.len() != 1 { wrong.push("${mode.name()} ran ${exits.len()} times, not once") } else if exits[0] != 0 { wrong.push("${mode.name()} ended with ${exits[0]}") }
+    }
+    let limit = game.walks_per_round.on(.here())
+    let count: core.Verdict = if limit is .Some(limit) {
+        let counted = core.measured.one(walks.to_f64(), .Count("walks in this round"), [limit.clone()])
+        counted.or(counted.text)
+    } else { .NotRun(NO_LIMIT_FOR_WALKS) }
+    core.Report.of(game.program, [
+        core.Criterion { id: "all.modes" },
+        core.Criterion { id: "all.walks", may_skip: if limit.is_none() { .Some(NO_LIMIT_FOR_WALKS) } else { .None } },
+    ], [
+        core.Line { criterion: "all.modes", verdict: if wrong.is_empty() { core.Verdict.passed(modes.len()).saw("${std.text.join([mode.name() for mode in modes], ", ")} ended with 0") } else { .Fail(std.text.join(wrong, ", ")) } },
+        core.Line { criterion: "all.walks", verdict: count },
+    ])
+}
+
+priv fn words_of(mode: values.Mode, options: recomp.check_mode.Options) -> Vec<str> {
+    let words: Vec<str> = ["check", mode.name()]
+    if options.again is .Some(why) { words.append_move(["--again", why.clone()]) }
+    if options.evidence is .Some(folder) { words.append_move(["--evidence", std.path.join(folder, mode.name())]) }
+    words
+}
+
+priv fn wait_for(mut child: std.sys.IoChild, mut signals: std.sys.SignalWatcher) -> u8 needs { std.sys.Process, std.sys.Signals } fails { core.run.Broken } {
+    let asked_by: Option<u8> = .None
+    loop {
+        let ended = host.program.ended_with(mut child) catch { core.Problem { why } => fail core.run.Broken.Problem(why) }
+        if ended is .Some(exit) {
+            if asked_by is .Some(signal) { fail core.run.Broken.Interrupted(signal) }
+            return exit.to_u8()
+        }
+        let seen = std.sys.Signals.wait(signals, .Some(BETWEEN_TWO_LOOKS)) catch { std.sys.IoError { .. } => fail core.run.Broken.Problem("this system tells the check of no signal") }
+        if seen is .Some(signal) && asked_by.is_none() {
+            let number = recomp.check_speed.number(signal)
+            asked_by = .Some(number)
+            std.sys.Process.kill(child.pid().to_u64(), number.to_i32()) ?? ()
+        }
+    }
+}
+
+priv fn run_mode(words: Vec<str>, env: Vec<(str, str)>, mut signals: std.sys.SignalWatcher) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let command = host.program.command(host.program.Call { words: words.clone(), env: env.clone() })?
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail core.Problem { why: "${words[0]} does not start" } }
+    let ended = try wait_for(mut child, mut signals)
+    child.abort()
+    match ended { .Ok(exit) => exit, .Err(broken) => broken.raise()? }
+}
+
+priv fn walks_file(game: values.Game, checkout: str) -> str needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    if std.sys.Env.var_non_empty("${game.env_prefix}WALKS") is .Some(file) { return host.files.absolute(file)? }
+    let file = "$checkout/out/check/$NAME/${host.walker.WALKS_FILE}"
+    host.files.make_folder(host.files.parent(file))?
+    host.files.write(file, "")?
+    file
+}
+
+priv fn in_turn(game: values.Game, checkout: str, modes: Vec<values.Mode>, options: recomp.check_mode.Options, turn: str, mut signals: std.sys.SignalWatcher) -> core.Report needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+    let own = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail core.Problem { why: "this program does not know its own path" } }
+    let walks = walks_file(game, checkout)?
+    let env: Vec<(str, str)> = [(host.turn.OWNER, turn.clone()), ("${game.env_prefix}WALKS", walks.clone())]
+    let ended: Vec<Ended> = []
+    for mode in modes {
+        recomp.say("=== check ${mode.name()} ===")?
+        let words: Vec<str> = [own.clone()]
+        words.append_move(words_of(mode, options))
+        ended.push(Ended { mode, exit: run_mode(words, env, mut signals)? })
+        recomp.say("")?
+    }
+    judge(game, modes, ended, host.walker.Round.of(.None, walks).walks()?.len())
+}
+
+pub fn run(options: recomp.check_mode.Options) -> core.Report needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, core.Problem, core.run.Interrupted } {
+    if options.replay.is_some() { fail cli.refuse("check all starts each mode, so it takes no --replay. Judge a kept record with the mode that wrote it") }
+    if options.package.is_some() { fail cli.refuse("check all builds the program that it judges, so it takes no --package") }
+    if options.again is .Some(why) && why.trim().is_empty() { fail cli.refuse("--again needs a reason, which goes into the ledger") }
+    let game = game.GAME
+    let modes = modes_of(game)?
+    let checkout = host.sdk.game_folder()?
+    let turn = host.turn.take(host.turn.Claim { game: game.program.clone(), what: NAME.clone(), folder: checkout.clone() })?
+    let id = turn.id()
+    let signals = std.sys.Signals.open([.Term, .Hup, .Int]) catch { std.sys.IoError { .. } => { turn.release(); fail core.Problem { why: "this system tells the check of no signal" } } }
+    let done: Result<core.Report, core.run.Broken> = try { .Ok(in_turn(game, checkout, modes, options, id, mut signals)?) } catch {
+        core.Problem { why } => .Err(.Problem(why)),
+        core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
+    }
+    std.sys.Signals.close(move signals) ?? ()
+    turn.release()
+    match move done { .Ok(report) => report, .Err(broken) => broken.raise()? }
+}

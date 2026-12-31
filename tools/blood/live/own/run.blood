@@ -1,0 +1,52 @@
+namespace live.own.run
+
+const SIGKILL: i32 = 9
+const LAST_LINE: str = "the last line"
+const ROUNDS: u64 = 20
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { live.made_up_game.build(mut place)? }
+
+priv fn says(mut c: live.checks.Checks, name: str, ended: host.program.Ended, wanted: [str]) { live.made_up_game.says(mut c, name, ended, wanted) }
+
+priv fn is_gone(ended: host.program.Ended) -> bool needs { std.sys.Process } fails { core.Problem } {
+    let game = live.made_up_game.pid_of(ended.stdout)?
+    let was_gone = !live.made_up_game.lives(game)
+    if !was_gone { live.made_up_game.kill(game) }
+    was_gone
+}
+
+priv fn waits_and_stops(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = live.made_up_game.Scene.of(place, "ends")?
+    let ended = scene.drive(place, [], ["ends", "20"])?
+    says(mut c, "a game that ends with 20", ended, ["waited Waited.Ended { code: 20 }", "stopped Stopped.Gone { code: 20 }", "fault the game exited with code 20"])
+    let ignores = scene.drive(place, ["--text", "ready"], ["ignores"])?
+    c.that(is_gone(ignores)?, "a game that ignores the stop still runs")
+    says(mut c, "a game that ignores the stop", ignores, ["waited Waited.Found { line: ready }", "stopped Stopped.Killed { after: Seconds { count: 1.0 } }", "fault had to kill it: the game did not end within 1 s after it was asked to"])
+    let stays = scene.drive(place, ["--text", "ready"], ["stays"])?
+    says(mut c, "a game that ends when it is asked", stays, ["stopped Stopped.Closed { code: 0 }", "fault none"])
+    let crashes = scene.drive(place, ["--text", "ready"], ["crashes"])?
+    c.that(is_gone(crashes)?, "a game that crashes still runs")
+    says(mut c, "a game that crashes", crashes, ["stopped Stopped.Crashed { text: guest trap at 0x00012340 }", "fault the game log reports a crash: guest trap at 0x00012340"])
+    if !(std.os.target() is .Windows) { says(mut c, "a game that a signal ends", scene.drive(place, [], ["killed"])?, ["waited Waited.Ended { code: 137 }", "stopped Stopped.Gone { code: 137 }"]) }
+    let late = scene.drive(place, ["--text", "a line that never comes", "--limit", "1"], ["stays"])?
+    says(mut c, "a line that never comes", late, ["waited Waited.TimedOut"])
+}
+
+priv fn last_line(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = live.made_up_game.Scene.of(place, "last-line")?
+    let ended = scene.drive(place, ["--text", LAST_LINE, "--rounds", "$ROUNDS"], ["last-line", "30"])?
+    let found = [line.clone() for line in ended.stdout.lines() if line == "waited Waited.Found { line: $LAST_LINE }"].len()
+    c.that(found == ROUNDS, "the last line of a game that ends is found in $found of $ROUNDS runs: ${std.text.fmt_quoted(ended.stderr)}")
+}
+
+priv fn variables(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = live.made_up_game.Scene.of(place, "variables")?
+    let ended = scene.drive(place, [], ["variables", "XBE_MUTE", "XBE_BRIDGE", "XBE_CAPTURE_EVERY", "XBE_NO_DRAW_REUSE", "XBE_SKIP_LAUNCHER"])?
+    says(mut c, "the variables of the game", ended, ["log XBE_MUTE=1", "log XBE_BRIDGE=1", "log XBE_CAPTURE_EVERY=60", "log XBE_NO_DRAW_REUSE=(not set)", "log XBE_SKIP_LAUNCHER=1"])
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    waits_and_stops(place, mut c)?
+    last_line(place, mut c)?
+    variables(place, mut c)?
+}

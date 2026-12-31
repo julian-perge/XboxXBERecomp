@@ -1,0 +1,77 @@
+namespace host.linux
+
+const REMOVED: str = " (deleted)"
+
+pub fn ask_to_end(pid: u64, how: values.Stop) needs { std.sys.Process } fails { core.Problem } { host.posix.ask_to_end(pid, how)? }
+
+pub fn exit_code(mut child: std.sys.IoChild) -> Option<u64> fails { core.Problem } { host.posix.exit_code_of(mut child)? }
+
+priv fn program_of(folder: str) -> str needs { std.sys.Fs } {
+    if host.files.link_target("$folder/exe") is .Some(path) { return std.text.strip_suffix(path, REMOVED) ?? path }
+    if has_ended(std.sys.Fs.read_text("$folder/stat") ?? "") { return "" }
+    (std.sys.Fs.read_text("$folder/comm") ?? "").trim()
+}
+
+pub fn has_ended(stat: str) -> bool {
+    let end_of_the_name = std.text.rfind(stat, ") ") catch { NotFound { .. } => return true }
+    let state = stat[end_of_the_name + 2..]
+    state.starts_with("Z") || state.starts_with("X")
+}
+
+pub fn processes() -> Vec<host.system.Process> needs { std.sys.Fs } fails { core.Problem } {
+    let out: Vec<host.system.Process> = []
+    for name in host.files.names("/proc")? {
+        let pid = std.num.parse_u64(name) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
+        let program = program_of("/proc/$name")
+        if !program.is_empty() { out.push(host.system.Process { pid, program }) }
+    }
+    out
+}
+
+pub fn load() -> Option<f64> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("/proc/loadavg") catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    (try std.num.parse_f64(text.split(" ")[0])).ok()
+}
+
+pub fn os() -> Option<str> needs { std.sys.Fs } {
+    let name = std.sys.Fs.read_text("/proc/sys/kernel/ostype") catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    let release = std.sys.Fs.read_text("/proc/sys/kernel/osrelease") catch { std.sys.IoError { .. } | std.Malformed { .. } => return .None }
+    .Some("${name.trim()} ${release.trim()}")
+}
+
+pub fn windows(_pid: u64) -> host.system.Windows { .CannotTell("Wayland lists no windows") }
+
+pub fn keep_awake(_pid: u64) {}
+
+pub fn mute() {}
+
+pub fn put_sound_back() {}
+
+pub fn link_folder(link: str, to: str) needs { std.sys.Fs } fails { core.Problem } { host.posix.link_folder(link, to)? }
+
+pub fn is_link(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } { host.posix.is_link(path)? }
+
+pub fn remove_link(path: str) needs { std.sys.Fs } fails { core.Problem } { host.posix.remove_link(path)? }
+
+pub fn clone(from_path: str, to_path: str) needs { std.sys.Fs } fails { core.Problem } { host.posix.copy(from_path, to_path)? }
+
+priv fn linked_with(build_folder: str, target: str) -> u64 needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    core.program.game_objects(host.posix.printed(["ninja", "-C", build_folder.clone(), "-t", "commands", "-s", target.clone()])?)?
+}
+
+pub fn program(path: str, build_folder: str, xbe: values.Xbe) -> core.record.Program needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let name = host.files.name(path)
+    let symbols = "${host.posix.printed(["nm", path.clone()])?}${host.posix.printed(["nm", "-D", path.clone()])?}"
+    if symbols.trim().is_empty() { fail core.Problem { why: "$path: nm lists no symbol of it, so nobody can tell what it holds" } }
+    core.record.Program {
+        kind: host.posix.printed(["file", "-b", path.clone()])?.trim()
+        is_executable: host.posix.is_executable(path)?
+        bytes: host.files.stat(path)?.len
+        sha1_texts: core.program.sha1_texts(host.files.read(path)?, xbe)
+        game_symbols: core.program.game_symbols(symbols)?
+        libraries: []
+        macos_floor: .None
+        beside: []
+        objects: if build_folder.is_empty() { .None } else { .Some(core.record.LinkedObjects { in_library: linked_with(build_folder, "$name.so")?, in_program: linked_with(build_folder, name)? }) }
+    }
+}
