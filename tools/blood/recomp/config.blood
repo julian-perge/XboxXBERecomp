@@ -1,0 +1,29 @@
+namespace recomp.config
+
+@derive(cli.Command)
+pub enum Command {
+    /// Add the functions that a run missed to [functions] of a config, so that the next build has them
+    AddMisses {
+        /// The config of the image, such as config/game.toml
+        @cli.Command(positional: true, value_name: "CONFIG")
+        config: str
+        /// The icall-misses.txt that the run wrote beside its log
+        @cli.Command(positional: true, value_name: "MISSES")
+        misses: str
+    }
+}
+
+pub fn run(command: Command) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let .AddMisses { config, misses } = command
+    add_misses(config, misses) catch { core.Problem { why } => fail core.Problem { why: "error: $why" } }
+}
+
+priv fn add_misses(path: str, misses: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let text = host.files.read_text(path)?
+    let config = core.xbe_config.Config.new()
+    config.add(core.xbe_config.parse(path, text)?)
+    let xbe = recomp.xbe.read_named_by(config, path)?
+    let answer = core.misses.add(path, text, xbe, core.misses.read(misses, host.files.read_text(misses)?)?)?
+    if answer.changed_config is .Some(changed) { host.files.write(path, changed)? }
+    recomp.print(answer.report)?
+}

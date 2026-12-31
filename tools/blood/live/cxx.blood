@@ -102,6 +102,19 @@ pub fn cmake(mut place: live.place.Place, name: str, targets: [str]) needs { std
     live.built.keep(place, tree, product)?
 }
 
+pub fn host_tool(mut place: live.place.Place, name: str, folder: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let tree = live.built.Tree.of(place)?
+    let product = live.built.Product { command: [name.clone()], folder: folder.clone(), names: [file_name(name)] }
+    if live.built.take(place, tree, product)? { return }
+    if !host.files.is_there(std.path.join(folder, "CMakeCache.txt"))? {
+        let configure: Vec<str> = ["cmake", "-S", "cmake/host-tools", "-B", folder.clone(), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++"]
+        configure.append_cloned(live.built.downloads(live.place.Place { out: folder.clone(), ..place.clone() })?)
+        place.must(host.program.Call { words: configure, folder: place.sdk.clone() })?
+    }
+    place.must(host.program.Call { words: ["cmake", "--build", folder.clone(), "--target", name.clone()], folder: place.sdk.clone() })?
+    live.built.keep(place, tree, product)?
+}
+
 pub fn build(host: Host, name: str, mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     match host.build {
         .Clang(sources) => {

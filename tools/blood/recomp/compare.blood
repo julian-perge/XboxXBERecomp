@@ -236,6 +236,13 @@ priv fn slashes_on(system: std.os.Os, text: str) -> str {
     if system is .Windows { text.replace("\\\\", "\\").replace("\\", "/") } else { text.clone() }
 }
 
+@derive(Copy)
+priv enum Writer { OldPython, NewBlood }
+
+priv fn as_written_elsewhere(writer: Writer, system: std.os.Os, text: str) -> str {
+    match (writer, system) { (.OldPython, .Windows) => text.replace("\r\n", "\n"), _ => text.clone() }
+}
+
 priv fn ran_on(system: std.os.Os, ran: core.compare.Ran) -> core.compare.Ran {
     let written = [core.compare.Written { text: slashes_on(system, file.text), ..file.clone() } for file in ran.written]
     core.compare.Ran { exit: ran.exit, stdout: slashes_on(system, ran.stdout), stderr: slashes_on(system, ran.stderr), written }
@@ -401,16 +408,18 @@ priv fn side(case: core.compare.Case, places: Places, files: Vec<Input>, name: s
         .NotStarted(why) => return .NotStarted(why.clone()),
         .Ended(ended) => ended.clone(),
     }
-    let written = [as_text(file, case, places, below, s.game)? for file in last.written]
+    let writer: Writer = if name == "old" { .OldPython } else { .NewBlood }
+    let written = [as_text(file, case, places, below, s.game, writer)? for file in last.written]
     if case.bridge.is_none() { return .Ran(ran(ended, places, below, written)) }
     let seen = ran(host.program.Ended { stdout: with_slashes(ended.stdout), stderr: with_slashes(ended.stderr), ..ended }, places, below, [core.compare.Written { path: in_bridge_case(w.path, last.pids), ..w.clone() } for w in written])
     .Ran(core.compare.Ran { stdout: in_bridge_case(seen.stdout, last.pids), stderr: in_bridge_case(seen.stderr, last.pids), ..seen })
 }
 
 /// A file of `Case.texts` with its text in place of its size and hash.
-priv fn as_text(file: core.compare.Written, case: core.compare.Case, places: Places, below: str, folder: str) -> core.compare.Written needs { std.sys.Fs } fails { core.Problem } {
+priv fn as_text(file: core.compare.Written, case: core.compare.Case, places: Places, below: str, folder: str, writer: Writer) -> core.compare.Written needs { std.sys.Fs } fails { core.Problem } {
     if !case.texts.contains(file.path) || file.sha256 == "removed" { return file.clone() }
-    let text = plain_text(host.files.read_text(std.path.join(folder, file.path))?, places, below)
+    let own = host.files.read_text(std.path.join(folder, file.path))?
+    let text = plain_text(as_written_elsewhere(writer, std.os.target(), own), places, below)
     if text.is_empty() { fail core.Problem { why: "${file.path} is empty" } }
     core.compare.Written { path: file.path.clone(), size: 0, sha256: "", text }
 }
