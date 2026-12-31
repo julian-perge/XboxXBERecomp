@@ -63,11 +63,14 @@ priv fn system_yml() -> Vec<core.workflow.Job> {
     let (blood, compilers) = (does("./.github/actions/blood"), does("./.github/actions/compilers"))
     let tests: Vec<core.workflow.Step> = [blood.clone()]
     let compare: Vec<core.workflow.Step> = [blood.clone(), compilers.clone()]
-    for line in lines_of(core.status.in_sdk()) {
-        if line.ends_with("-- mutations") { continue }
-        if line.ends_with("-- compare") { compare.push(does(line)); continue }
-        if line.ends_with("-- test") { tests.push(compilers.clone()) }
-        tests.push(does(line))
+    for own in core.status.in_sdk() {
+        let line = does(std.text.join(own.words, " "))
+        match own.name {
+            "mutations" => {}
+            "blood-check" | "blood-lint" | "blood-test" => { tests.push(line) }
+            "tests" => { tests.push(compilers.clone()); tests.push(line) }
+            _ => { compare.push(line) }
+        }
     }
     let game = core.workflow.Step { inputs: ["changes-in: sdk", r"may-lack-values: ${{ matrix.game != 'templates/game' }}"], ..does("./sdk/.github/actions/build-game") }
     [
