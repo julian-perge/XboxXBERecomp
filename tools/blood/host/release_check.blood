@@ -124,6 +124,7 @@ priv fn Check.package(mut c: Check, package: str) needs { std.sys.Env, std.sys.F
 priv fn Check.entries(mut c: Check, items: Vec<host.archive.Item>, system: core.release.System) needs { std.sys.Stdio } fails { core.Problem } {
     let entries = [core.release.Entry {
         path: item.path.clone(), mode: item.mode, links_to: if item.content is .Link(to) { .Some(to.clone()) } else { .None }, is_folder: item.content is .Folder,
+        kind: if item.content is .File(bytes) { core.release.kind_of(bytes) } else { "" },
     } for item in items]
     if system is .Macos | .Linux {
         let (programs, refusals) = core.release.wrong_modes(entries, c.place.exe)
@@ -131,6 +132,8 @@ priv fn Check.entries(mut c: Check, items: Vec<host.archive.Item>, system: core.
     }
     let (links, refusals) = core.release.wrong_links(entries)
     c.judge("the links among the ${entries.len()} names lead to files of the package: $links compared", refusals)?
+    let (commands, not_started) = core.release.wrong_commands(entries, system)
+    c.judge("the $commands commands of the compiler are programs that can be started", not_started)?
 }
 
 priv fn Check.launcher(mut c: Check, items: Vec<host.archive.Item>, package: str, system: core.release.System, exe: Option<Vec<u8>>, launcher: Option<Vec<u8>>) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {

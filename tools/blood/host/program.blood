@@ -109,3 +109,47 @@ pub fn stop_group(pid: u64) needs { std.sys.Env, std.sys.Process } fails { core.
     let words: Vec<str> = if std.os.target() is .Windows { ["taskkill", "/PID", "$pid", "/T", "/F"] } else { ["kill", "-TERM", "--", "-$pid"] }
     if start(Call { words })? is .NoExitCode(why) { fail core.Problem { why: why.clone() } }
 }
+
+pub fn group_lives(pid: u64) -> bool needs { std.sys.Env, std.sys.Process } fails { core.Problem } { run(["kill", "-0", "--", "-$pid"], ".", [])? is .Ended(ended) && ended.exit == 0 }
+
+const LOOK_NS: u64 = 100000000
+const TIME_TO_END_NS: u64 = 10000000000
+
+pub fn in_a_group(words: Vec<str>, folder: str, on_a_stop: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+    let command = command(Call { words: words.clone(), folder: folder.clone() })?
+    let signals = std.sys.Signals.open([.Term, .Hup, .Int]) catch { std.sys.IoError { .. } => fail core.Problem { why: "this system tells a program of no signal" } }
+    let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => { std.sys.Signals.close(move signals) ?? (); fail core.Problem { why: "${words[0]} does not start" } } }
+    let ended: Result<u8, core.run.Broken> = try { .Ok(end_of_the_group(mut child, signals, on_a_stop)?) } catch {
+        core.Problem { why } => .Err(.Problem(why)),
+        core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
+    }
+    child.abort()
+    std.sys.Signals.close(move signals) ?? ()
+    match ended { .Ok(exit) => exit, .Err(broken) => broken.raise()? }
+}
+
+const TIME_TO_CLEAN_UP_S: u64 = 30
+
+priv fn why_it_failed(words: Vec<str>) -> Option<str> needs { std.sys.Env, std.sys.Process } {
+    let started = start(Call { words: words.clone(), limit_s: TIME_TO_CLEAN_UP_S }) catch { core.Problem { why } => return .Some(why.clone()) }
+    match started { .NoExitCode(why) => .Some(why.clone()), .Ended(ended) => if ended.exit == 0 { .None } else { .Some(ended.stderr.trim()) } }
+}
+
+priv fn end_of_the_group(mut child: std.sys.IoChild, signals: std.sys.SignalWatcher, on_a_stop: Vec<str>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    loop {
+        if ended_with(mut child)? is .Some(exit) { return exit.to_u8() }
+        let seen = std.sys.Signals.wait(signals, .Some(LOOK_NS)) catch { std.sys.IoError { .. } => fail core.Problem { why: "this system tells a program of no signal" } }
+        let .Some(signal) = seen else { continue }
+        let not_done: Option<str> = if on_a_stop.is_empty() { .None } else { why_it_failed(on_a_stop) }
+        let group = child.pid().to_u64()
+        stop_group(group)?
+        let until = std.sys.Clock.now() + TIME_TO_END_NS
+        while group_lives(group)? && std.sys.Clock.now() < until {
+            let _ = ended_with(mut child)?
+            std.sys.Clock.sleep(std.time.millis(20))
+        }
+        if not_done is .Some(why) { fail core.Problem { why: "signal ${host.run.number(signal)} ended the run, and `${std.text.join(on_a_stop, " ")}` failed: $why" } }
+        fail core.run.Interrupted { signal: host.run.number(signal) }
+    }
+}

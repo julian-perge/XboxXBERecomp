@@ -8,6 +8,19 @@ test "this program is in the list of the processes, with its path" {
     }
 }
 
+test "lsof lists the program of each process before its libraries" {
+    assert host.macos.files_in("p7\nftxt\nn/a/Game\nftxt\nn/a/lib b.dylib\np9\nftxt\nn/bin/sleep\n") == [["/a/Game", "/a/lib b.dylib"].to_vec(), ["/bin/sleep"].to_vec()]
+    assert host.macos.files_in("") == [] && host.macos.files_in("p7\n") == []
+}
+
+@target(os: "macos")
+test "on macOS, a process tells its real path, and one that has ended tells nothing" {
+    provide { std.sys.Host, System.Native, host.macos.Api, host.windows.Api } {
+        let files = System.mapped_files([std.sys.Process.pid().to_u64(), 99999999])?
+        assert files.len() == 1 && files[0][0] == host.files.absolute(std.sys.Process.self_path()?)?
+    }
+}
+
 test "this computer says which system it runs" {
     provide { std.sys.Host, System.Native, host.macos.Api, host.windows.Api } {
         assert System.os() is .Some(name) && core.log.system_named(name) == .Some(values.System.here())

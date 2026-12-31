@@ -1,0 +1,109 @@
+namespace live.own.release
+
+const TAG: str = "v1.2.3-jp.4"
+const TAR: str = "SimsBustinOut-v1.2.3-jp.4-linux-x64.tar.zst"
+const ZIP: str = "SimsBustinOut-v1.2.3-jp.4-windows-x64.zip"
+const SYSTEMS: [str; 3] = ["linux", "windows", "macos"]
+const DIST: str = "out/dist/v1.2.3-jp.4"
+const MANIFESTS: str = "tests/launcher/manifests"
+const NOT_CHECKED: str = "NOT CHECKED: SimsBustinOut-v1.2.3-jp.4-windows-x64.zip was given, no mode of recomp check ran on it\n"
+const IN_THE_LINUX_PACKAGE: Vec<str> = [
+    "", "SimsBustinOut", "README.md", "THIRD_PARTY.txt", "recomplauncher.json", "assets/", "assets/PUT_YOUR_GAME_HERE.txt", "lib/", "lib/libSPIRV-Tools.so",
+    "compiler/", "compiler/LLVM-LICENSE.txt", "compiler/clang", "compiler/ld.lld", "compiler/xbe_recomp",
+]
+const IN_THE_WINDOWS_PACKAGE: Vec<str> = [
+    "SimsBustinOut.exe", "README.md", "THIRD_PARTY.txt", "recomplauncher.json", "assets/", "dxcompiler.dll", "dxil.dll", "msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+    "compiler/", "compiler/clang.exe", "compiler/lld-link.exe", "compiler/xbe_recomp.exe",
+]
+const IN_THE_APP: Vec<str> = ["MacOS/SimsBustinOut", "Info.plist", "Resources/compiler/clang", "Resources/compiler/xbe_recomp"]
+
+pub fn build(place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { live.stand_ins.build(place.sdk)? }
+
+priv fn text(names: Vec<str>) -> str { std.text.join(["$name\n" for name in names], "") }
+
+priv fn said(mut place: live.place.Place, name: str, scene: Vec<str>, steps: Vec<str>) -> (u64, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = place.new_folder(name.replace(" ", "-"))?
+    let files: Vec<(str, str)> = [
+        ("README.md", "A made-up game.\n"), ("release.sh", ""), ("linux-needed.txt", "libc.so.6\n"), ("windows-imports.txt", "KERNEL32.dll\n"),
+        ("linux-files.txt", text(["SimsBustinOut-linux-x64/$file" for file in IN_THE_LINUX_PACKAGE])), ("windows-files.txt", text(IN_THE_WINDOWS_PACKAGE)),
+        ("macos-files.txt", text(["SimsBustinOut.app/Contents/$file" for file in IN_THE_APP])),
+    ]
+    for (file, content) in files { host.files.write("$folder/${if file.ends_with(".txt") { "tools/release/" } else { "" }}$file", content)? }
+    for system in SYSTEMS { host.files.copy("${place.sdk}/$MANIFESTS/bustinout-$system.json", "$folder/tools/release/recomplauncher-$system.json")? }
+    host.files.link("$folder/sdk", place.sdk)?
+    let words: Vec<str> = ["bash", "-c", "umask 002 && chmod -R g+w . && exec \"$$0\" \"$$@\"", live.stand_ins.path(place.sdk), "release-scene", "bustinout"]
+    words.append_cloned(scene)
+    words.append_move(["bash", "-c", "exec 2>&1; release() { \"$$STAND_INS\" release bustinout \"$$@\"; }\n${std.text.join(steps, "\n")}"])
+    let before = place.log.len()
+    let exit = place.start(host.program.Call { words, folder, limit_s: 60 })?
+    (exit, place.log[before..].clone())
+}
+
+priv fn a_package_that_was_given(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let publish = "release publish $TAG --only windows --dry-run"
+    let (exit, all) = said(mut place, "given", ["--given", "windows"], [
+        "cp given/$ZIP given/other.zip; printf more >> given/other.zip", "release build $TAG --only windows --windows-zip given/$ZIP", "echo built; $publish; echo not named $$?",
+        "$publish --windows-zip given/other.zip; echo another $$?", "$publish --windows-zip given/$ZIP; echo named $$?",
+    ])?
+    c.that(exit == 0 && all.contains("${NOT_CHECKED}built\n"), "the build with a given package does not end with what was not checked: ${std.text.fmt_quoted(all)}")
+    c.that(all.contains("refused: $ZIP in $DIST/ was given and not built here: name the same file again with --windows-zip\nnot named 1\n"), "a publish without the name of the given package: ${std.text.fmt_quoted(all)}")
+    c.that(all.contains("refused: --windows-zip names another file than the $ZIP in $DIST/: run build again with the file that you want\nanother 1\n"), "a publish with another file: ${std.text.fmt_quoted(all)}")
+    c.that(all.contains("/$DIST/SHA256SUMS.txt\n${NOT_CHECKED}would run: ") && all.contains("dry run: no release and no tag\nnamed 0\n"), "a publish with the same file does not name it last before the upload: ${std.text.fmt_quoted(all)}")
+    c.that(all.contains("$DIST/commit.txt:\ngiven  (the SHA-256 of $ZIP)  $ZIP\nfrom commit  "), "commit.txt does not say that the package was given: ${std.text.fmt_quoted(all)}")
+}
+
+priv fn packages_of_an_older_commit(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let publish = "release publish $TAG --only linux --dry-run"
+    let (exit, all) = said(mut place, "older", [], [
+        "release build $TAG --only linux > /dev/null; $publish; echo first $$?",
+        "git -c user.name=a -c user.email=a@example.com commit --quiet --allow-empty --message more; git update-ref refs/remotes/origin/master HEAD; $publish; echo second $$?",
+    ])?
+    let parts = all.split("first 0\n")
+    c.that(exit == 0 && parts.len() == 2 && parts[0].contains("== $DIST/ holds the packages of HEAD, so nothing is built\n") && !parts[0].contains("== Linux build"), "a publish does not take the packages of HEAD: ${std.text.fmt_quoted(all)}")
+    c.that(all.contains("second 0\n") && parts[1].contains("== Linux build and package") && !parts[1].contains("so nothing is built"), "a publish takes the packages of an older commit: ${std.text.fmt_quoted(all)}")
+    c.that(all.contains("$DIST/commit.txt:\nbuilt here  (the SHA-256 of SimsBustinOut-linux-x64.tar.zst)  $TAR\nfrom commit  "), "commit.txt does not say that the package was built here: ${std.text.fmt_quoted(all)}")
+}
+
+priv fn a_head_that_moves(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let (exit, all) = said(mut place, "moves", ["--fault", "head-moves"], ["release build $TAG --only linux > /dev/null; release publish $TAG --only linux"])?
+    c.that(exit == 1 && all.contains("refused: the checkout went from ") && all.contains(" while the packages were checked, so nothing is uploaded\n"), "a commit during the publish: exit $exit, ${std.text.fmt_quoted(all)}")
+    c.that(!all.contains("gh release create"), "a commit during the publish does not stop the upload: ${std.text.fmt_quoted(all)}")
+}
+
+priv fn a_stop_in_the_middle(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene: Vec<str> = ["--fault", "stopped"]
+    if std.os.target() is .Linux { scene.push("--emulated") }
+    let (exit, all) = said(mut place, "stopped", scene, ["exec \"$$STAND_INS\" release bustinout build $TAG --only linux"])?
+    c.that(exit == 143, "a build that gets SIGTERM ends with $exit, not 143: ${std.text.fmt_quoted(all)}")
+    c.that(!all.contains("the build went on after the stop"), "a build that gets SIGTERM leaves its container command: ${std.text.fmt_quoted(all)}")
+    c.that(all.contains("podman rm --force --ignore --time 0 recomp-release-SimsBustinOut\n"), "a build that gets SIGTERM leaves its container: ${std.text.fmt_quoted(all)}")
+    c.that(!all.contains("$DIST/commit.txt"), "a build that gets SIGTERM leaves a finished folder: ${std.text.fmt_quoted(all)}")
+}
+
+priv fn a_half_finished_folder(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let (exit, all) = said(mut place, "half", [], ["umask; find . -perm -020 ! -type l; echo modes", "mkdir -p $DIST; echo half > $DIST/half.txt; release build $TAG --only linux; echo $DIST/*"])?
+    c.that(all.starts_with("0022\nmodes\n"), "the scene has the umask or the modes of the one who starts it: ${std.text.fmt_quoted(all)}")
+    c.that(exit == 0 && all.contains("\n$DIST/SHA256SUMS.txt $DIST/$TAR $DIST/commit.txt\n"), "a build over a half-finished folder: exit $exit, ${std.text.fmt_quoted(all)}")
+}
+
+priv fn a_compiler_in_a_circle(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let (exit, all) = said(mut place, "circle", ["--given", "linux", "--fault", "compiler-circle"], ["release check given/$TAR"])?
+    let clang = "SimsBustinOut-linux-x64/compiler/clang is a link to clang, which leads in a circle"
+    c.that(exit == 1 && all.contains("FAIL: $clang\nFAIL: $clang\n"), "a compiler that is a link to itself: exit $exit, ${std.text.fmt_quoted(all)}")
+}
+
+priv fn a_newer_glibc(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let (exit, all) = said(mut place, "glibc", ["--fault", "newer-glibc"], ["release build $TAG --only linux"])?
+    c.that(exit == 1 && all.contains("refused: this computer has glibc 2.43"), "a build on a computer with a newer glibc: exit $exit, ${std.text.fmt_quoted(all)}")
+    c.that(!all.contains("recomp check runs"), "a build on a computer with a newer glibc starts a mode first: ${std.text.fmt_quoted(all)}")
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if c.starts("a package that was given") { a_package_that_was_given(mut place, mut c)? }
+    if c.starts("packages of an older commit") { packages_of_an_older_commit(mut place, mut c)? }
+    if c.starts("a head that moves") { a_head_that_moves(mut place, mut c)? }
+    if c.starts("a stop in the middle") { a_stop_in_the_middle(mut place, mut c)? }
+    if c.starts("a half-finished folder") { a_half_finished_folder(mut place, mut c)? }
+    if c.starts("a compiler in a circle") { a_compiler_in_a_circle(mut place, mut c)? }
+    if std.os.target() is .Linux && c.starts("a newer glibc") { a_newer_glibc(mut place, mut c)? }
+}

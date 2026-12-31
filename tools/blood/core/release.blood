@@ -172,6 +172,14 @@ pub fn game_functions(symbols: str) -> Vec<str> {
 
 pub fn floors() -> str { "${std.text.join(["${family}_$version" for (family, version) in FLOORS], ", ")} of $LINUX_FLOOR" }
 
+pub fn too_new_to_build_on(told_by_getconf: str) -> Option<str> fails { core.Problem } {
+    let version = std.text.strip_prefix(told_by_getconf.trim(), "glibc ") ?? ""
+    if numbers(version).is_empty() { fail core.Problem { why: "getconf GNU_LIBC_VERSION says `${told_by_getconf.trim()}`, and that names no glibc" } }
+    let floor = FLOORS[0].1
+    if !is_newer(version, floor) { return .None }
+    .Some("this computer has glibc $version, and the package must start on $LINUX_FLOOR with glibc $floor: build it in the container of $LISTS/README.md and give it with --linux-tar")
+}
+
 priv fn numbers(version: str) -> Vec<u64> { binfmt.parse_version(version) ?? [] }
 
 priv fn is_newer(version: str, than: str) -> bool {
@@ -352,7 +360,7 @@ pub fn wrong_name(package: str, exe: str, system: System) -> Vec<str> {
     if is_tag(tag) { [] } else { ["$name has no tag v<x>.<y>.<z>-jp.<n> in its name, and `release pack` gives no package this name"] }
 }
 
-pub struct Entry { pub path: str, pub mode: u32, pub links_to: Option<str> = .None, pub is_folder: bool = false }
+pub struct Entry { pub path: str, pub mode: u32, pub links_to: Option<str> = .None, pub is_folder: bool = false, pub kind: str = "" }
 
 const PROGRAMS_OF_THE_COMPILER: [str; 4] = ["clang", "ld.lld", "ld64.lld", "xbe_recomp"]
 
@@ -374,17 +382,52 @@ pub fn wrong_modes(entries: Vec<Entry>, exe: str) -> (u64, Vec<str>) {
     (programs, out)
 }
 
+priv enum End { At { entry: Entry }, Nowhere { why: str } }
+
+priv fn end_of(entries: Vec<Entry>, first: Entry) -> End {
+    let at = first.clone()
+    let passed: Vec<str> = []
+    loop {
+        let .Some(to) = at.links_to else { return .At(at) }
+        passed.push(at.path.clone())
+        let place = place_of(at.path, to) ?? ""
+        let next = [entry.clone() for entry in entries if entry.path == place]
+        let fault = if place.is_empty() { "leads out of the package" } else if passed.contains(place) { "leads in a circle" } else if next.is_empty() { "is not in the package" } else { "" }
+        if !fault.is_empty() { return .Nowhere("${if at.path == first.path { "" } else { "${first.path} leads to a link: " }}${at.path} is a link to $to, which $fault") }
+        at = next[0].clone()
+    }
+}
+
 pub fn wrong_links(entries: Vec<Entry>) -> (u64, Vec<str>) {
-    let paths = [entry.path.clone() for entry in entries]
     let out: Vec<str> = []
     let links: u64 = 0
     for entry in entries {
-        let .Some(to) = entry.links_to else { continue }
+        if entry.links_to.is_none() { continue }
         links += 1
-        let place = place_of(entry.path, to)
-        if place is .None { out.push("${entry.path} is a link to $to, which leads out of the package") } else if !paths.contains(place ?? "") { out.push("${entry.path} is a link to $to, which is not in the package") }
+        if end_of(entries, entry) is .Nowhere(why) { out.push(why.clone()) }
     }
     (links, out)
+}
+
+priv fn is_command_of_the_compiler(path: str) -> bool {
+    let name = file_name(path)
+    (path == "compiler/$name" || path.ends_with("/compiler/$name")) && (PROGRAMS_OF_THE_COMPILER.to_vec().contains(name) || std.text.lower(name).ends_with(".exe"))
+}
+
+pub fn wrong_commands(entries: Vec<Entry>, system: System) -> (u64, Vec<str>) {
+    let out: Vec<str> = []
+    let commands: u64 = 0
+    for entry in entries {
+        if entry.is_folder || !is_command_of_the_compiler(entry.path) { continue }
+        commands += 1
+        let end = match end_of(entries, entry) { .At(end) => end.clone(), .Nowhere(why) => { out.push(why.clone()); continue } }
+        let named = if end.path == entry.path { entry.path.clone() } else { "${entry.path} leads to ${end.path}, which" }
+        if end.is_folder { out.push("$named is a folder, expected ${system.kind()}"); continue }
+        if end.kind != system.kind() { out.push("$named is ${if end.kind.is_empty() { "a file of another kind" } else { end.kind.clone() }}, expected ${system.kind()}") }
+        if system is .Macos | .Linux && end.mode & 0o111 != 0o111 { out.push("$named has the mode ${octal(end.mode)}, so nobody can start it") }
+    }
+    if commands == 0 { out.push("the package holds no command of a compiler, so none was compared") }
+    (commands, out)
 }
 
 priv fn place_of(link: str, to: str) -> Option<str> {

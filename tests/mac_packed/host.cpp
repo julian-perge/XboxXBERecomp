@@ -1,5 +1,4 @@
-// A made-up game in a macOS app: it builds its code on the first start, and its launcher runs a script. It never reads an XBE.
-#include <chrono>
+// A made-up game in a macOS app: it builds its code on the first start, and its launcher runs a script. It never reads an XBE.#include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -8,7 +7,12 @@
 #include <string>
 #include <vector>
 
+#include <dlfcn.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <unistd.h>
+
+extern char** environ;
 
 namespace fs = std::filesystem;
 
@@ -32,8 +36,24 @@ std::string Variable(const char* name) {
 
 bool HasCode(const fs::path& data) { return fs::exists(data / "build/Game.dylib") && g_fault != "builds-again"; }
 
-void BuildCode(const fs::path& data) {
+fs::path FileOfTheAppOrItsCopyOutside(const fs::path& contents, const fs::path& data, const char* file) {
+    if (g_fault != "outside-the-app") return contents / file;
+    const fs::path copy = data / fs::path(file).filename();
+    fs::copy_file(contents / file, copy, fs::copy_options::overwrite_existing);
+    return copy;
+}
+
+void RunCompiler(const std::string& clang) {
+    char name[] = "clang";
+    char* const words[] = {name, nullptr};
+    pid_t child = 0;
+    int status = 0;
+    if (posix_spawn(&child, clang.c_str(), nullptr, nullptr, words, environ) != 0 || waitpid(child, &status, 0) != child || status != 0) Log("Game code: " + clang + " does not run");
+}
+
+void BuildCode(const fs::path& contents, const fs::path& data) {
     Log("Game code: compiling 2 files, 1 at a time");
+    RunCompiler(FileOfTheAppOrItsCopyOutside(contents, data, "Resources/compiler/clang"));
     fs::create_directories(data / "build");
     std::ofstream(data / "build/Game.dylib") << "a library";
     std::ofstream(data / "build/Game_built.txt") << "a stamp";
@@ -58,6 +78,8 @@ void RunScript(const std::string& file) {
 }  // namespace
 
 int main(int count, char** words) {
+    const bool is_the_compiler_of_the_app = std::string(words[0]) == "clang";
+    if (is_the_compiler_of_the_app) return usleep(600000);
     for (int number : {SIGTERM, SIGINT}) std::signal(number, [](int) { _exit(0); });
     g_fault = Variable("STAND_IN_FAULT");
     const fs::path data = Variable("RECOMPLAUNCHER_DATA");
@@ -76,12 +98,13 @@ int main(int count, char** words) {
         RunScript(all[1]);
         if (!HasCode(data)) {
             Log("launcher: the game code is built first");
-            BuildCode(data);
+            BuildCode(contents, data);
         }
         Log("launcher: PLAY");
     } else if (!HasCode(data)) {
-        BuildCode(data);
+        BuildCode(contents, data);
     }
+    if (!dlopen(FileOfTheAppOrItsCopyOutside(contents, data, "Frameworks/libMoltenVK.dylib").c_str(), RTLD_NOW)) Log(std::string("Vulkan: ") + dlerror());
     if (g_fault == "writes-into-the-app") std::ofstream(contents / "Resources/of_the_game.txt") << "a file";
     Log("Vulkan device: Made Up, Vulkan 1.3");
     for (;;) pause();
