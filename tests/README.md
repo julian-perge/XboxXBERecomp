@@ -23,6 +23,14 @@ blood run recomp.main -- test stand_in_xbe
 It checks that `xbe_recomp` translates the file that `recomp xbe stand-in` writes for a made-up game, with a function at each address that a config or a source file names.
 Run it before you merge a change in `tools/blood/core/stand_in.blood` or in the config that `xbe_recomp` reads. It needs `blood`, `clang`, `cmake` and `ninja` on PATH.
 
+## Exit codes of a built game
+
+```
+blood run recomp.main -- check exit-codes <program> <folder with its XBE>
+```
+
+It starts the built program of a game and checks how it ends: 20 without a disc, 23 without a display (Linux only), and 22 without game code. The test `exit_codes` covers 20 and 21 for each kind of disc, with the disc check alone.
+The program runs from a copy without its `compiler` folder, so it never runs the XBE. The action `build-game` calls it with the stand-in XBE after each build on GitHub.
 
 ## Old tools beside their Blood ports
 
