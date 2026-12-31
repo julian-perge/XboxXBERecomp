@@ -260,6 +260,9 @@ const REST_OF_THE_LINUX_CHECK: str = """
     PASS: the 8 names match linux-needed.txt
     """
 
+const OLD_BUILD_THAT_FAILS: str = "== Linux build and package (this machine)\nthe build fails\ncalls:\ncmake --preset linux-release --fresh\ncmake --build --preset linux-release\n"
+const OLD_BUILD_REFUSAL: str = "refused: the Linux build failed, see out/release-linux.log\n"
+
 priv fn builds(r: ReleaseOf) -> Vec<core.compare.Case> {
     let (tar, zip, app) = (core.release.System.Linux.package(r.exe(), RELEASE_TAG), core.release.System.Windows.package(r.exe(), RELEASE_TAG), core.release.System.Macos.package(r.exe(), RELEASE_TAG))
     let with_macos = r.built()
@@ -284,7 +287,19 @@ priv fn builds(r: ReleaseOf) -> Vec<core.compare.Case> {
         r.build("with_changes", ["--fault", "changes"], ["--only", "linux"], linux_alone),
         r.build("modes_from_the_ledger", ["--built", "linux", "--passed", "build", "--passed", "speed", "--passed", "tools"], ["--only", "linux"], from_the_ledger),
         r.build("that_fails", ["--fault", "build-fails"], ["--no-macos"], the_same),
-        r.python("build_wrong_tag", [], "package", "build", ["v9banana", "--no-macos"], []),
+        r.build("after_a_mode_that_fails", ["--fault", "build-fails", "--fault", "speed-fails"], ["--no-macos"], [
+            differs(
+                .Stdout, OLD_BUILD_THAT_FAILS,
+                "== the modes of recomp check on Linux\npassed on this commit, from the ledger: none\nto run now: $ALL_THE_MODES\nNOT CHECKED: package, firststart, which SimsBustinOut does not have on Linux\nrecomp check runs $ALL_THE_MODES\n",
+                MODES_FROM_THE_LEDGER,
+            ),
+            differs(.Stderr, OLD_BUILD_REFUSAL, "refused: a mode of recomp check did not pass, so nothing is packed\n", MODES_FROM_THE_LEDGER),
+        ]),
+        r.build("with_modes_that_are_not_ported", ["--fault", "build-fails", "--fault", "not-ported"], ["--no-macos"], [
+            differs(.Stdout, OLD_BUILD_THAT_FAILS, "", MODES_FROM_THE_LEDGER),
+            differs(.Stderr, OLD_BUILD_REFUSAL, "refused: the modes of Linux are not in Blood yet: 1 of their criteria have no judge (speed 1)\n", MODES_FROM_THE_LEDGER),
+        ]),
+        r.python("build_wrong_tag",[], "package", "build", ["v9banana", "--no-macos"], []),
         r.build("macos_on_linux", [], [], []),
         r.build("one_package_and_a_file_of_another", ["--given", "macos"], ["--only", "linux", "--macos-zip", "given/$app"], []),
         r.build("no_such_file", [], ["--no-macos", "--linux-tar", "given/none.tar.zst"], []),
