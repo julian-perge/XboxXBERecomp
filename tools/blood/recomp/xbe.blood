@@ -137,21 +137,20 @@ priv fn add_config(mut config: core.xbe_config.Config, path: str, xdk: Option<st
 priv fn to_pe(path: str, pe: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
     let config = core.xbe_config.Config.new()
     add_config(mut config, path, .None)?
-    let xbe = read_named_by(config, path)?
+    let game = host.files.parent(host.files.parent(host.files.absolute_without_following_links(path)?))
+    let xbe = read_named_by(config, path, game)?
     let .Some(.Str(out)) = config.xbe("out") else { fail core.Problem { why: "$path: [xbe] has no out, the folder of the recompiled code" } }
-    let mapping = std.path.join(std.path.join(game_folder_of(path)?, out), "x86_func_mapping.cpp")
+    let mapping = std.path.join(std.path.join(game, out), "x86_func_mapping.cpp")
     let recompiled = if host.files.is_there(mapping)? { host.files.read_text(mapping)? } else { "" }
     let names = core.pe_write.names_with_symbols_over_functions_over_recompiled(config, recompiled)?
     host.files.write(pe, core.pe_write.flat_pe(xbe, names)?)?
     recomp.say("$pe ${names.len()} exports")?
 }
 
-pub fn read_named_by(config: core.xbe_config.Config, path: str) -> core.xbe.Xbe needs { std.sys.Fs } fails { core.Problem } {
+pub fn read_named_by(config: core.xbe_config.Config, path: str, game: str) -> core.xbe.Xbe needs { std.sys.Fs } fails { core.Problem } {
     let .Some(xbe) = config.path() else { fail core.Problem { why: "$path: [xbe] has no path" } }
-    read(std.path.join(game_folder_of(path)?, xbe))?
+    read(std.path.join(game, xbe))?
 }
-
-priv fn game_folder_of(config: str) -> str needs { std.sys.Fs } fails { core.Problem } { host.files.parent(host.files.parent(host.files.absolute_without_following_links(config)?)) }
 
 priv fn newest(xdk: str) -> u64 needs { std.sys.Fs } fails { core.Problem } {
     let out: u64 = 0

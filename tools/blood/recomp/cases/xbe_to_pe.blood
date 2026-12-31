@@ -101,7 +101,16 @@ pub fn xbe_to_pe() -> core.compare.Tool {
     }
     let named = pe_files(mapped([]), PE_NAMES)
     named.append_cloned([file("config/deep/more.toml", PE_MORE), file("config/last.toml", PE_LAST), file("generated/game/x86_func_mapping.cpp", PE_MAPPING)])
+    let linked = pe_files(mapped([]), "")
+    linked[1] = symbolic_link("config/game.toml", "../real/config/game.toml")
+    linked.append_cloned([
+        file("real/config/game.toml", "includes = [\"names.toml\"]\n$PE_CONFIG"),
+        file("config/names.toml", "[functions]\n\"0x11001\" = \"BesideTheLink\"\n"),
+        file("real/config/names.toml", "[functions]\n\"0x11001\" = \"BesideTheConfig\"\n"),
+        core.compare.File { path: "real/assets/default.xbe", content: .Bytes(mapped([(SECTIONS + 4, u32s([0x15000]))])) },
+    ])
     cases.append_cloned([
+        core.compare.Case { systems: [.MacOs, .Linux], ..pe_case("a_link_to_the_config_of_another_game", linked, [THE_CONFIG, PE]) },
         core.compare.Case { timed: true, start_in: .Game, ..pe_case("every_name", named, ["config/game.toml", "out.exe"]) },
         pe_of("no_name", mapped([]), []),
         pe_of("debug_build", mapped([(0x128, u32s([0x10000 ^ 0x94859D4B]))]), []),
