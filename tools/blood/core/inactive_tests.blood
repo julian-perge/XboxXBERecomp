@@ -22,6 +22,20 @@ test "both comments of C++, one of them over two lines and one that a backslash 
     assert active("a.h", "// a \\\nb;\nc;\n")? == "......\n..\nc;\n"
 }
 
+test "a comment sign in a text or a character of C++ is none, also in a raw text and beside a number with a quote" {
+    for text in ["\"// b\"", "\"\\\"/* b\"", "R\"(\" // b)\"", "LR\"--(a )\" /* b)--\"", "u8\"// b\"", "'\"'", "'\\''", "L'\"'", "1'000'000", "0xA'B", "1'0"] {
+        assert active("a.cpp", "a($text); // c\nd();\n")? == "a($text); ....\nd();\n"
+        assert active("a.cpp", "a($text) /* c */ + d;\n")? == "a($text) ....... + d;\n"
+    }
+}
+
+test "a text of C++ over two lines is not active, and one that nothing closes ends with its line" {
+    assert active("a.cpp", "a = R\"x(b;\n)\" // c;\n)x\"; d;\n")? == "a = ......\n........\n...; d;\n"
+    assert active("a.cpp", "a = \"b \\\nc\"; d;\n")? == "a = ....\n..; d;\n"
+    assert active("a.cpp", "#error it doesn't work // c\nd; // e\n")? == "#error it doesn't work // c\nd; ....\n"
+    assert active("a.cpp", "// a \\\r\nb;\r\nc;\r\n")?.ends_with("\nc;\r\n")
+}
+
 test "a TOML comment is not active, and a hash in a text is none" {
     assert active("a.toml", "# a = 1\na = \"#2\" # 3\n")? == ".......\na = \"#2\" ...\n"
 }

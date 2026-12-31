@@ -3,11 +3,11 @@ namespace core.inactive
 @derive(Copy, Eq, Show)
 pub struct Range { pub start: u64, pub end: u64 }
 
-priv enum Language { Lexed { name: str }, Batch, CMake, Markdown }
+priv enum Language { Lexed { name: str }, Batch, Cpp, CMake, Markdown }
 
 const LANGUAGES: Vec<(str, Language)> = [
     (".sh", .Lexed("sh")), (".py", .Lexed("py")), (".json", .Lexed("json")), (".toml", .Lexed("toml")),
-    (".cpp", .Lexed("cpp")), (".h", .Lexed("cpp")),
+    (".cpp", .Cpp), (".h", .Cpp),
     (".bat", .Batch), (".md", .Markdown), (".cmake", .CMake), ("CMakeLists.txt", .CMake),
 ]
 
@@ -17,6 +17,7 @@ pub fn ranges(file: str, content: str) -> Vec<Range> fails { core.Problem } {
         return match language {
             .Lexed(name) => lexed(name, content),
             .Batch => batch(content),
+            .Cpp => cpp(content),
             .CMake => cmake(content),
             .Markdown => markdown(content),
         }
@@ -109,13 +110,61 @@ priv fn closing_bracket(content: str, at: u64) -> Option<str> {
     .Some("]${"=".repeat(end - at - 1)}]")
 }
 
-priv fn end_of_quote(content: str, open: u64) -> u64 {
+priv fn end_of_quote(content: str, open: u64, last: u64) -> u64 {
     let at = open + 1
-    while at < content.len() && content.byte(at) != '"' { at += if content.byte(at) == '\\' { 2 } else { 1 } }
-    std.num.min(at + 1, content.len())
+    while at < last && content.byte(at) != content.byte(open) { at += if content.byte(at) == '\\' { 2 } else { 1 } }
+    std.num.min(at + 1, last)
 }
 
 priv fn has_two_lines(content: str, start: u64, end: u64) -> bool { (content.find_from("\n", start) ?? end) < end }
+
+priv fn end_of_carried_line(content: str, from_byte: u64) -> u64 {
+    let end = content.find_from("\n", from_byte) catch { NotFound { .. } => return content.len() }
+    let line = content[from_byte..end].clone()
+    if line.ends_with("\\") || line.ends_with("\\\r") { end_of_carried_line(content, end + 1) } else { end }
+}
+
+priv fn end_of_word(content: str, start: u64) -> u64 {
+    let is_number = content.byte(start) >= '0' && content.byte(start) <= '9'
+    let at = start
+    while at < content.len() {
+        let separates_digits = is_number && content.byte(at) == '\'' && at + 1 < content.len() && is_word(content.byte(at + 1))
+        if !is_word(content.byte(at)) && !separates_digits { return at }
+        at += 1
+    }
+    at
+}
+
+const BEFORE_A_RAW_TEXT: Vec<str> = ["R", "LR", "uR", "UR", "u8R"]
+
+priv fn end_of_raw_text(content: str, open: u64) -> u64 {
+    let bracket = content.find_from("(", open) ?? content.len()
+    if bracket == content.len() { bracket } else { end_of(content, ")${content[open + 1..bracket]}\"", bracket) }
+}
+
+priv fn cpp(content: str) -> Vec<Range> {
+    let out: Vec<Range> = []
+    let at: u64 = 0
+    while at < content.len() {
+        let byte = content.byte(at)
+        let next = if at + 1 < content.len() { content.byte(at + 1) } else { 0 }
+        let start = at
+        if byte == '/' && (next == '/' || next == '*') {
+            at = if next == '/' { end_of_carried_line(content, at) } else { end_of(content, "*/", at + 2) }
+            out.push(Range { start, end: at })
+        } else if byte == '"' || byte == '\'' {
+            at = end_of_quote(content, at, end_of_carried_line(content, at))
+            if has_two_lines(content, start, at) { out.push(Range { start, end: at }) }
+        } else if is_word(byte) {
+            at = end_of_word(content, at)
+            if at < content.len() && content.byte(at) == '"' && BEFORE_A_RAW_TEXT.contains(content[start..at]) {
+                at = end_of_raw_text(content, at)
+                if has_two_lines(content, start, at) { out.push(Range { start, end: at }) }
+            }
+        } else { at += 1 }
+    }
+    out
+}
 
 priv fn cmake(content: str) -> Vec<Range> {
     let out: Vec<Range> = []
@@ -128,7 +177,7 @@ priv fn cmake(content: str) -> Vec<Range> {
             out.push(Range { start, end: at })
         } else if byte == '\\' { at += 2 }
         else if byte == '"' || closing_bracket(content, at).is_some() {
-            at = if closing_bracket(content, at) is .Some(closing) { end_of(content, closing, at) } else { end_of_quote(content, at) }
+            at = if closing_bracket(content, at) is .Some(closing) { end_of(content, closing, at) } else { end_of_quote(content, at, content.len()) }
             if has_two_lines(content, start, at) { out.push(Range { start, end: at }) }
         } else { at += 1 }
     }
