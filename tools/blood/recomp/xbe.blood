@@ -181,6 +181,14 @@ priv fn newest(xdk: str) -> u64 needs { std.sys.Fs } fails { core.Problem } {
 }
 
 priv fn stand_in(game: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    for stand_in in stand_ins(game)? { write(stand_in.path, stand_in.bytes()?)? }
+}
+
+pub struct StandIn { pub path: str, priv config: core.xbe_config.Config, priv sources: Vec<str>, priv newest: u64 }
+
+pub fn StandIn.bytes(s: StandIn) -> Vec<u8> fails { core.Problem } { core.stand_in.build(s.config, s.sources, s.newest)? }
+
+pub fn stand_ins(game: str) -> Vec<StandIn> needs { std.sys.Fs } fails { core.Problem } {
     let xdk = std.path.join(host.sdk.folder()?, "xdk")
     let newest = newest(xdk)?
     let src = std.path.join(game, "src")
@@ -189,22 +197,21 @@ priv fn stand_in(game: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Pro
         if path.ends_with(".cpp") || path.ends_with(".h") { sources.push(host.files.read_text(std.path.join(src, path))?) }
     }
     let folder = std.path.normalize(std.path.join(game, "config"))
-    let xbes: Vec<(str, core.xbe_config.Config)> = []
+    let out: Vec<StandIn> = []
     for name in host.files.names(folder)? {
         if !name.ends_with(".toml") { continue }
         let config = config_of(std.path.join(folder, name), .Some(xdk.clone()))?
-        if config.path() is .Some(xbe) { xbes.push((std.path.normalize(std.path.join(game, xbe)), config)) }
+        if config.path() is .Some(xbe) { out.push(StandIn { path: std.path.normalize(std.path.join(game, xbe)), config, sources: sources.clone(), newest }) }
     }
-    if xbes.is_empty() { fail core.Problem { why: "No file in $folder has [xbe] path." } }
-    for (path, config) in xbes { write(path, config, sources, newest)? }
+    if out.is_empty() { fail core.Problem { why: "No file in $folder has [xbe] path." } }
+    out
 }
 
-priv fn write(path: str, config: core.xbe_config.Config, sources: Vec<str>, newest: u64) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+priv fn write(path: str, data: Vec<u8>) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
     let there = if host.files.is_there(path)? { Option.Some(host.files.read(path)?) } else { Option<Vec<u8>>.None }
     if there is .Some(file) && !core.stand_in.is_stand_in(file) {
         fail core.Problem { why: "$path is not a stand-in, so it stays as it is." }
     }
-    let data = core.stand_in.build(config, sources, newest)?
     if there != .Some(data.clone()) { host.files.write(path, data)? }
     recomp.say("$path: a stand-in, ${data.len()} bytes")?
 }
