@@ -31,9 +31,10 @@ priv struct Places {
     stand_ins: str = ""
 }
 
-pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
+pub fn run(options: Options) -> core.Report needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
     let tools = recomp.cases.all()
     let names = [tool.name.clone() for tool in tools]
+    names.push(recomp.replay.TOOL.clone())
     if options.tool is .Some(name) && !names.contains(name) {
         fail cli.refuse("no cases for `$name`. The tools are ${std.text.join(names, ", ")}")
     }
@@ -41,9 +42,18 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, 
         let cases = [case.name.clone() for case in tool.cases]
         if options.tool == .Some(tool.name.clone()) && options.case is .Some(name) && !cases.contains(name) { fail cli.refuse("${tool.name} has no case `$name`. Its cases are ${std.text.join(cases, ", ")}") }
     }
+    let asks_for_a_replay = !options.time && (options.tool ?? recomp.replay.TOOL) == recomp.replay.TOOL
+    let modes = recomp.replay.modes()
+    if options.tool == .Some(recomp.replay.TOOL.clone()) && options.case is .Some(name) && !modes.contains(name) { fail cli.refuse("${recomp.replay.TOOL} has no case `$name`. Its cases are ${std.text.join(modes, ", ")}") }
     let sdk = host.sdk.folder()?
     let criteria: Vec<core.Criterion> = []
     let lines: Vec<core.Line> = []
+    if asks_for_a_replay {
+        for one in recomp.replay.run(std.sys.Env.var_non_empty("RECOMP_RECORDS"), sdk, options.case) {
+            lines.push(core.Line { criterion: one.criterion.id.clone(), verdict: one.verdict.clone() })
+            criteria.push(one.criterion.clone())
+        }
+    }
     for tool in tools {
         if options.tool is .Some(name) && name != tool.name { continue }
         let places = try at_commit(tool, sdk)
