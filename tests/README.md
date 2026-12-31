@@ -35,6 +35,7 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - `--record` writes the record of a case that has none. A record does not change after that: a changed one fails, because the old tool does not give it.
 - A case with a file from a game needs `RECOMP_RECORDS`, a folder outside the repository that holds the file and the record. It is `not run` when the variable is not set.
 - `--time` runs each side of the cases with `timed: true` 5 times in turn. It fails when the median of the new tool is above the one of the old tool, or when the two did not both run.
+- A tool of a game names it in `game`. Its checkout is that game with the SDK that the commit pins in `sdk`.
 - A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
 
 ## Rules

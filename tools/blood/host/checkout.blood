@@ -2,6 +2,7 @@
 namespace host.checkout
 
 const OWNER: str = "https://github.com/julian-perge"
+pub const SDK: str = "XboxXBERecomp"
 
 /// Fetches the commit by its SHA and writes its files to `<folder>/<repo>-<commit>`. It has a Git folder of its own, so
 /// it needs no history of the checkout that it runs in, which is shallow on GitHub, and it changes nothing there. Line
@@ -11,10 +12,27 @@ pub fn at(repo: str, commit: str, folder: str) -> str needs { std.sys.Env, std.s
     if host.files.is_there(place)? { return place }
     let part = "$place.part"
     host.files.remove(part)?
-    host.files.make_folder(part)?
-    host.program.must(["git", "init", "--quiet", "."], part, [])?
-    host.program.must(["git", "fetch", "--quiet", "--depth", "1", "$OWNER/$repo.git", commit.clone()], part, [])?
-    host.program.must(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "checkout", "--quiet", "FETCH_HEAD"], part, [])?
+    fetch(repo, commit, part)?
     host.files.rename(part, place)?
     place
+}
+
+/// The same for a game, with the SDK that the commit pins as real files in its folder `sdk`.
+pub fn game_at(repo: str, commit: str, folder: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let place = std.path.join(folder, "$repo-$commit-with-sdk")
+    if host.files.is_there(place)? { return place }
+    let part = "$place.part"
+    host.files.remove(part)?
+    fetch(repo, commit, part)?
+    let pin = host.program.must(["git", "rev-parse", "FETCH_HEAD:sdk"], part, [])?
+    fetch(SDK, pin.trim(), std.path.join(part, "sdk"))?
+    host.files.rename(part, place)?
+    place
+}
+
+priv fn fetch(repo: str, commit: str, into: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.make_folder(into)?
+    host.program.must(["git", "init", "--quiet", "."], into, [])?
+    host.program.must(["git", "fetch", "--quiet", "--depth", "1", "$OWNER/$repo.git", commit.clone()], into, [])?
+    let _ = host.program.must(["git", "-c", "core.autocrlf=false", "-c", "core.eol=lf", "checkout", "--quiet", "FETCH_HEAD"], into, [])?
 }

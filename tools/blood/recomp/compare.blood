@@ -26,7 +26,9 @@ priv struct Places {
     kept: Option<str>
     /// The checkouts of commits. They stay for the next run.
     commits: str
-    /// The SDK at the commit of the old tool.
+    /// The root of the checkout with the old tool.
+    root: str
+    /// The SDK in it. It is `root` for a tool of the SDK.
     sdk: str
 }
 
@@ -42,13 +44,18 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, 
     for tool in tools {
         if options.tool is .Some(name) && name != tool.name { continue }
         let commits = std.path.join(sdk, "out/compare")
+        let root = match tool.game {
+            .Some(game) => host.checkout.game_at(game, tool.commit, commits)?,
+            .None => host.checkout.at(host.checkout.SDK, tool.commit, commits)?,
+        }
         let places = Places {
             records: std.path.join(sdk, "tests/compare/${tool.name}"),
             kept: std.sys.Env.var_non_empty("RECOMP_RECORDS"),
-            sdk: host.checkout.at("XboxXBERecomp", tool.commit, commits)?,
+            sdk: if tool.game.is_some() { std.path.join(root, "sdk") } else { root.clone() },
+            root,
             commits,
         }
-        recomp.say("${tool.name}: the old tool runs from commit ${tool.commit}, fetched into ${places.sdk}")?
+        recomp.say("${tool.name}: the old tool runs from commit ${tool.commit}, fetched into ${places.root}")?
         if options.time {
             for case in [case.clone() for case in tool.cases if case.timed] {
                 let want = core.compare.criterion(tool, case)
@@ -86,7 +93,7 @@ priv fn inputs(case: core.compare.Case, places: Places) -> Vec<Input> needs { st
     let files: Map<str, Vec<u8>> = Map.new()
     let source = match case.input {
         .Empty => Option<str>.None,
-        .Sdk(folder) => Option<str>.Some(std.path.join(places.sdk, folder)),
+        .Sdk(folder) => Option<str>.Some(std.path.join(places.root, folder)),
         .Repo { name, commit } => Option<str>.Some(host.checkout.at(name, commit, places.commits)?),
     }
     if source is .Some(folder) {
@@ -175,12 +182,12 @@ priv fn new_words(case: core.compare.Case) -> Vec<str> needs { std.sys.Process }
 priv struct Setting { game: str, start: str, line: Vec<str> }
 
 priv fn setting(case: core.compare.Case, places: Places, files: Vec<Input>, below: str, words: Vec<str>) -> Setting needs { std.sys.Fs } fails { core.Problem } {
-    let folder = std.path.join(places.sdk, below)
+    let folder = std.path.join(places.root, below)
     host.files.remove(folder)?
     host.files.make_folder(folder)?
     for file in files { host.files.write(std.path.join(folder, file.path), file.bytes)? }
-    let (start, game) = if case.start_in is .Game { (folder.clone(), ".") } else { (places.sdk.clone(), below.clone()) }
-    Setting { game: folder, start, line: [word.replace("{game}", game).replace("{sdk}", places.sdk) for word in words] }
+    let (start, game) = if case.start_in is .Game { (folder.clone(), ".") } else { (places.root.clone(), below.clone()) }
+    Setting { game: folder, start, line: [word.replace("{game}", game).replace("{sdk}", places.sdk).replace("{repo}", places.root) for word in words] }
 }
 
 /// Runs both sides in turn, each time in a new copy of the game folder.
@@ -220,11 +227,11 @@ priv fn side(case: core.compare.Case, places: Places, files: Vec<Input>, name: s
         .Ended(ended) => ended.clone(),
     }
     let written = changes(before, states(s.game)?)
-    .Ran(core.compare.Ran { exit: ended.exit, stdout: plain_text(ended.stdout, places.sdk, below), stderr: plain_text(ended.stderr, places.sdk, below), written })
+    .Ran(core.compare.Ran { exit: ended.exit, stdout: plain_text(ended.stdout, places, below), stderr: plain_text(ended.stderr, places, below), written })
 }
 
 /// The output without what differs between two computers and between the two sides.
-priv fn plain_text(text: str, sdk: str, game: str) -> str {
+priv fn plain_text(text: str, places: Places, game: str) -> str {
     let slashes = if std.os.target() is .Windows { text.replace("\\", "/") } else { text.clone() }
-    slashes.replace("$sdk/$game", "{game}").replace(sdk, "{sdk}").replace(game, "{game}")
+    slashes.replace("${places.root}/$game", "{game}").replace(places.sdk, "{sdk}").replace(places.root, "{repo}").replace(game, "{game}")
 }
