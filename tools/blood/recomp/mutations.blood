@@ -159,6 +159,12 @@ priv fn fill_store(w: Workspace) needs { std.sys.Env, std.sys.Fs, std.sys.Proces
     if build.exit != 0 { fail core.Problem { why: "recomp does not build without a fault: ${core.output.errors_and_end("${build.stdout}${build.stderr}")}" } }
 }
 
+/// `blood` refuses a store that the group or others may write, and with a umask of 002 a new folder is one.
+priv fn copy_store(from_path: str, to_path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.copy_folder(from_path, to_path, "")?
+    if !(std.os.target() is .Windows) { let _ = host.program.must(["chmod", "-R", "go=", to_path.clone()], ".", [])? }
+}
+
 priv fn stage(w: Workspace, c: Check, copy: Copy) -> Staged needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     if c.side is .Clean { return .Ready(live.place.recomp()?) }
     let folder = copy.folder.clone()
@@ -237,7 +243,7 @@ priv fn jobs_until_none_is_left(w: Workspace, jobs: Vec<Job>, next: std.sync.Ato
     let out: Vec<Ran> = []
     let copied = try {
         copy_workspace(w, copy.folder)?
-        if !host.files.is_there(copy.store)? { host.files.copy_folder(std.path.join(w.sdk, STORE), copy.store, "")? }
+        if !host.files.is_there(copy.store)? { provide { std.sys.Env.Fixed(w.vars.clone()) } { copy_store(std.path.join(w.sdk, STORE), copy.store)? } }
     }
     loop {
         let at = next.fetch_add(1, .Relaxed)

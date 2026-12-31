@@ -241,6 +241,22 @@ test "a build of other code during a run takes the proof from its program" {
     }
 }
 
+test "a build of the same commit with another compiler during a run takes the proof from its program" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-ledger")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { std.sys.Env.Overlay(home_in(temp.path())?) } {
+            let s = Scene.of(host.files.absolute(temp.path())?)?
+            s.build()?
+            let before = made(s.game, s.program())?
+            let note = std.path.join(build_folder(s.game), core.ledger.NOTE)
+            host.files.write(note, host.files.read_text(note)?.replace("22.1.3", "23.0.0"))?
+            assert core.ledger.unproven(made(s.game, s.program())?) is .None
+            assert core.ledger.unproven(made_as_before(before, s.game, s.program())?) == .Some("another build ended during the run: built_with.txt is not the one from before it")
+        }
+    }
+}
+
 test "a build of the same commit that writes other bytes keeps the pass" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("recomp-ledger")?

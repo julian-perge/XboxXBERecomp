@@ -143,10 +143,23 @@ test "a build that fails again, or that cannot be judged, withdraws the pass, an
 test "a run that a signal stopped says nothing about the game, and every other end but a pass does" {
     let line = core.Line { criterion: "a", verdict: .Fail("black") }
     let failed = core.Report.of("MyGame", [core.Criterion { id: "a" }], [line])
-    assert why_it_did_not_pass(.Err(.Interrupted(15))) is .None
-    assert why_it_did_not_pass(.Err(.Problem("no XBE"))) == .Some("no XBE")
+    assert why_the_pass_goes(.Err(.Interrupted(15)), .None) is .None
+    assert why_the_pass_goes(.Err(.Problem("no XBE")), .None) == .Some("no XBE")
     let verdict = failed.verdict_line()
-    assert why_it_did_not_pass(.Ok(failed)) == .Some(verdict)
+    assert why_the_pass_goes(.Ok(failed), .None) == .Some(verdict)
+}
+
+test "a run with a program that a variable names neither gives a pass nor takes one" {
+    provide { std.sys.Host } {
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("MYGAME_BIN", "/another/program")?) } {
+            assert another_program(my_game(), .Speed, .Macos) == .Some("/another/program")
+            assert another_program(my_game(), .Speed, .Linux) is .None && another_program(my_game(), .Build, .Macos) is .None
+        }
+        let made = core.record.Made { computer: "", commit: "", sdk: "", has_changes: false, compiler: "", date: "", built: .Some(.FromTheCommit) }
+        assert why_the_pass_goes(.Err(.Problem("it does not start")), .Some("/another/program")) is .None
+        assert core.ledger.unproven(proof_of(made, .Some("/another/program"))) == .Some("the run took /another/program, and not the program of the build")
+        assert proof_of(made, .None) == made
+    }
 }
 
 test "check build works with out on another disk, and its pass counts there" {
