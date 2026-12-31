@@ -92,7 +92,7 @@ priv fn good_start() -> core.record.Start {
 }
 
 priv fn told_with(part: values.SpeedPart, speed: values.Speed, start: core.record.Start, log: str) -> str {
-    let verdict = judge(part, speed, start, core.log.lines(log)) catch { core.evidence.Absent { field } => return "no $field" }
+    let verdict = judge(part, speed, start, core.log.lines(log)) catch { core.evidence.Absent { field } => return "no $field", core.Problem { why } => return "not judged: $why" }
     match verdict.must_say() { .Pass(_) => "pass", .Fail(why) => why, .NotRun(why) | .CouldNotJudge(why) => "not judged: $why" }
 }
 
@@ -286,6 +286,25 @@ test "a limit that the panel did not set fails" {
     calls[3] = core.record.PanelCall { answered_after: .None, ..calls[3].clone() }
     assert told_with(.CapSet, urbz(), core.record.Start { panel: .Some(calls), ..start.clone() }, "") == "limit 144: the panel did not answer within 5 s"
     assert told_with(.CapSet, urbz(), start, "[ 3.0] overlay: unknown panel command fps_cup=3\n") == "the log says `overlay: unknown panel command fps_cup=3`"
+}
+
+test "each time of the speed that runs backwards is not judged, and both times are named" {
+    let cap = good_caps()[0].clone()
+    let sound = (cap.sound ?? []).clone()
+    sound[1].at = sound[0].at - 1.0
+    let told = told_with(.SoundRate(within(0.05)), bustin_out(), with_cap(0, core.record.AtCap { sound: .Some(sound), ..cap.clone() }), "")
+    assert told.starts_with("not judged: the clock runs backwards: reading 1 of the sound clock at ${bustin_out().caps[0].label} at ")
+    let hud = core.record.HudRun { minutes: 30.0, seconds: -40.0, fault: .None }
+    assert told_with(.HudClockRuns, bustin_out(), with_cap(0, core.record.AtCap { hud: .Some(hud), ..cap }), "").ends_with(" at 0.00 s, and the last one at -40.00 s")
+    let backwards: Vec<core.record.Counted> = [core.record.Counted { at: 7.0, value: 90.0 }, core.record.Counted { at: 6.5, value: 60.0 }]
+    let trip = core.record.Trip { shots: [core.record.ShotsAtCap { setting: 60, shots: [backwards] }], ..good_trip() }
+    assert told_with(.TripCameraAt { setting: 60, limit: within(0.05) }, bustin_out(), with_trip(trip), "") == "not judged: the clock runs backwards: a new shot of the trip at limit 60 at 7.00 s, and the reading after it at 6.50 s"
+    let calls = panel_calls()
+    calls[3] = core.record.PanelCall { answered_after: .Some(-2.0), ..calls[3].clone() }
+    assert told_with(.CapSet, urbz(), core.record.Start { panel: .Some(calls), ..good_start() }, "") == "not judged: the clock runs backwards: the panel command for limit 144 at 1.00 s, and its answer at -1.00 s"
+    let camera = good_camera()
+    camera.measured[0].menu_held = .Some(-0.5)
+    assert told_with(.MenuHoldTime(limit(1.1, .AtMost)), urbz(), with_camera(camera), "") == "not judged: the clock runs backwards: the press of DOWN at limit 60 at 0.00 s, and its release at -0.50 s"
 }
 
 test "the vehicle trip: its shots, its camera, its arrival and its gap" {

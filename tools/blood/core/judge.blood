@@ -45,6 +45,9 @@ priv fn all_in_start(judges: Vec<values.Judge>, one: Seen) -> core.Verdict needs
 
 priv fn part_in_start(judge: values.Judge, one: Seen) -> core.Verdict needs { core.evidence.Evidence } {
     let options = one.input.record.options.clone()
+    let not_written_down = one.input.record.options_nobody_wrote_down ?? []
+    let asked: Option<str> = match judge { .OnlyWith { option, .. } => .Some(option.clone()), .OnlyWithout { option, .. } => .Some(option.clone()), _ => .None }
+    if asked is .Some(option) && not_written_down.contains(option) { return .CouldNotJudge("the old record does not say whether the run had $option") }
     if judge is .OnlyWith { option, of } { return if options.contains(option) { all_in_start(of, one) } else { .NotRun(values.Reason.OptionNotGiven { option: option.clone() }.text()) } }
     if judge is .OnlyWithout { option, of } { return if options.contains(option) { .NotRun(values.Reason.OptionGiven { option: option.clone() }.text()) } else { all_in_start(of, one) } }
     try { row(judge, one.input)?.must_say() } catch {
@@ -148,7 +151,7 @@ pub fn row(judge: values.Judge, input: Input) -> core.Verdict needs { core.evide
             let size = core.picture.size_of(pixels(input, picture)?)
             core.Verdict.passed(1).saw("a picture of ${size.width}x${size.height}")
         }
-        .PictureInTime { picture, within } => in_time(picture, core.record.needed(input.start.picture(picture)?.seen_after, "the time at which the picture `$picture` was seen")?, within),
+        .PictureInTime { picture, within } => in_time(picture, core.record.needed(input.start.picture(picture)?.seen_after, "the time at which the picture `$picture` was seen")?, within)?,
         .Draws { picture, limits } => core.picture.judge_draws(core.record.needed(input.start.picture(picture)?.draw_count, "the draws of $picture")?, limits),
         .Boxes(rule) => core.display.judge_boxes(input.start, rule, core.display.of(input.check)?)?,
         .PanelRows { wanted, never, within } => core.display.judge_rows(log(input)?, wanted, never, within)?,
@@ -173,7 +176,8 @@ pub fn row(judge: values.Judge, input: Input) -> core.Verdict needs { core.evide
         .DrawsOutside { picture, limit } => core.picture.judge_draws_outside(core.record.needed(input.start.picture(picture)?.draw_count, "the draws of $picture")?, limit),
         .HoldsStill { first, then, draws, pixels, bars } => core.ab.judge_still(input.start, (first.clone(), then.clone()), draws, pixels, bars)?,
         .Stayed(time) => {
-            let stayed = core.measured.one(core.record.needed(input.start.stayed, "the time that the check watched the scene")?, .Seconds, [time.clone()])
+            let watched = core.record.needed(input.start.stayed, "the time that the check watched the scene")?
+            let stayed = core.measured.one(core.clock.since_the_begin("the first look at the scene", "the last one", watched)?, .Seconds, [time.clone()])
             stayed.or("the check watched the scene for ${stayed.text}")
         }
         .SavedGame => if core.record.needed(input.start.has_saved_game, "the look at the saved game")? { core.Verdict.passed(1).saw("a hard disk with a saved game") } else { .Fail("there is no hard disk with a saved game") },
@@ -187,8 +191,8 @@ pub fn row(judge: values.Judge, input: Input) -> core.Verdict needs { core.evide
     }
 }
 
-priv fn in_time(picture: str, after: f64, within: values.Limit) -> core.Verdict {
-    let time = core.measured.one(after, .Seconds, [within.clone()])
+priv fn in_time(picture: str, after: f64, within: values.Limit) -> core.Verdict fails { core.Problem } {
+    let time = core.measured.one(core.clock.since_the_begin("the first look for the picture `$picture`", "the picture", after)?, .Seconds, [within.clone()])
     time.or("the picture `$picture` was seen after ${time.text}")
 }
 

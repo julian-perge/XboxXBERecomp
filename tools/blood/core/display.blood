@@ -44,6 +44,13 @@ pub fn steps(display: values.Display) -> Vec<Step> fails { core.Problem } {
     out
 }
 
+pub fn commands(display: values.Display) -> Vec<str> {
+    let out = display.opens_with.clone()
+    for change in display.changes { out.append_move(["open", text(change), "apply", "close"]) }
+    out.append_move(["open", "save", "close"])
+    out
+}
+
 pub fn of(check: values.Check) -> values.Display fails { core.Problem } {
     if check.visit is .Some(visit) { for act in visit.acts { if act is .DisplayRows(display) { return display.clone() } } }
     fail core.Problem { why: "the mode ${check.mode.name()} changes no display rows" }
@@ -94,7 +101,7 @@ const CAP_ROW: str = "overlay: the Frame rate cap row says: "
 
 priv fn behind(line: core.log.Line, words: str) -> Option<str> { (try std.text.strip_prefix(line.text, words)).ok().map { move rest => rest.trim() } }
 
-pub fn judge_rows(log: [core.log.Line], wanted: Vec<str>, never: Vec<str>, within: values.Limit) -> core.Verdict fails { core.evidence.Absent } {
+pub fn judge_rows(log: [core.log.Line], wanted: Vec<str>, never: Vec<str>, within: values.Limit) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
     let opened: Option<f64> = .None
     let first: Option<(Vec<str>, core.measured.Measured)> = .None
     for line in log {
@@ -106,7 +113,8 @@ pub fn judge_rows(log: [core.log.Line], wanted: Vec<str>, never: Vec<str>, withi
         for word in never { for row in rows { if row.contains(word) { return .Fail("the settings panel draws the row $row: $names") } } }
         if first.is_none() {
             let since = core.record.needed(opened, "the panel command open before the rows of the panel")?
-            first = .Some((rows, core.measured.one(core.logged.time_of(line)? - since, .Seconds, [within.clone()])))
+            let after = core.clock.between("the panel command open", since, "the rows of the panel", core.logged.time_of(line)?)?
+            first = .Some((rows, core.measured.one(after, .Seconds, [within.clone()])))
         }
     }
     let .Some((rows, time)) = first else { return .Fail("the log does not say which rows the settings panel draws") }

@@ -19,6 +19,18 @@ pub fn limit_set_before_the_trip() -> str { "limit $BEFORE_THE_TRIP before the t
 
 pub fn limit_set_on_the_trip(setting: u64) -> str { "limit $setting on the trip" }
 
+const LIMIT_BEFORE_THE_TRIP: u64 = 60
+
+pub fn commands(speed: values.Speed) -> Vec<str> {
+    let settings = [cap.setting for cap in speed.caps]
+    if speed.trip is .Some(trip) { settings.push(LIMIT_BEFORE_THE_TRIP); settings.append_cloned(trip.caps) }
+    if speed.camera is .Some(camera) { settings.append_cloned(camera.caps) }
+    let keeps = match speed.applied { .SettingsFile => "save", .LogLine(_) => "apply" }
+    let out: Vec<str> = []
+    for setting in settings { out.append_move(["open", "fps_cap=$setting", "vsync=0", keeps.clone(), "close"]) }
+    out
+}
+
 pub fn step_of_the_hud_clock(before: f64, now: f64, turn: f64) -> f64 fails { core.Problem } {
     let step = std.f64.rem_euclid(now - before, turn)
     if step > turn / 2.0 { fail core.Problem { why: "the HUD clock went back from ${values.number_text(before)} to ${values.number_text(now)}, and it counts to ${values.number_text(turn)}" } }
@@ -113,7 +125,7 @@ priv fn Rates.verdict(r: Rates, limit: values.Limit, wanted: str) -> core.Verdic
     core.Verdict.passed(r.all.len()).saw("${all.text} off $wanted")
 }
 
-pub fn judge(part: values.SpeedPart, speed: values.Speed, start: core.record.Start, log: [core.log.Line]) -> core.Verdict fails { core.evidence.Absent } {
+pub fn judge(part: values.SpeedPart, speed: values.Speed, start: core.record.Start, log: [core.log.Line]) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
     match part {
         .CapSet => caps_set(speed, start, log)?,
         .HudClockRuns => hud_clock_runs(speed, measured(speed, start)?)?,
@@ -125,9 +137,9 @@ pub fn judge(part: values.SpeedPart, speed: values.Speed, start: core.record.Sta
         .TripShots => trip_shots(trip(speed, start)?),
         .TripCamera(limit) => {
             let measured = trip(speed, start)?
-            trip_camera(measured, measured.wanted.caps, limit)
+            trip_camera(measured, measured.wanted.caps, limit)?
         }
-        .TripCameraAt { setting, limit } => trip_camera(trip(speed, start)?, [setting], limit),
+        .TripCameraAt { setting, limit } => trip_camera(trip(speed, start)?, [setting], limit)?,
         .TripArrives => if trip(speed, start)?.seen.arrived { core.Verdict.passed(1).saw("the vehicle arrived") } else { .Fail("the vehicle of the trip did not arrive") },
         .TripGap(limit) => trip_gap(trip(speed, start)?, limit)?,
         .CameraSteps => camera_steps(camera(speed, start)?),
@@ -138,7 +150,7 @@ pub fn judge(part: values.SpeedPart, speed: values.Speed, start: core.record.Sta
     }
 }
 
-priv fn caps_set(speed: values.Speed, start: core.record.Start, log: [core.log.Line]) -> core.Verdict fails { core.evidence.Absent } {
+priv fn caps_set(speed: values.Speed, start: core.record.Start, log: [core.log.Line]) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
     let c = Compared {}
     match speed.applied {
         .SettingsFile => {
@@ -154,7 +166,7 @@ priv fn caps_set(speed: values.Speed, start: core.record.Start, log: [core.log.L
             let settings = [cap.setting for cap in speed.caps]
             if speed.camera is .Some(camera) { settings.append_cloned(camera.caps) }
             let seen: Set<u64> = Set.new()
-            for setting in settings { if seen.insert(setting) { compare_answer(mut c, calls, setting, [other for other in settings if other == setting].len(), within) } }
+            for setting in settings { if seen.insert(setting) { compare_answer(mut c, calls, setting, [other for other in settings if other == setting].len(), within)? } }
             for line in log { if line.text.contains(REFUSED_BY_THE_PANEL) { c.that(false, "the log says `${line.text}`") } }
         }
     }
@@ -170,20 +182,21 @@ priv fn compare_saved(mut c: Compared, saved: Vec<core.record.SavedSettings>, wh
     c.saw.push("$when saved")
 }
 
-priv fn compare_answer(mut c: Compared, calls: Vec<core.record.PanelCall>, setting: u64, times: u64, within: values.Seconds) {
+priv fn compare_answer(mut c: Compared, calls: Vec<core.record.PanelCall>, setting: u64, times: u64, within: values.Seconds) fails { core.Problem } {
     let mine = [call.clone() for call in calls if call.commands.contains("fps_cap=$setting")]
     c.that(mine.len() == times, "limit $setting: the panel was asked ${mine.len()} times, not $times")
     for call in mine {
-        let is_in_time = if call.answered_after is .Some(after) { after <= within.count } else { false }
+        let is_in_time = if call.answered_after is .Some(after) { core.clock.not_negative("the panel command for limit $setting", call.at, "its answer", after)? <= within.count } else { false }
         c.that(is_in_time, "limit $setting: the panel did not answer within ${fixed(within.count, 0)} s")
         c.saw.push("limit $setting after ${fixed(call.answered_after ?? 0.0, 2)} s")
     }
 }
 
-priv fn hud_clock_runs(speed: values.Speed, all: Vec<Measured>) -> core.Verdict fails { core.evidence.Absent } {
+priv fn hud_clock_runs(speed: values.Speed, all: Vec<Measured>) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
     let c = Compared {}
     for one in all {
         let hud = core.record.needed(one.at.hud, "the HUD clock at ${one.label}")?
+        let _ = core.clock.since_the_begin("the first tick of the HUD clock at ${one.label}", "the last one", hud.seconds)?
         if hud.fault is .Some(why) { c.that(false, "${one.label}: $why") }
         let ran = "${one.label}: the HUD clock ran ${fixed(hud.minutes, 0)} minutes in ${fixed(hud.seconds, 1)} s"
         c.that(hud.seconds >= speed.hud_runs.count && hud.minutes > ZERO, "$ran, and the check needs ${fixed(speed.hud_runs.count, 0)} s")
@@ -247,10 +260,11 @@ priv fn sound_steps(ticks: Vec<core.record.Counted>, averages: values.Averages) 
     match averages { .Medians => .Some(median(between)), .Means => .Some((last.value - ticks[0].value) / (last.at - ticks[0].at)) }
 }
 
-priv fn sound_rate(speed: values.Speed, all: Vec<Measured>, log: [core.log.Line], limit: values.Limit) -> core.Verdict fails { core.evidence.Absent } {
+priv fn sound_rate(speed: values.Speed, all: Vec<Measured>, log: [core.log.Line], limit: values.Limit) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
     let r = Rates {}
     for one in all {
         let ticks = core.record.needed(one.at.sound, "the sound clock at ${one.label}")?
+        for i in 1..ticks.len() { let _ = core.clock.between("reading $i of the sound clock at ${one.label}", ticks[i - 1].at, "reading ${i + 1}", ticks[i].at)? }
         let wanted_readings = speed.averages.readings()
         if ticks.len() != wanted_readings { fail core.evidence.Absent { field: "whole measurement of the sound clock at ${one.label}: ${ticks.len()} readings with a value, not $wanted_readings" } }
         let fps = [interval.fps for interval in one.whole_intervals(log)]
@@ -312,9 +326,10 @@ priv fn trip_shots(t: Trip) -> core.Verdict {
     c.verdict()
 }
 
-priv fn trip_camera(t: Trip, caps: Vec<u64>, limit: values.Limit) -> core.Verdict {
+priv fn trip_camera(t: Trip, caps: Vec<u64>, limit: values.Limit) -> core.Verdict fails { core.Problem } {
     let r = Rates {}
     for setting in caps {
+        for shot in t.shots_at(setting) { let _ = core.clock.between("a new shot of the trip at limit $setting", shot.new.at, "the reading after it", shot.later.at)? }
         let rates = [(shot.new.value - shot.later.value) / (shot.later.at - shot.new.at) for shot in t.shots_at(setting) if shot.later.at > shot.new.at]
         if rates.is_empty() { r.wrong.push("limit $setting: no shot of the trip camera"); continue }
         r.all.push(Rated { label: "limit $setting", off: part_off(median(rates), CONSOLE_FPS), seen: "the shot of the trip camera has ${fixed(median(rates), 1)} ticks/s" })
@@ -352,11 +367,12 @@ priv fn interruptions(camera: Camera, limit: values.Limit) -> core.Verdict fails
     counted.or(counted.text)
 }
 
-priv fn menu_hold_time(camera: Camera, limit: values.Limit) -> core.Verdict fails { core.evidence.Absent } {
+priv fn menu_hold_time(camera: Camera, limit: values.Limit) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
     let all: Vec<(str, f64)> = []
     let button =std.text.ascii_upper_str((match camera.wanted.menu { .Falls { button, .. } => button, .Changes { button, .. } => button }).name())
     for one in camera.seen.measured {
-        all.push(("${one.setting}:", core.record.needed(one.menu_held, "the time that $button was held at limit ${one.setting}")?))
+        let held = core.record.needed(one.menu_held, "the time that $button was held at limit ${one.setting}")?
+        all.push(("${one.setting}:", core.clock.since_the_begin("the press of $button at limit ${one.setting}", "its release", held)?))
     }
     let held = core.measured.each(all, .Seconds, [limit.clone()])
     held.or("$button was held too long at the limit ${std.text.join(held.wrong, ", ")}")
