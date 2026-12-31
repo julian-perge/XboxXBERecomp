@@ -1,0 +1,89 @@
+namespace recomp.docs
+
+@derive(cli.Command)
+pub struct Options {
+    /// Also ask each outside link for its status (needs the network and curl)
+    external: bool
+    /// Check the documents of another checkout
+    root: Option<str>
+    /// Their repository on GitHub, by default the one in tools/game
+    @cli.Command(value_name: "OWNER/NAME")
+    repo: Option<str>
+}
+
+const SOURCES: str = "src/game"
+const NOTHING_REPLACED: str = "src/game replaces no function, and there is no docs/deviations.md"
+
+priv fn read(root: str, path: str) -> core.docs.Doc needs { std.sys.Fs } fails { core.Problem } {
+    core.docs.Doc.parse(path, host.files.read_text(std.path.join(root, path))?.replace("\r\n", "\n"))
+}
+
+priv fn read_all(root: str) -> Vec<core.docs.Doc> needs { std.sys.Fs } fails { core.Problem } {
+    let docs = [read(root, core.docs.README)?]
+    for folder in ["docs", "tools"] {
+        for path in host.files.below(std.path.join(root, folder))? { if path.ends_with(".md") { docs.push(read(root, "$folder/$path")?) } }
+    }
+    docs
+}
+
+priv fn links(root: str, docs: Vec<core.docs.Doc>, repo: str) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
+    if repo.is_empty() { fail core.Problem { why: "tools/game/values.blood has no `repo`, so a link to a file of this repository looks like one to another site" } }
+    let known = [doc.path.clone() for doc in docs]
+    let missing: Vec<str> = []
+    let others: Vec<core.docs.Doc> = []
+    for path in core.docs.linked_files(docs, repo) {
+        if known.contains(path) { continue }
+        if !host.files.is_there(std.path.join(root, path))? { missing.push(path.clone()) } else if path.ends_with(".md") { others.push(read(root, path)?) }
+    }
+    core.docs.links(docs, others, missing, repo)
+}
+
+priv fn sources(root: str) -> Vec<core.rules.Source> needs { std.sys.Fs } fails { core.Problem } {
+    [
+        core.rules.Source { path: "$SOURCES/$path", text: host.files.read_text(std.path.join(root, "$SOURCES/$path"))?.replace("\r\n", "\n") }
+        for path in host.files.below(std.path.join(root, SOURCES))?
+        if path.ends_with(".cpp") || path.ends_with(".h")
+    ]
+}
+
+priv fn external(docs: Vec<core.docs.Doc>) -> core.rules.Found needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let addresses = core.docs.addresses(docs)
+    let answers = host.web.ask([address.url.clone() for address in addresses])?
+    let asked = [core.docs.Asked { address: addresses[i].clone(), answer: answers[i].clone() } for i in 0..addresses.len()]
+    for note in core.docs.notes(asked) { recomp.say(note)? }
+    core.docs.external(asked)
+}
+
+/// Prints each fault, because the line of the report has only the first one.
+priv fn judged(found: core.rules.Found) -> core.Verdict needs { std.sys.Stdio } fails { core.Problem } {
+    for what in found.wrong { recomp.say(what)? }
+    found.verdict()
+}
+
+pub fn run(options: Options) -> core.Report needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let root = if options.root is .Some(folder) { host.files.absolute(folder)? } else { host.sdk.game_folder()? }
+    let repo = options.repo ?? game.GAME.repo
+    let docs = read_all(root)?
+    let readme = host.files.read_text(std.path.join(root, core.docs.README))?
+    let sources = sources(root)?
+    let has_list = host.files.is_there(std.path.join(root, core.docs.DEVIATIONS))?
+    let listed = if has_list { host.files.read_text(std.path.join(root, core.docs.DEVIATIONS))? } else { "" }
+    let deviations = core.docs.deviations(sources, listed)?
+    let no_list: Option<str> = if !has_list && deviations.count == 0 { .Some(NOTHING_REPLACED) } else { .None }
+
+    let criteria: Vec<core.Criterion> = [
+        core.Criterion { id: "docs.links" },
+        core.Criterion { id: "docs.ascii" },
+        core.Criterion { id: "docs.deviations", may_skip: no_list.clone() },
+    ]
+    let lines: Vec<core.Line> = [
+        core.Line { criterion: "docs.links", verdict: judged(links(root, docs, repo) catch { core.Problem { why } => core.rules.Found { wrong: [why.clone()], count: 0 } })? },
+        core.Line { criterion: "docs.ascii", verdict: judged(core.docs.ascii(readme))? },
+        core.Line { criterion: "docs.deviations", verdict: if no_list is .Some(why) { .NotRun(why.clone()) } else { judged(deviations)? } },
+    ]
+    if options.external {
+        criteria.push(core.Criterion { id: "docs.external" })
+        lines.push(core.Line { criterion: "docs.external", verdict: judged(external(docs)? )? })
+    }
+    core.Report.of(game.GAME.program, criteria, lines)
+}

@@ -60,6 +60,10 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - `texts` lists the written files that are compared as text, because they name the game folder. Its folder becomes `{game}` in them. On Windows, the line ends that Python puts into the text of the old tool do not count. The ones of the new tool count on every system.
 - A wanted difference with `one_line` names one line of the output, which must stand there exactly once. The rest must be equal.
 - `history` makes the game folder a Git repository, from commits that the case lists.
+- `site` lists the pages of a made-up site. Both sides reach it through the variable `http_proxy`, so a case with an `http` link needs no network.
+- `bridge` starts hosts of `tests/bridge` beside each side, for a client that needs a game that runs. The process of the host NAME is `{pid.NAME}` in the words and in the record.
+- The cases of a tool run beside each other, each in a folder of its own. `--time` runs them one after the other.
+- A PNG in the written files has the size and the hash of its pixels.
 - A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
 
 ## The macOS status
@@ -113,6 +117,21 @@ blood run recomp.main -- pins
 - `facts --check` fails when a place says something else, when a place is gone, and when the game lists no place. `--write` puts the values into the places first. With the real XBE in `assets`, it also takes the hashes from the file.
 - `pins` fails when `workspace.blood` or `package.lock` of the game is not the one of its SDK. A game that moves its `sdk` pin copies `sdk/templates/game/workspace.blood` and `sdk/package.lock`. In this repository it compares the workspace of the template with the one in the root, so a new grant goes into both.
 - `pins --copy <game folder>` gives a game the two files of this SDK. The action `build-game` and `recomp status macos` do that with the default branch of each game, because its files can be older than the SDK of the pull request.
+
+## The documents of a game
+
+```
+blood run recomp.main -- docs
+```
+
+It checks `README.md` and each `.md` file below `docs` and `tools` of a game, prints every fault with its file and line, and ends with a line for each rule:
+
+- `docs.links`: a link to a file or a heading of the repository leads to one that is there, also when it is written as `https://github.com/<repo>/blob/master/...`. The README has no relative link, because it goes into a package without the other files. `repo` of `tools/game/values.blood` names the repository.
+- `docs.ascii`: the README has only ASCII characters.
+- `docs.deviations`: `docs/deviations.md` names each function that a `.cpp` or `.h` file below `src/game` replaces. It is `not run` when there is neither such a function nor that file.
+- `docs.external`, only with `--external`: each outside link answers within 20 s, and not with 404 or 410. Another status than 200 is printed as a `NOTE`. It needs the network and `curl`.
+
+The action `build-game` runs it in the Linux job of each pull request of a game, without `--external`. `--root <checkout> --repo <owner>/<name>` checks another checkout.
 
 ## Planted faults
 
@@ -412,13 +431,13 @@ It needs `blood` and `clang++` on PATH (MSYS2 UCRT64 on Windows), and takes a fe
 ## Bridge
 
 ```
-uv run tests/bridge/run.py
+blood run recomp.main -- test bridge
 ```
 
-It checks the listener that `XBE_BRIDGE=1` starts in a game (`runtime/bridge`) and its client `tools/xbe-drive.py`.
+It checks the listener that `XBE_BRIDGE=1` starts in a game (`runtime/bridge`) and its client `recomp bridge`.
 Run it before you merge a change to either, on macOS and on Windows: the sockets and the session folder differ between them.
-It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows).
-A run builds `tests/bridge/host.cpp` with `runtime/bridge/bridge.cpp` into `out/bridge`, both as C++11, and takes about 15 seconds: the checks of the no-frames caps wait 12 and 10 seconds beside the other checks.
+It needs `blood` and `clang++` on PATH (MSYS2 UCRT64 on Windows).
+A run builds `tests/bridge/host.cpp` with `runtime/bridge/bridge.cpp` into `out/bridge`, both as C++11, and takes about 15 seconds. Its 16 parts run beside each other, each with hosts and a session folder of its own, because the no-frames caps wait 12 and 10 seconds.
 
 What it checks:
 
@@ -440,18 +459,21 @@ What it checks:
 - A state name resolves through `tools/states.toml`, from `--states` or from a folder below the one that holds `tools`. An unknown name gets an error that lists the known names. A state with `offsets` reads through the chain that they make. A state with a bad type, a state whose `offsets` is not a list and a name with no `tools/states.toml` above the current folder get an error.
 - A host with no guest memory (argument `native`) takes named values, and `read` and a condition on an address get the error `no guest memory`.
 - A press whose frames stop (the host stops calling `bridge::OnFrame`) ends at its cap of frames / 30 + 10 seconds with the error `no frames` and the frames it held, and the pad is released.
-- `frame OUT` writes the next frame of the fake game as a PNG to a path with spaces and non-ASCII characters, and prints the path, the width and the height. The PNG holds the 3 x 2 picture of the fake game, with red, green and blue in their places. A folder that does not exist gets `cannot write`, a missing OUT gets the usage of the client, and a word after `frame` gets `usage: frame`.
+- `frame OUT` writes the next frame of the fake game as a PNG to a path with spaces and non-ASCII characters, and prints the path, the width and the height. The PNG holds the 3 x 2 picture of the fake game, with red, green and blue in their places. A folder that does not exist gets `cannot write`, a missing file name gets the usage of the client, and a word after `frame` gets `usage: frame`.
 - During a frame wait, `status`, `read` and `log` answer within 2 seconds, and a second `frame`, a `press` and a `wait` get `busy`. A `frame` during a press gets `busy`.
 - A frame wait whose frames stop ends at its cap of 10 seconds with the error `no frames`, and no file is written. When the frames come back, the next `frame` runs.
 - A game that quits or is killed during a frame wait makes the client fail within 5 seconds, and no file is written. A client killed during a frame wait frees the listener: the next `frame` runs.
+- A `status` beside the session files of 15 games that are gone answers in less than 1 second and lists all 15 as `stale`.
+- Answers that the bridge never gives, from a listener of the test: text that is no JSON, a JSON list, no answer, 6 seconds of silence and a picture that does not fit its size each give their error. An answer in three parts is read to its end.
+- The library `host/bridge.blood`, which a driver uses without a process for each call: `status`, a press, a wait for frames, a wait for seconds and a picture.
 
-How it works: `host.cpp` starts the bridge with a fixed status (argument `on`, `native` for no guest memory, or `off` to leave it off) and reads commands on its standard input: `add N` adds N log lines, `text HEX` adds one line of these bytes, `stop` calls `bridge::Stop`, and the end of the input ends the host.
+How it works: `host.cpp` starts the bridge with a fixed status (argument `on`, `native` for no guest memory, or `off` to leave it off) and reads commands on its standard input: `add N` adds N log lines, `text HEX` adds one line of these bytes, `stop` calls `bridge::Stop`, `stop on frame` and `stop on press` call it once a client waits for a picture or holds the pad, and the end of the input ends the host.
 It also runs a fake guest: 64 KiB of guest memory at 0x10000 (byte i holds i & 0xFF), a thread that calls `bridge::OnFrame` 60 times a second, a pad that the bridge sets, and the named value `a_frames`.
 When `bridge::FrameWanted` is true, the same thread gives the bridge a 3 x 2 BGRA picture through `bridge::DeliverFrame`, as the renderers do with the guest's front buffer: pixel i has blue i * 40 + 1, green i * 40 + 2 and red i * 40 + 3.
 The memory holds a pointer chain: the u32 at 0x14000 is 0x14100, the u32 at 0x14104 is 0x14200 and the u32 at 0x14208 is 42. The u32 at 0x14010 is 0, the u32 at 0x14020 points outside the memory and the u32 at 0x14030 points to itself.
 On each frame that A is held, `a_frames` counts up, and at 7 the fake game sets the byte at 0x12000 to 1.
-The commands for the fake guest are `frames on` and `frames off`, `reset` (memory, pointer chain, counts and the byte at 0x12000), `poke ADDRESS HEX`, and `seen`, which prints the pad and the number of frames it was held.
-`run.py` sets `HOME` (`LOCALAPPDATA` on Windows) to a new temporary folder, so the hosts and the client see no session file of a game that runs on this computer.
+The commands for the fake guest are `frames on` and `frames off`, `frame us N` (the microseconds between two frames), `reset` (memory, pointer chain, counts and the byte at 0x12000), `poke ADDRESS HEX`, and `seen`, which prints the pad and the number of frames it was held.
+The test sets `HOME` (`LOCALAPPDATA` on Windows) to a new temporary folder, so the hosts and the client see no session file of a game that runs on this computer.
 
 ### Result
 

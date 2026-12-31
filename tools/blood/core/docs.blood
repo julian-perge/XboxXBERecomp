@@ -1,0 +1,263 @@
+/// Checks the documents of a game: its README.md, and the Markdown files below docs and tools.
+namespace core.docs
+
+pub const README: str = "README.md"
+pub const DEVIATIONS: str = "docs/deviations.md"
+
+pub struct Link { pub line: u64, pub target: str }
+
+/// What one Markdown file has, as GitHub shows it.
+pub struct Doc {
+    /// From the root of the repository, with `/`.
+    pub path: str
+    pub links: Vec<Link>
+    /// What a link to a heading of the file has after its `#`.
+    pub anchors: Vec<str>
+}
+
+priv struct Reader {
+    links: Vec<Link>
+    heading: str
+    /// The text of the block, and how far the events have come in it.
+    block: str
+    at: u64
+    line: u64
+}
+
+priv fn Reader.start(mut r: Reader, block: [u8], line: u64) {
+    r.block = text(block)
+    r.at = 0
+    r.line = line
+    r.heading = ""
+}
+
+/// Moves behind the next place of `words` and counts the lines up to there.
+priv fn Reader.pass(mut r: Reader, words: str) {
+    let end = words.len() + (r.block.find_from(words, r.at) catch { NotFound { .. } => return })
+    r.line += std.bytes.count_byte(r.block[r.at..end], '\n')
+    r.at = end
+}
+
+/// A code span ends with as many backticks as it starts with. Its event has a space for each line end in it.
+priv fn Reader.pass_code(mut r: Reader) {
+    let start = r.block.find_from("`", r.at) catch { NotFound { .. } => return }
+    let marks = ""
+    while start + marks.len() < r.block.len() && r.block.byte(start + marks.len()) == '`' { marks.push("`") }
+    r.pass(marks)
+    r.pass(marks)
+}
+
+priv fn text(bytes: [u8]) -> str { std.text.from_utf8_lossy(bytes) }
+
+priv fn read_inline(event: md.Inline, mut r: Reader) {
+    match event {
+        .Link { dest, .. } | .Image { dest, .. } => r.links.push(Link { line: r.line, target: text(dest) }),
+        .Break { .. } => { r.pass("\n"); r.heading.push(" ") }
+        .Html { text: tag } => r.pass(text(tag)),
+        .Code { text: words } => { r.pass_code(); r.heading.push(text(words)) }
+        .Text { text: words } | .Autolink { text: words, .. } => r.heading.push(text(words)),
+        _ => {}
+    }
+}
+
+/// The name that GitHub gives a heading. The one of the package `md` joins dashes, and GitHub does not.
+priv fn slug(heading: str) -> str {
+    let out: Vec<u8> = []
+    for c in heading.chars() {
+        let scalar: u32 = c
+        if scalar == ' ' { out.push('-') } else if scalar == '-' || scalar == '_' || std.text.is_alphanumeric(c) { let _ = out.push_scalar(scalar) }
+    }
+    std.text.lower(text(out))
+}
+
+priv fn line_of(content: str, span: md.Span) -> u64 { 1 + std.bytes.count_byte(content[..span.start], '\n') }
+
+/// A bare address and an `<a href>` are no links here.
+pub fn Doc.parse(path: str, content: str) -> Doc {
+    let r = Reader { links: [], heading: "", block: "", at: 0, line: 1 }
+    let anchors: Vec<str> = []
+    md.parse_events(content, .Gfm) { batch, mut inlines =>
+        for block in batch.events {
+            match block {
+                .Heading { text: span, .. } | .Para { text: span, .. } => {
+                    r.start(span.slice(batch.text), line_of(content, batch.source_span(span)))
+                    inlines.parse(span.slice(batch.text)) { event => read_inline(event, mut r) }
+                    if !(block is .Heading { .. }) { continue }
+                    let base = slug(r.heading)
+                    let name = base.clone()
+                    let again: u64 = 0
+                    while anchors.contains(name) { again += 1; name = "$base-$again" }
+                    anchors.push(name)
+                }
+                .Table { text: span, layout } => {
+                    let table = span.slice(batch.text)
+                    let first = line_of(content, batch.source_span(span))
+                    r.start(table, first)
+                    for i in layout.start..layout.end { inlines.parse_cell(batch.columns[i].cell.slice(table)) { event => read_inline(event, mut r) } }
+                    let at = layout.body
+                    let row: u64 = 2
+                    let cells: Vec<md.Span> = []
+                    while at < table.len {
+                        let end = std.bytes.find_byte(table, at, table.len, '\n')
+                        r.start(table[at..end], first + row)
+                        md.split_table_row(table[at..end], mut cells)
+                        for cell in cells { inlines.parse_cell(cell.slice(table[at..end])) { event => read_inline(event, mut r) } }
+                        at = end + 1
+                        row += 1
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Doc { path: path.clone(), links: r.links, anchors }
+}
+
+/// Where a link goes.
+@derive(Eq, Show)
+pub enum Target {
+    /// Another site, or a mail address.
+    Outside
+    /// A README that goes into a package has no files beside it.
+    RelativeInReadme
+    /// `path` is from the root of the repository, and `written` is how the link names it.
+    File { path: str, written: str, anchor: str }
+}
+
+/// `repo` is `<owner>/<name>` on GitHub.
+pub fn target_of(source: str, target: str, repo: str) -> Target {
+    let hash = target.find("#") ?? target.len()
+    let (written, anchor) = (target[..hash].clone(), if hash < target.len() { target[hash + 1..].clone() } else { "" })
+    let files_on_github = "https://github.com/$repo/blob/master/"
+    if written.starts_with(files_on_github) {
+        let path = written[files_on_github.len()..].clone()
+        return .File { path: std.path.normalize(path), written: path, anchor }
+    }
+    for scheme in ["http://", "https://", "mailto:"] { if target.starts_with(scheme) { return .Outside } }
+    if source == README { return .RelativeInReadme }
+    let path = if written.is_empty() { source.clone() } else { std.path.normalize(std.path.join(std.path.parent(source) ?? "", written)) }
+    .File { path, written, anchor }
+}
+
+/// The files that the documents link to, each one once.
+pub fn linked_files(docs: Vec<Doc>, repo: str) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    for doc in docs {
+        for link in doc.links { if target_of(doc.path, link.target, repo) is .File { path, .. } { let _ = seen.insert(path.clone()) } }
+    }
+    seen.items_view().to_vec()
+}
+
+/// `missing` are the linked files that are not there. `others` are the linked Markdown files that are not in `docs`.
+pub fn links(docs: Vec<Doc>, others: Vec<Doc>, missing: Vec<str>, repo: str) -> core.rules.Found {
+    let anchors: Map<str, Vec<str>> = Map.new()
+    for doc in docs { anchors.insert(doc.path.clone(), doc.anchors.clone()) }
+    for doc in others { anchors.insert(doc.path.clone(), doc.anchors.clone()) }
+    let wrong: Vec<str> = []
+    let count: u64 = 0
+    for doc in docs {
+        for link in doc.links {
+            count += 1
+            let place = "${doc.path}:${link.line}"
+            match target_of(doc.path, link.target, repo) {
+                .Outside => {}
+                .RelativeInReadme => wrong.push("$place: relative link in the packaged README: ${link.target}"),
+                .File { path, written, anchor } => {
+                    if missing.contains(path) { wrong.push("$place: $written does not exist"); continue }
+                    if anchor.is_empty() || !path.ends_with(".md") { continue }
+                    if !(anchors.lookup(path) ?? []).contains(anchor) { wrong.push("$place: $path has no heading #$anchor") }
+                }
+            }
+        }
+    }
+    core.rules.Found { wrong, count }
+}
+
+/// The games keep their README in ASCII.
+pub fn ascii(readme: str) -> core.rules.Found {
+    let wrong: Vec<str> = []
+    let lines = readme.lines()
+    for i in 0..lines.len() {
+        for byte in std.bytes.of_str(lines[i]) { if byte >= 0x80 { wrong.push("$README:${i + 1}: a character outside ASCII"); break } }
+    }
+    core.rules.Found { wrong, count: lines.len() }
+}
+
+const REPLACED: str = r"(?m)^(?:X86_FUNC|HLE_(?:STDCALL|FASTCALL|CDECL|WRAP))\((\w+)"
+
+/// The functions of the game that a source file replaces, each one once. `__imp__` names the original.
+pub fn replaced(source: str) -> Vec<str> fails { core.Problem } {
+    let rule = regex.Matcher.compile(REPLACED, regex.CompileOptions {}) catch { regex.Refused { .. } => fail core.Problem { why: "the pattern of a replaced function does not compile" } }
+    let out: Vec<str> = []
+    for found in rule.captures_all(source) {
+        let name = found.text(source, 1) ?? ""
+        if !name.starts_with("__imp__") && !out.contains(name) { out.push(name) }
+    }
+    out
+}
+
+/// `listed` is the text of docs/deviations.md.
+pub fn deviations(sources: Vec<core.rules.Source>, listed: str) -> core.rules.Found fails { core.Problem } {
+    let wrong: Vec<str> = []
+    let count: u64 = 0
+    for source in sources {
+        for name in replaced(source.text)? {
+            count += 1
+            if !listed.contains(name) { wrong.push("${source.path}: $name is replaced, and $DEVIATIONS does not name it: add its row") }
+        }
+    }
+    core.rules.Found { wrong, count }
+}
+
+/// An address of another site, and the first link to it.
+pub struct Address { pub url: str, pub place: str }
+
+pub fn addresses(docs: Vec<Doc>) -> Vec<Address> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<Address> = []
+    for doc in docs {
+        for link in doc.links {
+            if !link.target.starts_with("http://") && !link.target.starts_with("https://") { continue }
+            let url = link.target[..link.target.find("#") ?? link.target.len()].clone()
+            if seen.insert(url.clone()) { out.push(Address { url, place: "${doc.path}:${link.line}" }) }
+        }
+    }
+    out
+}
+
+/// What a site did with a request.
+@derive(Eq, Show)
+pub enum Answer { Status { code: u64 }, None { why: str } }
+
+const CURL_READ_NO_BODY: u64 = 63
+const CURL_TOO_MANY_REDIRECTS: u64 = 47
+
+/// Tells an answer of the site from a failed transport, by the exit code of `curl` and by the status that it prints.
+pub fn answer_of(exit: u64, status: str, stderr: str) -> Answer {
+    let code = std.num.parse_u64(status.trim()) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
+    if code != 0 && (exit == 0 || exit == CURL_READ_NO_BODY || exit == CURL_TOO_MANY_REDIRECTS) { return .Status(code) }
+    .None(if stderr.trim().is_empty() { "curl ended with $exit" } else { stderr.trim() })
+}
+
+pub struct Asked { pub address: Address, pub answer: Answer }
+
+/// 404 and 410 say that the page is gone. Another status can be the answer to a program, and not to a person.
+priv fn is_gone(code: u64) -> bool { code == 404 || code == 410 }
+
+pub fn external(asked: Vec<Asked>) -> core.rules.Found {
+    let wrong: Vec<str> = []
+    for one in asked {
+        match one.answer {
+            .Status(code) => if is_gone(code) { wrong.push("${one.address.place}: ${one.address.url} gives $code") },
+            .None(why) => wrong.push("${one.address.place}: ${one.address.url} does not answer: $why"),
+        }
+    }
+    core.rules.Found { wrong, count: asked.len() }
+}
+
+/// What a person should look at, and what breaks no rule.
+pub fn notes(asked: Vec<Asked>) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in asked { if one.answer is .Status(code) && code != 200 && !is_gone(code) { out.push("NOTE: ${one.address.place}: ${one.address.url} gives $code") } }
+    out
+}
