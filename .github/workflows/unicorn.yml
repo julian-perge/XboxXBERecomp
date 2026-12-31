@@ -126,10 +126,14 @@ jobs:
           same() { diff --strip-trailing-cr "out/old/$1" "out/new/$1" && echo "same $1, $(wc -c < "out/new/$1") bytes"; }
           for seed in 1 7; do
             rm -rf out/old out/new/stage out/new/localize
-            time out/oracle.exe --seed "$seed" --work out/new > out/new.log || { cat out/new.log; exit 1; }
-            time uv run tests/x86_oracle/run.py --seed "$seed" --recomp out/new/host-tools/xbe_recomp${{ runner.os == 'Windows' && '.exe' || '' }} --work out/old > out/old.log
+            new=0; old=0
+            time out/oracle.exe --seed "$seed" --work out/new > out/new.log || new=$?
+            time uv run tests/x86_oracle/run.py --seed "$seed" --recomp out/new/host-tools/xbe_recomp${{ runner.os == 'Windows' && '.exe' || '' }} --work out/old > out/old.log || old=$?
             cat out/new.log
-            diff --strip-trailing-cr out/old.log out/new.log
+            echo "seed $seed: exit code of run.py $old, of the oracle in Blood $new"
+            test "$old" = "$new"
+            if [ "$seed" = 1 ]; then test "$new" = 0; fi
+            diff --strip-trailing-cr <(sed 's/^Cases are in .*/Cases are in failures/' out/old.log) <(sed 's/^Cases are in .*/Cases are in failures/' out/new.log)
             cmp out/old/stage/oracle.xbe out/new/stage/oracle.xbe
             same stage/runs.txt
             same report.json
