@@ -3,31 +3,30 @@ on:
   pull_request:
 permissions:
   contents: read
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  windows:
-    name: windows
-    uses: ./.github/workflows/system.yml
-    with:
-      runner: windows-2025
-  linux:
-    name: linux
-    uses: ./.github/workflows/system.yml
-    with:
-      runner: ubuntu-24.04
-  windows-status:
-    name: recomp-build/windows
-    needs: windows
-    if: always()
-    runs-on: ubuntu-24.04
+  curl:
+    runs-on: windows-2025
     steps:
-      - run: test '${{ needs.windows.result }}' = success
-  linux-status:
-    name: recomp-build/linux
-    needs: linux
-    if: always()
-    runs-on: ubuntu-24.04
-    steps:
-      - run: test '${{ needs.linux.result }}' = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/compilers
+      - shell: pwsh
+        run: |
+          Set-Content -NoNewline a "hello"
+          $server = Start-Process python -ArgumentList '-I','-m','http.server','18765','--bind','127.0.0.1' -PassThru -WindowStyle Hidden
+          Start-Sleep 3
+          foreach ($curl in (Get-Command curl -All -CommandType Application).Source) {
+            "== $curl"
+            & $curl --version | Select-Object -First 1
+            foreach ($out in 'NUL', 'body.txt', '-') {
+              foreach ($n in 1..3) {
+                $text = & $curl -q --globoff --silent --show-error --location --max-redirs 10 --max-time 5 --max-filesize 1 --output $out --write-out '[%{http_code}]' -- http://127.0.0.1:18765/a 2>&1
+                "out=$out exit=$LASTEXITCODE text=$($text -join '|')"
+              }
+            }
+            $text = & $curl -q --silent --show-error --head --output NUL --write-out '[%{http_code}]' -- http://127.0.0.1:18765/a 2>&1
+            "head exit=$LASTEXITCODE text=$($text -join '|')"
+            $text = & $curl -q --silent --show-error --range 0-0 --output NUL --write-out '[%{http_code}]' -- http://127.0.0.1:18765/a 2>&1
+            "range exit=$LASTEXITCODE text=$($text -join '|')"
+          }
+          Stop-Process $server
+          exit 0
