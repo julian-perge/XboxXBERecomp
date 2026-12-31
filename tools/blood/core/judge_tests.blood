@@ -180,9 +180,44 @@ test "a second start decides only when it is warmer, and its log says so" {
     assert after(LESS_COLD)?.exit_code() == 0 && after(LESS_COLD)?.verdict_line().ends_with("; the second start, 33 shaders compiled, decided household.play)")
     let uncounted = after(UNCOUNTED)?
     assert uncounted.exit_code() == 3 && uncounted.text().contains("COULD NOT JUDGE Game household.play: the log of the second start first does not count its shaders")
-    let game = game_with(play_and_marks())
-    assert after_a_second_start(in_game(game, [with_log(NEW_DRIVER)])?, in_game(game, [with_log(WARM)])?).exit_code() == 0
-    assert after_a_second_start(in_game(game, [with_log(NEW_DRIVER)])?, in_game(game, [with_log(NEW_DRIVER)])?).exit_code() == 1
+    assert as_cold.verdict_line().ends_with("; the second start, 34 shaders compiled, does not count for household.play)")
+}
+
+/// The visit of this log, from its second line to its end.
+priv fn in_log(log: str) -> Judged fails { core.Problem } {
+    let end = core.log.lines(log).len()
+    let marks: Vec<core.record.Mark> = [core.record.Mark { name: "load", log_line: 1, at: 1.0 }, core.record.Mark { name: "closed", log_line: end, at: 51.0 }, core.record.Mark { name: "end", log_line: end, at: 52.0 }]
+    provide { Files([("first.log", log.clone())]) } { record(game_with(play_and_marks()), record_of([core.record.Start { marks: .Some(marks), ..start("first") }]))? }
+}
+
+priv fn with_line(log: str, line: str) -> str { log.replace("[ 39.5]", "[ 38.0] vulkan: $line\n[ 39.5]") }
+
+test "after lost pipelines the second start is warmer only when no start compiled a shader and its log says that it read them" {
+    let (lost, back, off) = ("shader cache in shadercache/ for dxc 1.9, pipeline.bin not read: made by another device or driver", "shader cache in shadercache/ for dxc 1.9, pipeline.bin of 4096 bytes read", "shader cache off (XBE_NO_SHADER_CACHE)")
+    let without_shaders = LOG.replace("34 shaders", "0 shaders")
+    let (fast, fast_with_34) = (without_shaders.replace("79.5", "9.5"), LOG.replace("79.5", "9.5"))
+    let cases: Vec<(str, str, u8, str)> = [
+        (without_shaders.clone(), with_line(fast, back), 0, "PASS Game household.play: the second start: "),
+        (without_shaders.clone(), with_line(without_shaders, back), 1, "FAIL Game household.play: the second start: frames on time"),
+        (without_shaders.clone(), with_line(fast, off), 3, "COULD NOT JUDGE Game household.play: the log of the second start first does not say that it read its pipelines"),
+        (without_shaders.clone(), fast.clone(), 3, "COULD NOT JUDGE Game household.play: the log of the second start first does not say that it read its pipelines"),
+        (without_shaders.clone(), with_line(fast, lost), 1, "FAIL Game household.play: the second start is not warmer"),
+        (LOG.clone(), with_line(fast_with_34, back), 1, "FAIL Game household.play: the second start is not warmer"),
+    ]
+    for (first, second, exit, line) in cases {
+        let got = after_a_second_start(in_log(with_line(first, lost))?, in_log(second)?)
+        assert got.exit_code() == exit && got.text().contains(line)
+    }
+}
+
+test "a count of shaders that comes late does not excuse a frame that was over long before it" {
+    let slow = "[ 35.0] perf: late frame 2199: guest 79.5 ms, present 0.5 ms\n"
+    let before = "[ 34.5] perf: per frame 9 draws (9 raw) | 0 shaders 0 psos this second, 0 stand-in draws 0 waits\n"
+    for earlier in [slow.clone(), "$before$slow"] {
+        let got = in_log(LOG.replace("[ 39.5] perf:", "$earlier[ 39.5] perf:"))?
+        assert got.report.exit_code() == 1 && got.waits_for_a_warm_start.is_empty()
+    }
+    assert in_log(LOG)?.waits_for_a_warm_start == ["household.play"]
 }
 
 priv fn with_ninja(one: core.record.Start) -> core.record.Start { core.record.Start { disturbed: .Some([core.record.Disturbance { at: 32.0, load: .None, programs: ["ninja"] }]), ..one.clone() } }
@@ -210,6 +245,13 @@ test "a second start decides only when each of its starts came, ended well and r
     for (starts, exit, line) in cases {
         let got = after_a_second_start(first, in_game(game, starts)?)
         assert got.exit_code() == exit && got.text().contains(line)
+    }
+
+    let first_with_a_crash = in_game(game, [start("first"), companion.clone(), that_crashed(of_no_row)])?
+    let with_a_crash: Vec<Vec<core.record.Start>> = [[whole.clone(), companion.clone(), that_crashed(of_no_row)], [whole.clone(), companion.clone(), of_no_row.clone(), that_crashed(core.record.Start { name: "a new one", ..whole.clone() })]]
+    for starts in with_a_crash {
+        let got = after_a_second_start(first_with_a_crash, in_game(game, starts)?)
+        assert got.exit_code() == 1 && got.text().contains("FAIL Game household.play: in the second start, ")
     }
 }
 
