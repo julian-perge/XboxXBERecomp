@@ -2,7 +2,7 @@ namespace core.record
 
 priv fn start(name: str) -> Start {
     Start {
-        name: name.clone(), renderer: .None, log: .Some("game.log"), calls: .None, marks: .Some([Mark { name: "load", log_line: 131, at: 23.8 }]), walks: .None, states: .None, pictures: [],
+        name: name.clone(), renderer: .None, log: .Some("game.log"), stage: .None, calls: .None, marks: .Some([Mark { name: "load", log_line: 131, at: 23.8 }]), walks: .None, states: .None, pictures: [],
         panel: .None, saved_settings: .None, cursor: .None, quit: .None, stopped: .Some(.Crashed("guest trap")), speed: .None, disturbed: .None,
     }
 }
@@ -19,6 +19,38 @@ test "a field that a record does not have is absent" {
     assert old.quit.is_none() && old.disturbed.is_none()
     assert (try needed(old.log, "the log")) == .Ok("run.log")
     assert (try needed(old.renderer, "the renderer")) == .Err(core.evidence.Absent { field: "the renderer" })
+}
+
+test "a record of another version is refused by its version" {
+    let record = Record { version: VERSION + 1, writer: .Driver, mode: .Scene, system: .Linux, game: "Game", options: [], made: .None, build: .None, starts: [] }
+    assert (try read(record.text())) is .Err(problem) && problem.why == "record.json has version 2, and this program reads version 1"
+    assert (try read("{\"version\":2,\"of_a_later_program\":[]}")) is .Err(problem) && problem.why.contains("has version 2")
+}
+
+priv fn picture(name: str) -> Picture { Picture { name: name.clone(), file: "$name.png", taken_as: .Bridge, draws: .None, draw_count: .None, shown: .None } }
+
+test "a start, a picture and a mark are found by their names" {
+    let first = Start { pictures: [picture("a"), picture("b"), picture("b")], ..start("first") }
+    let record = Record { version: VERSION, writer: .Driver, mode: .Scene, system: .Linux, game: "Game", options: [], made: .None, build: .None, starts: [first.clone(), start("second")] }
+    assert record.start("second")?.name == "second" && first.picture("a")?.file == "a.png" && first.mark("load")?.log_line == 131
+    assert (try record.start("third")) is .Err(absent) && absent.field == "start `third`"
+    assert (try first.picture("c")) is .Err(absent) && absent.field == "picture `c`"
+    assert (try first.mark("closed")) == .Err(core.evidence.Absent { field: "mark `closed`" })
+    assert (try Start.with_nothing("first").mark("load")) == .Err(core.evidence.Absent { field: "marks of a walk" })
+}
+
+test "saved settings hold each wanted value with its type" {
+    let cases: Vec<(str, bool)> = [
+        ("hdr = 'on'\nultrawide = true", true), ("hdr = \"on\"\nultrawide = true", true), ("hdr = 'off'\nultrawide = true", false),
+        ("hdr = 'on'\nultrawide = \"true\"", false), ("hdr = 'on'\nultrawide = 1", false), ("hdr = 'on'", false), ("hdr = ", false),
+    ]
+    for (text, want) in cases { assert SavedSettings { when: "the panel", text: text.clone() }.holds("hdr = \"on\"\nultrawide = true") == want }
+    assert !SavedSettings { when: "the panel", text: "" }.holds("")
+}
+
+test "of two pictures with one name none is taken" {
+    let two = Start { pictures: [picture("b"), picture("b")], ..start("first") }
+    assert (try two.picture("b")) is .Err(absent) && absent.field == "single picture `b`, but 2"
 }
 
 test "a record without its list of starts is refused by the name of its file" {

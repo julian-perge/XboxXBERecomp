@@ -125,6 +125,7 @@ int main(int argc, char** argv) {
     if (name == "clang" || name == "clang++") {
         if (args == std::vector<std::string>{"--version"}) return PrintClangVersion(argv[0]);
         if (Compiles(args, Var("STAND_IN_CUT_AT"))) return kFailsAsAsked;
+        if (const std::string file = Var("STAND_IN_CHANGES"); !file.empty()) std::ofstream(file) << "changed while the build runs\n";
         return StartRealCompiler(name, argv);
     }
     if (name != "cmake" && name != "xbe_symbols") {

@@ -6,17 +6,120 @@ pub struct Line { pub at: Option<f64>, pub text: str }
 pub struct LateFrame { pub line: u64, pub at: f64, pub number: u64, pub ms: f64 }
 
 @derive(Copy, Eq, Show)
-pub struct Second { pub line: u64, pub draws: u64, pub waits: Option<u64>, pub shaders: u64, pub pipelines: u64 }
+pub struct Second { pub line: u64, pub draws: u64, pub stand_ins: Option<StandIns>, pub made: Option<Made> }
+
+@derive(Copy, Eq, Show)
+pub struct StandIns { pub draws: u64, pub waits: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct Made { pub shaders: u64, pub pipelines: u64 }
 
 @derive(Copy, Eq, Show)
 pub struct SpeedInterval { pub line: u64, pub game_seconds: f64, pub fps: f64 }
 
-pub fn lines(text: str) -> Vec<Line> { core.unwritten("P14") }
+priv struct Reader { text: str, at: u64 = 0 }
 
-pub fn line_at(lines: [Line], at: f64) -> u64 { core.unwritten("P14") }
+priv fn Reader.passes(mut r: Reader, word: str) -> bool {
+    if !std.text.matches_at(r.text, r.at, word) { return false }
+    r.at += word.len()
+    true
+}
 
-pub fn late_frames(lines: [Line]) -> Vec<LateFrame> { core.unwritten("P14") }
+priv fn Reader.number(mut r: Reader) -> Option<f64> {
+    let end = std.text.skip_bytes(r.text, r.at) { b => b >= '0' && b <= '9' || b == '.' }
+    let number: Option<f64> = (try std.num.parse_f64(r.text[r.at..end])).ok()
+    r.at = end
+    number
+}
 
-pub fn seconds(lines: [Line]) -> Vec<Second> { core.unwritten("P14") }
+priv fn Reader.goes_behind(mut r: Reader, word: str) -> bool {
+    r.at = std.text.find_from(r.text, word, r.at) catch { NotFound { .. } => return false }
+    r.passes(word)
+}
 
-pub fn speed_intervals(lines: [Line]) -> Vec<SpeedInterval> { core.unwritten("P14") }
+priv fn two_counts(text: str, between: str, behind: str) -> Option<(u64, u64)> {
+    let from: u64 = 0
+    loop {
+        let at = std.text.find_from(text, between, from) catch { NotFound { .. } => return .None }
+        from = at + between.len()
+        let r = Reader { text: text.clone(), at: std.text.rskip_bytes(text, at) { b => b >= '0' && b <= '9' } }
+        if r.number() is .Some(first) && r.passes(between) && r.number() is .Some(second) && r.passes(behind) { return .Some((first.to_u64(), second.to_u64())) }
+    }
+}
+
+priv fn line(text: str) -> Line {
+    let r = Reader { text: text.clone() }
+    if r.passes("[") {
+        r.at = std.text.skip_bytes(text, r.at) { b => b == ' ' }
+        if r.number() is .Some(at) && r.passes("] ") { return Line { at: .Some(at), text: text[r.at..].clone() } }
+    }
+    Line { at: .None, text: text.clone() }
+}
+
+pub fn lines(text: str) -> Vec<Line> { [line(one) for one in text.replace("\r\n", "\n").lines()] }
+
+/// The number of lines that the game wrote before `at`.
+pub fn line_at(lines: [Line], at: f64) -> u64 {
+    for i in 0..lines.len() { if lines[i].at is .Some(written) && written >= at { return i } }
+    lines.len()
+}
+
+priv fn late_frame(line: Line, number: u64) -> Option<LateFrame> {
+    let r = Reader { text: line.text.clone() }
+    if !r.passes("perf: late frame ") { return .None }
+    let frame = r.number()?
+    if !r.passes(": guest ") { return .None }
+    let guest = r.number()?
+    if !r.passes(" ms, present ") { return .None }
+    let present = r.number()?
+    if !r.passes(" ms") { return .None }
+    .Some(LateFrame { line: number, at: line.at?, number: frame.to_u64(), ms: std.f64.round((guest + present) * 10.0) / 10.0 })
+}
+
+pub fn late_frames(lines: [Line]) -> Vec<LateFrame> {
+    let out: Vec<LateFrame> = []
+    for i in 0..lines.len() { if late_frame(lines[i], i) is .Some(late) { out.push(late) } }
+    out
+}
+
+priv fn second(text: str, number: u64) -> Option<Second> {
+    let r = Reader { text: text.clone() }
+    if !r.passes("perf: per frame ") { return .None }
+    let draws = r.number()?
+    if !r.passes(" draws ") { return .None }
+    .Some(Second {
+        line: number
+        draws: draws.to_u64()
+        stand_ins: if two_counts(text, " stand-in draws ", " waits") is .Some(two) { .Some(StandIns { draws: two.0, waits: two.1 }) } else { .None }
+        made: if two_counts(text, " shaders ", " psos this second") is .Some(two) { .Some(Made { shaders: two.0, pipelines: two.1 }) } else { .None }
+    })
+}
+
+pub fn system(log: [Line]) -> Option<values.System> {
+    for line in log {
+        if !line.text.starts_with("OS: ") { continue }
+        return .Some(if line.text.starts_with("OS: macOS") { .Macos } else if line.text.starts_with("OS: Windows") { .Windows } else { .Linux })
+    }
+    .None
+}
+
+pub fn seconds(lines: [Line]) -> Vec<Second> {
+    let out: Vec<Second> = []
+    for i in 0..lines.len() { if second(lines[i].text, i) is .Some(found) { out.push(found) } }
+    out
+}
+
+priv fn speed_interval(text: str, number: u64) -> Option<SpeedInterval> {
+    let r = Reader { text: text.clone() }
+    if !r.goes_behind("speed: ") { return .None }
+    let game_seconds = r.number()?
+    if !r.passes(" game seconds per second at ") { return .None }
+    let fps = r.number()?
+    if r.passes(" fps") { .Some(SpeedInterval { line: number, game_seconds, fps }) } else { .None }
+}
+
+pub fn speed_intervals(lines: [Line]) -> Vec<SpeedInterval> {
+    let out: Vec<SpeedInterval> = []
+    for i in 0..lines.len() { if speed_interval(lines[i].text, i) is .Some(found) { out.push(found) } }
+    out
+}

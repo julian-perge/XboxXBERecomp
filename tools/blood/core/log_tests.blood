@@ -1,0 +1,63 @@
+namespace core.log
+
+const LOG: str = """
+    [    0.001] bridge: listening for tools/xbe-drive.py
+    (Game:1): dbind-WARNING **: 13:45:24.586: no bus
+    [    0.791] perf: late frame 4: guest 26.5 ms, present 0.0 ms
+    [    1.715] perf: title thread per frame: recording 0.00 ms (state 0.00), waiting 0.05 ms (0.0 waits: read-back 0.00)
+    [    1.715] perf: per frame 2080 draws (2081 raw) 0k verts 0.6 MB upload 0.0 overflow | 0.0 read-backs 0.0 late | 13 shaders 1 psos this second, 893 stand-in draws 2 waits
+    [    5.776] speed: 0.998 game seconds per second at 60.7 fps
+    [   17.327] perf: late frame 993: guest 77.8 ms, present 7.2 ms
+    [ 1217.000] Exit (0)
+    """
+
+test "a line has its time and its text, and a line of another library has no time" {
+    let all = lines(LOG)
+    assert all.len() == 8
+    assert all[0].at == .Some(0.001) && all[0].text == "bridge: listening for tools/xbe-drive.py"
+    assert all[1].at.is_none() && all[1].text == "(Game:1): dbind-WARNING **: 13:45:24.586: no bus"
+    assert all[7].at == .Some(1217.0) && all[7].text == "Exit (0)"
+    assert lines("").is_empty()
+}
+
+test "the line end of Windows is no part of a line" {
+    let all = lines(LOG.replace("\n", "\r\n"))
+    assert all.len() == 8 && all[7].text == "Exit (0)"
+}
+
+test "a line that is not cut at its time keeps its text" {
+    for text in ["[] a", "[ x] a", "[ 1.0]a", "[1.2.3] a", "[", ""] {
+        assert line(text).at.is_none() && line(text).text == text
+    }
+}
+
+test "the lines before a time" {
+    let all = lines(LOG)
+    assert line_at(all, 0.0) == 0
+    assert line_at(all, 0.002) == 2
+    assert line_at(all, 0.791) == 2
+    assert line_at(all, 0.792) == 3
+    assert line_at(all, 9999.0) == 8
+}
+
+test "a late frame is guest work and present together" {
+    assert late_frames(lines(LOG)) == [LateFrame { line: 2, at: 0.791, number: 4, ms: 26.5 }, LateFrame { line: 6, at: 17.327, number: 993, ms: 85.0 }]
+    assert late_frames(lines("[ 1.0] perf: late frame 7: guest 66.2 ms, present 0.5 ms"))[0].ms == 66.7
+    for text in ["perf: late frame 7: guest 66.2 ms, present 0.5 ms", "[ 1.0] a perf: late frame 7: guest 66.2 ms, present 0.5 ms", "[ 1.0] perf: late frame 7: guest 66.2 ms"] {
+        assert late_frames(lines(text)).is_empty()
+    }
+}
+
+test "the counts of a second" {
+    assert seconds(lines(LOG)) == [Second { line: 4, draws: 2080, stand_ins: .Some(StandIns { draws: 893, waits: 2 }), made: .Some(Made { shaders: 13, pipelines: 1 }) }]
+}
+
+test "a second without a count has none, and no 0" {
+    let old = seconds(lines("[ 1.0] perf: per frame 2080 draws (2080 raw) | 0 shaders 0 psos, "))
+    assert old == [Second { line: 0, draws: 2080, stand_ins: .None, made: .None }]
+}
+
+test "a speed line counts with and without a time" {
+    assert speed_intervals(lines(LOG)) == [SpeedInterval { line: 5, game_seconds: 0.998, fps: 60.7 }]
+    assert speed_intervals(lines("a speed: 1.000 game seconds per second at 1172.3 fps\nspeed: fast")) == [SpeedInterval { line: 0, game_seconds: 1.0, fps: 1172.3 }]
+}

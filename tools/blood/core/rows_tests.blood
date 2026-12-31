@@ -1,0 +1,92 @@
+namespace core.rows
+
+const FILE: str = "tools/game/criteria_linux.blood"
+const TABLES: str = """
+    namespace game
+
+    pub const CHECKS_ON_LINUX: Vec<values.Check> = [
+        values.Check {
+            mode: .Scene
+            rows: [
+                row("scene.host", .Host),
+                values.Row { id: "scene.late_frames", judge: .LateFramesToldOnly(BORDERS), may_skip: .Some(.NoLimitForLateFrames) },
+            ]
+            visit: .Some(values.Visit { settings: "", switches: [("GAME_PANEL", "panel.txt")], acts: [.Frame("scene")] })
+        },
+    ]
+
+    const CHECKS_ON_MACOS:Vec<values.Check> = [
+        values.Check { mode: .Scene, rows: [row("scene.host", .Host)] },
+    ]
+
+    priv fn row(id: str, judge: values.Judge) -> values.Row { values.Row { id: id.clone(), judge: judge.clone() } }
+    """
+
+priv fn branch(old: str, new: str, message: str) -> core.rules.Branch {
+    let change = core.rules.Change { path: FILE, old: .Some(old.clone()), new: .Some(new.clone()) }
+    core.rules.Branch { commits_without_merges: [core.rules.Commit { short_sha: "abc1234", message: message.clone(), changes: [change.clone()] }], base_to_head: [change] }
+}
+
+const HOST_ON_LINUX: str = "            row(\"scene.host\", .Host),\n"
+const WHERE: str = "a line `Accepted: <place>, <date>: <id>` of the message must say where the removal was accepted"
+
+priv fn without_host() -> str { TABLES.replace(HOST_ON_LINUX, "") }
+
+test "the rows of a table are found, and no other text of it" {
+    assert ["${one.table} ${one.id}" for one in places(TABLES)?] == ["CHECKS_ON_LINUX scene.host", "CHECKS_ON_LINUX scene.late_frames", "CHECKS_ON_MACOS scene.host"]
+    assert count("const A: str = \"row(\\\"a\\\")\"\n")? == 0
+}
+
+test "a criterion that a commit removes fails, also when another system still has it" {
+    assert removed(branch(TABLES, without_host(), "refactor: a"))? == ["abc1234 removes the criterion scene.host from CHECKS_ON_LINUX: $WHERE"]
+    assert removed(branch(TABLES, "", "refactor: a"))?.len() == 3
+    let gone = core.rules.Change { path: FILE, old: .Some(TABLES), new: .None }
+    assert removed(core.rules.Branch { commits_without_merges: [core.rules.Commit { short_sha: "abc1234", message: "refactor: a", changes: [gone.clone()] }], base_to_head: [gone] })?.len() == 3
+}
+
+test "a criterion with another name fails" {
+    assert removed(branch(TABLES, TABLES.replace("scene.late_frames", "scene.frames"), "refactor: a"))? == ["abc1234 removes the criterion scene.late_frames from CHECKS_ON_LINUX: $WHERE"]
+}
+
+test "a line that names the criterion, the place and the date allows its removal" {
+    assert removed(branch(TABLES, without_host(), "refactor: a\n\nAccepted: issue 120, 2026-12-31: scene.host"))?.is_empty()
+    for message in ["Accepted: issue 120, 2026-12-31", "Accepted: issue 120: scene.host", "Accepted: issue 120, 2026-12-31: scene.host_name", "scene.host was accepted on 2026-12-31"] {
+        assert removed(branch(TABLES, without_host(), "refactor: a\n\n$message"))?.len() == 1
+    }
+}
+
+test "a criterion that moves, gets another judge or is new is not removed" {
+    let moved = "const CHECKS_ON_LINUX: Vec<values.Check> = [\n    values.Check { mode: .Scene, rows: [row(\"scene.late_frames\", .Later(\"a\")), row(\"scene.new\", .Icon), row(\"scene.host\", .Host)] },\n]\nconst CHECKS_ON_MACOS: Vec<values.Check> = [\n    values.Check { mode: .Scene, rows: [row(\"scene.host\", .Host)] },\n]\n"
+    let old = core.rules.Change { path: FILE, old: .Some(TABLES), new: .None }
+    let new = core.rules.Change { path: "tools/game/tables.blood", old: .None, new: .Some(moved) }
+    assert removed(core.rules.Branch { commits_without_merges: [core.rules.Commit { short_sha: "abc1234", message: "refactor: a", changes: [old.clone(), new.clone()] }], base_to_head: [old, new] })?.is_empty()
+}
+
+test "a criterion that only a merge commit removes fails" {
+    let merge = core.rules.Branch { commits_without_merges: [], ..branch(TABLES, without_host(), "") }
+    assert removed(merge)? == ["a merge commit removes the criterion scene.host from CHECKS_ON_LINUX: remove it in a commit of its own"]
+}
+
+test "a file outside the values of a game has no table" {
+    let change = core.rules.Change { path: "tools/blood/core/rows_tests.blood", old: .Some(TABLES), new: .None }
+    assert removed(core.rules.Branch { commits_without_merges: [], base_to_head: [change] })?.is_empty()
+}
+
+priv fn game_with(linux: Vec<str>, macos: Vec<str>) -> values.Game {
+    values.Game {
+        program: "Game", title: "", repo: "", app: values.App { name: "", identifier: "" }, xbe: values.Xbe { sha1: "", also_accepted: [] }, env_prefix: "",
+        modes: values.PerSystem { macos: [], windows: [], linux: [] }, walks_per_round: values.PerSystem { macos: .None, windows: .None, linux: .None }, limits: [], places: [],
+        checks: values.PerSystem { macos: checks_of(macos), windows: [], linux: checks_of(linux) },
+    }
+}
+
+priv fn checks_of(ids: Vec<str>) -> Vec<values.Check> { [values.Check { mode: .Scene, rows: [values.Row { id: id.clone(), judge: .Host } for id in ids] }] }
+
+test "a row that the search does not find is named" {
+    let sources: Vec<core.rules.Source> = [core.rules.Source { path: FILE, text: TABLES }]
+    assert unseen(game_with(["scene.host", "scene.late_frames"], ["scene.host"]), sources)?.is_empty()
+    for game in [game_with(["scene.host", "scene.made"], ["scene.host"]), game_with(["scene.late_frames", "scene.late_frames"], [])] {
+        let wrong = unseen(game, sources)?
+        assert wrong.len() == 1 && wrong[0].contains("stands in no `const <NAME>: Vec<values.Check> = [`")
+    }
+}

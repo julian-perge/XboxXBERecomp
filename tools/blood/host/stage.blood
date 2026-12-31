@@ -15,10 +15,13 @@ pub struct Contents {
 }
 
 pub struct Stage {
+    priv checkout: str
     priv folder: str
     priv data: str
     priv program: str
     priv library: str
+    priv launcher_script: Option<str>
+    priv builds_code_first: bool
 }
 
 @derive(Eq, Show, std.Json)
@@ -26,8 +29,21 @@ pub struct Left { pub pid: u64, pub program: str }
 
 pub const PID_FILE: str = "game.pid"
 pub const ALLOWED: str = "out/check"
+const ASSETS: str = "assets"
+const SHADER_CACHE: str = "shadercache"
+const COMPILER: str = "compiler"
+const WORK_OF_AN_EARLIER_START: str = "work"
+const LONGEST_NAME: u64 = 2
 
-pub fn Stage.of(checkout: str, name: str) -> Stage needs { std.sys.Fs } fails { core.Problem } { core.unwritten("P12") }
+priv fn all_stages(checkout: str) -> str needs { std.sys.Fs } fails { core.Problem } { host.files.absolute(std.path.join(checkout, ALLOWED))? }
+
+pub fn Stage.of(checkout: str, name: str) -> Stage needs { std.sys.Fs } fails { core.Problem } {
+    let allowed = all_stages(checkout)?
+    let folder = host.files.absolute(std.path.join(allowed, name))?
+    let below = std.text.strip_prefix(folder, "$allowed/") catch { NotFound { .. } => fail core.Problem { why: "a stage is wiped, so it must be a folder inside $allowed, and $folder is not" } }
+    if below.split("/").len() > LONGEST_NAME { fail core.Problem { why: "the stage $below lies too deep in $ALLOWED: nobody would find a game that is left there" } }
+    Stage { checkout: host.files.absolute(checkout)?, folder: folder.clone(), data: folder, program: "", library: "", launcher_script: .None, builds_code_first: false }
+}
 
 pub fn Stage.folder(s: Stage) -> str { s.folder.clone() }
 
@@ -39,12 +55,141 @@ pub fn Stage.library(s: Stage) -> str { s.library.clone() }
 
 pub fn Stage.captures(s: Stage) -> str { std.path.join(s.data, "cap") }
 
-pub fn games_left(checkout: str) -> Vec<Left> needs { host.system.System, std.sys.Fs } fails { core.Problem } { core.unwritten("P12") }
+pub fn Stage.launcher_script(s: Stage) -> Option<str> { s.launcher_script.clone() }
 
-pub fn Stage.wipe(s: Stage) needs { host.system.System, std.sys.Fs } fails { core.Problem } { core.unwritten("P12") }
+pub fn Stage.is_app(s: Stage) -> bool { s.data != s.folder }
 
-pub fn Stage.fill(mut s: Stage, contents: Contents, cache: values.ShaderCache) needs { host.system.System, std.sys.Fs } fails { core.Problem } { core.unwritten("P12") }
+pub fn Stage.builds_code_first(s: Stage) -> bool { s.builds_code_first }
 
-pub fn Stage.note_pid(s: Stage, left: Left) needs { std.sys.Fs } fails { core.Problem } { core.unwritten("P12") }
+pub fn Stage.game_files(s: Stage) -> str { std.path.join(s.folder, ASSETS) }
 
-pub fn Stage.forget_pid(s: Stage) needs { std.sys.Fs } fails { core.Problem } { core.unwritten("P12") }
+priv fn read_pid(file: str) -> Option<Left> needs { std.sys.Fs } fails { core.Problem } {
+    if !host.files.is_file(file)? { return .None }
+    let left = std.json.decode<Left>(host.files.read_text(file)?) catch { _ => fail core.Problem { why: "$file names no game: remove it when no game of an earlier run is left" } }
+    .Some(left)
+}
+
+pub fn games_left(checkout: str) -> Vec<Left> needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    let allowed = all_stages(checkout)?
+    let noted: Vec<Left> = []
+    for name in host.files.names(allowed)? {
+        let stage = std.path.join(allowed, name)
+        if !(host.files.stat(stage)?.kind is .Dir) { continue }
+        let folders: Vec<str> = [stage.clone()]
+        for inner in host.files.names(stage)? {
+            let folder = std.path.join(stage, inner)
+            if host.files.stat(folder)?.kind is .Dir { folders.push(folder) }
+        }
+        for folder in folders { if read_pid(std.path.join(folder, PID_FILE))? is .Some(left) { noted.push(left) } }
+    }
+    if noted.is_empty() { return [] }
+    let processes = host.system.System.processes()?
+    [left.clone() for left in noted if processes.contains(host.system.Process { pid: left.pid, program: left.program.clone() })]
+}
+
+pub fn Stage.refuse_games_left(s: Stage) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    let left = games_left(s.checkout)?
+    if left.is_empty() { return }
+    let names = std.text.join(["pid ${game.pid} (${game.program})" for game in left], ", ")
+    fail core.Problem { why: "a game of an earlier run is left: $names. End it, then start again" }
+}
+
+pub fn Stage.wipe(s: Stage) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    s.refuse_games_left()?
+    for name in [ASSETS, SHADER_CACHE] {
+        let path = std.path.join(s.folder, name)
+        if !host.files.is_taken(path)? { continue }
+        if host.system.System.is_link(path)? { host.system.System.remove_link(path)? } else if std.os.target() is .Windows { fail core.Problem { why: "${s.folder} is not deleted: $name in it is a real folder" } }
+    }
+    host.files.remove(s.folder)?
+    if host.files.is_taken(s.folder)? { fail core.Problem { why: "${s.folder} is still there after it was deleted" } }
+}
+
+priv fn app_of(program: str) -> Option<str> {
+    let at = program.clone()
+    loop {
+        if at.ends_with(".app") { return .Some(at) }
+        let up = host.files.parent(at)
+        if up == at || up == "." { return .None }
+        at = up
+    }
+}
+
+priv fn library_beside(program: str) -> str {
+    match std.os.target() {
+        .MacOs => "$program.dylib",
+        .Linux | .Wasm => "$program.so",
+        .Windows => "${std.text.strip_suffix(program, ".exe") ?? program}.dll",
+    }
+}
+
+priv fn Stage.fill_with_app(mut s: Stage, app: str, contents: Contents) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    s.data = std.path.join(s.folder, "data")
+    s.program = "${s.folder}/${host.files.name(app)}${contents.program[app.len()..]}"
+    s.library = library_beside("${s.data}/build/${host.files.name(contents.program)}")
+    s.builds_code_first = contents.code is .Library
+    host.files.make_folder(s.data)?
+    host.system.System.clone(app, std.path.join(s.folder, host.files.name(app)))?
+}
+
+priv fn Stage.add_library_that_is_newer_than_the_program(s: Stage, program: str) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    let built = library_beside(program)
+    if !host.files.is_file(built)? { fail core.Problem { why: "no game code library at $built: build the game first" } }
+    if !(std.os.target() is .Windows) { host.system.System.clone(built, s.library)?; return }
+    let beside = host.files.parent(program)
+    for name in host.files.names(beside)? {
+        if name.ends_with(".dll") && name != host.files.name(built) { host.system.System.clone(std.path.join(beside, name), std.path.join(s.folder, name))? }
+    }
+    host.files.copy(built, s.library)?
+    std.sys.Fs.set_times(s.library, .Now, .Now) catch { e => fail host.files.problem(e) }
+}
+
+priv fn Stage.add_compiler(s: Stage, program: str) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    let compiler = std.path.join(host.files.parent(program), COMPILER)
+    let translator = if std.os.target() is .Windows { "xbe_recomp.exe" } else { "xbe_recomp" }
+    if !host.files.is_file(std.path.join(compiler, translator))? { fail core.Problem { why: "no compiler folder at $compiler: build the game first" } }
+    for name in host.files.names(compiler)? {
+        if name != WORK_OF_AN_EARLIER_START { host.system.System.clone(std.path.join(compiler, name), "${s.folder}/$COMPILER/$name")? }
+    }
+}
+
+pub fn Stage.fill(mut s: Stage, given: Contents, cache: values.ShaderCache) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    let contents = Contents { program: host.files.absolute(given.program)?, ..given.clone() }
+    let old = host.files.names(s.folder)?
+    if !old.is_empty() { fail core.Problem { why: "${s.folder} still holds ${std.text.join(old, ", ")}: a stage is wiped before it is filled" } }
+    if !host.files.is_file(contents.program)? { fail core.Problem { why: "no built program at ${contents.program}: build the game first" } }
+    host.files.make_folder(s.folder)?
+    if app_of(contents.program) is .Some(app) {
+        s.fill_with_app(app, contents)?
+    } else {
+        s.data = s.folder.clone()
+        s.program = std.path.join(s.folder, host.files.name(contents.program))
+        s.library = library_beside(s.program)
+        host.system.System.clone(contents.program, s.program)?
+        match contents.code { .Library => s.add_library_that_is_newer_than_the_program(contents.program)?, .Compiler => s.add_compiler(contents.program)? }
+        if cache is .OfTheBuild {
+            let shared = std.path.join(host.files.parent(contents.program), SHADER_CACHE)
+            host.files.make_folder(shared)?
+            host.system.System.link_folder(std.path.join(s.folder, SHADER_CACHE), shared)?
+        }
+    }
+    match contents.xbe {
+        .OfTheOwner => host.system.System.link_folder(s.game_files(), std.path.join(s.checkout, ASSETS))?,
+        .Bytes(bytes) => host.files.write(std.path.join(s.game_files(), "default.xbe"), bytes)?,
+    }
+    if contents.settings is .Some(text) { host.files.write(std.path.join(s.data, "settings.toml"), text)? }
+    if contents.hard_disk is .Some(folder) { host.system.System.clone(folder, std.path.join(s.data, "hdd"))? }
+    s.launcher_script = .None
+    if contents.launcher_script is .Some(text) {
+        let file = std.path.join(s.folder, "launcher.txt")
+        host.files.write(file, text)?
+        s.launcher_script = .Some(file)
+    }
+    host.files.make_folder(s.captures())?
+}
+
+pub fn Stage.note_pid(s: Stage, left: Left) needs { std.sys.Fs } fails { core.Problem } {
+    std.sys.Fs.write_atomic(std.path.join(s.folder, PID_FILE), std.json.encode(left)) catch { e => fail host.files.problem(e) }
+}
+
+pub fn Stage.forget_pid(s: Stage) needs { std.sys.Fs } fails { core.Problem } { host.files.remove_file(std.path.join(s.folder, PID_FILE))? }

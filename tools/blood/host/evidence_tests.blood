@@ -1,0 +1,40 @@
+namespace host.evidence
+
+priv fn empty_record() -> core.record.Record {
+    core.record.Record { version: core.record.VERSION, writer: .Driver, mode: .Scene, system: .Linux, game: "Game", options: [], made: .None, build: .None, starts: [] }
+}
+
+test "a record is found again in its folder" {
+    provide { std.sys.MemFs } {
+        let folder = new_folder("game", .Scene, "2026-12-31T02:15:00Z")?
+        assert folder == "game/out/evidence/scene-2026-12-31T021500Z"
+        assert load(folder)?.is_none()
+        save(folder, empty_record())?
+        assert load(folder)? is .Some(record) && record.text() == empty_record().text()
+    }
+}
+
+test "a second run in the same second gets a folder of its own" {
+    provide { std.sys.MemFs } {
+        let folders = [new_folder("game", .Scene, "2026-12-31")?, new_folder("game", .Scene, "2026-12-31")?, new_folder("game", .Scene, "2026-12-31")?]
+        assert folders == ["game/out/evidence/scene-2026-12-31", "game/out/evidence/scene-2026-12-31-2", "game/out/evidence/scene-2026-12-31-3"]
+    }
+}
+
+test "a folder that is not there is refused" {
+    provide { std.sys.MemFs } { assert (try load("gone")) is .Err(problem) && problem.why == "there is no folder gone" }
+}
+
+test "the files of a folder, and what is no file or no picture is absent" {
+    provide { std.sys.MemFs } {
+        host.files.write("run/evidence/a.log", b"one \xff two\n")?
+        host.files.write("run/a.png", "no picture")?
+        provide { Folder("run") } {
+            assert core.evidence.Evidence.names() == ["evidence/a.log", "a.png"] || core.evidence.Evidence.names() == ["a.png", "evidence/a.log"]
+            assert core.evidence.Evidence.text("evidence/a.log")? == "one \u{FFFD} two\n"
+            assert (try core.evidence.Evidence.text("b.log")) == .Err(core.evidence.Absent { field: "b.log" })
+            assert (try core.evidence.Evidence.picture("a.png")) is .Err(absent) && absent.field == "picture in a.png that can be read"
+            assert (try core.evidence.Evidence.picture("b.png")) is .Err(absent) && absent.field == "b.png"
+        }
+    }
+}

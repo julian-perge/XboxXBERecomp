@@ -1,0 +1,310 @@
+namespace core.old_evidence
+
+layer Folder(move files: Vec<(str, str)>): core.evidence.Evidence {
+    fn names() -> Vec<str> { [name.clone() for (name, _) in files] }
+    fn text(file: str) -> str fails { core.evidence.Absent } {
+        for (name, text) in files { if name == file { return text.clone() } }
+        fail core.evidence.Absent { field: file.clone() }
+    }
+    fn picture(file: str) -> image.Image fails { core.evidence.Absent } { fail core.evidence.Absent { field: file.clone() } }
+}
+
+const OS: str = "[ 0.1] OS: Ubuntu 26.04 LTS (kernel 7.0.0 x86_64)\n"
+const STATUS: str = "[   1.00 s] xbe-drive status  (0.20 s, exit 0)\n  {\"game\": \"a\", \"uptime_s\": 1.150, \"renderer\": \"Vulkan\"}\n"
+const YES: str = "{\"frames\": 4, \"matched\": true, \"value\": 1}"
+const NO: str = "{\"frames\": 60, \"matched\": false, \"value\": 0}"
+
+priv fn entry(at: str, words: str, reply: str) -> str { "[ $at s] xbe-drive $words  (0.10 s, exit 0)\n  $reply\n" }
+
+priv fn s(count: f64) -> values.Seconds { values.Seconds { count } }
+
+priv fn walk() -> values.Walk {
+    values.Walk { name: "room", steps: [
+        .Press { button: .Start, until: "title", again: s(1.0), limit: s(20.0) }, .Mark { name: "load" }, .Wait { until: "loaded", limit: s(10.0) }, .Delay { time: s(1.0) },
+        .Tap { button: .Right, times: 2 }, .Mark { name: "closed" }, .HoldNoButton { time: values.Frames { count: 1200 } }, .Mark { name: "end" },
+    ] }
+}
+
+const TITLE: str = "press start --frames 8 --until title"
+
+priv fn walked() -> Vec<str> {
+    [
+        STATUS, entry("2.00", TITLE, NO), entry("2.10", "wait --until title --frames 22", YES), entry("3.00", "wait --until loaded --frames 60", NO), entry("4.00", "wait --until loaded --frames 60", YES),
+        entry("6.00", "press right --frames 8", YES), entry("6.50", "press right --frames 8", YES), entry("7.00", "press none --frames 1200", YES), entry("27.00", "wait --until message --frames 1", NO),
+    ]
+}
+
+priv fn followed(log: Vec<str>) -> Followed { follow_acts(calls(std.text.join(log, "")), [.Walk(walk()), .AskState { name: "after", state: "message" }]) }
+
+priv fn why_missed(log: Vec<str>) -> str {
+    let ends = followed(log).ends
+    if ends.len() == 1 && ends[0].missed is .Some(missed) && missed.step == ends[0].steps { "${missed.step}: ${missed.why}" } else { "not missed" }
+}
+
+test "a call with its reply, its time and its exit code" {
+    let all = calls("[   0.86 s] xbe-drive wait --until title --frames 22  (0.41 s, exit 0)\r\n  {\"frames\": 22}\r\n[  12.00 s] xbe-drive status  (120.00 s, exit None)\n  the game exited with code -11\n[  13.00 s] xbe-drive status  (0.01 s, exit 0)\n")
+    assert all == [
+        core.record.Call { at: 0.86, took: 0.41, words: ["wait", "--until", "title", "--frames", "22"], reply: "{\"frames\": 22}", is_answer: true },
+        core.record.Call { at: 12.0, took: 120.0, words: ["status"], reply: "the game exited with code -11", is_answer: false },
+        core.record.Call { at: 13.0, took: 0.01, words: ["status"], reply: "", is_answer: false },
+    ]
+    assert calls("a line\n[ 1.0] perf: no call\n[ x s] xbe-drive status  (0.01 s, exit 0)\n  {}\n").is_empty()
+}
+
+test "the calls of a walk give its end and its answer" {
+    let got = followed(walked())
+    assert got.ends == [core.record.WalkEnd { name: "room", steps: 8, missed: .None }]
+    assert got.states == [core.record.StateSeen { name: "after", state: "message", holds: false }]
+}
+
+test "a walk that presses no button between its taps is the same walk" {
+    let log = walked()
+    log[6] = "${entry("6.20", "press none --frames 15", YES)}${log[6]}"
+    log[7] = "${entry("6.70", "press none --frames 15", YES)}${log[7]}"
+    assert followed(log).ends[0].missed.is_none()
+}
+
+test "a walk that did not reach its end says at which step and why" {
+    let cases: Vec<(u64, str, str)> = [
+        (2, entry("2.10", "wait --until title --frames 22", NO), "0: state title did not match"),
+        (2, entry("22.10", "wait --until title --frames 22", YES), "0: state title matched after 20 s"),
+        (4, "[ 4.00 s] xbe-drive wait --until loaded --frames 60  (0.10 s, exit None)\n  the game exited with code -11\n", "2: the game exited with code -11"),
+        (6, "", "4: no call to press right"),
+        (7, entry("7.00", "press none --frames 600", YES), "6: no call to press none for 1200 frames"),
+    ]
+    for (i, line, want) in cases {
+        let log = walked()
+        log[i] = line.clone()
+        assert why_missed(log) == want
+        assert followed(log).states.is_empty()
+    }
+    let cut = walked()
+    cut[4] = ""
+    for i in 5..9 { cut[i] = "" }
+    assert why_missed(cut) == "2: state loaded did not match"
+}
+
+test "a walk of which no call is there, or whose calls were not written, has no end" {
+    assert followed([STATUS]).ends.is_empty()
+    let by_hand = values.Walk { name: "names", steps: [.TapUntil { button: .A, until: [], limit: s(1.0) }] }
+    assert follow_acts(calls(std.text.join(walked(), "")), [.Walk(by_hand)]).ends.is_empty()
+}
+
+test "a mark stands where the next call begins, and the last one behind the last call" {
+    let log = core.log.lines("[ 3.0] a\n[ 3.5] b\n[ 6.9] c\n[ 7.0] d\n[ 27.2] e\n[ 27.3] f")
+    let got = marks(calls(std.text.join(walked(), "")), [walk()], log)
+    assert [mark.name.clone() for mark in got] == ["load", "closed", "end"]
+    assert [mark.log_line for mark in got] == [0, 3, 5]
+    assert [std.text.fmt_f64_fixed(mark.at, 2) for mark in got] == ["2.95", "6.95", "27.25"]
+    assert marks(calls(std.text.join(walked(), "").replace("uptime_s", "up")), [walk()], log).is_empty()
+}
+
+test "the first morning is the message in which the memory passes" {
+    let hour = values.GuestNumber { kind: .U16, base: 0x3DCE94, offsets: [0x420] }
+    let morning = values.Walk { name: "morning", steps: [.CloseMessages { message: "message", until: [values.MemoryTest { number: hour, is: .Equal(6) }], limit: s(300.0) }] }
+    let ask = "wait --until u16@[0x3dce94]+0x420==6 --frames 1"
+    let log = [entry("1.00", "wait --until message --frames 60", NO), entry("2.00", "wait --until message --frames 60", YES), entry("3.00", ask, NO), entry("4.00", "press a --frames 8", YES), entry("5.00", "wait --until message --frames 60", YES)]
+    let never = std.text.join(log.to_vec(), "")
+    assert follow_acts(calls(never), [.Walk(morning.clone())]).ends[0].missed is .Some(missed) && missed.why == "no message in which the memory passes the tests"
+    assert follow_acts(calls("$never${entry("6.00", ask, YES)}"), [.Walk(morning)]).ends[0].missed.is_none()
+}
+
+test "each start of an old run is found by the names of its files" {
+    let cases: Vec<(values.Mode, Vec<str>, Vec<str>)> = [
+        (.Household, ["evidence/household.log", "evidence/household-walk.log", "evidence/household-cursor.log", "stage/run.log", "evidence/build.log"], ["first evidence/household.log evidence/household-walk.log"]),
+        (.Household, ["evidence/household-vulkan.log", "evidence/household-walk-vulkan.log", "evidence/household-d3d12.log", "evidence/household-walk-d3d12.log"], ["d3d12 evidence/household-d3d12.log evidence/household-walk-d3d12.log", "vulkan evidence/household-vulkan.log evidence/household-walk-vulkan.log"]),
+        (.FirstStart, ["evidence/firststart.log", "evidence/firststart-walk.log", "evidence/firststart-second.log"], ["first evidence/firststart.log evidence/firststart-walk.log", "second evidence/firststart-second.log none"]),
+        (.Ab, ["evidence/ab-pin.log", "evidence/ab-pin-walk.log", "evidence/ab-pin.json"], ["first evidence/ab-pin.log evidence/ab-pin-walk.log"]),
+        (.Display, ["evidence/display/display.log", "evidence/display/display-walk.log"], ["first evidence/display/display.log evidence/display/display-walk.log"]),
+        (.Household, ["deep/er/household.log", "household.log", "deep/household-walk.log"], ["first household.log deep/household-walk.log"]),
+        (.Scene, ["stage/run.log", "stage/cap/a/final.bmp"], ["first stage/run.log none"]),
+        (.Scene, ["evidence/household.log"], []),
+        (.Build, ["stage/build.log", "evidence/build.log", "stage/run.log"], []),
+    ]
+    for (mode, names, want) in cases { assert ["${one.name} ${one.log} ${one.calls ?? "none"}" for one in starts_in(names, mode)] == want }
+}
+
+priv fn game_of(acts: Vec<values.Act>) -> values.Game {
+    let check = values.Check { mode: .Scene, rows: [], visit: .Some(values.Visit { settings: "", switches: [], acts: acts.clone() }) }
+    values.Game {
+        program: "Game", title: "", repo: "", app: values.App { name: "", identifier: "" }, xbe: values.Xbe { sha1: "", also_accepted: [] }, env_prefix: "",
+        modes: values.PerSystem { macos: [], windows: [], linux: [] }, walks_per_round: values.PerSystem { macos: .None, windows: .None, linux: .None }, limits: [], places: [],
+        checks: values.PerSystem { macos: [], windows: [], linux: [check] },
+    }
+}
+
+const SCENE_ACTS: Vec<values.Act> = [.Frame("scene"), .WaitForDraws { picture: "room", limits: [], within: values.Seconds { count: 1.0 } }, .PanelPicture("panel")]
+
+test "a folder becomes a record, and what it does not hold is absent" {
+    let log = "$OS[ 9.0] vulkan: frame captured to /a/cap/235959\n[ 9.5] vulkan: frame captured to C:\\a\\cap\\000000\n[ 9.6] vulkan: frame captured to /a/cap/000001\n[ 9.7] Exit (0)\n"
+    let files: Vec<(str, str)> = [
+        ("evidence/scene.log", log), ("evidence/scene-walk.log", STATUS), ("evidence/scene.png", ""), ("evidence/panel.png", ""), ("evidence/display/01-start.png", ""), ("evidence/other.png", ""),
+        ("stage/cap/000000/final.bmp", ""), ("stage/cap/000000/frame.txt", "0001 draw a\n0002 clear\n0003 draw b\n"), ("stage/cap/000001/final.bmp", ""), ("stage/cap/235959/final.bmp", ""), ("stage/cap/a.png", ""),
+    ]
+    provide { Folder(files) } {
+        let got = record(game_of(SCENE_ACTS), .Scene)?
+        assert got.system is .Linux && got.writer == .OldTool(["evidence/scene.log", "evidence/scene-walk.log"]) && got.made.is_none() && got.build.is_none()
+        let first = got.start("first")?
+        assert first.renderer == .Some("Vulkan") && first.stopped == .Some(.Closed(0)) && first.log == .Some("evidence/scene.log")
+        assert ["${one.name} ${one.file} ${one.taken_as}" for one in first.pictures] == [
+            "scene evidence/scene.png Source.Bridge", "panel evidence/panel.png Source.Present", "display/01-start evidence/display/01-start.png Source.Present", "other evidence/other.png Source.Capture",
+            "room stage/cap/000000/final.bmp Source.Capture",
+        ]
+        assert first.picture("room")?.draw_count == .Some(2) && first.picture("scene")?.draw_count.is_none()
+        assert first.quit.is_none() && first.cursor.is_none() && first.saved_settings.is_none() && first.panel.is_none() && first.marks.is_none() && first.walks.is_none() && first.states.is_none() && first.disturbed.is_none()
+    }
+}
+
+test "a picture of a second start belongs to it" {
+    let files: Vec<(str, str)> = [("a/household-vulkan.log", OS), ("a/household-d3d12.log", "$OS[ 1.0] D3D12 adapter: a GPU"), ("a/household-scene-d3d12.png", ""), ("a/household-vulkan.png", "")]
+    provide { Folder(files) } {
+        let got = record(game_of([]), .Household)?
+        assert [one.name.clone() for one in got.start("d3d12")?.pictures] == ["a/household-scene"] && got.start("d3d12")?.renderer == .Some("Direct3D 12")
+        assert [one.name.clone() for one in got.start("vulkan")?.pictures] == ["a/household"] && got.start("vulkan")?.renderer.is_none()
+    }
+}
+
+test "a folder without the log of its mode, or a log without its system, is refused" {
+    provide { Folder([("evidence/household.log", OS)]) } {
+        assert (try record(game_of([]), .Scene)) is .Err(problem) && problem.why == "the folder has no log of the mode scene: no scene*.log and no run.log"
+        assert record(game_of([]), .Build)?.starts.is_empty()
+    }
+    provide { Folder([("scene.log", "[ 0.1] a")]) } { assert (try record(game_of([]), .Scene)) is .Err(problem) && problem.why == "scene.log has no line `OS: ...`, so it does not name its system" }
+}
+
+test "the system stands in the log" {
+    let cases: Vec<(str, Option<values.System>)> = [("OS: macOS 26.1 (kernel 25.1.0 arm64)", .Some(.Macos)), ("OS: Windows 11 Pro 25H2", .Some(.Windows)), ("OS: Ubuntu 26.04 LTS", .Some(.Linux)), ("CPU: OS: Windows", .None)]
+    for (line, want) in cases { assert core.log.system(core.log.lines("[ 0.0] a\n[ 0.1] $line")) == want }
+}
+
+priv fn number(base: u64) -> values.GuestNumber { values.GuestNumber { kind: .U16, base } }
+
+priv fn speed_at(caps: Vec<u64>) -> values.Speed {
+    values.Speed {
+        caps: [values.Cap { setting, label: "$setting", rate: .NoLimit } for setting in caps]
+        hud: .Waited { hour: number(1), minute: number(2) }, hud_runs: s(4.0), hud_within: s(90.0), hud_stands_still: s(3.0)
+        message: .State("message"), sound: number(3), averages: .Medians, applied: .SettingsFile
+    }
+}
+
+priv fn panel_at(at: str, cap: str) -> str { std.text.join(["[ $at] overlay: panel command $word\n" for word in ["open", "fps_cap=$cap", "close"]], "") }
+
+priv fn value(number: u64) -> str { "{\"frames\": 1, \"matched\": true, \"value\": $number}" }
+
+priv fn measured(log: str, walk_log: str, wanted: values.Speed) -> Option<core.record.Speed> {
+    provide { Folder([]) } { speed(core.log.lines(log), calls(walk_log), [.Measure(wanted.clone())], []) }
+}
+
+test "the clock of the game counts over the hour, and not over a message" {
+    let walk_log = [
+        STATUS, entry("9.00", "wait --until u16@0x2!=7 --frames 60", value(8)), entry("11.00", "wait --until u16@0x2<60 --frames 1", value(58)),
+        entry("12.00", "wait --until u16@0x2!=58 --frames 60", value(59)), entry("14.00", "wait --until u16@0x2!=59 --frames 60", value(1)), entry("14.50", "wait --until u16@0x2!=1 --frames 60", NO),
+        entry("15.00", "wait --until message --frames 1", YES), entry("16.00", "wait --until u16@0x2<60 --frames 1", value(20)), entry("20.00", "wait --until u16@0x2!=20 --frames 60", value(21)), entry("22.50", "wait --until u16@0x2!=21 --frames 60", value(22)),
+        entry("23.00", "wait --until u16@0x3>=0 --frames 1", value(100)), entry("24.00", "wait --until u16@0x3>=0 --frames 1", value(160)), entry("31.00", "wait --until u16@0x2!=22 --frames 60", value(23)),
+    ]
+    let text = std.text.join(walk_log.to_vec(), "")
+    let .Some(got) = measured("${panel_at("10.0", "60")}[ 12.0] a\n${panel_at("30.0", "30")}[ 40.0] b", text, speed_at([60, 30])) else { assert false; return }
+    assert [cap.setting for cap in got.caps] == [60, 30] && [cap.log_from for cap in got.caps] == [3, 7] && [cap.log_to for cap in got.caps] == [4, 8]
+    assert got.caps[0].hud is .Some(run) && run.minutes == 3.0 && std.text.fmt_f64_fixed(run.seconds, 2) == "4.50" && run.fault.is_none()
+    assert got.caps[0].sound == .Some([core.record.Counted { at: 23.1, value: 100.0 }, core.record.Counted { at: 24.1, value: 160.0 }])
+    assert got.caps[1].hud is .Some(run) && run.fault == .Some("the HUD clock ran for 0.0 s, and not for 4 s") && got.caps[1].sound.is_none()
+}
+
+test "limits in another order than the one of the game are not measured" {
+    assert measured("${panel_at("10.0", "60")}${panel_at("20.0", "120")}", STATUS, speed_at([60, 30, 120])) is .Some(got) && got.caps.len() == 1
+    assert measured(panel_at("10.0", "30"), STATUS, speed_at([60, 30])).is_none() && measured("", STATUS, speed_at([60])).is_none()
+}
+
+test "the shots and the arrival of a trip" {
+    let trip = values.Trip {
+        walk: values.Walk { name: "trip", steps: [] }, caps: [60], shot: number(5), shot_from: 66, shots: 5, shot_within: values.Frames { count: 9 }, destination: values.Walk { name: "there", steps: [] }
+        arrived: "arrived", arrives_within: values.Frames { count: 9 }, braking_distance: number(6), braking_part_left: number(7)
+    }
+    let walk_log = [
+        STATUS, entry("21.00", "wait --until u16@0x5>=66 --frames 9", value(70)), entry("22.00", "wait --until u16@0x5>=0 --frames 1", value(69)), entry("23.00", "wait --until u16@0x5>=0 --frames 1", value(9)),
+        entry("24.00", "wait --until u16@0x5>=66 --frames 9", value(72)), entry("25.00", "wait --until u16@0x5>=0 --frames 1", value(60)), entry("26.00", "wait --until arrived --frames 9", YES), entry("27.00", "wait --until u16@0x6>=0 --frames 1", value(2)), entry("28.00", "wait --until u16@0x7>=0 --frames 1", value(3)),
+    ]
+    let speed = values.Speed { trip: .Some(trip), ..speed_at([30]) }
+    let log = "${panel_at("10.0", "30")}${panel_at("20.0", "60")}"
+    assert measured(log, std.text.join(walk_log.to_vec(), ""), speed) is .Some(got) && got.trip is .Some(seen) && seen.arrived && seen.distance == .Some(2.0) && seen.part_left == .Some(3.0) && seen.shots.len() == 1 && seen.shots[0].setting == 60 && [shot.len() for shot in seen.shots[0].shots] == [2, 1]
+    assert measured(log, STATUS, speed) is .Some(got) && got.trip.is_none()
+}
+
+test "the camera comes from its files and its hold from the log, and the interrupted holds are absent" {
+    let camera = values.Camera {
+        caps: [60, 144], ready: [], distance: number(1), nearest: number(2), yaw: number(3), free: [], target: .None, menu: .Falls { number: number(4), button: .Down }
+        zoom: s(1.0), turn: s(1.0), menu_time: s(1.0), holds: 5, neutral: .Seconds(s(1.0))
+    }
+    let log = core.log.lines("${panel_at("1.0", "60")}${panel_at("2.0", "60")}[ 3.0] input: virtual pad seq=1 buttons=dpup\n[ 3.1] input: virtual pad seq=2 buttons=\n[ 4.0] input: virtual pad seq=3 buttons=dpdown\n[ 5.5] input: virtual pad seq=4 buttons=\n${panel_at("6.0", "144")}")
+    let acts: Vec<values.Act> = [.Measure(values.Speed { camera: .Some(camera), ..speed_at([60]) })]
+    provide { Folder([("evidence/camera-60.json", "{\"fps\": 60.0, \"zoom\": 9.5, \"turn\": 49.2, \"menu_moves\": 7}"), ("evidence/camera-144.json", "{\"fps\": 144.0, \"zoom\": 9.1, \"turn\": 49.9, \"menu_moves\": 6}")]) } {
+        let seen = speed(log, [], acts, core.evidence.Evidence.names())
+        assert seen is .Some(got) && got.camera is .Some(one) && one.interruptions.is_none() && one.measured == [
+            core.record.CameraAtCap { setting: 60, fps: 60.0, zoom: 9.5, turn: 49.2, menu_moves: 7.0, menu_held: .Some(1.5) },
+            core.record.CameraAtCap { setting: 144, fps: 144.0, zoom: 9.1, turn: 49.9, menu_moves: 6.0, menu_held: .None },
+        ]
+    }
+}
+
+test "the panel answered within the gap between two calls, and without a call after it nobody knows" {
+    let log = core.log.lines(panel_at("5.0", "60"))
+    let before = "$STATUS${entry("2.00", "wait --until title --frames 1", NO)}"
+    assert panel(log, calls("$before${entry("6.00", "status", "{}")}")) is .Some(got) && got.len() == 1 && got[0].commands == ["open", "fps_cap=60", "close"] && got[0].answered_after is .Some(after) && std.text.fmt_f64_fixed(after, 2) == "2.95"
+    assert panel(log, calls(before)).is_none() && panel([], calls(before)).is_none()
+}
+
+priv fn cursor_status(at: str, uptime: str, cursor: str) -> str { entry(at, "status", "{\"uptime_s\": $uptime$cursor}") }
+
+test "each look at the cursor belongs to the panel command before it" {
+    let log = core.log.lines("[ 50.0] overlay: panel command open\n[ 60.0] overlay: panel command close\n[ 61.0] overlay: panel command open\n[ 62.0] overlay: panel command close\n[ 63.0] overlay: panel command quit\n")
+    let statuses = [
+        cursor_status("0.20", "60.3", ", \"cursor\": true"), cursor_status("0.50", "60.6", ", \"cursor\": false"), cursor_status("1.20", "61.3", ", \"cursor\": true"), cursor_status("2.30", "62.4", ""),
+    ]
+    let .Some(got) = cursor(log, calls(std.text.join(statuses.to_vec(), ""))) else { assert false; return }
+    assert ["${one.command} ${std.text.fmt_f64_fixed(one.after, 2)}" for one in got] == ["close 0.70", "open 0.40", "close 0.50"]
+    assert [one.shown for one in got] == [.Some(false), .Some(true), .None]
+    assert cursor(log, []).is_none() && cursor(core.log.lines(""), calls(statuses[0])).is_none()
+}
+
+test "the stage is the folder of the log, and only a kept library proves that it was there" {
+    let log = core.log.lines("[ 0.1] Game (default.xbe)\n[ 0.1] Path: /a/out/check/scene\n")
+    assert stage(log, ["stage/run.log", "program/Game.so"], "Game") == .Some(core.record.Staged { folder: "/a/out/check/scene", has_library: .None })
+    assert stage(log, ["stage/Game.so"], "Game") == .Some(core.record.Staged { folder: "/a/out/check/scene", has_library: .Some(true) })
+    assert stage(core.log.lines("[ 0.1] a"), ["stage/Game.so"], "Game").is_none()
+}
+
+test "an exit code stands in the log, and a crash leaves none" {
+    assert stopped(core.log.lines("[ 1.0] Exit (23)")) == .Some(.Closed(23))
+    for text in ["", "[ 1.0] guest trap", "[ 1.0] Exit (B)", "[ 1.0] Exit (-1)"] { assert stopped(core.log.lines(text)).is_none() }
+}
+
+const OF_LINUX: str = "game\tmode\tcriterion\tlimit\tcode\tclass\trun\tevidence\tnote\nbo\tbuild\tbuild.host\ta\tb\ttext\tr1\tprinted/a:3 \"PASS: a\"\tn\nbo\tall\tcli.code\ta\tb\tnone\t\t\tnever\n"
+
+test "the old results of each computer" {
+    let all = results(OF_LINUX)?
+    assert all == [Result { game: "bo", id: "build.host", left: .PrintedLine, run: "r1", line: "printed/a:3 \"PASS: a\"" }, Result { game: "bo", id: "cli.code", left: .Nothing, run: "", line: "" }]
+    assert results("game\tmode\tcriterion\tlimit\tcode\tclass\trun\tfiles\tline\tnote\nub\tab\tab.a\ta\tb\treplay\tr\tf.log\tPASS: b\tn")?[0].line == "PASS: b"
+    assert results("game\tmode\tcriterion\tlimit\tcode\tclass\trun\tfiles or quoted line\tnote\r\nub\tab\tab.a\ta\tb\treplay\tr\tf.log\tn\r\n")?[0].line == "f.log"
+}
+
+test "a table that cannot be read is refused" {
+    let cases: Vec<(str, str)> = [
+        ("", "the table of the old results is empty"),
+        (OF_LINUX.replace("criterion", "id"), "the table of the old results has no column `criterion`"),
+        (OF_LINUX.replace("evidence", "proof"), "the table of the old results has no column `line` or `evidence` or `files or quoted line`"),
+        (OF_LINUX.replace("\ttext\t", "\tmaybe\t"), "line 2 of the table of the old results has the class `maybe`"),
+        (OF_LINUX.replace("\ta\tb\ttext\t", "\ttext\t"), "line 2 of the table of the old results has 7 columns, and its head has 9"),
+    ]
+    for (table, want) in cases { assert (try results(table)) is .Err(problem) && problem.why == want }
+}
+
+test "old and new agree, or the row fails, and a row that is not judged never agrees" {
+    let passed = Result { game: "bo", id: "a", left: .Files, run: "r1", line: "a.log" }
+    let failed = Result { line: "printed/a:1 \"FAIL: zoom\"", ..passed.clone() }
+    assert agree(passed, .passed(7)) == .passed(7)
+    assert agree(passed, .Fail("dark")) == .Fail("the old check passed it in r1, and the new judge fails it: dark")
+    assert agree(failed, .Fail("zoom")) == .passed(1)
+    assert agree(failed, .passed(7)) == .Fail("the old check failed it in r1, and the new judge passes it")
+    assert agree(passed, .CouldNotJudge("the record has no quit")) == .CouldNotJudge("the record has no quit") && agree(failed, .NotRun("a")) == .NotRun("a")
+    assert agree(Result { left: .Nothing, ..passed }, .passed(7)) == .NotRun("no old result is left")
+}
