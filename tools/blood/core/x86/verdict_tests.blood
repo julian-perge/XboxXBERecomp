@@ -162,7 +162,7 @@ priv fn refusal_of(ledger: str) -> str {
 
 test "an entry that could never match is refused" {
     let entry = "[[known]]\nissue = 3\nsummary = \"s\"\n"
-    assert refusal_of("${entry}keys = []") == "known_mismatches.toml: known #3 has no keys"
+    assert refusal_of(entry) == "known_mismatches.toml: known #3 has no keys"
     assert refusal_of("${entry}keys = [\"a\"]\nplatform = \"arm\"") == "known #3 names the platform 'arm': the platforms are arm64 and x86-64"
     assert refusal_of("[[oracle_defect]]\ninstructions = [\"shl\"]\nflags = [\"xf\"]") == "known_mismatches.toml: no flag `xf`"
 }
@@ -182,6 +182,17 @@ test "an unknown field of the ledger is refused by its name" {
         ("[[oracle_defect]]\nreason = \"r\"\nrun = [\"a\"]", "oracle_defect 1 has no field `run`: its fields are reason, runs, instructions, flags"),
         ("[[oracle_defects]]\nreason = \"r\"", "the file has no field `oracle_defects`: its fields are oracle_defect, known"),
     ] { assert refusal_of(lines) == "known_mismatches.toml: $wanted" }
+}
+
+test "an empty list of the ledger is refused by its name" {
+    let known = "[[known]]\nissue = 3\nsummary = \"s\"\n"
+    for (lines, wanted) in [
+        ("${known}keys = []", "`keys` of known #3"),
+        ("${known}keys = [\"a\"]\nsnippets = []", "`snippets` of known #3"),
+        ("[[oracle_defect]]\nruns = []", "`runs` of oracle_defect 1"),
+        ("[[oracle_defect]]\ninstructions = []\nflags = [\"zf\"]", "`instructions` of oracle_defect 1"),
+        ("[[oracle_defect]]\ninstructions = [\"inc\"]\nflags = []", "`flags` of oracle_defect 1"),
+    ] { assert refusal_of(lines) == "known_mismatches.toml: $wanted must be a list with at least one text" }
 }
 
 test "each field of the ledger with a wrong type is refused by its name" {

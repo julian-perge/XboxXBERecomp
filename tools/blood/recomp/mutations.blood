@@ -146,8 +146,13 @@ priv fn outcomes_of(done: host.program.Ended) -> core.mutations.Run {
 /// The AddressSanitizer maps terabytes of addresses: https://clang.llvm.org/docs/AddressSanitizer.html#limitations
 priv fn within_memory(m: core.mutations.Mutation, words: Vec<str>, system: std.os.Os) -> Vec<str> {
     if !(system is .Linux) { return words.clone() }
-    for row in live.table() { if m.checks_row(row.name) && row.how is .Host(host) && host.address_sanitizer { return words.clone() } }
-    let all: Vec<str> = ["sh", "-c", "ulimit -v $MEMORY_KB && exec \"$$0\" \"$$@\""]
+    let limit_kb = MEMORY_KB
+    for row in live.table() {
+        if !m.checks_row(row.name) { continue }
+        if row.how is .Host(host) && host.address_sanitizer { return words.clone() }
+        limit_kb += row.reserves_kb
+    }
+    let all: Vec<str> = ["sh", "-c", "ulimit -v $limit_kb && exec \"$$0\" \"$$@\""]
     all.append_cloned(words)
     all
 }

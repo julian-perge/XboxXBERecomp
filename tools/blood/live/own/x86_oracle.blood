@@ -1,0 +1,70 @@
+namespace live.own.x86_oracle
+
+pub const COUNT: str = "3449 snippets, 15990 runs"
+const TOOLS: str = "out/x86_oracle/host-tools"
+const HOST: str = "tests/x86_oracle/host.cpp"
+const LEDGER: str = "tests/x86_oracle/known_mismatches.toml"
+const CASE: str = "tests/x86_oracle/cases/x87_round_down_fistp.json"
+const CALL: str = "func->second(ctx, base);"
+const WRONG_ANSWER: str = "$CALL ctx.ecx ^= 1;"
+
+/// It links Unicorn, which `recomp` does not.
+priv fn program() -> live.blood_program.Program {
+    let files = [(path.clone(), path.clone()) for path in ["package.lock", "workspace.blood", "tools/blood", "templates/game/tools"]]
+    live.blood_program.Program { entry: "oracle.main", name: "oracle", folder: "out/x86_oracle/program", files }
+}
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    live.cxx.host_tool(mut place, "xbe_recomp", std.path.join(place.sdk, TOOLS))?
+    program().build(place.sdk)?
+}
+
+priv fn oracle(place: live.place.Place, folder: str, words: Vec<str>) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let all: Vec<str> = [program().path(place.sdk), "--recomp", std.path.join(place.sdk, "$TOOLS/${live.cxx.file_name("xbe_recomp")}")]
+    all.append_cloned(words)
+    place.ended(host.program.Call { words: all, folder: folder.clone() })?
+}
+
+priv fn first_new_mismatch(output: str) -> str {
+    let last = "it says nothing"
+    for line in output.trim().lines() {
+        if line.starts_with("NEW MISMATCH") { return line.clone() }
+        last = line.clone()
+    }
+    last
+}
+
+pub fn wrong_in_the_whole_run(exit: u64, output: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if exit != 0 { out.push("the oracle ended with $exit: ${first_new_mismatch(output)}") }
+    if !output.starts_with("x86 oracle: $COUNT ") { out.push("it did not compare $COUNT, but says: ${output.lines().get(0) ?? "nothing"}") }
+    out
+}
+
+priv fn a_planted_wrong_answer(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let sdk = place.new_folder("planted")?
+    let source = host.files.read_text(std.path.join(place.sdk, HOST))?
+    c.that(std.text.count(source, CALL) == 1, "$HOST does not call the translated code once with `$CALL`")
+    host.files.copy_folder(std.path.join(place.sdk, "runtime/cpu"), "$sdk/runtime/cpu", "")?
+    host.files.copy(std.path.join(place.sdk, LEDGER), "$sdk/$LEDGER")?
+    host.files.write("$sdk/xdk/none", "")?
+    let words: Vec<str> = ["--case", std.path.join(place.sdk, CASE), "--work", "$sdk/out"]
+
+    host.files.write("$sdk/$HOST", source)?
+    let right = oracle(place, sdk, words)?
+    c.that(right.exit == 0 && right.stdout.contains("PASS: 1 runs, 0 of them mismatch"), "a right answer: the oracle ended with ${right.exit}, not 0: ${right.stdout}${right.stderr}")
+    host.files.write("$sdk/$HOST", source.replace(CALL, WRONG_ANSWER))?
+    let wrong = oracle(place, sdk, words)?
+    c.that(wrong.exit == 1, "a planted wrong answer: the oracle ended with ${wrong.exit}, not 1")
+    c.that(wrong.stdout.contains(":ecx: 1 runs\n") && wrong.stdout.contains("\nFAIL: "), "a planted wrong answer: the oracle does not name ecx: ${wrong.stdout}${wrong.stderr}")
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if c.starts("every run of seed 1") {
+        let whole = oracle(place, place.sdk, ["--work", place.out.clone()])?
+        place.log.push("${whole.stdout}${whole.stderr}")
+        let wrong = wrong_in_the_whole_run(whole.exit, whole.stdout)
+        c.that(wrong.is_empty(), std.text.join(wrong, ", and "))
+    }
+    if c.starts("a planted wrong answer") { a_planted_wrong_answer(place, mut c)? }
+}
