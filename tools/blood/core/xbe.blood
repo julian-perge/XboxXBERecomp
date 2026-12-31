@@ -1,0 +1,263 @@
+/// Reads an XBE: its header, certificate, sections, library versions, TLS directory and kernel imports.
+/// A damaged file ends in a `core.Problem`, whatever its fields say.
+namespace core.xbe
+
+@derive(Copy, Eq)
+pub enum BuildType { Retail, Debug, Chihiro, Unknown }
+
+/// The entry point and the address of the kernel imports are stored XOR a key. The key of the entry point that gives an
+/// address in the image names the type of the build.
+@derive(Copy)
+priv struct Keys { build: BuildType, entry: u64, imports: u64 }
+
+const KEYS: [Keys; 3] = [
+    Keys { build: .Retail, entry: 0xA8FC57AB, imports: 0x5B6D40B6 },
+    Keys { build: .Debug, entry: 0x94859D4B, imports: 0xEFB1F152 },
+    Keys { build: .Chihiro, entry: 0x40B5C16E, imports: 0x2290059D },
+]
+
+const MOST_IMPORTS: u64 = 1024
+
+pub struct Certificate {
+    pub size: u64
+    pub timestamp: u64
+    pub title_id: u64
+    pub title: str
+    /// The ones that are not 0.
+    pub other_title_ids: Vec<u64>
+    pub media: u64
+    pub regions: u64
+    pub ratings: u64
+    pub disc: u64
+    pub version: u64
+}
+
+pub struct Section {
+    /// `<section3>` when the name of section 3 cannot be read.
+    pub name: str
+    pub name_at: u64
+    pub flags: u64
+    pub at: u64
+    pub size: u64
+    /// The place in the file.
+    pub raw_at: u64
+    pub raw_size: u64
+    pub name_uses: u64
+    pub head_uses_at: u64
+    pub tail_uses_at: u64
+    /// The SHA-1 in the header of the section.
+    pub digest: Vec<u8>
+}
+
+pub struct Library { pub name: str, pub major: u64, pub minor: u64, pub build: u64, pub flags: u64 }
+
+@derive(Copy)
+pub struct Tls { pub data_start: u64, pub data_end: u64, pub index_at: u64, pub callbacks_at: u64, pub zero_fill: u64, pub flags: u64 }
+
+@derive(Copy)
+pub struct Import { pub ordinal: u64, pub at: u64 }
+
+/// Addresses are the ones in memory.
+pub struct Xbe {
+    pub data: Vec<u8>
+    pub base: u64
+    pub headers_size: u64
+    pub image_size: u64
+    pub timestamp: u64
+    pub init_flags: u64
+    pub stored_entry: u64
+    pub entry: u64
+    pub build: BuildType
+    pub tls_at: u64
+    pub stack_commit: u64
+    pub heap_reserve: u64
+    pub heap_commit: u64
+    pub pe_base: u64
+    pub pe_timestamp: u64
+    /// The path of the executable at its build, or its name alone. Empty when neither can be read.
+    pub debug_path: str
+    pub debug_name: str
+    pub imports_at: u64
+    pub logo_size: u64
+    pub certificate: Certificate
+    pub sections: Vec<Section>
+    /// `.None` when the header names no table of libraries.
+    pub libraries: Option<Vec<Library>>
+    pub tls: Option<Tls>
+    pub imports: Vec<Import>
+    /// Why `imports` is not the whole table.
+    pub imports_note: Option<str>
+}
+
+/// The bytes that are there of `count` bytes at `at`.
+pub fn Xbe.bytes(x: Xbe, at: u64, count: u64) -> [u8] { there(x.data, at, count) }
+
+priv fn there(data: [u8], at: u64, count: u64) -> [u8] {
+    let start = std.num.min(at, data.len())
+    data[start..std.num.min(at + count, data.len())]
+}
+
+priv fn need(data: [u8], at: u64, count: u64) fails { core.Problem } {
+    if at + count > data.len() { fail core.Problem { why: "the file has ${data.len()} bytes, and the XBE needs $count bytes at $at" } }
+}
+
+/// `count` numbers of 32 bits.
+priv fn words(data: [u8], at: u64, count: u64) -> Vec<u64> fails { core.Problem } {
+    need(data, at, 4 * count)?
+    [std.bytes.load_u32_le(data, at + 4 * i).to_u64() for i in 0..count]
+}
+
+priv fn word(data: [u8], at: u64) -> u64 fails { core.Problem } { words(data, at, 1)?[0] }
+
+/// Each byte is a letter of Latin-1.
+priv fn latin1(bytes: [u8]) -> str { std.utf16.utf16_to_utf8_lossy([b.to_u16() for b in bytes]) }
+
+/// The letters of a number of 32 bits, from its highest byte.
+pub fn letters(number: u64, count: u64) -> str { latin1([(number >> (24 - 8 * i) & 0xFF).to_u8() for i in 0..count]) }
+
+priv fn without_zeros(text: str) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == 0 { end -= 1 }
+    text[..end].clone()
+}
+
+pub fn hex(number: u64) -> str { "0x${std.text.fmt_hex_u64_upper(number, 8)}" }
+
+/// Where addresses are in the file.
+priv struct Places { base: u64, headers_size: u64, sections: Vec<Section> }
+
+priv fn Places.in_file(p: Places, at: u64) -> u64 fails { core.Problem } {
+    if at == 0 { fail core.Problem { why: "virtual address 0 has no file offset" } }
+    if at >= p.base && at < p.base + p.headers_size { return at - p.base }
+    for section in p.sections {
+        if at < section.at || at >= section.at + std.num.max(section.size, section.raw_size) { continue }
+        let inside = at - section.at
+        if inside >= section.raw_size { fail core.Problem { why: "virtual address ${hex(at)} is in uninitialised part of ${section.name}" } }
+        return section.raw_at + inside
+    }
+    fail core.Problem { why: "virtual address ${hex(at)} is outside every section" }
+}
+
+/// A text that ends with a zero byte. `.None` when its place or its end is not in the file.
+priv fn Places.text(p: Places, data: [u8], at: u64) -> Option<str> {
+    let start = p.in_file(at) catch { core.Problem { .. } => return .None }
+    if start >= data.len() { return .None }
+    let end = std.bytes.find(data, start, data.len(), b"\0")
+    if end == data.len() { .None } else { .Some(latin1(data[start..end])) }
+}
+
+/// The first bytes of a file as Python shows them.
+priv fn shown(bytes: [u8]) -> str {
+    let quote: u8 = if bytes.to_vec().contains('\'') && !bytes.to_vec().contains('"') { '"' } else { '\'' }
+    let out = std.bytes.Bytes.from_vec(b"b")
+    out.push_byte(quote)
+    for b in bytes {
+        match b {
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => if b == quote || b == '\\' { out.push_byte('\\'); out.push_byte(b) } else if b >= 0x20 && b < 0x7F { out.push_byte(b) } else { out.push_str("\\x${std.text.fmt_hex_u64(b.to_u64(), 2)}") },
+        }
+    }
+    out.push_byte(quote)
+    latin1(out.view_of())
+}
+
+priv fn certificate(data: [u8], at: u64) -> Certificate fails { core.Problem } {
+    let head = words(data, at, 3)?
+    let name = there(data, at + 0x0C, 0x50)
+    let units = [std.bytes.load_u16_le(name, 2 * i) for i in 0..name.len() / 2]
+    let others = words(data, at + 0x5C, 16)?
+    let rest = words(data, at + 0x9C, 5)?
+    let title = std.utf16.utf16_to_utf8_strict(units) catch { std.Malformed { .. } => fail core.Problem { why: "the title of the certificate is not UTF-16" } }
+    Certificate {
+        size: head[0], timestamp: head[1], title_id: head[2], title: without_zeros(title),
+        other_title_ids: [id for id in others if id != 0],
+        media: rest[0], regions: rest[1], ratings: rest[2], disc: rest[3], version: rest[4],
+    }
+}
+
+priv fn section(data: [u8], at: u64, index: u64) -> Section fails { core.Problem } {
+    let w = words(data, at, 9)?
+    Section {
+        name: "<section$index>", flags: w[0], at: w[1], size: w[2], raw_at: w[3], raw_size: w[4], name_at: w[5],
+        name_uses: w[6], head_uses_at: w[7], tail_uses_at: w[8], digest: there(data, at + 0x24, 20).to_vec(),
+    }
+}
+
+priv fn library(data: [u8], at: u64) -> Library fails { core.Problem } {
+    need(data, at + 8, 8)?
+    let number = [std.bytes.load_u16_le(data, at + 8 + 2 * i).to_u64() for i in 0..4]
+    Library { name: without_zeros(latin1(there(data, at, 8))), major: number[0], minor: number[1], build: number[2], flags: number[3] }
+}
+
+/// The imports, and why they are not the whole table.
+priv fn imports(data: [u8], places: Places, table: u64) -> (Vec<Import>, Option<str>) fails { core.Problem } {
+    let out: Vec<Import> = []
+    if table == 0 { return (out, .Some("no kernel thunk table")) }
+    let start = places.in_file(table) catch { core.Problem { why } => return (out, .Some(why.clone())) }
+    loop {
+        let at = table + 4 * out.len()
+        let value = word(data, start + 4 * out.len())?
+        if value == 0 { return (out, .None) }
+        if value & 0x80000000 == 0 { return (out, .Some("thunk at ${hex(at)} is not an ordinal import (${hex(value)})")) }
+        out.push(Import { ordinal: value & 0xFFFF, at })
+        if out.len() > MOST_IMPORTS { return (out, .Some("thunk table did not terminate within $MOST_IMPORTS entries")) }
+    }
+}
+
+priv fn keys_of(stored_entry: u64, base: u64, image_size: u64) -> Keys {
+    for keys in KEYS {
+        let entry = stored_entry ^ keys.entry
+        if entry >= base && entry < base + image_size { return keys }
+    }
+    Keys { build: .Unknown, entry: 0, imports: 0 }
+}
+
+/// The place of the first number in the header.
+const HEADER: u64 = 0x104
+priv struct Header { words: Vec<u64> }
+
+/// The number at a place in the file.
+priv fn Header.at(h: Header, place: u64) -> u64 { h.words[(place - HEADER) / 4] }
+
+/// `path` names the file in the problem of one that is no XBE.
+pub fn read(path: str, data: Vec<u8>) -> Xbe fails { core.Problem } {
+    if there(data, 0, 4).to_vec() != b"XBEH" { fail core.Problem { why: "$path: not an XBE (magic ${shown(there(data, 0, 4))})" } }
+    let header = Header { words: [word(data, HEADER + 4 * i)? for i in 0..29] }
+
+    let (base, headers_size, image_size, stored_entry) = (header.at(0x104), header.at(0x108), header.at(0x10C), header.at(0x128))
+    let keys = keys_of(stored_entry, base, image_size)
+
+    let places = Places { base, headers_size, sections: [] }
+    let certificate = certificate(data, places.in_file(header.at(0x118))?)?
+    let first = places.in_file(header.at(0x120))?
+    let sections: Vec<Section> = []
+    for i in 0..header.at(0x11C) { sections.push(section(data, first + 0x38 * i, i)?) }
+    places.sections = sections.clone()
+    for i in 0..sections.len() { if places.text(data, sections[i].name_at) is .Some(name) { sections[i].name = name } }
+    places.sections = sections.clone()
+
+    let libraries: Option<Vec<Library>> = .None
+    if header.at(0x164) != 0 {
+        let first = places.in_file(header.at(0x164))?
+        let found: Vec<Library> = []
+        for i in 0..header.at(0x160) { found.push(library(data, first + 0x10 * i)?) }
+        libraries = .Some(found)
+    }
+
+    let tls: Option<Tls> = .None
+    if header.at(0x12C) != 0 && (try places.in_file(header.at(0x12C))) is .Ok(place) {
+        let w = words(data, place, 6)?
+        tls = .Some(Tls { data_start: w[0], data_end: w[1], index_at: w[2], callbacks_at: w[3], zero_fill: w[4], flags: w[5] })
+    }
+
+    let imports_at = header.at(0x158) ^ keys.imports
+    let (imports, imports_note) = imports(data, places, imports_at)?
+    Xbe {
+        base, headers_size, image_size, timestamp: header.at(0x114), init_flags: header.at(0x124), stored_entry, entry: stored_entry ^ keys.entry, build: keys.build,
+        tls_at: header.at(0x12C), stack_commit: header.at(0x130), heap_reserve: header.at(0x134), heap_commit: header.at(0x138), pe_base: header.at(0x13C),
+        pe_timestamp: header.at(0x148), debug_path: places.text(data, header.at(0x14C)) ?? "", debug_name: places.text(data, header.at(0x150)) ?? "",
+        imports_at, logo_size: header.at(0x174), certificate, sections, libraries, tls, imports, imports_note, data: data.clone(),
+    }
+}
