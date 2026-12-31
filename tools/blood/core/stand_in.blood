@@ -99,13 +99,17 @@ pub fn build(c: core.xbe_config.Config, sources: [str], newest: u64) -> Vec<u8> 
     }
     let (entry, start, highest) = (entry.to_u64(), lowest.to_u64(), addresses[addresses.len() - 1].to_u64())
     let sample = (highest + 32) / 16 * 16
+    let sampled = sample_code(sample)?
+    if sample + sampled.len() > 0x100000000 {
+        fail core.Problem { why: "0x${std.text.fmt_hex_u64(highest, 0)} is too high: the code that follows it does not fit in 32 bits." }
+    }
     let jump = std.bytes.Bytes.from_vec(b"\xe9")
     jump.push_u32_le((sample - entry - 5).to_u32())
     code.insert(entry.to_i64(), jump.into_vec())
-    code.insert(sample.to_i64(), sample_code(sample)?)
+    code.insert(sample.to_i64(), sampled.clone())
     addresses.push(sample.to_i64())
 
-    let text = std.bytes.Bytes.from_vec(Vec.filled(sample + (code.get(sample.to_i64()) ?? []).len() - start, PADDING))
+    let text = std.bytes.Bytes.from_vec(Vec.filled(sample + sampled.len() - start, PADDING))
     for at in addresses { if code.get_view(at) is .Some(bytes) { put_bytes(mut text, at.to_u64() - start, bytes.view_of()) } }
 
     let sections: Vec<toml.Value> = if c.xbe("code_sections") is .Some(.Array(items)) { items.clone() } else { [] }
