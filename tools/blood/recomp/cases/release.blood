@@ -82,6 +82,7 @@ priv fn NewLines.all(n: NewLines) -> Vec<core.compare.Difference> {
         after("== ${n.package} (${n.system.name()})", n.name, NAME_IS_CHECKED),
         if n.modes.is_empty() { after(n.last_of_files, n.links, LINKS_ARE_CHECKED) } else { after(n.last_of_files, "${n.modes}\n${n.links}", MODES_ARE_CHECKED) },
     ]
+    if n.system is .Windows { out.push(after(n.last_of_imports, n.dlls, DLLS_ARE_CHECKED)) }
     out
 }
 
@@ -211,6 +212,7 @@ pub fn release_bustinout() -> core.compare.Tool {
     cases.append_move(faults)
     cases.append_move(checks_of_modes_and_links(r))
     cases.append_move(checks_of_the_name(r))
+    cases.append_move(checks_of_the_dlls(r))
     cases.append_move(builds(r))
     cases.append_move(publishes(r))
     core.compare.Tool { name: "release_bustinout", game: .Some("bustinout-recomp"), commit: BUSTINOUT_RELEASE, cases }
@@ -234,6 +236,17 @@ priv fn checks_of_the_name(r: ReleaseOf) -> Vec<core.compare.Case> {
     let package = "SimsBustinOut-v9banana-windows-x64.zip"
     let name = "FAIL: $package has no tag v<x>.<y>.<z>-jp.<n> in its name, and `release pack` gives no package this name"
     [r.python("check_wrong_tag", ["--given", "windows=$package"], "check", "check", ["given/$package"], NewLines { package: package.clone(), name, ..r.new_lines(.Windows) }.refused())]
+}
+
+const ADDED_DLLS: [str; 2] = ["compiler/libLLVM.dll", "compiler/libclang-cpp.dll"]
+
+priv fn checks_of_the_dlls(r: ReleaseOf) -> Vec<core.compare.Case> {
+    let windows = r.new_lines(.Windows)
+    let missing = NewLines { dlls: "FAIL: clang.exe loads libclang-cpp.dll, which is not beside it and not a part of Windows", ..windows.clone() }
+    [
+        r.check("windows_without_the_dlls_of_clang", .Windows, ["compiler-imports-missing"], missing.refused()),
+        r.check("windows_with_the_dlls_of_clang", .Windows, ["compiler-imports"], windows.with_names(46, "FAIL: ${ADDED_DLLS[1]} is not in tools/release/windows-files.txt").all()),
+    ]
 }
 
 const LINK_IS_NAMED: str = "the old check ended when `launcher check-file` could not read the tarball. The new one names the link and goes on"

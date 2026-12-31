@@ -112,6 +112,7 @@ pub fn Place.windows_cross(p: Place) needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     if !host.files.is_file(p.at("$build/$exe.exe"))? { fail core.Problem { why: "no $build/$exe.exe - build first: $CROSS_COMMAND" } }
     let items = p.windows_items(build, p.at(build))?
     items.append_move(p.compiler(build, "compiler")?)
+    let _ = complete(items)?
     items.append_move(p.manifest("windows", core.launcher_file.MANIFEST)?)
     p.write("$exe.zip", items)?
 }
@@ -140,9 +141,17 @@ priv fn visual_studio() -> str needs { std.sys.Env, std.sys.Process } fails { co
 }
 
 priv fn Place.compiler_with(p: Place, build: str, runtime: str) -> Vec<host.archive.Item> needs { std.sys.Fs } fails { core.Problem } {
-    let out = [item.clone() for item in p.compiler(build, "compiler")? if item.path.split("/").len() != 2 || !std.text.lower(item.path).ends_with(".dll")]
-    for name in VISUAL_CPP { out.push(host.archive.file(std.path.join(runtime, name), "compiler/$name")?) }
-    out
+    let whole = [item.clone() for item in p.compiler(build, "compiler")? if !VISUAL_CPP.to_vec().contains(std.text.lower(host.files.name(item.path)))]
+    for name in VISUAL_CPP { whole.push(host.archive.file(std.path.join(runtime, name), "compiler/$name")?) }
+    let dlls = complete(whole)?
+    dlls.append_cloned(VISUAL_CPP.to_vec())
+    [item.clone() for item in whole if item.path.split("/").len() != 2 || !std.text.lower(item.path).ends_with(".dll") || dlls.contains(host.files.name(item.path))]
+}
+
+priv fn complete(items: Vec<host.archive.Item>) -> Vec<str> fails { core.Problem } {
+    let dlls = core.release.Dlls.of(host.archive.compiler_of(items, "compiler/"))
+    if !dlls.refusals.is_empty() { fail core.Problem { why: "the compiler would not start: ${std.text.join(dlls.refusals, "; ")}" } }
+    dlls.found
 }
 
 pub fn Place.windows_from(p: Place, runtime: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {

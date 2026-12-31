@@ -309,6 +309,40 @@ pub fn disk_size(bytes: u64) -> str {
 
 priv fn rounded_up(size: u64, unit: u64) -> u64 { (size + unit - 1) / unit }
 
+const WINDOWS_HAS: [str; 24] = [
+    "advapi32.dll", "bcrypt.dll", "bcryptprimitives.dll", "crypt32.dll", "dbghelp.dll", "gdi32.dll", "imm32.dll", "iphlpapi.dll", "kernel32.dll", "msvcrt.dll", "ntdll.dll", "ole32.dll",
+    "oleaut32.dll", "psapi.dll", "rpcrt4.dll", "secur32.dll", "setupapi.dll", "shell32.dll", "shlwapi.dll", "ucrtbase.dll", "user32.dll", "version.dll", "winmm.dll", "ws2_32.dll",
+]
+const WINDOWS_HAS_SETS: [str; 2] = ["api-ms-win-", "ext-ms-"]
+
+priv fn windows_has(low: str) -> bool { WINDOWS_HAS.to_vec().contains(low) || low.starts_with(WINDOWS_HAS_SETS[0]) || low.starts_with(WINDOWS_HAS_SETS[1]) }
+
+pub struct Dlls { pub found: Vec<str>, pub refusals: Vec<str>, pub programs: u64 }
+
+pub fn Dlls.of(folder: Map<str, Vec<u8>>) -> Dlls {
+    let names: Map<str, str> = Map.new()
+    for name in folder.keys() { names.insert(std.text.lower(name), name.clone()) }
+    let to_read = [name.clone() for name in folder.keys() if std.text.lower(name).ends_with(".exe")]
+    to_read.sort()
+    let out = Dlls { found: [], refusals: [], programs: to_read.len() }
+    let at: u64 = 0
+    while at < to_read.len() {
+        let name = to_read[at].clone()
+        at += 1
+        let .Some(imports) = libraries_of_pe(folder.lookup(name) ?? []) else { out.refusals.push("$name has a list of libraries that cannot be read"); continue }
+        for import in imports {
+            let low = std.text.lower(import)
+            match names.lookup(low) {
+                .Some(dll) => if !to_read.contains(dll) { to_read.push(dll.clone()); out.found.push(dll.clone()) },
+                .None => if !windows_has(low) { out.refusals.push("$name loads $import, which is not beside it and not a part of Windows") },
+            }
+        }
+    }
+    out.found.sort()
+    if out.programs == 0 { out.refusals.push("the compiler folder holds no .exe, so no DLL was compared") }
+    out
+}
+
 pub fn wrong_name(package: str, exe: str, system: System) -> Vec<str> {
     let name = file_name(package)
     let without_a_tag = match system { .Linux => "$exe-linux-x64.tar.zst", .Windows => "$exe.zip", .Mingw => system.package(exe, ""), .Macos => "" }
