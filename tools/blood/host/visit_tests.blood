@@ -48,6 +48,12 @@ priv fn built_in(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } f
     host.files.make_folder("$root/checkout/assets")?
 }
 
+/// Another session on this computer may build while these tests run.
+layer NothingBeside: host.system.System needs { host.system.System } {
+    fn processes() -> Vec<host.system.Process> fails { core.Problem } { [host.system.Process { pid: 1, program: "/sbin/launchd" }] }
+    ..
+}
+
 layer WithTwoWindows: host.system.System needs { host.system.System } {
     fn windows(pid: u64) -> host.system.Windows fails { core.Problem } {
         let shown = host.system.Window { id: 1, box: values.Box { x: 5, y: 6, width: 640, height: 480 }, is_on_screen: true }
@@ -85,17 +91,43 @@ priv fn two_starts_and_a_line_that_does_not_come() needs { host.system.System, s
     }
 }
 
+/// The path of a program that no system can start.
+priv fn no_program_in(root: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let (program, library) = match std.os.target() { .Windows => ("Game.exe", "Game.dll"), .MacOs => ("Game", "Game.dylib"), _ => ("Game", "Game.so") }
+    for name in ["built/$program", "built/$library", "a file/E/UDATA", "a save/E/UDATA/family", "states.toml"] { host.files.write("$root/$name", "no program, no folder and no state")? }
+    host.files.make_folder("$root/checkout/assets")?
+    "$root/built/$program"
+}
+
+layer BesideNinja: host.system.System needs { host.system.System } {
+    fn processes() -> Vec<host.system.Process> fails { core.Problem } { [host.system.Process { pid: 1, program: "/sbin/launchd" }, host.system.Process { pid: 99, program: "/usr/bin/ninja", parent: 1 }] }
+    ..
+}
+
+test "a game does not start beside a compiler" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let program = no_program_in(root)?
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("GAME_STATES", "$root/states.toml")?) } {
+            let driven = provide { BesideNinja } { on_the_disk(root, program, "a save")? }
+            assert !driven.did_all_acts && driven.start.ended_beside == .Some(true) && driven.start.log.is_none()
+            assert driven.ended_early == .Some("the game did not start: a compiler or a game ran beside the measurement: /usr/bin/ninja at 0 s (pid 99)")
+        }
+    }
+}
+
 test "a disk without a save starts no game" {
     provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
         let dir = std.r#test.TempDir.new()?
         let path = dir.path().clone()
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = host.files.absolute(path)?
-        let (program, library) = match std.os.target() { .Windows => ("Game.exe", "Game.dll"), .MacOs => ("Game", "Game.dylib"), _ => ("Game", "Game.so") }
-        for name in ["built/$program", "built/$library", "a file/E/UDATA", "states.toml"] { host.files.write("$root/$name", "no program, no folder and no state")? }
-        host.files.make_folder("$root/checkout/assets")?
+        let program = no_program_in(root)?
         provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("GAME_STATES", "$root/states.toml")?) } {
-            let driven = on_the_disk(root, "$root/built/$program", "a file")?
+            let driven = provide { NothingBeside } { on_the_disk(root, program, "a file")? }
             assert !driven.did_all_acts && driven.start.ended_at == .Some("ab.save") && driven.start.log.is_none()
             assert driven.ended_early == .Some("ab.save does not hold: there is no hard disk with a saved game")
         }
@@ -121,12 +153,12 @@ test "a file in the place of the saved games is no save" {
 
 @target(os: "linux")
 test "on Linux, a second start goes on in the stage of the first, and a line that does not come ends a visit" {
-    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } { two_starts_and_a_line_that_does_not_come()? }
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } { provide { NothingBeside } { two_starts_and_a_line_that_does_not_come()? } }
 }
 
 @target(os: "macos")
 test "on macOS, a second start goes on in the stage of the first, and a line that does not come ends a visit" {
-    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } { two_starts_and_a_line_that_does_not_come()? }
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } { provide { NothingBeside } { two_starts_and_a_line_that_does_not_come()? } }
 }
 
 test "a kept log names no private folder" {
