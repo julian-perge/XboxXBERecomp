@@ -1,0 +1,34 @@
+namespace live.blood_program
+
+const VALUES: str = "tests/speed/values.blood"
+
+priv fn checker() -> Program { of_a_game("speed", [(VALUES, "tools/game/values.blood")]) }
+
+priv fn key(blood: str, hash: str) -> str { checker().key(blood, [live.sources.Source { path: VALUES, hash: hash.clone() }]) }
+
+priv fn build(sdk: str, key: str) needs { std.sys.Fs } fails { core.Problem } {
+    host.files.write(checker().path(sdk), "the program of $sdk")?
+    host.files.write("$sdk/${checker().folder}/$KEY_FILE", key)?
+}
+
+test "a checker is taken from the checkout that has the same sources and the same Blood, and else it is built" {
+    provide { std.sys.MemFs } {
+        assert !checker().is_taken("copy", .Some("checkout"), key("blood 1", "1"))?
+        build("checkout", key("blood 1", "1"))?
+        for other in [key("blood 2", "1"), key("blood 1", "2")] { assert !checker().is_taken("copy", .Some("checkout"), other)? }
+        assert checker().is_taken("copy", .Some("checkout"), key("blood 1", "1"))?
+        assert host.files.read_text(checker().path("copy"))? == "the program of checkout"
+        assert !checker().is_taken("copy", .None, key("blood 1", "2"))?
+    }
+}
+
+test "the sources of a checker are the tools, the values of its game, its workspace and the lock" {
+    provide { std.sys.MemFs } {
+        for path in ["sdk/package.lock", "sdk/templates/game/workspace.blood", "sdk/templates/game/tools/game/package.blood", "sdk/tools/blood/host/visit.blood", "sdk/$VALUES", "sdk/README.md"] { host.files.write(path, "a")? }
+        assert checker().sources("sdk")? == ["package.lock", "templates/game/workspace.blood", "templates/game/tools/game/package.blood", "tools/blood/host/visit.blood", VALUES]
+    }
+}
+
+test "two games have two checkers in two folders" {
+    assert of_a_game("urbz", []).path("sdk") != of_a_game("bustinout", []).path("sdk")
+}

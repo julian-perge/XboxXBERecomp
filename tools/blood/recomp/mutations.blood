@@ -24,7 +24,7 @@ priv enum Side { Clean, Faulty }
 priv struct Check { mutation: core.mutations.Mutation, side: Side }
 
 priv enum Job {
-    BuildInCheckout { row: live.Test }
+    BuildInCheckout { row: live.Test, cases: Vec<Option<str>> }
     UnitTestsWithoutFault { mutations: Vec<core.mutations.Mutation> }
     Run { check: Check }
     BuildForQuiet { check: Check }
@@ -205,7 +205,7 @@ priv fn build_for_quiet(w: Workspace, c: Check, copy: Copy) -> Result needs { st
         program = own
     }
     take_fault_out(w, c.mutation, copy.folder)?
-    if quiet_row(c.mutation) is .Some(row) { build_row(folder, row) }
+    if quiet_row(c.mutation) is .Some(row) { build_row(folder, row, c.mutation.case) }
     .WaitsForQuiet { folder, program }
 }
 
@@ -219,8 +219,8 @@ priv fn ran(w: Workspace, job: Job, copy: Copy) -> Vec<Ran> needs { std.sys.Cloc
     let start = std.sys.Clock.now()
     provide { std.sys.Env.Fixed(w.vars.clone()) } {
         match job {
-            .BuildInCheckout(row) => {
-                build_row(w.sdk, row)
+            .BuildInCheckout { row, cases } => {
+                for case in cases { build_row(w.sdk, row, case) }
                 []
             }
             .UnitTestsWithoutFault(mutations) => {
@@ -314,12 +314,18 @@ priv fn judged(mutations: Vec<core.mutations.Mutation>, systems: Systems, runs: 
 }
 
 priv fn builds_in_checkout(mutations: Vec<core.mutations.Mutation>) -> Vec<Job> {
-    [Job.BuildInCheckout(row.clone()) for row in live.table() if [m.checks_row(row.name) for m in mutations].contains(true)]
+    [Job.BuildInCheckout { row: row.clone(), cases: cases_of(row, mutations) } for row in live.table() if !cases_of(row, mutations).is_empty()]
 }
 
-priv fn build_row(sdk: str, row: live.Test) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+priv fn cases_of(row: live.Test, mutations: Vec<core.mutations.Mutation>) -> Vec<Option<str>> {
+    let out: Vec<Option<str>> = []
+    for m in mutations { if m.checks_row(row.name) && !out.contains(m.case) { out.push(m.case.clone()) } }
+    out
+}
+
+priv fn build_row(sdk: str, row: live.Test, case: Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let place = live.place.Place.of(sdk, row.name)
-    let failure_shows_in_the_run = try row.build(mut place)
+    let failure_shows_in_the_run = try row.build(mut place, case)
     let _ = failure_shows_in_the_run
 }
 
@@ -349,17 +355,18 @@ pub fn Systems.elsewhere(s: Systems, m: core.mutations.Mutation) -> Option<str> 
 priv fn that_start(mutations: Vec<core.mutations.Mutation>, systems: Systems) -> Vec<core.mutations.Mutation> { [m.clone() for m in mutations if systems.elsewhere(m).is_none()] }
 
 const PROCESSORS_ON_GITHUB: u64 = 4
-const SECONDS_OF_A_BUILD: u64 = 20
+const SECONDS_OF_A_BUILD: u64 = 10
 const SECONDS_OF_A_UNIT_TEST: u64 = 5
 
 priv fn blocks(mutations: Vec<core.mutations.Mutation>, systems: Systems) -> Vec<core.mutations.Block> {
     let out: Vec<core.mutations.Block> = []
     for row in live.table() {
-        let faults = [m.clone() for m in mutations if m.checks_row(row.name)]
-        if faults.is_empty() { continue }
-        let runs = row.seconds * (faults.len() + 1) * if row.turn is .Alone(_) { PROCESSORS_ON_GITHUB } else { 1 }
-        let seconds = if systems.elsewhere(faults[0]).is_some() { 0 } else { faults.len() * SECONDS_OF_A_BUILD + runs }
-        out.push(core.mutations.Block { faults, seconds })
+        for case in cases_of(row, mutations) {
+            let faults = [m.clone() for m in mutations if m.checks_row(row.name) && m.case == case]
+            let runs = row.seconds_of(case) * (faults.len() + 1) * if row.turn is .Alone(_) { PROCESSORS_ON_GITHUB } else { 1 }
+            let seconds = if systems.elsewhere(faults[0]).is_some() { 0 } else { faults.len() * SECONDS_OF_A_BUILD + runs }
+            out.push(core.mutations.Block { faults, seconds })
+        }
     }
     for m in mutations {
         if m.runs("test") { continue }

@@ -45,7 +45,7 @@ priv fn judge(s: Said, mut c: live.checks.Checks, wanted: Wanted) {
 }
 
 pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    let _ = live.stand_ins.program(place.sdk)?
+    live.stand_ins.build(place.sdk)?
     live.bridge_host.build(mut place)?
 }
 
@@ -65,7 +65,7 @@ priv fn said(case: Case, place: live.place.Place) -> Said needs { std.sys.Env, s
     host.files.write("$folder/checkout/states.toml", states())?
     let menu = "$folder/menu"
     host.files.write("$folder/script.txt", std.text.join([line.replace("{menu}", menu) for line in case.script], "\n"))?
-    let words: Vec<str> = [live.stand_ins.program(place.sdk)?, "walk"]
+    let words: Vec<str> = [live.stand_ins.path(place.sdk), "walk"]
     words.append_move([word.replace("{menu}", menu) for word in case.options])
     words.append_move(["$folder/checkout", program, "$folder/script.txt"])
     words.append_cloned(case.walks)
@@ -147,9 +147,10 @@ priv fn walks_that_do_not_compile(place: live.place.Place, mut c: live.checks.Ch
 }
 
 pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
-    walks_that_do_not_compile(place, mut c)?
-    let cases = cases()
+    if c.starts("walks that do not compile") { walks_that_do_not_compile(place, mut c)? }
+    let cases = [case.clone() for case in cases() if c.starts(case.name)]
+    if cases.is_empty() { return }
     let vars = std.sys.Env.snapshot()
     let parts = std.tasks.for_n_bounded(cases.len(), cases.len()) { i => checked(cases[i], place, vars) }
-    for part in parts { c.add(part) }
+    for i in 0..cases.len() { c.add_to(cases[i].name, parts[i]) }
 }

@@ -674,7 +674,24 @@ priv fn library(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sy
 
 @derive(Copy)
 priv enum Part { Games, Stale, Log, Requests, SlowClient, Memory, Presses, Overlap, States, Frame, GameEnds, ClientEnds, PressWithoutFrames, FrameWithoutFrames, Answers, Library }
-const PARTS: [Part; 16] = [.PressWithoutFrames, .FrameWithoutFrames, .SlowClient, .Games, .Stale, .Log, .Requests, .Memory, .Presses, .Overlap, .States, .Frame, .GameEnds, .ClientEnds, .Answers, .Library]
+const PARTS: [(str, Part); 16] = [
+    ("a press without frames", .PressWithoutFrames),
+    ("a picture without frames", .FrameWithoutFrames),
+    ("a slow client", .SlowClient),
+    ("two games", .Games),
+    ("stale sessions", .Stale),
+    ("the log", .Log),
+    ("requests", .Requests),
+    ("memory", .Memory),
+    ("presses", .Presses),
+    ("two clients", .Overlap),
+    ("states", .States),
+    ("a picture", .Frame),
+    ("a game that ends in a picture", .GameEnds),
+    ("a client that ends in a picture", .ClientEnds),
+    ("answers of another program", .Answers),
+    ("the library", .Library),
+]
 
 priv fn checked(part: Part, at: At, vars: std.sys.EnvMap) -> live.checks.Checks needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
     let c = live.checks.Checks.new()
@@ -705,15 +722,19 @@ priv fn checked(part: Part, at: At, vars: std.sys.EnvMap) -> live.checks.Checks 
 
 pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
     let work = place.new_folder("work")?
-    let ats: Vec<At> = []
-    for i in 0..PARTS.len() {
-        let home = "$work/$i"
+    let started: Vec<(str, Part, At)> = []
+    for (name, part) in PARTS {
+        if !c.starts(name) { continue }
+        let home = "$work/${started.len()}"
         host.files.make_folder(home)?
-        ats.push(At { host: live.cxx.program(place, "host"), recomp: live.place.recomp()?, home })
+        started.push((name.clone(), part, At { host: live.cxx.program(place, "host"), recomp: live.place.recomp()?, home }))
     }
     let vars = std.sys.Env.snapshot()
-    let parts = std.tasks.for_n_bounded(PARTS.len(), PARTS.len()) { i => checked(PARTS[i], ats[i], vars) }
-    for part in parts { c.add(part) }
+    if !started.is_empty() {
+        let parts = std.tasks.for_n_bounded(started.len(), started.len()) { i => checked(started[i].1, started[i].2, vars) }
+        for i in 0..started.len() { c.add_to(started[i].0, parts[i]) }
+    }
+    if !c.starts("the names of the buttons") { return }
     let all: Vec<values.Button> = [.A, .B, .X, .Y, .Black, .White, .Lt, .Rt, .Up, .Down, .Left, .Right, .Start, .Back, .Ls, .Rs]
     c.equal("the names of the buttons", std.text.join([b.name() for b in all], ","), ALL_BUTTONS)
 }

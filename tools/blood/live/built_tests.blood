@@ -1,0 +1,44 @@
+namespace live.built
+
+priv fn tree(compiler: str, hash: str) -> Tree { Tree { sources: [live.sources.Source { path: "runtime/a.cpp", hash: hash.clone() }], compiler: compiler.clone() } }
+
+priv fn host_of(place: live.place.Place) -> Product { Product { command: ["clang++", "${place.sdk}/tests/visit/host.cpp"], folder: place.out.clone(), names: ["host"] } }
+
+priv fn is_taken(here: Tree) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    let (checkout, copy) = (live.place.Place.of("checkout", "visit"), live.place.Place.of("copy", "visit"))
+    host.files.write("checkout/out/visit/host", "the program")?
+    keep(checkout, tree("clang 18", "1"), host_of(checkout))?
+    let env = std.sys.EnvMap.from([(live.place.BUILT, "checkout")]) catch { std.Malformed { .. } => fail core.Problem { why: "no variable" } }
+    let taken = provide { std.sys.Env.Fixed(env) } { take(copy, here, host_of(copy))? }
+    assert host.files.is_there("copy/out/visit/host")? == taken
+    taken
+}
+
+test "a program is taken from the checkout that has the same sources and the same compiler" {
+    provide { std.sys.MemFs } { assert is_taken(tree("clang 18", "1"))? }
+}
+
+test "a copy that took a program knows it as its own, so its next start does not build" {
+    provide { std.sys.MemFs } {
+        assert is_taken(tree("clang 18", "1"))?
+        let copy = live.place.Place.of("copy", "visit")
+        let env = std.sys.EnvMap.from([(live.place.BUILT, "copy")])?
+        provide { std.sys.Env.Fixed(env) } {
+            assert take(copy, tree("clang 18", "1"), host_of(copy))?
+            assert !take(copy, tree("clang 18", "2"), host_of(copy))?
+        }
+    }
+}
+
+test "a program of another compiler is built again" {
+    provide { std.sys.MemFs } { assert !is_taken(tree("clang 19", "1"))? }
+}
+
+test "a program of other sources is built again" {
+    provide { std.sys.MemFs } { assert !is_taken(tree("clang 18", "2"))? }
+}
+
+test "the sources of a program are the runtime, the made-up games and the build, and no tool in Blood" {
+    for path in ["tests/visit/host.cpp", "runtime/bridge/bridge.cpp", "cmake/a.cmake", "tests/pad/CMakeLists.txt", "tools/recomp/main.cpp"] { assert is_compiled(path) }
+    for path in ["tools/blood/core/run.blood", "tests/mutations/pad.toml", "tests/compare/disc/list.json", "tests/README.md"] { assert !is_compiled(path) }
+}

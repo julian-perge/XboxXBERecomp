@@ -28,13 +28,13 @@ const uint32_t kWidth = 160, kHeight = 120;
 const double kDisplayFps = 75, kUnlimitedFps = 600, kConsoleFps = 60;
 const double kHudSecondsPerSecond = 120;
 const double kSecondsOfADay = 86400;
-const double kShotEvery = 1.2, kShotFrom = 72;
+const double kShotEvery = 0.8, kShotFrom = 72;
 const double kNearest = 5, kZoomPerSecond = 40, kDegreesPerSecond = 120;
 const double kFirstRepeatOfUrbz = 0.3, kFirstRepeatOfBustinOut = 1.2, kRepeatEvery = 0.16;
 const double kTicksPerSecond = 120;
 const double kHudGoesFor = 1, kMenuTakesBAfter = 1.5, kHudComesFor = 0.75;
 const double kMessageMovesFor = 0.2, kTargetMovesFor = 1.5;
-const double kArrivesAfter = 1, kLeavesAfter = 0.5, kDirectorHas = 0.5;
+const double kArrivesAfter = 0.3, kLeavesAfter = 0.5, kDirectorHas = 0.5;
 const double kBrakesFrom = 2, kPartLeftAtTheEnd = 0.01;
 const double kSpeedLineEvery = 0.5;
 const int kFramesBetweenTwoLooksAtThePanel = 15;
@@ -354,7 +354,7 @@ void ReadPanel() {
 
 void Frames() {
     auto next = std::chrono::steady_clock::now();
-    double said_at = Uptime();
+    auto said_for = next;
     uint64_t drawn = 0;
     for (;;) {
         double fps;
@@ -369,11 +369,11 @@ void Frames() {
         bridge::OnFrame();
         if (g_frames % kFramesBetweenTwoLooksAtThePanel == 0) ReadPanel();
         drawn++;
-        const double now = Uptime();
-        if (now - said_at < kSpeedLineEvery) continue;
+        const double scheduled = std::chrono::duration<double>(next - said_for).count();
+        if (scheduled < kSpeedLineEvery) continue;
         char line[96];
-        std::snprintf(line, sizeof line, "speed: %.3f game seconds per second at %.1f fps", 1.0, drawn / (now - said_at));
-        said_at = now;
+        std::snprintf(line, sizeof line, "speed: %.3f game seconds per second at %.1f fps", 1.0, drawn / scheduled);
+        said_for = next;
         drawn = 0;
         Log(line);
     }
