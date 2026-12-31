@@ -1,0 +1,83 @@
+/// A host of tests/bridge: a made-up game with the real bridge of the runtime in it, which reads commands on its standard
+/// input.
+namespace live.bridge_host
+
+const SECOND: u64 = 1000000000
+const WAIT_S: u64 = 10
+
+pub struct Start {
+    /// The built host.
+    pub program: str
+    pub game: str
+    /// `on`, `off` or `native`, which has no memory of the game.
+    pub mode: str = "on"
+    /// The folder above the session files.
+    pub home: str
+}
+
+/// A host that runs. A caller cannot forget to end it.
+pub linear struct Running { priv child: std.sys.IoChild, pub pid: u32, priv said: std.bytes.Bytes }
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let flags: Vec<str> = ["-std=c++11", "-pedantic", "-Werror"]
+    flags.push(if std.os.target() is .Windows { "-lws2_32" } else { "-pthread" })
+    live.cxx.compile(mut place, "host", flags, ["tests/bridge/host.cpp", "runtime/bridge/bridge.cpp"])?
+}
+
+/// The variable that names the folder above the session files, with this folder in it.
+pub fn home(folder: str) -> (str, str) { (if std.os.target() is .Windows { "LOCALAPPDATA" } else { "HOME" }, live.place.native(folder)) }
+
+/// Where the hosts and the client keep the session files.
+pub fn sessions(above: str) -> str { "$above/${if std.os.target() is .Windows { "xbe-drive" } else { ".xbe-drive" }}/sessions" }
+
+pub fn start(s: Start) -> Running needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let command = host.program.command(host.program.Call { words: [s.program.clone(), s.game.clone(), s.mode.clone()], env: [home(s.home)] })?
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail core.Problem { why: "the bridge host does not start" } }
+    let pid = child.pid()
+    let r = Running { child, pid, said: std.bytes.Bytes.new() }
+    let first = try r.line()
+    if first == .Ok("ready") { return r }
+    r.kill()
+    fail core.Problem { why: "the bridge host ${s.game} did not say that it is ready" }
+}
+
+/// The next line that the host says.
+priv fn Running.line(mut r: Running) -> str fails { core.Problem } {
+    loop {
+        let text = std.text.from_utf8_lossy(r.said)
+        if (try text.find("\n")) is .Ok(at) {
+            let rest = text[at + 1..].clone()
+            r.said.clear()
+            r.said.push_str(rest)
+            return text[..at].trim()
+        }
+        let got = r.child.read_stdout_within(mut r.said, WAIT_S * SECOND) catch { std.sys.IoError { .. } => 0 }
+        if got == 0 { fail core.Problem { why: "the bridge host ${r.pid} said nothing more" } }
+    }
+}
+
+/// Gives the host a command and waits until it is done. The text is what it says before that.
+pub fn Running.tell(mut r: Running, command: str) -> str fails { core.Problem } {
+    r.child.write_all("$command\n") catch { std.sys.IoError { .. } => fail core.Problem { why: "the bridge host ${r.pid} does not read `$command`" } }
+    let said = ""
+    loop {
+        let line = r.line()?
+        if line == "ok" { return said }
+        said.push(line)
+    }
+}
+
+/// Ends the input of the host, which ends it. Gives its exit code, or `.None` when it had to be killed.
+pub fn Running.end(move r: Running) -> Option<u8> needs { std.sys.Process } {
+    let Running { child, pid: _, said: _ } = move r
+    child.close_stdin()
+    let ended = child.wait_within(WAIT_S * SECOND) catch { std.sys.IoError { .. } => .None }
+    std.sys.IoChild.abort(move child)
+    if ended is .Some(.Code(code)) { .Some(code) } else { .None }
+}
+
+pub fn Running.kill(move r: Running) needs { std.sys.Process } {
+    let Running { child, pid: _, said: _ } = move r
+    std.sys.IoChild.abort(move child)
+}
