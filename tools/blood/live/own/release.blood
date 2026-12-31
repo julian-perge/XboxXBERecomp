@@ -52,6 +52,15 @@ priv fn a_package_that_was_given(mut place: live.place.Place, mut c: live.checks
     c.that(all.contains("$DIST/commit.txt:\ngiven  (the SHA-256 of $ZIP)  $ZIP\nfrom commit  "), "commit.txt does not say that the package was given: ${std.text.fmt_quoted(all)}")
 }
 
+priv fn a_package_for_another_system(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let (other, package) = if std.os.target() is .Linux { ("windows", ZIP) } else { ("linux", TAR) }
+    let line = "NOT CHECKED: $package was built here for another system, no mode of recomp check ran on it\n"
+    let (exit, all) = said(mut place, "another-system", [], ["release build $TAG --only $other; echo built $$?; release publish $TAG --only $other --dry-run"])?
+    c.that(exit == 0 && all.contains("${line}built 0\n"), "a build for another system does not name its package as not checked: ${std.text.fmt_quoted(all)}")
+    c.that(all.contains("/$DIST/SHA256SUMS.txt\n${line}would run: gh release edit "), "a publish does not name a package for another system last before the upload: ${std.text.fmt_quoted(all)}")
+    c.that(all.contains("$DIST/commit.txt:\nbuilt here  "), "commit.txt does not say that the package was built here: ${std.text.fmt_quoted(all)}")
+}
+
 priv fn packages_of_an_older_commit(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let publish = "release publish $TAG --only linux --dry-run"
     let (exit, all) = said(mut place, "older", [], [
@@ -100,6 +109,7 @@ priv fn a_newer_glibc(mut place: live.place.Place, mut c: live.checks.Checks) ne
 
 pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     if c.starts("a package that was given") { a_package_that_was_given(mut place, mut c)? }
+    if c.starts("a package for another system") { a_package_for_another_system(mut place, mut c)? }
     if c.starts("packages of an older commit") { packages_of_an_older_commit(mut place, mut c)? }
     if c.starts("a head that moves") { a_head_that_moves(mut place, mut c)? }
     if c.starts("a stop in the middle") { a_stop_in_the_middle(mut place, mut c)? }

@@ -256,13 +256,17 @@ test "a row behind the end of a visit is not reached, and one that found a fault
 
 test "a row judges what the check has seen so far, before the line comes that it waits for" {
     let input: fn(str) -> Input = { log =>
-        let rows: Vec<values.Row> = [criterion("household.waits", .NotLogged { pattern: "Vulkan", before: .Some("a press") })]
+        let rows: Vec<values.Row> = [
+            criterion("household.waits", .NotLogged { pattern: "Vulkan", before: .Some("a press") })
+            criterion("household.capped", .OnlyWithout { option: "--uncapped", of: [.NotLogged { pattern: "Vulkan", before: .Some("a press") }] })
+        ]
         let game = game_with(rows)
-        Input { check: game.checks.linux[0].clone(), game: game.clone(), run: run(), record: record_of([start("first")]), start: start("first"), log: .Some(core.log.lines(log)) }
+        Input { check: game.checks.linux[0].clone(), game: game.clone(), run: run(), record: core.record.Record { options: ["--uncapped"], ..record_of([start("first")]) }, start: start("first"), log: .Some(core.log.lines(log)) }
     }
     provide { Files([]) } {
         assert so_far("household.waits", input("ready\n")) is .Pass(_) && so_far("household.waits", input("ready\nVulkan\n")) is .Fail(_)
         assert so_far("household.waits", input("ready\na press\nVulkan\n")) is .Pass(_) && so_far("household.other", input("ready\n")) is .CouldNotJudge(_)
+        assert so_far("household.capped", input("ready\nVulkan\n")) is .NotRun(_)
     }
 }
 
@@ -271,6 +275,13 @@ test "a pass of a disturbed run is not judged, and a failure stays one" {
     let got = outcomes(judged([criterion("household.marks", .StateMarks), criterion("household.play", play(66.7))], [disturbed])?)
     assert got[0].starts_with("COULD NOT JUDGE household.marks: a compiler or a game ran beside the measurement: clang")
     assert got[1].starts_with("FAIL household.play: ")
+}
+
+test "a visit that ended because of another program is not judged, and no row that waits for an act fails" {
+    let ended = core.record.Start { ended_beside: .Some(true), disturbed: .Some([core.record.Disturbance { at: 7.0, load: .None, programs: ["clang"], pids: .Some([12]) }]), ..start("first") }
+    let got = outcomes(judged([criterion("household.marks", .StateMarks), criterion("household.press", .Logged(values.LogLine { pattern: "a press" })), criterion("household.play", play(66.7)), criterion("household.label", .PanelCapLabel("Display"))], [ended])?)
+    for i in [0u64, 1, 3] { assert got[i].ends_with(": a compiler or a game ran beside the measurement: clang at 7 s (pid 12)") && got[i].starts_with("COULD NOT JUDGE ") }
+    assert got[2].starts_with("FAIL household.play: ")
 }
 
 test "a row that names no start compared nothing" {

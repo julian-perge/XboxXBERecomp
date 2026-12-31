@@ -124,6 +124,32 @@ test "a game that writes in its stage changes no save and no compiler behind a l
     }
 }
 
+layer LeavesASecondLink: host.system.System needs { host.system.System } {
+    fn link_folder(at: str, to: str) fails { core.Problem } {
+        host.system.System.link_folder(at, to)?
+        host.system.System.link_folder("$at-2", to)?
+    }
+    ..
+}
+
+test "a link that leads out of a stage stops the check, but for the two that it needs" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let contents = built(root)?
+        host.files.make_folder("$root/checkout/assets")?
+        let with_both = Stage.of("$root/checkout", "pad")?
+        with_both.fill(contents, .OfTheBuild)?
+        let stage = Stage.of("$root/checkout", "ab")?
+        provide { LeavesASecondLink } {
+            let filled = try stage.fill(contents, .Cold)
+            assert filled is .Err(core.Problem { why }) && why.contains("$root/checkout/out/check/ab/assets-2 is a link that leads out of ")
+        }
+    }
+}
+
 test "a stage without a library gets the compiler, but not the work of an earlier start" {
     provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
         let dir = std.r#test.TempDir.new()?

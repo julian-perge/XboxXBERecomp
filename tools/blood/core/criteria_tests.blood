@@ -266,6 +266,38 @@ test "a visit stops only by a row of its own start" {
     assert stops(["firststart.files"]) == ["Linux firststart: the start second stops by firststart.files, which is no row of that start"]
 }
 
+const OPEN: values.LogLine = values.LogLine { pattern: "^open", within: .Some(TIME) }
+
+priv fn walk_after_a_build(counts: bool, held: Vec<str>) -> Vec<str> {
+    let walk = values.Act.Walk { walk: values.Walk { name: "room", counts, steps: [] } }
+    let look = values.Act.Build { act: .LookAtFiles("after") }
+    let check = values.Check {
+        mode: .Package
+        rows: [
+            row("package.stage", .StageWithoutLibrary), row("package.open", .Logged(OPEN)), row("package.files", .All([.Logged(OPEN), .Files { when: "after", facts: [] }])), row("package.pictures", .PictureExists("page")),
+            row("package.script", .LauncherScript(["pad start"])), row("package.settings", .SettingsLoaded(["a = 1"])), row("package.waits", .NotLogged { pattern: "^renderer", before: .Some("^a") }), row("package.window", .WindowShown("open")),
+            row("package.crash", .NoCrash), row("package.walk", .Walk("room")), row("package.scene", .Files { when: "in the room", facts: [] }),
+        ]
+        visit: .Some(values.Visit {
+            settings: "", switches: [], code: .Compiler, launcher_script: ["pad start"]
+            acts: [
+                .WaitForLine(OPEN), .Build(.LookAtWindows("open")), .KeepPicture { picture: "page", file: "page.png" }, look, .Pad(.Press { button: "a", time: values.Seconds { count: 0.3 } }), .MustHold(held.clone()), walk, .Build(.LookAtFiles("in the room")),
+            ]
+        })
+    }
+    faults_of(check)
+}
+
+priv fn no_look_at(id: str) -> str { "Linux package: the start first takes a counted walk and does not look first if $id holds" }
+
+test "a visit takes no counted walk before it has looked at each row that may have failed by then" {
+    let known: Vec<str> = ["package.files", "package.pictures", "package.script", "package.settings", "package.waits", "package.window"]
+    assert walk_after_a_build(true, known) == []
+    assert walk_after_a_build(true, ["package.walk"]) == [no_look_at(id) for id in known]
+    for id in known { assert walk_after_a_build(true, [one.clone() for one in known if one != id]) == [no_look_at(id)] }
+    assert walk_after_a_build(false, ["package.walk"]) == []
+}
+
 test "a mode builds the code of its game when a start gets the compiler" {
     assert !scene().builds_the_code()
     let later = first_start("second")

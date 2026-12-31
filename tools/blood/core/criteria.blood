@@ -75,6 +75,7 @@ priv fn faults_in(game: values.Game, check: values.Check, mode: str, mut seen: S
     for limit in limits(check) { if !holds(game.limits, limit) { out.push("$mode: the limit of ${limit.text()} ${limit.limits} is not in the list of limits of the game") } }
     for what in without_a_deadline(check) { out.push("$mode: no row limits the time of $what") }
     for what in stops_by_no_row(check) { out.push("$mode: $what") }
+    for what in walks_on(check) { out.push("$mode: $what") }
     if (try core.rates.speed_of(check)) is .Ok(speed) && speed.camera is .Some(camera) && camera.menu_is_open.is_empty() { out.push("$mode: the camera does not say when the pause menu is open") }
     if game.run is .Some(run) {
         for row in check.rows { for judge in row.leaves() { if judge is .BridgeAnswers(within) && within.value != run.pace.connect.count { out.push("$mode: ${row.id} allows ${within.text()} s, and a start waits ${values.number_text(run.pace.connect.count)} s") } } }
@@ -141,6 +142,10 @@ priv fn timed_by(act: values.Act) -> Vec<Timed> {
         .KeepOnTop(_) | .MoveToHdrDisplay | .LookAtIcons | .KeepSettings(_) | .MeasureSeconds { .. } => [],
         .Walk(_) | .Frame(_) | .AskState { .. } | .PauseCaptures(_) | .Capture(_) | .WaitForLine(_) | .Stay(_) | .MustHold { .. } | .NewestCapture(_) | .KeepPicture { .. } | .Pad(_) | .Build(_) | .Turns(_) | .OpenPauseMenu { .. } => [],
     }
+}
+
+pub fn known_before_the_start(check: values.Check, start: str) -> Vec<str> {
+    [row.id.clone() for row in check.rows if row.starts.contains(start) && ![leaf is .StageReady || leaf is .StageWithoutLibrary || leaf is .SavedGame for leaf in row.leaves()].contains(false)]
 }
 
 priv fn stops_by_no_row(check: values.Check) -> Vec<str> {
@@ -329,6 +334,41 @@ priv fn given(check: values.Check, start: str) -> Vec<str> {
 }
 
 pub fn gives_picture(acts: Vec<values.Act>, name: str) -> bool { given_by_acts(acts).contains(picture_named(name)) }
+
+/// The visit goes into a counted walk although a row that has all its evidence by then may have failed.
+priv fn walks_on(check: values.Check) -> Vec<str> {
+    let out: Vec<str> = []
+    for visit in check.visits() {
+        for i in 0..visit.acts.len() {
+            if !(visit.acts[i] is .Walk(walk) && walk.counts) { continue }
+            let before = visit.acts[..i].to_vec()
+            let held = known_before_the_start(check, visit.start)
+            for act in before { if act is .MustHold(rows) { held.append_cloned(rows) } }
+            for row in check.rows {
+                if row.starts.contains(visit.start) && !held.contains(row.id) && is_known_by(row.leaves_in(visit.start), before) { out.push("the start ${visit.start} takes a counted walk and does not look first if ${row.id} holds") }
+            }
+        }
+    }
+    out
+}
+
+priv fn is_known_by(leaves: Vec<values.Judge>, acts: Vec<values.Act>) -> bool {
+    let given = given_by_acts(acts)
+    let waited_for = [line.clone() for act in acts if act is .WaitForLine(line)]
+    let count: u64 = 0
+    for leaf in leaves {
+        if leaf is .Logged(line) && waited_for.contains(line) { continue }
+        let needs = needs_of(leaf)
+        let is_known = match leaf {
+            .LauncherScript(_) | .SettingsLoaded(_) => true,
+            .NotLogged { before, .. } => before.is_some() && [act is .Pad(_) for act in acts].contains(true),
+            _ => !needs.is_empty() && ![given.contains(what) for what in needs].contains(false),
+        }
+        if !is_known { return false }
+        count += 1
+    }
+    count > 0
+}
 
 priv fn given_by_acts(acts: Vec<values.Act>) -> Vec<str> {
     let out: Vec<str> = []
