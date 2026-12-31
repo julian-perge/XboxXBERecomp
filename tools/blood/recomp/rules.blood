@@ -71,7 +71,10 @@ priv fn callers(root: str) -> core.rules.Found needs { std.sys.Fs } fails { core
 
 priv fn kept(root: str) -> Option<core.rules.Found> needs { std.sys.Fs } fails { core.Problem } {
     let repository: core.rules.Repository = if host.sdk.has_values(root)? { .Game } else if host.files.is_taken(std.path.join(root, TABLE))? { .Sdk } else { return .None }
-    .Some(core.rules.kept([path.clone() for path in host.history.tracked(root)? if host.files.is_taken(std.path.join(root, path))?], repository))
+    let tracked = [path.clone() for path in host.history.tracked(root)? if host.files.is_taken(std.path.join(root, path))?]
+    let files = [path.clone() for path in tracked if host.files.stat(std.path.join(root, path))?.kind is .File]
+    let programs = [path.clone() for path in files if core.rules.starts_as_a_script(host.files.read(std.path.join(root, path))?)]
+    .Some(core.rules.kept(tracked, programs, repository))
 }
 
 priv fn private_names(root: str, branch: core.rules.Branch, list: Option<str>) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
