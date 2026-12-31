@@ -41,6 +41,37 @@ test "on Linux, the words of a running program are those that it was started wit
 @target(os: "macos")
 test "on macOS, the words of a running program are those that it was started with" { provide { std.sys.Host, System.Native, host.macos.Api, host.windows.Api } { assert words_of_a_running_program()? == ["sleep", "20"] } }
 
+@target(os: "windows")
+test "on Windows, a running program has the words that it was started with, and this program is its parent" {
+    provide { std.sys.Host, System.Native, host.macos.Api, host.windows.Api } {
+        let quiet = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }
+        let child = std.sys.spawn_io(std.sys.argv_command(["ping", "-n", "20", "-w", "1000", "127.0.0.1"]), quiet)?
+        let pid = child.pid().to_u64()
+        let words = System.words_of(pid) ?? []
+        let all = System.processes() ?? []
+        child.abort()
+        assert words.len() == 6 && words[1..].to_vec() == ["-n", "20", "-w", "1000", "127.0.0.1"]
+        assert [process.parent for process in all if process.pid == pid] == [std.sys.Process.pid().to_u64()]
+        assert System.words_of(4000000)? == []
+    }
+}
+
+test "a program of Windows is no parent of one that is older, and one that Windows does not show is no parent" {
+    let all: Vec<host.windows.Seen> = [
+        host.windows.Seen { pid: 10, program: "blood.exe", parent: 4, made: 100 }, host.windows.Seen { pid: 11, program: "clang.exe", parent: 10, made: 200 }, host.windows.Seen { pid: 12, program: "ninja.exe", parent: 13, made: 100 },
+        host.windows.Seen { pid: 13, program: "Game.exe", parent: 10, made: 300 },
+    ]
+    assert [one.parent for one in host.windows.with_parents(all)] == [0, 10, 0, 10]
+}
+
+test "a line of Windows has the words that its program gets" {
+    let lines: Vec<(str, Vec<str>)> = [
+        ("blood --frozen test -k run", ["blood", "--frozen", "test", "-k", "run"]), ("\"C:\\a b\\blood.exe\"  check\t\"a b\" ", ["C:\\a b\\blood.exe", "check", "a b"]),
+        ("a.exe \"b\\\\\" c\\d \\\"e \"f\"\"g\" \"\"", ["a.exe", "b\\", "c\\d", "\"e", "f\"g", ""]), ("C:\\bin\\blood.exe", ["C:\\bin\\blood.exe"]), ("", []),
+    ]
+    for (line, words) in lines { assert host.windows.words_in(line) == words }
+}
+
 @target(os: "linux")
 test "on Linux, a program that has ended leaves the list before its parent asks how it ended" {
     provide { std.sys.Host, System.Native } {

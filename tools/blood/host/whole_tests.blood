@@ -36,6 +36,39 @@ test "a write into the copy leaves the source as it was, also behind a linked fo
     }
 }
 
+/// Says what Windows has against the link, and nothing when it made it.
+priv fn mklink(kind: str, link: str, to: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let native: fn(str) -> str = { path => path.replace("/", "\\") }
+    let made = std.sys.Process.run_status(std.sys.Command.win_shell(std.sys.Env.var_non_empty("ComSpec") ?? "cmd.exe", "mklink $kind \"${native(link)}\" \"${native(to)}\""))?
+    if made.status == .Code(0) { "" } else { "mklink fails: ${made.stderr.trim()}" }
+}
+
+/// Windows has three kinds of links. Its user needs the developer mode or the rights of an administrator to make the first two.
+@target(os: "windows")
+test "on Windows, a write into the copy leaves each byte behind a folder link, a file link and a junction" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let bytes: Vec<u8> = [i.to_u8() for i in 0..256]
+        let owned: Vec<str> = ["behind the folder link/save", "behind the file link/save", "behind the junction/save", "disk/save"]
+        for name in owned { host.files.write("$root/$name", bytes)? }
+        assert mklink("/D", "$root/disk/folder link", "$root/behind the folder link")? == "" && mklink("", "$root/disk/file link", "$root/behind the file link/save")? == ""
+        host.system.System.link_folder("$root/disk/junction", "$root/behind the junction")?
+        for name in ["folder link", "file link", "junction"] { assert host.system.System.is_link("$root/disk/$name")? }
+        copy("$root/disk", "$root/stage/hdd")?
+        for name in ["folder link", "file link", "junction"] { assert !host.system.System.is_link("$root/stage/hdd/$name")? }
+        for name in ["folder link/save", "file link", "junction/save", "save"] {
+            let copied = "$root/stage/hdd/$name"
+            assert host.files.read(copied)? == bytes
+            host.files.write(copied, "written by the game")?
+        }
+        for name in ["folder link", "junction"] { host.files.write("$root/stage/hdd/$name/a new file", "of the game")? }
+        for name in owned { assert host.files.read("$root/$name")? == bytes && host.files.names(host.files.parent("$root/$name"))?.len() == (if name.starts_with("disk") { 4 } else { 1 }) }
+    }
+}
+
 test "a link that leads to nothing or back to its own folder is refused" {
     provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
         let dir = std.r#test.TempDir.new()?

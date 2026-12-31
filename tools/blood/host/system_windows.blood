@@ -6,6 +6,8 @@ pub shareable extern service Api {
     fn exit_code_of(process: u64, mut code: u32) -> i32 = "GetExitCodeProcess"
     fn list_processes(@ptr mut pids: [u32], bytes: u32, mut needed: u32) -> i32 = "K32EnumProcesses"
     fn path_of(process: u64, flags: u32, @ptr mut path: [u16], mut length: u32) -> i32 = "QueryFullProcessImageNameW"
+    fn times_of(process: u64, mut created: u64, mut ended: u64, mut in_system: u64, mut in_program: u64) -> i32 = "GetProcessTimes"
+    fn about_process(process: u64, what: u32, @ptr mut answer: [u64], bytes: u32, mut used: u32) -> i32 = "NtQueryInformationProcess"
     fn stay_awake(state: u32) -> u32 = "SetThreadExecutionState"
     fn next_window(parent: u64, behind: u64, class_name: u64, title: u64) -> u64 = "FindWindowExW"
     fn owner_of(window: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId"
@@ -205,18 +207,98 @@ priv fn pids() -> Vec<u32> needs { Api } fails { core.Problem } {
     }
 }
 
-priv fn program_of(pid: u32) -> str needs { Api } {
-    let process = Api.open_process(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
-    if process == 0 { return "" }
+/// The numbers of 64 bits in the answers, and the two questions that a program of the same user answers without more rights:
+/// https://ntdoc.m417z.com/processinfoclass
+const PROCESS_BASIC_INFORMATION: u32 = 0
+const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60
+const NUMBERS_OF_THE_BASICS: u64 = 6
+const PARENT_IN_THE_BASICS: u64 = 5
+const NUMBERS_BEFORE_THE_LINE: u64 = 2
+const NUMBERS_WITH_THE_LONGEST_LINE: u64 = 8196
+
+/// `made` counts since 1601, and is 0 when Windows does not say it.
+pub struct Seen { pub pid: u64, pub program: str, pub parent: u64, pub made: u64 }
+
+priv fn program_of(process: u64) -> str needs { Api } {
     let path: Vec<u16> = Vec.filled(LONGEST_PATH, 0)
     let length = LONGEST_PATH.to_u32()
-    let is_known = Api.path_of(process, 0, mut path, mut length) != 0
-    let _ = Api.close_handle(process)
-    if is_known { (std.sys.utf16_to_utf8(path.slice(0, length.to_u64())) ?? "").replace("\\", "/") } else { "" }
+    if Api.path_of(process, 0, mut path, mut length) == 0 { return "" }
+    (std.sys.utf16_to_utf8(path.slice(0, length.to_u64())) ?? "").replace("\\", "/")
 }
 
-pub fn processes() -> Vec<host.system.Process> needs { Api } fails { core.Problem } {
-    [host.system.Process { pid: pid.to_u64(), program: program_of(pid) } for pid in pids()? if pid != 0]
+priv fn parent_of(process: u64) -> u64 needs { Api } {
+    let basics: Vec<u64> = Vec.filled(NUMBERS_OF_THE_BASICS, 0)
+    let used: u32 = 0
+    if Api.about_process(process, PROCESS_BASIC_INFORMATION, mut basics, (NUMBERS_OF_THE_BASICS * 8).to_u32(), mut used) < 0 { return 0 }
+    basics[PARENT_IN_THE_BASICS]
+}
+
+priv fn seen(pid: u32) -> Seen needs { Api } {
+    let process = Api.open_process(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid)
+    if process == 0 { return Seen { pid: pid.to_u64(), program: "", parent: 0, made: 0 } }
+    defer { let _ = Api.close_handle(process) }
+    let (made, ended, in_system, in_program): (u64, u64, u64, u64) = (0, 0, 0, 0)
+    let _ = Api.times_of(process, mut made, mut ended, mut in_system, mut in_program)
+    Seen { pid: pid.to_u64(), program: program_of(process), parent: parent_of(process), made }
+}
+
+/// Windows keeps the pid of a parent that has ended, and gives it to a new program. A program that is younger is no parent.
+pub fn with_parents(all: Vec<Seen>) -> Vec<host.system.Process> {
+    let made: Map<u64, u64> = Map.new()
+    for one in all { made.insert(one.pid, one.made) }
+    [host.system.Process { pid: one.pid, program: one.program.clone(), parent: if (made.lookup(one.parent) ?? std.u64.MAX) <= one.made { one.parent } else { 0 } } for one in all]
+}
+
+pub fn processes() -> Vec<host.system.Process> needs { Api } fails { core.Problem } { with_parents([seen(pid) for pid in pids()? if pid != 0]) }
+
+const SPACE: u8 = 32
+const TAB: u8 = 9
+const QUOTE: u8 = 34
+const BACKSLASH: u8 = 92
+
+/// Splits a line as the C library of Microsoft does: https://learn.microsoft.com/cpp/c-language/parsing-c-command-line-arguments
+pub fn words_in(line: str) -> Vec<str> {
+    let bytes = std.bytes.of_str(line)
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < bytes.len() {
+        if !out.is_empty() && (bytes[i] == SPACE || bytes[i] == TAB) { i += 1; continue }
+        let word = std.bytes.Bytes.new()
+        let (is_name, is_quoted) = (out.is_empty(), false)
+        while i < bytes.len() && (is_quoted || bytes[i] != SPACE && bytes[i] != TAB) {
+            let slashes: u64 = 0
+            while !is_name && i + slashes < bytes.len() && bytes[i + slashes] == BACKSLASH { slashes += 1 }
+            let before_a_quote = i + slashes < bytes.len() && bytes[i + slashes] == QUOTE
+            if slashes > 0 {
+                for _ in 0..(if before_a_quote { slashes / 2 } else { slashes }) { word.push_byte(BACKSLASH) }
+                i += slashes
+                if before_a_quote && slashes % 2 == 1 { word.push_byte(QUOTE); i += 1 }
+                continue
+            }
+            if !before_a_quote { word.push_byte(bytes[i]); i += 1; continue }
+            if !is_name && is_quoted && i + 1 < bytes.len() && bytes[i + 1] == QUOTE { word.push_byte(QUOTE); i += 2; continue }
+            is_quoted = !is_quoted
+            i += 1
+        }
+        out.push(word.to_str() ?? "")
+    }
+    out
+}
+
+priv fn line_of(process: u64) -> str needs { Api } {
+    let answer: Vec<u64> = Vec.filled(NUMBERS_WITH_THE_LONGEST_LINE, 0)
+    let used: u32 = 0
+    if Api.about_process(process, PROCESS_COMMAND_LINE_INFORMATION, mut answer, (NUMBERS_WITH_THE_LONGEST_LINE * 8).to_u32(), mut used) < 0 { return "" }
+    let units: Vec<u16> = []
+    for i in 0..(answer[0] & 0xFFFF) / 2 { units.push(((answer[NUMBERS_BEFORE_THE_LINE + i / 4] >> (i % 4 * 16)) & 0xFFFF).to_u16()) }
+    std.sys.utf16_to_utf8(units) ?? ""
+}
+
+pub fn words_of(pid: u64) -> Vec<str> needs { Api } {
+    let process = Api.open_process(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid.to_u32())
+    if process == 0 { return [] }
+    defer { let _ = Api.close_handle(process) }
+    words_in(line_of(process))
 }
 
 pub fn kill(_pid: u64) fails { core.Problem } { fail core.Problem { why: "no check on Windows kills a game yet" } }
