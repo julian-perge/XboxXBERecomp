@@ -83,9 +83,10 @@ pub fn from_tar(data: Vec<u8>) -> Vec<Item> fails { std.compress.zstd.Error, tar
     out
 }
 
-priv fn in_order(items: Vec<Item>) -> Vec<Item> {
-    let out = items.clone()
-    out.sort_by_key { item => item.name() }
+priv fn order(items: Vec<Item>) -> Vec<u64> {
+    let names = names(items)
+    let out = [i for i in 0..items.len()]
+    out.sort_by_key { i => names[i].clone() }
     out
 }
 
@@ -95,7 +96,8 @@ pub fn to_tar(items: Vec<Item>, time: std.time.Timestamp) -> Vec<u8> fails { cor
         let encoder = std.compress.zstd.Encoder.with_options(std.compress.zstd.EncodeOptions { window_log: LARGEST_WINDOW })
         let packed: Vec<u8> = []
         let plain: Vec<u8> = []
-        for item in in_order(items) {
+        for i in order(items) {
+            let item = items[i]
             let header = match item.content {
                 .Folder => tar.Header.dir(item.name()),
                 .File(bytes) => tar.Header.file(item.path, bytes.len()),
@@ -118,7 +120,8 @@ pub fn to_tar(items: Vec<Item>, time: std.time.Timestamp) -> Vec<u8> fails { cor
 pub fn to_zip(items: Vec<Item>, time: std.time.Timestamp) -> Vec<u8> fails { core.Problem } {
     try {
         let archive = zip.Archive.new()
-        for item in in_order(items) {
+        for i in order(items) {
+            let item = items[i]
             let (plain, attributes): (Vec<u8>, u32) = match item.content {
                 .Folder => ([], (TYPE_FOLDER | item.mode) << 16 | DOS_FOLDER),
                 .File(bytes) => (bytes.clone(), (TYPE_FILE | item.mode) << 16),

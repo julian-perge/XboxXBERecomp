@@ -1,0 +1,207 @@
+namespace stand_ins.program_file
+
+/// A program that no computer can run, with headers that every reader of ELF, PE or Mach-O files reads.
+pub struct Made {
+    pub libraries: Vec<str> = []
+    /// Such as GLIBC_2.35. Only an ELF file has them.
+    pub versions: Vec<str> = []
+    pub symbols: Vec<str> = []
+    /// The oldest macOS that runs it, such as 12. Only a Mach-O file has it.
+    pub macos: u64 = 12
+    pub is_library: bool = false
+    pub text: str = ""
+}
+
+priv fn push_u16s(mut b: std.bytes.Bytes, words: [u64]) { for word in words { b.push_u16_le(word.to_u16()) } }
+
+priv fn push_u32s(mut b: std.bytes.Bytes, words: [u64]) { for word in words { b.push_u32_le(word.to_u32()) } }
+
+priv fn push_u64s(mut b: std.bytes.Bytes, words: [u64]) { for word in words { b.push_u64_le(word) } }
+
+priv fn align(mut b: std.bytes.Bytes, to: u64) { while b.len() % to != 0 { b.push_byte(0) } }
+
+priv fn padded(name: str, size: u64) -> Vec<u8> {
+    let out = std.bytes.of_str(name)
+    if size > out.len() { out.resize_u8(size, 0) }
+    out
+}
+
+priv struct Strings { bytes: std.bytes.Bytes }
+
+priv fn Strings.new() -> Strings { Strings { bytes: std.bytes.Bytes.from_vec([0]) } }
+
+priv fn Strings.add(mut s: Strings, text: str) -> u64 {
+    let at = s.bytes.len()
+    s.bytes.push_str(text)
+    s.bytes.push_byte(0)
+    at
+}
+
+priv fn finished(b: std.bytes.Bytes, m: Made) -> Vec<u8> {
+    let out = b.view_of().to_vec()
+    out.push_bytes(m.text)
+    out
+}
+
+@derive(Copy)
+priv struct Section { name: u64, kind: u64, at: u64, size: u64, link: u64, info: u64, entry: u64 }
+
+const STRTAB: u64 = 3
+const SYMTAB: u64 = 2
+const DYNAMIC: u64 = 6
+const VERNEED: u64 = 0x6FFFFFFE
+const ELF_HEADERS: u64 = 64 + 2 * 56
+
+pub fn elf(m: Made) -> Vec<u8> {
+    let (names, strings, symbol_names) = (Strings.new(), Strings.new(), Strings.new())
+    let needed = [strings.add(library) for library in m.libraries]
+    let asked = [strings.add(version) for version in m.versions]
+    let from_library = strings.add("libc.so.6")
+    let b = std.bytes.Bytes.from_vec(Vec.filled(ELF_HEADERS, 0))
+
+    let strings_at = b.len()
+    b.push_bytes(strings.bytes)
+    align(mut b, 8)
+    let versions_at = b.len()
+    if !asked.is_empty() {
+        push_u16s(mut b, [1, asked.len()])
+        push_u32s(mut b, [from_library, 16, 0])
+        for i in 0..asked.len() {
+            b.push_u32_le(i.to_u32())
+            push_u16s(mut b, [0, i + 2])
+            push_u32s(mut b, [asked[i], if i + 1 == asked.len() { 0 } else { 16 }])
+        }
+    }
+    let versions_size = b.len() - versions_at
+    align(mut b, 8)
+    let dynamic_at = b.len()
+    for at in needed { push_u64s(mut b, [1, at]) }
+    push_u64s(mut b, [5, strings_at, 10, strings.bytes.len()])
+    if !asked.is_empty() { push_u64s(mut b, [VERNEED, versions_at, 0x6FFFFFFF, 1]) }
+    push_u64s(mut b, [0, 0])
+    let dynamic_size = b.len() - dynamic_at
+    let symbols_at = b.len()
+    push_u64s(mut b, [0, 0, 0])
+    for symbol in m.symbols {
+        push_u32s(mut b, [symbol_names.add(symbol), 0x12])
+        push_u64s(mut b, [0, 0])
+    }
+    let symbols_size = b.len() - symbols_at
+    let symbol_names_at = b.len()
+    b.push_bytes(symbol_names.bytes)
+
+    let sections = [
+        Section { name: 0, kind: 0, at: 0, size: 0, link: 0, info: 0, entry: 0 },
+        Section { name: names.add(".dynstr"), kind: STRTAB, at: strings_at, size: strings.bytes.len(), link: 0, info: 0, entry: 0 },
+        Section { name: names.add(".dynamic"), kind: DYNAMIC, at: dynamic_at, size: dynamic_size, link: 1, info: 0, entry: 16 },
+        Section { name: names.add(".symtab"), kind: SYMTAB, at: symbols_at, size: symbols_size, link: 4, info: 1, entry: 24 },
+        Section { name: names.add(".strtab"), kind: STRTAB, at: symbol_names_at, size: symbol_names.bytes.len(), link: 0, info: 0, entry: 0 },
+    ].to_vec()
+    if !asked.is_empty() { sections.push(Section { name: names.add(".gnu.version_r"), kind: VERNEED, at: versions_at, size: versions_size, link: 1, info: 1, entry: 0 }) }
+    let own_name = names.add(".shstrtab")
+    let names_at = b.len()
+    b.push_bytes(names.bytes)
+    sections.push(Section { name: own_name, kind: STRTAB, at: names_at, size: names.bytes.len(), link: 0, info: 0, entry: 0 })
+    align(mut b, 8)
+    let sections_at = b.len()
+    for section in sections {
+        push_u32s(mut b, [section.name, section.kind])
+        push_u64s(mut b, [0, 0, section.at, section.size])
+        push_u32s(mut b, [section.link, section.info])
+        push_u64s(mut b, [1, section.entry])
+    }
+
+    let head = std.bytes.Bytes.from_vec(b"\x7FELF\x02\x01\x01\0\0\0\0\0\0\0\0\0".to_vec())
+    push_u16s(mut head, [3, 0x3E])
+    push_u32s(mut head, [1])
+    push_u64s(mut head, [0, 64, sections_at])
+    push_u32s(mut head, [0])
+    push_u16s(mut head, [64, 56, 2, 64, sections.len(), sections.len() - 1])
+    push_u32s(mut head, [1, 7])
+    push_u64s(mut head, [0, 0, 0, b.len(), b.len(), 0x1000])
+    push_u32s(mut head, [2, 6])
+    push_u64s(mut head, [dynamic_at, dynamic_at, dynamic_at, dynamic_size, dynamic_size, 8])
+    b.copy_from_slice(0, head, 0, ELF_HEADERS)
+    finished(b, m)
+}
+
+const PE_AT: u64 = 0x40
+const PE_SECTION_AT: u64 = 0x200
+const PE_SECTION_LOADED_AT: u64 = 0x1000
+const PE_BASE: u64 = 0x140000000
+
+pub fn pe(m: Made) -> Vec<u8> {
+    let table = std.bytes.Bytes.new()
+    let names_at = 20 * (m.libraries.len() + 1) + 8
+    let names = std.bytes.Bytes.new()
+    let empty_list = PE_SECTION_LOADED_AT + names_at - 8
+    for library in m.libraries {
+        push_u32s(mut table, [empty_list, 0, 0, PE_SECTION_LOADED_AT + names_at + names.len(), empty_list])
+        names.push_str(library)
+        names.push_byte(0)
+    }
+    push_u32s(mut table, [0, 0, 0, 0, 0, 0, 0])
+    table.push_bytes(names)
+    align(mut table, 0x200)
+
+    let b = std.bytes.Bytes.from_vec(padded("MZ", PE_AT))
+    b.put_u32_le(0x3C, PE_AT.to_u32())
+    b.push_bytes(b"PE\0\0")
+    push_u16s(mut b, [0x8664, 1])
+    push_u32s(mut b, [0, 0, 0])
+    push_u16s(mut b, [240, 0x22, 0x20B, 14])
+    push_u32s(mut b, [0, table.len(), 0, 0, PE_SECTION_LOADED_AT])
+    push_u64s(mut b, [PE_BASE])
+    push_u32s(mut b, [0x1000, 0x200])
+    push_u16s(mut b, [6, 0, 0, 0, 6, 0])
+    push_u32s(mut b, [0, PE_SECTION_LOADED_AT + (table.len() + 0xFFF) / 0x1000 * 0x1000, PE_SECTION_AT, 0])
+    push_u16s(mut b, [2, 0])
+    push_u64s(mut b, [0x100000, 0x1000, 0x100000, 0x1000])
+    push_u32s(mut b, [0, 16])
+    for i in 0..16 { if i == 1 && !m.libraries.is_empty() { push_u32s(mut b, [PE_SECTION_LOADED_AT, 20 * (m.libraries.len() + 1)]) } else { push_u32s(mut b, [0, 0]) } }
+    b.push_bytes(padded(".rdata", 8))
+    push_u32s(mut b, [table.len(), PE_SECTION_LOADED_AT, table.len(), PE_SECTION_AT, 0, 0, 0, 0x40000040])
+    align(mut b, PE_SECTION_AT)
+    b.push_bytes(table)
+    finished(b, m)
+}
+
+const DYLIB_VERSION: u64 = 0x10000
+
+priv fn push_name_command(mut b: std.bytes.Bytes, kind: u64, words: [u64], name: str) {
+    let at = 12 + 4 * words.len()
+    let size = (at + name.len() + 8) / 8 * 8
+    push_u32s(mut b, [kind, size, at])
+    push_u32s(mut b, words)
+    b.push_bytes(padded(name, size - at))
+}
+
+pub fn mach_o(m: Made) -> Vec<u8> {
+    let commands = std.bytes.Bytes.new()
+    let count: u64 = 3
+    let names = Strings.new()
+    let symbols = std.bytes.Bytes.new()
+    for symbol in m.symbols {
+        push_u32s(mut symbols, [names.add(symbol)])
+        let (external_and_absolute, no_section): (u8, u8) = (3, 0)
+        symbols.push_byte(external_and_absolute)
+        symbols.push_byte(no_section)
+        push_u16s(mut symbols, [0])
+        push_u64s(mut symbols, [0])
+    }
+    if m.is_library { push_name_command(mut commands, 0xD, [2, DYLIB_VERSION, DYLIB_VERSION], "@rpath/made_up.dylib") } else { push_name_command(mut commands, 0xE, [], "/usr/lib/dyld") }
+    push_u32s(mut commands, [0x32, 24, 1, m.macos << 16,15 << 16, 0])
+    for library in m.libraries {
+        push_name_command(mut commands, 0xC, [2, DYLIB_VERSION, DYLIB_VERSION], library)
+        count += 1
+    }
+    let end = 32 + commands.len() + 24
+    push_u32s(mut commands, [2, 24, end, m.symbols.len(), end + symbols.len(), names.bytes.len()])
+
+    let b = std.bytes.Bytes.new()
+    push_u32s(mut b, [0xFEEDFACF, 0x0100000C, 0, if m.is_library { 6 } else { 2 }, count, commands.len(), 0x85, 0])
+    b.push_bytes(commands)
+    b.push_bytes(symbols)
+    b.push_bytes(names.bytes)
+    finished(b, m)
+}
