@@ -32,7 +32,7 @@ priv fn states(game: values.Game) -> str needs { std.sys.Env, std.sys.Fs } fails
     host.bridge.states_file() catch { refusal => fail core.Problem { why: refusal.why.clone() } }
 }
 
-pub fn drive(game: values.Game, visit: values.Visit, contents: host.stage.Contents, empty_stage: host.stage.Stage, round: host.walker.Round, folder: str) -> Driven needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+pub fn drive(game: values.Game, mode: values.Mode, visit: values.Visit, contents: host.stage.Contents, empty_stage: host.stage.Stage, round: host.walker.Round, folder: str) -> Driven needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let .Some(run) = game.run else { fail core.Problem { why: "the values of ${game.program} do not say how a check runs it" } }
     let states = states(game)?
     let stage = empty_stage.clone()
@@ -40,7 +40,7 @@ pub fn drive(game: values.Game, visit: values.Visit, contents: host.stage.Conten
     stage.fill(contents, run.shader_cache.on(.here()))?
     let start = core.record.Start.with_nothing(values.FIRST_START)
     start.stage = .Some(core.record.Staged { folder: stage.folder(), has_library: .Some(host.files.is_file(stage.library())?) })
-    let running = host.run.start(game, stage, host.run.Start { switches: visit.switches.clone() })?
+    let running = host.run.start(game, stage, host.run.Start { switches: visit.switches.clone(), kind: host.turn.kind(mode) })?
     let ended: Option<core.run.Broken> = try {
         visit_it(game, run, visit, states, round, folder, mut running, mut start)?
         .None
@@ -49,9 +49,10 @@ pub fn drive(game: values.Game, visit: values.Visit, contents: host.stage.Conten
         core.run.Interrupted { signal } => .Some(.Interrupted(signal)),
     }
     let written = running.log_file()
-    let stopped = running.stop()
+    let last = running.stop()
     if ended is .Some(.Interrupted(signal)) { fail core.run.Interrupted { signal } }
-    start.stopped = .Some(how_it_ended(stopped, start.quit))
+    start.stopped = .Some(how_it_ended(last.stopped, start.quit))
+    start.disturbed = last.disturbed.clone()
     if host.files.is_file(written)? {
         host.files.copy(written, std.path.join(folder, LOG))?
         start.log = .Some(LOG)

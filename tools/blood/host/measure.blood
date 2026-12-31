@@ -13,7 +13,8 @@ const SECONDS_OF_A_MINUTE: f64 = 60.0
 const SECONDS_OF_A_DAY: f64 = 86400.0
 const BYTES_OF_A_HUD_CLOCK: u64 = 14
 
-priv linear struct Eyes { watch: host.turn.Watch, looked_at: u64 }
+@derive(Copy)
+priv struct Eyes { looked_at: u64 }
 
 priv fn broken(e: core.Problem) -> host.meter.Halt { host.meter.problem(e.why) }
 
@@ -22,7 +23,6 @@ priv fn look(mut running: host.run.Running, mut eyes: Eyes, pause: host.meter.Pa
         let time = match pause {
             .Nap => values.Seconds { count: 0.001 },
             .Rest(time) => {
-                eyes.watch.look([running.pid()])?
                 let now = std.sys.Clock.now()
                 if now >= eyes.looked_at + LOOKS_AT_THE_LOG_EVERY_NS {
                     eyes.looked_at = now
@@ -285,14 +285,10 @@ priv fn all_parts(speed: values.Speed, mut tools: host.visit.Tools, mut running:
 }
 
 pub fn speed(speed: values.Speed, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
-    let eyes = Eyes { watch: host.turn.Watch.begin(tools.game.program), looked_at: 0 }
+    let eyes = Eyes { looked_at: 0 }
     let m = host.meter.Meter.of(tools.hands.session, tools.hands.states, tools.hands.began)
     let seen = core.record.Speed { caps: [], trip: .None, camera: .None }
     let done = try all_parts(speed, mut tools, mut running, mut start, mut eyes, mut m, mut seen)
-    let Eyes { watch, looked_at: _ } = move eyes
-    let disturbed = start.disturbed.clone() ?? []
-    disturbed.append_move(watch.end())
-    start.disturbed = .Some(disturbed)
     note_calls(mut m, mut start)
     start.speed = .Some(seen)
     match done {

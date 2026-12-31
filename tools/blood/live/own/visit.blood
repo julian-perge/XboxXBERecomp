@@ -3,6 +3,7 @@ namespace live.own.visit
 const SECOND: u64 = 1000000000
 const WAIT_S: u64 = 20
 const SIGTERM: i32 = 15
+const LAST_PRESS_BESIDE_THE_COMPILER: str = "pad: press 4"
 const CHECKER: str = "recomp_of_the_game"
 const COMMANDS: Vec<str> = ["open", "close", "open", "close", "quit"]
 const BUILD_FILES: str = """
@@ -108,6 +109,29 @@ priv fn a_whole_visit(place: live.place.Place, mut c: live.checks.Checks, mode: 
     c.that([call.commands[0].clone() for call in calls] == COMMANDS && [call.commands.len() for call in calls] == [1, 1, 1, 1, 1], "$mode: the record has other panel commands than the game got")
     c.that(has_ordered_times(start.calls ?? []), "$mode: a call of the bridge begins before the one before it ended")
     c.that(!host.files.is_there("${scene.stage(mode)}/game.pid")?, "$mode: the pid of the game is left")
+    c.that(start.disturbed == .Some([]), "$mode: the record does not say that nothing ran beside the game")
+}
+
+priv fn beside_a_compiler_in_the_walk(place: live.place.Place, scene: Scene, more: Vec<(str, str)>) -> host.program.Ended needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let compiler = "${scene.folder}/ninja"
+    host.files.copy(live.cxx.program(place, "host"), compiler)?
+    let ends_in_the_walk = host.program.Call { words: [compiler, "until", "${scene.stage("household")}/run.log", LAST_PRESS_BESIDE_THE_COMPILER] }
+    let beside = host.program.in_background(ends_in_the_walk, "${scene.folder}/ninja.log")?
+    let ended = try place.ended(scene.call("household", more))
+    beside.abort()
+    ended?
+}
+
+priv fn a_compiler_beside_the_walk(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "beside")?
+    let ended = beside_a_compiler_in_the_walk(place, scene, [])?
+    let why = "a compiler or a game ran beside the measurement: ${scene.folder}/ninja at 0 s"
+    c.that(ended.exit == 3 && ended.stdout.contains("VERDICT could not judge: 0 passed, 0 failed, 22 could not be judged"), "a household beside a program named ninja ended with ${ended.exit}, not 3: ${shown(ended)}")
+    c.that(has_line(ended, "COULD NOT JUDGE Game household.walk: ", why), "a household beside a program named ninja does not name it: ${shown(ended)}")
+    let failing = Scene.of(place, "beside-and-ends")?
+    let failed = beside_a_compiler_in_the_walk(place, failing, [("STAND_IN_FAULT", "ends")])?
+    c.that(failed.exit == 1 && has_line(failed, "FAIL Game household.no_crash: ", "the game exited with code 3"), "a game that ends beside a program named ninja: the check ended with ${failed.exit}, not 1: ${shown(failed)}")
+    c.that(has_line(failed, "COULD NOT JUDGE Game household.bridge: ", "a compiler or a game ran beside the measurement"), "a game that ends beside a program named ninja: a pass of that run stays one: ${shown(failed)}")
 }
 
 priv fn a_game_that(place: live.place.Place, mut c: live.checks.Checks, fault: str, why: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -158,6 +182,7 @@ priv fn a_driver_that_gets_sigterm(place: live.place.Place, mut c: live.checks.C
 pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     a_whole_visit(place, mut c, "household", 22)?
     a_whole_visit(place, mut c, "scene", 20)?
+    a_compiler_beside_the_walk(place, mut c)?
     a_game_that(place, mut c, "ends", "the game exited with code 3")?
     a_game_that(place, mut c, "crashes", "the game log reports a crash: guest trap at 0x00012340")?
     a_walk_too_many(place, mut c)?

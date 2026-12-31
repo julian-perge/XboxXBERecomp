@@ -65,7 +65,7 @@ void SetPad(const bridge::PadState& pad) {
     std::lock_guard<std::mutex> lock(g_guest);
     bool is_pressed = pad.held && pad.buttons != 0;
     for (uint8_t value : pad.analog) is_pressed = is_pressed || (pad.held && value != 0);
-    if (is_pressed && !g_was_pressed && g_fault != "takes-no-button") g_presses++;
+    if (is_pressed && !g_was_pressed && g_fault != "takes-no-button") Log("pad: press " + std::to_string(++g_presses));
     g_was_pressed = is_pressed;
     if (g_presses < 4) return;
     if (g_fault == "ends") _exit(3);
@@ -138,9 +138,19 @@ void Take(const std::string& command) {
     if (command == "quit") Leave(0);
 }
 
+int RunUntilTheLogSays(const char* log, const std::string& text) {
+    for (;;) {
+        std::ifstream file(log);
+        for (std::string line; std::getline(file, line);)
+            if (line.find(text) != std::string::npos) return 0;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+}
+
 }  // namespace
 
-int main(int, char** words) {
+int main(int count, char** words) {
+    if (count == 4 && std::string(words[1]) == "until") return RunUntilTheLogSays(words[2], words[3]);
     if (const char* fault = std::getenv("STAND_IN_FAULT")) g_fault = fault;
     for (int number : {SIGTERM, SIGINT}) std::signal(number, [](int) { Leave(0); });
     std::fprintf(stderr, "%s\n", g_made_from);
