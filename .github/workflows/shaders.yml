@@ -74,6 +74,37 @@ jobs:
           out/recomp.exe test shader_oracle_blood
           faults=$(basename -s .toml tests/mutations/shader_*.toml)
           out/recomp.exe mutations $faults
+  kept-answers:
+    name: the answers of Windows, judged on Linux
+    needs: shader-oracle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/blood
+      - run: blood --frozen build recomp.main -o out/recomp
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: shader-oracle
+          path: out/shaders
+      - name: The verdict and its text are those of Windows, but for the paths
+        run: |
+          told() { tr -d '\r' < "$1" | sed 1d | grep -v '^    state file: '; }
+          judge() {
+            name=$1 wanted=$2; shift 2; exit=0
+            out/recomp oracle shaders --answers "out/shaders/$name/answers" --work out/work "$@" > out/judged.txt || exit=$?
+            [ $exit = "$wanted" ] || { cat out/judged.txt; return 1; }
+            diff <(told "out/shaders/$name/new.txt") <(told out/judged.txt)
+            echo "$name: $(told out/judged.txt | wc -l) lines are those of Windows, $(tail -1 out/judged.txt)" | tee -a "$GITHUB_STEP_SUMMARY"
+          }
+          judge seed-1 0
+          judge seed-7 0 --seed 7
+          judge faults 1 --show 5
+          judge faults-of-seed-7 1 --seed 7 --localize 3 --only 'fuzz/*'
+          judge shaders-that-do-not-compile 1
+          ! out/recomp oracle shaders --answers out/shaders/seed-1/answers --work out/work --seed 7 2> out/refused.txt
+          cat out/refused.txt
+          grep 'the kept answer 0 is of seed 1, and this run asks with 7' out/refused.txt
   stand-in:
     name: stand-in shaders, old and new
     runs-on: macos-15
