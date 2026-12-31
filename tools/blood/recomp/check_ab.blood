@@ -1,0 +1,53 @@
+namespace recomp.check_ab
+
+@derive(cli.Command)
+pub struct Options {
+    /// Judge this record, or the folder that an old check left, and start no game
+    @cli.Command(value_name: "FOLDER")
+    replay: Option<str>
+    /// Run the mode although it has passed on this commit, for this reason
+    @cli.Command(value_name: "REASON")
+    again: Option<str>
+    /// Write the record into this folder
+    @cli.Command(value_name: "FOLDER")
+    evidence: Option<str>
+    /// Take the program of this unpacked release package and not the built one
+    @cli.Command(value_name: "FOLDER")
+    package: Option<str>
+    /// The measured seconds of a turn
+    @cli.Command(value_name: "N")
+    seconds: Option<u64>
+    /// The turns of each code
+    @cli.Command(value_name: "N")
+    windows: Option<u64>
+    /// Turn only this part of the old code on: no_state_dirty or no_draw_reuse
+    @cli.Command(value_name: "NAME")
+    switch: Vec<str>
+    /// Fail when the scene has other draws than this
+    @cli.Command(value_name: "N")
+    draws: Option<u64>
+    /// Fail when the scene moved. A game that can open its pause menu there does so first.
+    still: bool
+    /// No limit of the frame rate and no vsync
+    uncapped: bool
+}
+
+priv fn words(options: Options) -> Vec<str> fails { cli.Usage } {
+    let unknown = core.ab.unknown_switches(options.switch)
+    if !unknown.is_empty() { fail cli.refuse("--switch takes no_state_dirty or no_draw_reuse, and not ${std.text.join(unknown, " and ")}") }
+    let out: Vec<str> = []
+    for (name, number) in [(core.ab.SECONDS, options.seconds), (core.ab.WINDOWS, options.windows), (core.ab.WANTED_DRAWS, options.draws)] {
+        let .Some(count) = number else { continue }
+        if count == 0 { fail cli.refuse("$name takes a number from 1 on") }
+        out.append_move([name.clone(), "$count"])
+    }
+    for name in options.switch { out.append_move([core.ab.SWITCH.clone(), name.clone()]) }
+    if options.still { out.push(core.ab.STILL.clone()) }
+    if options.uncapped { out.push(core.ab.UNCAPPED.clone()) }
+    out
+}
+
+pub fn run(game: values.Game, options: Options) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, core.Problem, core.run.Interrupted } {
+    let of_every_mode = recomp.check_mode.Options { replay: options.replay.clone(), again: options.again.clone(), evidence: options.evidence.clone(), package: options.package.clone() }
+    recomp.check_mode.run_with(game, .Ab, of_every_mode, words(options)?)?
+}

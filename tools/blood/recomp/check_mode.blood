@@ -16,7 +16,7 @@ pub struct Options {
     package: Option<str>
 }
 
-pub struct Place { pub game: values.Game, pub checkout: str, pub program: str, pub made: core.record.Made, pub stage: Option<host.stage.Stage>, pub folder: str, pub round: host.walker.Round, pub is_of_a_package: bool = false }
+pub struct Place { pub game: values.Game, pub checkout: str, pub program: str, pub made: core.record.Made, pub stage: Option<host.stage.Stage>, pub folder: str, pub round: host.walker.Round, pub is_of_a_package: bool = false, pub words: Vec<str> = [] }
 
 pub fn check_of(game: values.Game, mode: values.Mode) -> values.Check fails { cli.Usage } {
     let here = values.System.here()
@@ -27,12 +27,15 @@ pub fn check_of(game: values.Game, mode: values.Mode) -> values.Check fails { cl
     check
 }
 
-pub fn run(game: values.Game, mode: values.Mode, options: Options) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, core.Problem, core.run.Interrupted } {
+pub fn run(game: values.Game, mode: values.Mode, options: Options) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, core.Problem, core.run.Interrupted } { run_with(game, mode, options, [])? }
+
+/// `words` are the options that only this mode has. They go into the record and into the ledger.
+pub fn run_with(game: values.Game, mode: values.Mode, options: Options, words: Vec<str>) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, core.Problem, core.run.Interrupted } {
     let check = check_of(game, mode)?
     if options.replay is .Some(folder) { return .Judged(replay(game, mode, folder)?) }
     refuse_what_nothing_drives(check)?
     refuse_another_program(game, mode)?
-    run_in(host.sdk.game_folder()?, game, check, options)?
+    run_in(host.sdk.game_folder()?, game, check, options, words)?
 }
 
 priv fn refuse_what_nothing_drives(check: values.Check) fails { cli.Usage } {
@@ -47,12 +50,12 @@ priv fn refuse_another_program(game: values.Game, mode: values.Mode) needs { std
     if makes_what_it_judges(mode) && std.sys.Env.var_non_empty(other).is_some() { fail cli.refuse("$other names another program, and check ${mode.name()} judges the one that it builds: unset $other") }
 }
 
-priv fn run_in(checkout: str, game: values.Game, check: values.Check, options: Options) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
-    let before_the_turn = ask_the_ledger(checkout, game, check, options)?.plan
+priv fn run_in(checkout: str, game: values.Game, check: values.Check, options: Options, words: Vec<str>) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+    let before_the_turn = ask_the_ledger(checkout, game, check, options, words)?.plan
     if before_the_turn is .Proven(pass) { return from_the_ledger(pass)? }
     if before_the_turn is .Run(.Some(why)) { recomp.say("The ledger cannot skip ${check.mode.name()}: $why")? }
     let turn = host.turn.take(host.turn.Claim { game: game.program.clone(), what: check.mode.name(), folder: checkout.clone() })?
-    let done: Result<recomp.Done, core.run.Broken> = try { .Ok(in_turn(checkout, game, check, options)?) } catch {
+    let done: Result<recomp.Done, core.run.Broken> = try { .Ok(in_turn(checkout, game, check, options, words)?) } catch {
         core.Problem { why } => .Err(.Problem(why)),
         core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
     }
@@ -60,8 +63,8 @@ priv fn run_in(checkout: str, game: values.Game, check: values.Check, options: O
     match move done { .Ok(done) => done, .Err(broken) => broken.raise()? }
 }
 
-priv fn ask_the_ledger(checkout: str, game: values.Game, check: values.Check, options: Options) -> host.ledger.Asked needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    host.ledger.ask(checkout, game.program, program(game, check.mode, checkout, options)?, check.mode, words_of(options), options.again)?
+priv fn ask_the_ledger(checkout: str, game: values.Game, check: values.Check, options: Options, words: Vec<str>) -> host.ledger.Asked needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.ledger.ask(checkout, game.program, program(game, check.mode, checkout, options)?, check.mode, words_of(options, words), options.again)?
 }
 
 priv fn from_the_ledger(pass: core.ledger.Pass) -> recomp.Done needs { std.sys.Stdio } fails { core.Problem } {
@@ -69,12 +72,12 @@ priv fn from_the_ledger(pass: core.ledger.Pass) -> recomp.Done needs { std.sys.S
     .Ended(0)
 }
 
-priv fn in_turn(checkout: str, game: values.Game, check: values.Check, options: Options) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
-    let asked = ask_the_ledger(checkout, game, check, options)?
+priv fn in_turn(checkout: str, game: values.Game, check: values.Check, options: Options, words: Vec<str>) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+    let asked = ask_the_ledger(checkout, game, check, options, words)?
     if asked.plan is .Proven(pass_of_the_run_before) { return from_the_ledger(pass_of_the_run_before)? }
     let before = asked.now
     let another = another_program(game, check.mode, .here())
-    let place = place(game, check, checkout, options, proof_of(before.made, another))?
+    let place = Place { words: words_of(options, words), ..place(game, check, checkout, options, proof_of(before.made, another))? }
     let ran: Result<core.Report, core.run.Broken> = try { .Ok(drive_and_judge(check, place, options)?) } catch {
         core.Problem { why } => .Err(.Problem(why)),
         core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
@@ -106,7 +109,7 @@ priv fn why_the_pass_goes(ran: Result<core.Report, core.run.Broken>, another_pro
 }
 
 priv fn drive_and_judge(check: values.Check, place: Place, options: Options) -> core.Report needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
-    let record = core.record.Record { options: words_of(options), ..drive(check, place)? }
+    let record = core.record.Record { options: place.words.clone(), ..drive(check, place)? }
     host.evidence.save(place.folder, record)?
     let report = judged(place.game, record, place.folder)?
     if record.made is .Some(made) {
@@ -132,13 +135,17 @@ priv fn judged(game: values.Game, record: core.record.Record, folder: str) -> co
 priv fn drive(check: values.Check, place: Place) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
     match check.mode {
         .Build => recomp.check_build.drive(check, place)?,
-        .Household | .Scene | .Speed | .Display | .Pad | .FirstStart | .Interrupt | .Update => recomp.check_scene.drive(check, place)?,
+        .Household | .Scene | .Speed | .Display | .Pad | .FirstStart | .Interrupt | .Update | .Ab | .Verify => recomp.check_scene.drive(check, place)?,
         .Tools | .Package => recomp.check_packed.drive(check, place)?,
         _ => fail core.Problem { why: "no part of the port has written the mode ${check.mode.name()} yet" },
     }
 }
 
-priv fn words_of(options: Options) -> Vec<str> { if options.package is .Some(folder) { [core.program.FROM_A_PACKAGE.clone(), folder.clone()] } else { [] } }
+priv fn words_of(options: Options, more: Vec<str>) -> Vec<str> {
+    let words: Vec<str> = if options.package is .Some(folder) { [core.program.FROM_A_PACKAGE.clone(), folder.clone()] } else { [] }
+    words.append_cloned(more)
+    words
+}
 
 pub fn built_program(game: values.Game, checkout: str) -> str {
     let name = game.program

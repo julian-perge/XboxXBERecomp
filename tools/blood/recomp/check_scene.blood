@@ -17,7 +17,7 @@ pub fn drive(check: values.Check, place: recomp.check_mode.Place) -> core.record
     let stage = stage.clone()
     for one in check.visits() {
         if record.starts.len() > 0 { recomp.say("The start ${one.start}")? }
-        let driven = host.visit.drive(place.game, check, one, staging(place, one)?, mut stage, place.round, place.folder)?
+        let driven = host.visit.drive(place.game, check, one, staging(place, one)?, mut stage, place.round, place.folder, place.words)?
         record.starts.push(driven.start)
         if one.has_other_xbe { stage.wipe()? }
         if driven.ended_early is .Some(why) { recomp.say("The visit ended early: $why")? }
@@ -32,10 +32,21 @@ pub fn staging(place: recomp.check_mode.Place, visit: values.Visit) -> host.visi
     if !visit.changed.is_empty() { fail core.Problem { why: "the start ${visit.start} changes files of the start before, and its stage is a new one" } }
     let code: host.stage.Code = if visit.code is .Compiler { .Compiler } else if place.is_of_a_package { .OfThePackage } else { .Library }
     let keeps_the_defaults = visit.settings.is_empty() && launcher_script.is_some()
+    let settings = settings(place.game, visit)
+    if place.words.contains(core.ab.UNCAPPED) { settings = uncapped(settings)? }
     .Filled(host.stage.Contents {
         program: place.program.clone(), code, xbe: if visit.has_other_xbe { .Bytes(other_xbe(place.checkout)?) } else { .OfTheOwner }
-        settings: if keeps_the_defaults { .None } else { .Some(settings(place.game, visit)) }, hard_disk: if visit.hard_disk_of is .Some(mode) { .Some(hard_disk_of(place.checkout, mode)?) } else { .None }, launcher_script
+        settings: if keeps_the_defaults { .None } else { .Some(settings) }, hard_disk: if visit.hard_disk_of is .Some(mode) { .Some(hard_disk_of(place.checkout, mode)?) } else { .None }, launcher_script
     })
+}
+
+pub fn uncapped(settings: str) -> str fails { core.Problem } {
+    for key in ["fps_cap", "vsync"] {
+        let lines = [line.clone() for line in settings.lines() if line.trim().starts_with(key)]
+        let wanted = if key == "vsync" { "vsync = true" } else { "fps_cap = 60" }
+        if lines.len() != 1 || lines[0] != wanted { fail core.Problem { why: "${core.ab.UNCAPPED} replaces `$wanted`, and the settings have ${if lines.is_empty() { "no $key" } else { std.text.join(lines, " and ") }}" } }
+    }
+    settings.replace("fps_cap = 60", "fps_cap = 0").replace("vsync = true", "vsync = false")
 }
 
 priv fn other_xbe(checkout: str) -> Vec<u8> needs { std.sys.Fs } fails { core.Problem } {

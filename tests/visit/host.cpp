@@ -238,6 +238,22 @@ void Performance() {
     }
 }
 
+// The files of these names in the folder of captures turn the old code on, and each second names what it measured.
+void Turns() {
+    const fs::path folder = std::getenv("XBE_CAPTURE_DIR");
+    std::string shown = "off and off";
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        const char *state = fs::exists(folder / "no_state_dirty") ? "on" : "off", *reuse = fs::exists(folder / "no_draw_reuse") ? "on" : "off";
+        const std::string now = std::string(state) + " and " + reuse;
+        if (now != shown) Log(std::string("perf: from here XBE_NO_STATE_DIRTY is ") + state + " and XBE_NO_DRAW_REUSE is " + reuse);
+        shown = now;
+        Log("perf: 60.0 fps 16.66 ms/frame | host 3.25 (draw 2.42: assemble 0.14 bind 0.35 [check 0.08, upload 0.00] compile 0.00; clear 0.00 copy 0.00 sync 0.00 present 0.83 [swap 0.02 wait 0.00]) other 13.41");
+        Log("perf: title thread per frame: recording 1.81 ms (state 1.57), waiting 0.00 ms (0.0 waits: read-back 0.00 resource 0.00 fence 0.00 flush 0.00 copy 0.00, next frame 0.00) | read-backs waited for: 0.0 lock, 0.0 NOOVERWRITE");
+        Log("perf: per frame " + std::to_string(Draws()) + " draws (" + std::to_string(Draws()) + " raw) 105k verts 13.5 MB upload 0.0 overflow | 0 shaders 0 psos this second, 0 stand-in draws 0 waits");
+    }
+}
+
 void LoadSettings() {
     std::ifstream file("settings.toml");
     Log("Settings:");
@@ -513,7 +529,7 @@ int main(int count, char** words) {
     if (!bridge::Start(config)) return 1;
     std::thread(Frames).detach();
     std::thread(Captures).detach();
-    if (std::getenv("XBE_PERF")) std::thread(Performance).detach();
+    if (std::getenv("XBE_PERF")) std::thread(std::getenv("GAME_STEP") ? Turns : Performance).detach();
     std::streamoff read = 0;
     for (;;) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
