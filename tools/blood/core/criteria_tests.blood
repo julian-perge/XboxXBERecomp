@@ -5,6 +5,8 @@ const DRAWS: values.Limit = values.Limit { value: 550.0, direction: .AtLeast, ac
 const LIT: values.Limit = values.Limit { value: 0.5, direction: .AtLeast, accepted: .NotAccepted, limits: "light" }
 const COLOURS: values.Limit = values.Limit { value: 1000.0, direction: .AtLeast, accepted: .NotAccepted, limits: "colours" }
 const RATE: values.Limit = values.Limit { value: 0.05, direction: .Within, accepted: .NotAccepted, limits: "rate" }
+const TIME: values.Limit = values.Limit { value: 10.0, direction: .AtMost, accepted: .NotAccepted, limits: "seconds" }
+const LIMITS: Vec<values.Limit> = [FRAMES, DRAWS, LIT, COLOURS, RATE, TIME]
 
 priv fn row(id: str, judge: values.Judge) -> values.Row { values.Row { id: id.clone(), judge: judge.clone() } }
 
@@ -26,6 +28,9 @@ priv fn scene() -> values.Check {
             row("scene.cursor", .Cursor(RATE)),
             row("scene.quit", .Quit(.Code)),
             told_only(),
+            row("scene.draws_in_time", .PictureInTime { picture: "room", within: TIME }),
+            row("scene.quit_time", .Quit(.Time(TIME))),
+            row("scene.panel", .PanelTook(TIME)),
         ]
         visit: .Some(values.Visit {
             settings: "", switches: []
@@ -34,7 +39,7 @@ priv fn scene() -> values.Check {
                     .Mark { name: "load" }, .Press { button: .A, until: "loaded", again: second(), limit: second() }, .Wait { until: "no_overlay", limit: second() },
                     .Mark { name: "closed" }, .Tap { button: .A, times: 1 }, .Mark { name: "end" },
                 ] }),
-                .Frame("scene"), .AskState { name: "after", state: "message" }, .WaitForDraws { picture: "room", limits: [DRAWS], within: second() }, .Cursor, .Quit,
+                .Frame("scene"), .AskState { name: "after", state: "message" }, .WaitForDraws { picture: "room", limits: [DRAWS] }, .Cursor, .Quit,
             ]
         })
     }
@@ -48,7 +53,9 @@ priv fn game_with(linux: Vec<values.Check>, limits: Vec<values.Limit>) -> values
     }
 }
 
-priv fn faults_of(check: values.Check) -> Vec<str> { faults(game_with([check.clone()], [FRAMES, DRAWS, LIT, COLOURS, RATE])) }
+priv fn faults_of(check: values.Check) -> Vec<str> { faults(game_with([check.clone()], LIMITS)) }
+
+priv fn without_row(id: str) -> values.Check { values.Check { rows: [one.clone() for one in scene().rows if one.id != id], ..scene() } }
 
 priv fn with_row(one: values.Row) -> values.Check {
     let check = scene()
@@ -61,17 +68,30 @@ test "a table without a fault" { assert faults_of(scene()) == [] }
 test "a criterion that stands twice, or under another mode, is a fault" {
     assert faults_of(with_row(row("scene.host", .Host))) == ["Linux scene: scene.host stands twice"]
     assert faults_of(with_row(row("city.host", .Host))) == ["Linux scene: city.host does not start with the name of its mode"]
-    let twice = game_with([scene(), scene()], [FRAMES, DRAWS, LIT, COLOURS, RATE])
+    let twice = game_with([scene(), scene()], LIMITS)
     assert faults(twice).contains("Linux scene: the mode stands twice")
 }
 
 test "a mode without a criterion, and a criterion without a start, are faults" {
-    assert faults_of(values.Check { rows: [], ..scene() }) == ["Linux scene: the mode has no criterion"]
+    assert faults_of(values.Check { rows: [], visit: .None, ..scene() }) == ["Linux scene: the mode has no criterion"]
     assert faults_of(with_row(values.Row { starts: [], ..row("scene.icon", .Icon) })) == ["Linux scene: scene.icon names no start of the game"]
 }
 
 test "a row that is never judged must say so" {
     assert faults_of(with_row(values.Row { id: "scene.frames", may_skip: .None, ..told_only() })) == ["Linux scene: scene.frames is always `not run`, and its row does not allow that"]
+}
+
+test "an act that waits needs the row with its time" {
+    let cases: Vec<(str, str)> = [("scene.draws_in_time", "the picture `room`"), ("scene.quit_time", "the quit"), ("scene.cursor", "the look at the cursor"), ("scene.panel", "the panel commands")]
+    for (id, what) in cases { assert faults_of(without_row(id)) == ["Linux scene: no row limits the time of $what"] }
+    let on_the_panel = with_row(row("scene.other_panel", .PanelTook(values.Limit { value: 20.0, ..TIME })))
+    assert deadline(on_the_panel, .Panel)?.value == 10.0 && deadline(scene(), .Picture("room"))?.value == 10.0 && deadline(scene(), .Cursor)?.value == 0.05
+    assert (try deadline(scene(), .Picture("panel"))) is .Err(problem) && problem.why == "no row of the mode scene limits the time of the picture `panel`"
+}
+
+test "the row of the bridge and the start wait for the same time" {
+    let bridge: fn(f64) -> values.Game = { seconds => values.Game { run: .Some(core.judge.run()), ..game_with([with_row(row("scene.bridge", .BridgeAnswers(values.Limit { value: seconds, ..TIME })))], [FRAMES, DRAWS, LIT, COLOURS, RATE, TIME, values.Limit { value: seconds, ..TIME }]) } }
+    assert faults(bridge(1.0)) == [] && faults(bridge(2.0)) == ["Linux scene: scene.bridge allows 2 s, and a start waits 1 s"]
 }
 
 test "a limit that the game does not list is a fault" {
@@ -95,7 +115,7 @@ test "what a criterion needs must come from the visit" {
 
 test "the limits of a mode are those of its criteria and of its visit" {
     let texts = [limit.limits.clone() for limit in limits(scene())]
-    assert texts == ["draws", "light", "colours", "rate", "frames", "frames", "draws"]
+    assert texts == ["draws", "light", "colours", "rate", "frames", "frames", "seconds", "seconds", "seconds", "draws"]
     assert [limit.limits.clone() for limit in limits(values.Check { mode: .Speed, rows: [row("speed.hud", .Speed(.HudRate(RATE))), row("speed.set", .Speed(.CapSet))] })] == ["rate"]
 }
 

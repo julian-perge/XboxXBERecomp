@@ -30,7 +30,7 @@ priv fn play(longest_ms: f64) -> values.Judge {
 
 priv fn criterion(id: str, judge: values.Judge) -> values.Row { values.Row { id: id.clone(), judge: judge.clone() } }
 
-priv fn run() -> values.Run {
+pub fn run() -> values.Run {
     let second = values.Seconds { count: 1.0 }
     let frame = values.Frames { count: 1 }
     values.Run {
@@ -69,7 +69,7 @@ priv fn record_of(starts: Vec<core.record.Start>) -> core.record.Record {
 }
 
 priv fn judged(rows: Vec<values.Row>, starts: Vec<core.record.Start>) -> Judged fails { core.Problem } {
-    provide { Files([("first.log", LOG.clone()), ("second.log", LOG.replace("79.5", "9.5")), ("cut.png", "")]) } { record(game_with(rows), record_of(starts))? }
+    provide { Files([("first.log", LOG.clone()), ("second.log", LOG.replace("79.5", "9.5")), ("cut.png", "")]) } { record(game_with(rows), record_of(starts), .ThisRun)? }
 }
 
 priv fn outcomes(j: Judged) -> Vec<str> { ["${one.word} ${one.criterion}: ${one.text}" for one in j.report.record().outcomes] }
@@ -89,7 +89,7 @@ test "each criterion has its line, and the late frames are told" {
 }
 
 test "a build passes with 0 only, and one that did not run is not judged" {
-    let game = game_with([criterion("household.host", .Host), criterion("household.exit", .BuildExit)])
+    let game = game_with([criterion("household.exit", .BuildExit)])
     let cases: Vec<(Option<u64>, str)> = [
         (.Some(0), "PASS household.exit: 1 compared"),
         (.Some(7), "FAIL household.exit: ./build.sh exited 7"),
@@ -97,8 +97,8 @@ test "a build passes with 0 only, and one that did not run is not judged" {
     ]
     for (exit, wanted) in cases {
         let built = core.record.Record { build: .Some(core.record.Build { exit, xbe_sha1: .None, program: .None }), ..record_of([start("first")]) }
-        let got = provide { Files([("first.log", LOG)]) } { record(game, built)? }
-        assert outcomes(got) == ["PASS household.host: 1 compared", wanted.clone()]
+        let got = provide { Files([("first.log", LOG)]) } { record(game, built, .ThisRun)? }
+        assert outcomes(got) == [wanted.clone()]
     }
 }
 
@@ -170,8 +170,8 @@ test "a record of another game, mode or system is refused" {
     provide { Files([]) } {
         let game = game_with([criterion("household.marks", .StateMarks)])
         let of_the_game = record_of([])
-        assert (try record(game, core.record.Record { game: "Other", ..of_the_game.clone() })) is .Err(problem) && problem.why == "the record is of Other, not of Game"
-        assert (try record(game, core.record.Record { mode: .City, ..of_the_game.clone() })) is .Err(problem) && problem.why == "Game has no mode city on Linux"
-        assert (try record(game, core.record.Record { system: .Macos, ..of_the_game })) is .Err(problem) && problem.why == "Game has no mode household on macOS"
+        assert (try record(game, core.record.Record { game: "Other", ..of_the_game.clone() }, .AFolder)) is .Err(problem) && problem.why == "the record is of Other, not of Game"
+        assert (try record(game, core.record.Record { mode: .City, ..of_the_game.clone() }, .AFolder)) is .Err(problem) && problem.why == "Game has no mode city on Linux"
+        assert (try record(game, core.record.Record { system: .Macos, ..of_the_game }, .AFolder)) is .Err(problem) && problem.why == "Game has no mode household on macOS"
     }
 }

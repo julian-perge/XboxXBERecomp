@@ -22,7 +22,8 @@ namespace fs = std::filesystem;
 
 const uint32_t kPresses = 0x12000;
 const uint32_t kWidth = 160, kHeight = 120;
-const int kDraws = 585;
+const int kDraws = 585, kDrawsOfTheCity = 1170;
+const auto kBetweenTheLastTwoLooks = std::chrono::milliseconds(700);
 const auto kFrame = std::chrono::milliseconds(1);
 const auto kCapture = std::chrono::milliseconds(60);
 const auto g_start = std::chrono::steady_clock::now();
@@ -32,6 +33,7 @@ const char g_made_from[] = "made from 509866399ae1623d7f363994627acf47ea60affc";
 std::mutex g_guest;
 std::atomic<uint32_t> g_presses(0);
 std::atomic<bool> g_cursor(false), g_hangs(false);
+std::atomic<std::chrono::steady_clock::rep> g_frame_given(0);
 bool g_was_pressed = false;
 std::string g_fault;
 
@@ -103,6 +105,12 @@ void WriteBmp(const fs::path& path) {
     file.write(reinterpret_cast<char*>(pixels.data()), std::streamsize(pixels.size()));
 }
 
+int Draws() {
+    if (g_fault != "draws-its-room-late") return kDraws;
+    auto since = std::chrono::steady_clock::now().time_since_epoch() - std::chrono::steady_clock::duration(g_frame_given);
+    return g_frame_given && since > kBetweenTheLastTwoLooks ? kDraws : kDrawsOfTheCity;
+}
+
 void Captures() {
     const char* folder = std::getenv("XBE_CAPTURE_DIR");
     if (!folder) return;
@@ -114,7 +122,7 @@ void Captures() {
         fs::path capture = fs::path(folder) / name;
         fs::create_directories(capture);
         std::ofstream list(capture / "frame.txt");
-        for (int i = 0; i < kDraws; i++) list << i << " draw a\n";
+        for (int i = 0, draws = Draws(); i < draws; i++) list << i << " draw a\n";
         list.close();
         if (std::getenv("XBE_CAPTURE_PRESENT")) WriteBmp(capture / "present.bmp");
         WriteBmp(capture / "final.bmp");
@@ -126,7 +134,10 @@ void Frames() {
     for (;;) {
         std::this_thread::sleep_for(kFrame);
         if (g_hangs) continue;
-        if (bridge::FrameWanted()) bridge::DeliverFrame(Picture(), kWidth, kHeight);
+        if (bridge::FrameWanted()) {
+            g_frame_given = std::chrono::steady_clock::now().time_since_epoch().count();
+            bridge::DeliverFrame(Picture(), kWidth, kHeight);
+        }
         bridge::OnFrame();
     }
 }

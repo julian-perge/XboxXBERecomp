@@ -22,7 +22,10 @@ priv fn some_of(names: Vec<str>) -> str {
     if names.len() > SHOWN { "$shown and ${names.len() - SHOWN} more" } else { shown }
 }
 
-pub fn judge(fact: values.ProgramFact, program: core.record.Program, xbe: values.Xbe) -> core.Verdict {
+pub const FROM_A_PACKAGE: str = "--package"
+const NO_BUILD_FILES: str = "the program is of no package, and the record has no list of the files that it is linked with"
+
+pub fn judge(fact: values.ProgramFact, program: core.record.Program, xbe: values.Xbe, options: Vec<str>) -> core.Verdict {
     match fact {
         .Elf => {
             if !program.kind.starts_with("ELF 64-bit") || !is_an_executable(program.kind, ["ELF 64-bit", "executable", "x86-64"]) { return .Fail("it is not an x86-64 ELF executable: ${program.kind}") }
@@ -33,7 +36,9 @@ pub fn judge(fact: values.ProgramFact, program: core.record.Program, xbe: values
         .HoldsSha1 => held(!xbe.sha1.is_empty() && program.sha1_texts.contains(xbe.sha1), "it was not built from the XBE with SHA-1 ${xbe.sha1}"),
         .NoGameSymbols => held(program.game_symbols.is_empty(), "it holds ${program.game_symbols.len()} sub_ symbols of the game's translated code: ${some_of(program.game_symbols)}"),
         .NoGameObjects => {
-            let .Some(objects) = program.objects else { return .NotRun(values.Reason.NoBuildFilesInAPackage.text()) }
+            let .Some(objects) = program.objects else {
+                return if options.contains(FROM_A_PACKAGE) { .NotRun(values.Reason.NoBuildFilesInAPackage.text()) } else { .CouldNotJudge(NO_BUILD_FILES.clone()) }
+            }
             if objects.in_library == 0 { return .Fail("the build files name no game code in its library, so they prove nothing about the program") }
             if objects.in_program > 0 { return .Fail("it is linked with ${objects.in_program} files of the game's translated code") }
             core.Verdict.passed(objects.in_library)

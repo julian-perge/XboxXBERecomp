@@ -39,8 +39,49 @@ pub fn faults(game: values.Game) -> Vec<str> {
                 if row.judge is .LateFramesToldOnly(_) && row.may_skip != .Some(.NoLimitForLateFrames) { out.push("$mode: ${row.id} is always `not run`, and its row does not allow that") }
             }
             for limit in limits(check) { if !holds(game.limits, limit) { out.push("$mode: the limit of ${limit.text()} ${limit.limits} is not in the list of limits of the game") } }
+            for what in without_a_deadline(check) { out.push("$mode: no row limits the time of $what") }
+            if game.run is .Some(run) {
+                for row in check.rows { if row.judge is .BridgeAnswers(within) && within.value != run.pace.connect.count { out.push("$mode: ${row.id} allows ${within.text()} s, and a start waits ${values.number_text(run.pace.connect.count)} s") } }
+            }
             for want in wants(check) { if !given(check).contains(want.what) { out.push("$mode: ${want.id} needs ${want.what}, and nothing in the visit gives it") } }
         }
+    }
+    out
+}
+
+pub enum Timed { Panel, Cursor, Quit, Picture { name: str } }
+
+pub fn Timed.text(t: Timed) -> str { match t { .Panel => "the panel commands", .Cursor => A_CLOSED_PANEL.clone(), .Quit => THE_QUIT.clone(), .Picture(name) => picture_named(name) } }
+
+/// The limit by which the row of the check judges the time. The check waits as long, so both use one number.
+pub fn deadline(check: values.Check, of: Timed) -> values.Limit fails { core.Problem } {
+    for row in check.rows {
+        match (row.judge, of) {
+            (.PanelTook(within), .Panel) => return within.clone(),
+            (.Cursor(within), .Cursor) => return within.clone(),
+            (.Quit(.Time(within)), .Quit) => return within.clone(),
+            (.PictureInTime { picture, within }, .Picture(name)) => if picture == name { return within.clone() },
+            _ => {}
+        }
+    }
+    fail core.Problem { why: "no row of the mode ${check.mode.name()} limits the time of ${of.text()}" }
+}
+
+priv fn timed_by(act: values.Act) -> Vec<Timed> {
+    match act {
+        .WaitForDraws { picture, .. } => [.Picture(picture.clone())],
+        .PanelPicture(picture) => [.Panel, .Picture(picture.clone())],
+        .Cursor => [.Panel, .Cursor],
+        .Quit => [.Panel, .Quit],
+        .Measure(speed) => if speed.applied is .SettingsFile && !speed.caps.is_empty() { [.Panel] } else { [] },
+        .Walk(_) | .Frame(_) | .AskState { .. } | .PauseCaptures(_) | .Capture(_) | .DisplayRows(_) => [],
+    }
+}
+
+pub fn without_a_deadline(check: values.Check) -> Vec<str> {
+    let out: Vec<str> = []
+    for act in if check.visit is .Some(visit) { visit.acts.clone() } else { [] } {
+        for of in timed_by(act) { if (try deadline(check, of)).is_err() && !out.contains(of.text()) { out.push(of.text()) } }
     }
     out
 }
@@ -77,6 +118,7 @@ priv fn needs_of(judge: values.Judge) -> Vec<str> {
         .StateAt { name, .. } => ["the answer `$name`"],
         .Picture { picture, .. } => [picture_named(picture)],
         .PictureExists(picture) => [picture_named(picture)],
+        .PictureInTime { picture, .. } => [picture_named(picture)],
         .Draws { picture, .. } => [picture_named(picture)],
         .LateFrames { borders, .. } => borders_of(borders),
         .LateFramesLogged(borders) => borders_of(borders),
@@ -163,10 +205,13 @@ priv fn limits_of(judge: values.Judge) -> Vec<values.Limit> {
             out.push(limit.clone())
             out
         }
+        .BridgeAnswers(within) => [within.clone()],
+        .PictureInTime { within, .. } => [within.clone()],
+        .PanelTook(within) => [within.clone()],
         .Cursor(within) => [within.clone()],
         .Quit(part) => if part is .Time(limit) { [limit.clone()] } else { [] },
         .Speed(part) => limits_of_speed(part),
-        .Host | .Xbe | .BuildExit | .StageReady | .BridgeAnswers { .. } | .Walk { .. } | .StateAt { .. } | .NoCrash | .PictureExists { .. } | .StateMarks | .PanelTook { .. } | .Icon | .Later { .. } => [],
+        .Host | .Xbe | .BuildExit | .StageReady | .Walk { .. } | .StateAt { .. } | .NoCrash | .PictureExists { .. } | .StateMarks | .Icon | .Later { .. } => [],
     }
 }
 
