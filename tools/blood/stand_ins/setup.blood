@@ -47,6 +47,7 @@ priv fn plain(text: str, folder: str) -> str {
 }
 
 const FOLDER: str = "setup-cases-"
+const HOLDER_WAITS_S: i64 = 60
 
 priv fn without_folder(line: str) -> str {
     let at = line.find(FOLDER) catch { NotFound { .. } => return line.clone() }
@@ -58,6 +59,18 @@ priv fn without_folder(line: str) -> str {
 
 priv fn wait_for_the_process_that_stays(lock: str) needs { std.sys.Fs } fails { core.Problem } {
     std.sys.Fs.Lock.release(std.sys.Fs.lock_path(lock) catch { std.sys.IoError { .. } => fail core.Problem { why: "no lock at $lock" } })
+}
+
+pub fn hold_open(file: str) -> u8 needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    for _ in 0..HOLDER_WAITS_S * 200 {
+        std.sys.Clock.sleep(std.time.millis(5))
+        let held = std.sys.Fs.open(file, .Read) catch { std.sys.IoError { .. } => continue }
+        defer std.sys.Fs.close_quiet(move held)
+        while host.files.is_there(file)? { std.sys.Clock.sleep(std.time.millis(5)) }
+        std.sys.Clock.sleep(std.time.millis(500))
+        return 0
+    }
+    1
 }
 
 pub fn run(options: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
@@ -75,6 +88,7 @@ pub fn run(options: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Proc
     host.files.write("$folder/disc.iso", "a disc")?
     host.files.write("$folder/other.iso", "another disc")?
     if options.drive { let _ = host.program.must(["hdiutil", "create", "-size", "20m", "-fs", "HFS+", "-type", "SPARSE", "-volname", "stand-in", "-quiet", "$folder/drive.sparseimage"], ".", [])?; let _ = host.program.must(["hdiutil", "attach", "$folder/drive.sparseimage", "-nobrowse", "-quiet", "-mountpoint", "$folder/drive"], ".", [])? }
+    if options.drive { stand_ins.start_again(["hold-open", "$folder/drive/${stand_ins.game.FILLER}"])? }
     let fault = match options.fault { .Some(name) => name.clone(), .None => "" }
     let lock = "$folder/stays"
     let env: Vec<(str, str)> = [(stand_ins.game.FAULT, fault), (stand_ins.game.LOCK_WHILE_IT_STAYS, lock.clone())]
