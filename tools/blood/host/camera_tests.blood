@@ -1,0 +1,41 @@
+namespace host.camera
+
+const MS: i64 = 1000000
+
+test "each state of the pad has a number that the game has not seen" {
+    assert next_number(0, 7 * MS) == 7
+    assert next_number(7, 7 * MS) == 8
+    assert next_number(9, 7 * MS) == 10
+}
+
+test "the log says which state the game took" {
+    assert number_taken("input: virtual pad seq=12 buttons=dpdown") == .Some(12)
+    assert number_taken("input: virtual pad seq=x") == .None
+    assert number_taken("input: virtual pad attached, states come from /pad.txt") == .None
+}
+
+priv fn count(falls: bool) -> u64 {
+    let r = Repeats { last: 0.0 }
+    for now in [0.1f64, 0.2, 0.0, 0.1, 0.05] { r.see(now, falls) }
+    r.count
+}
+
+test "a counter that falls has a move at each fall, and another counter at each change" {
+    assert (count(true), count(false)) == (2, 5)
+}
+
+test "a turn goes away from the nearer end of the circle" {
+    assert (away_from_the_end_of_a_turn(10.0), away_from_the_end_of_a_turn(350.0)) == (1, -1)
+}
+
+test "a hold that lasted too long counts for its own time only" {
+    assert (try in_the_time_of_a_hold(12.0, values.Seconds { count: 0.5 }, 0.6)) == .Ok(10.0)
+    assert (try in_the_time_of_a_hold(12.0, values.Seconds { count: 0.5 }, 0.0)) == .Err(.Fault("the log of the game gives a hold no time"))
+}
+
+test "a hold too many ends the camera with its count" {
+    let most = values.Limit { value: 1.0, direction: .AtMost, accepted: .NotAccepted, limits: "holds" }
+    let stick = Stick { file: "pad.txt", most: .Some(most) }
+    assert (try stick.count_interruption()) == .Ok(())
+    assert (try stick.count_interruption()) == .Err(.Fault("2 interrupted camera holds"))
+}

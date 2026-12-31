@@ -1,0 +1,45 @@
+namespace host.measure
+
+priv fn s(count: f64) -> values.Seconds { values.Seconds { count } }
+
+test "each limit is set with the vsync off, and saved or applied as the game does it" {
+    assert commands(144, .SettingsFile) == ["open", "fps_cap=144", "vsync=0", "save", "close"]
+    assert commands(0, .LogLine(s(5.0))) == ["open", "fps_cap=0", "vsync=0", "apply", "close"]
+}
+
+test "the HUD clock counts over the end of an hour" {
+    let count = HudCount { turn: MINUTES_OF_AN_HOUR }
+    count.begin(10.0)
+    count.see(10.0, 58.0)
+    count.see(11.0, 59.0)
+    count.see(12.0, 1.0)
+    assert (count.advanced, count.seconds) == (3.0, 2.0)
+}
+
+test "the time of a message is no time of the HUD clock" {
+    let count = HudCount { turn: MINUTES_OF_AN_HOUR }
+    count.see(0.0, 5.0)
+    count.see(1.0, 6.0)
+    count.begin(21.0)
+    count.see(21.0, 6.0)
+    count.see(22.0, 7.0)
+    assert (count.advanced, count.seconds) == (2.0, 2.0)
+}
+
+test "a HUD clock that shows the same time for longer than its limit stands still" {
+    let count = HudCount { turn: SECONDS_OF_A_DAY }
+    count.see(0.0, 5.0)
+    count.see(1.0, 6.0)
+    count.see(3.0, 6.0)
+    assert !count.stands_still(3.0, s(2.0))
+    count.see(3.1, 6.0)
+    assert count.stands_still(3.1, s(2.0))
+}
+
+test "a HUD clock is an hour, eight other bytes, a minute and a second" {
+    let clock: Vec<u8> = [23, 0, 255, 255, 255, 255, 255, 255, 255, 255, 59, 0, 58, 0]
+    assert second_of_the_day(clock) == .Some(86398.0)
+    let wrong = clock.clone()
+    wrong[10] = 60
+    assert second_of_the_day(wrong).is_none()
+}

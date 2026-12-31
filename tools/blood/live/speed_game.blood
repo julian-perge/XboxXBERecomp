@@ -1,0 +1,110 @@
+namespace live.speed_game
+
+const SECOND: u64 = 1000000000
+const WAIT_S: u64 = 20
+const CHECKER: str = "recomp_of_the_game"
+const PAD_IS_THERE: str = "input: virtual pad attached"
+const BUILD_FILES: str = """
+    rule library
+      command = clang++ -shared $$in -o $$out
+    rule program
+      command = clang++ $$in -o $$out
+    build Game.so: library obj/x86_recomp.0.cpp.o
+    build Game: program obj/main.cpp.o
+
+    """
+
+pub struct Scene { pub folder: str, pub checkout: str, pub checker: str }
+
+pub fn build(mut place: live.place.Place, game: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    live.cxx.compile(mut place, "host", ["-pthread"], ["tests/speed/host.cpp", "runtime/bridge/bridge.cpp"])?
+    let folder = place.new_folder("game")?
+    let walks = host.files.read_text("${place.sdk}/tools/blood/stand_ins/walks.blood")?
+    host.files.write("$folder/tools/game/walks.blood", walks.replace("namespace stand_ins.walks", "namespace game.walks"))?
+    for (from_path, to_path) in [("templates/game/workspace.blood", "workspace.blood"), ("templates/game/tools/game/package.blood", "tools/game/package.blood"), ("tests/speed/$game.blood", "tools/game/values.blood"), ("tests/speed/parts.blood", "tools/game/parts.blood"), ("package.lock", "package.lock")] {
+        host.files.copy("${place.sdk}/$from_path", "$folder/$to_path")?
+    }
+    host.files.copy_folder("${place.sdk}/tools/blood", "$folder/sdk/tools/blood", "")?
+    place.must(host.program.Call { words: ["blood", "--frozen", "build", "recomp.main", "-o", live.cxx.program(place, CHECKER)], folder })?
+}
+
+priv fn state(name: str, op: str, address: str, value: u64) -> str { "[$name]\ntype = \"u32\"\naddress = $address\nop = \"$op\"\nvalue = $value\n" }
+
+priv fn states() -> str {
+    std.text.join([
+        state("title", ">=", "0x00012000", 1), state("in_play", ">=", "0x00012000", 2), state("vehicle_trip", "==", "0x00012004", 1),
+        state("trip_destination", "==", "0x00012008", 1), state("vehicle_arrived", "==", "0x0001200C", 1), state("live_dialogue", "==", "0x00012010", 1),
+    ], "\n")
+}
+
+priv fn git(folder: str, words: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let all: Vec<str> = ["git", "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "advice.addEmbeddedRepo=false"]
+    all.append_cloned(words)
+    host.program.must(all, folder, [])?.trim()
+}
+
+priv fn commit_of(folder: str) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let _ = git(folder, ["init", "--quiet", "."])?
+    let _ = git(folder, ["add", "--all", "."])?
+    let _ = git(folder, ["commit", "--quiet", "--message", "a commit"])?
+    git(folder, ["rev-parse", "HEAD"])?
+}
+
+pub fn Scene.of(place: live.place.Place, name: str) -> Scene needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = place.new_folder(name)?
+    let checkout = "$folder/checkout"
+    for (file, text) in [("sdk/sdk.cpp", "the sdk"), ("assets/default.xbe", "a made-up XBE"), ("tools/states.toml", states()), ("workspace.blood", ""), ("tools/game/values.blood", ""), (".gitignore", "/out/\n")] {
+        host.files.write("$checkout/$file", text)?
+    }
+    let sdk = commit_of("$checkout/sdk")?
+    let commit = commit_of(checkout)?
+    let built = host.ledger.build_folder(checkout)
+    host.files.copy(live.cxx.program(place, "host"), "$built/Game")?
+    host.files.write("$built/Game.so", "a library")?
+    host.files.write("$built/build.ninja", BUILD_FILES)?
+    host.files.write("$built/${core.ledger.NOTE}", "a compiler\nbuilt from commit $commit with sdk $sdk\nbuilt from a checkout without changes\n")?
+    Scene { folder, checkout, checker: live.cxx.program(place, CHECKER) }
+}
+
+pub fn Scene.program(s: Scene) -> str { "${host.ledger.build_folder(s.checkout)}/Game" }
+
+pub fn Scene.call(s: Scene, words: Vec<str>, more: Vec<(str, str)>) -> host.program.Call {
+    let all: Vec<str> = [s.checker.clone(), "check"]
+    all.append_cloned(words)
+    let env: Vec<(str, str)> = [("HOME", s.folder.clone()), ("XDG_STATE_HOME", "${s.folder}/state"), (host.turn.OWNER, "")]
+    env.append_cloned(more)
+    host.program.Call { words: all, folder: s.checkout.clone(), env, limit_s: 180 }
+}
+
+pub fn shown(ended: host.program.Ended) -> str { std.text.fmt_quoted("${ended.stdout}${ended.stderr}") }
+
+pub fn wrong_lines(ended: host.program.Ended) -> str {
+    std.text.join([line.clone() for line in ended.stdout.lines() if line.starts_with("FAIL ") || line.starts_with("COULD NOT JUDGE ")], "; ")
+}
+
+pub fn has_line(ended: host.program.Ended, start: str, has: str) -> bool {
+    for line in ended.stdout.lines() { if line.starts_with(start) && line.contains(has) { return true } }
+    false
+}
+
+pub linear struct Game { priv child: std.sys.IoChild, pub pid: u64 }
+
+pub fn Scene.start_game(s: Scene, name: str, env: Vec<(str, str)>) -> Game needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = "${s.folder}/$name"
+    host.files.make_folder(folder)?
+    let all: Vec<(str, str)> = [("HOME", s.folder.clone()), ("XBE_BRIDGE", "1"), ("XBE_VIRTUAL_PAD", "pad.txt"), ("STAND_IN_PLAYS", "1")]
+    all.append_cloned(env)
+    let child = host.program.in_background(host.program.Call { words: [s.program()], folder: folder.clone(), env: all }, "$folder/run.log")?
+    let until = std.sys.Clock.now() + WAIT_S * SECOND
+    while !(host.files.read_text("$folder/run.log") ?? "").contains(PAD_IS_THERE) {
+        if std.sys.Clock.now() > until { child.abort(); fail core.Problem { why: "the stand-in game $name did not start" } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    let pid = child.pid().to_u64()
+    Game { child, pid }
+}
+
+pub fn Game.end(move g: Game) needs { std.sys.Process } {
+    let Game { child, pid: _ } = move g
+    child.abort()
+}

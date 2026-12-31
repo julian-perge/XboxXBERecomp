@@ -5,6 +5,7 @@ const SECOND: u64 = 1000000000
 const BETWEEN_TWO_LOOKS: u64 = SECOND / 10
 const NO_LIMIT_FOR_WALKS: str = "no limit is accepted for the walks of a round on this system"
 
+@derive(Copy)
 pub struct Ended { mode: values.Mode, exit: u8 }
 
 pub fn modes_of(game: values.Game) -> Vec<values.Mode> fails { cli.Usage } {
@@ -46,8 +47,6 @@ priv fn words_of(mode: values.Mode, options: recomp.check_mode.Options) -> Vec<s
     words
 }
 
-priv fn number(signal: std.sys.Signal) -> u8 { match signal { .Hup => 1, .Int => 2, .Quit => 3, .Usr1 => 10, .Usr2 => 12, .Term => 15 } }
-
 priv fn wait_for(mut child: std.sys.IoChild, mut signals: std.sys.SignalWatcher) -> u8 needs { std.sys.Process, std.sys.Signals } fails { core.run.Broken } {
     let asked_by: Option<u8> = .None
     loop {
@@ -58,8 +57,9 @@ priv fn wait_for(mut child: std.sys.IoChild, mut signals: std.sys.SignalWatcher)
         }
         let seen = std.sys.Signals.wait(signals, .Some(BETWEEN_TWO_LOOKS)) catch { std.sys.IoError { .. } => fail core.run.Broken.Problem("this system tells the check of no signal") }
         if seen is .Some(signal) && asked_by.is_none() {
-            asked_by = .Some(number(signal))
-            std.sys.Process.kill(child.pid().to_u64(), number(signal).to_i32()) ?? ()
+            let number = recomp.check_speed.number(signal)
+            asked_by = .Some(number)
+            std.sys.Process.kill(child.pid().to_u64(), number.to_i32()) ?? ()
         }
     }
 }
@@ -96,7 +96,7 @@ priv fn in_turn(game: values.Game, checkout: str, modes: Vec<values.Mode>, optio
     judge(game, modes, ended, host.walker.Round.of(.None, walks).walks()?.len())
 }
 
-pub fn run(options: recomp.check_mode.Options) -> core.Report needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, core.Problem, core.run.Interrupted } {
+pub fn run(options: recomp.check_mode.Options) -> core.Report needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, core.Problem, core.run.Interrupted } {
     if options.replay.is_some() { fail cli.refuse("check all starts each mode, so it takes no --replay. Judge a kept record with the mode that wrote it") }
     if options.package.is_some() { fail cli.refuse("check all builds the program that it judges, so it takes no --package") }
     if options.again is .Some(why) && why.trim().is_empty() { fail cli.refuse("--again needs a reason, which goes into the ledger") }

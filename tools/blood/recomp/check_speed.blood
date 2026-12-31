@@ -76,7 +76,7 @@ pub fn judge(j: Job, seen: Seen, base: Option<core.record.CameraAtCap>, program:
 
 priv linear struct Beside { signals: std.sys.SignalWatcher, watch: host.turn.Watch }
 
-priv fn number(signal: std.sys.Signal) -> u8 { match signal { .Hup => 1, .Int => 2, .Quit => 3, .Usr1 => 10, .Usr2 => 12, .Term => 15 } }
+pub fn number(signal: std.sys.Signal) -> u8 { match signal { .Hup => 1, .Int => 2, .Quit => 3, .Usr1 => 10, .Usr2 => 12, .Term => 15 } }
 
 priv fn Beside.rest(mut b: Beside, pid: u64, pause: host.meter.Pause) -> Result<(), host.meter.Halt> needs { host.system.System, std.sys.Clock, std.sys.Signals } {
     let time = if pause is .Rest(long) {
@@ -93,8 +93,7 @@ priv fn states(game: values.Game, message: values.Message) -> str needs { std.sy
     host.bridge.states_file() catch { refusal => fail core.Problem { why: refusal.why } }
 }
 
-priv fn measure(j: Job, pid: u64, m: host.meter.Meter, mut b: Beside) -> (core.record.CameraAtCap, u64) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { host.meter.Halt } {
-    let m = m.clone()
+priv fn measure(j: Job, pid: u64, mut m: host.meter.Meter, mut b: Beside) -> (core.record.CameraAtCap, u64) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { host.meter.Halt } {
     let log = host.camera.log_of(m, { pause => b.rest(pid, pause) })?
     let stick = host.camera.Stick.of(log, host.camera.most_interruptions([j.check.clone()]))?
     let one = host.camera.measure(j.camera, j.speed.message, 0, mut stick, mut m, { pause => b.rest(pid, pause) })?
@@ -106,7 +105,7 @@ priv fn in_turn(game: values.Game, j: Job, pid: u64) -> Seen needs { host.system
     let m = host.meter.Meter.of(found.session, states(game, j.speed.message)?, std.sys.Clock.now())
     let signals = std.sys.Signals.open([.Term, .Hup, .Int]) catch { std.sys.IoError { .. } => fail core.Problem { why: "this system tells the check of no signal" } }
     let beside = Beside { signals, watch: host.turn.Watch.begin(game.program) }
-    let done = try measure(j, pid, m, mut beside)
+    let done = try measure(j, pid, mut m, mut beside)
     let Beside { signals, watch } = move beside
     std.sys.Signals.close(move signals) ?? ()
     let disturbed = watch.end()
