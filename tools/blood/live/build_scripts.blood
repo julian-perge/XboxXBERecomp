@@ -1,0 +1,212 @@
+namespace live.build_scripts
+
+pub struct Game { pub repo: str, pub commit_with_old_script: str, pub program: str, pub title: str, pub config_rule: str }
+
+pub const BUSTIN_OUT: Game = Game { repo: "bustinout-recomp", commit_with_old_script: "fc276862fa595e21b26fb2fbf60e5c4d8b5b99fe", program: "SimsBustinOut", title: "The Sims: Bustin' Out", config_rule: "keep" }
+pub const URBZ: Game = Game { repo: "urbz-recomp", commit_with_old_script: "c9c00ad45f930f6b4667f8bbfde45de7016f4e12", program: "Urbz", title: "The Urbz: Sims in the City", config_rule: "keep" }
+pub const TEMPLATE: Game = Game { repo: "XboxXBERecomp", commit_with_old_script: "759443caa983f910710c794b55b5629fff67248e", program: "Game", title: "Game Title", config_rule: "symbols" }
+
+pub fn games() -> Vec<Game> { [BUSTIN_OUT, URBZ, TEMPLATE] }
+
+pub fn Game.is_template(g: Game) -> bool { g.repo == host.checkout.SDK }
+
+pub struct WantedChange { pub old: str, pub new: str }
+
+const WITH_SYMBOLS: str = "[xbe]\npartitions = 128\n[symbols]\nD3D_SetRenderState = 0x1000\n"
+const WITHOUT_SYMBOLS: str = "[xbe]\npartitions = 128\n# [symbols]\n"
+
+pub struct Case {
+    pub name: str
+    pub config: Option<str> = .Some(WITH_SYMBOLS)
+    pub from_elsewhere: bool = false
+    pub args: Vec<str> = []
+    pub env: Vec<(str, str)> = []
+    pub files: Vec<(str, str)> = []
+    pub without: Vec<str> = []
+    pub failing_call: str = ""
+    pub for_every_game: bool = false
+}
+
+pub fn Case.runs_for(c: Case, game: Game) -> bool { c.for_every_game || game.repo != URBZ.repo }
+
+pub fn compare_the_names_of_urbz(place: live.place.Place, mut c: live.checks.Checks, name: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let renamed = old_script(place, BUSTIN_OUT, name)?.replace(BUSTIN_OUT.title, URBZ.title).replace(BUSTIN_OUT.program, URBZ.program)
+    c.that(old_script(place, URBZ, name)? == renamed, "the old $name of ${URBZ.program} is more than the one of ${BUSTIN_OUT.program} with other names, so it needs every case")
+}
+
+pub fn cases(cmake: str, ninja: str) -> Vec<Case> {
+    [
+        Case { name: "no config", config: .None, for_every_game: true },
+        Case { name: "a config with symbols", for_every_game: true },
+        Case { name: "a config without symbols", config: .Some(WITHOUT_SYMBOLS), for_every_game: true },
+        Case { name: "no config, from elsewhere", config: .None, from_elsewhere: true, for_every_game: true },
+        Case { name: "a config with symbols, from elsewhere", from_elsewhere: true, for_every_game: true },
+        Case { name: "a config without symbols, from elsewhere", config: .Some(WITHOUT_SYMBOLS), from_elsewhere: true, for_every_game: true },
+        Case { name: "no XBE", without: ["game/assets/default.xbe"] },
+        Case { name: "no ninja", without: [ninja.clone()] },
+        Case { name: "no cmake and no ninja", without: [cmake.clone(), ninja.clone()] },
+        Case { name: "the configure step fails", config: .None, failing_call: "cmake [--preset]" },
+        Case { name: "xbe_symbols does not build", config: .None, failing_call: "cmake [--build]" },
+        Case { name: "xbe_symbols fails", config: .None, failing_call: "xbe_symbols" },
+        Case { name: "the game code does not build", failing_call: "cmake [--build]" },
+    ]
+}
+
+pub struct Run { pub folder: str, pub stand_in: str, pub sdk: str }
+
+const FOLDER_WITH_A_SPACE: str = "my games"
+
+pub fn Run.of(place: live.place.Place) -> Run needs { std.sys.Fs } fails { core.Problem } {
+    Run { folder: place.new_folder(FOLDER_WITH_A_SPACE)?, stand_in: live.cxx.program(place, "stand_in"), sdk: place.sdk.clone() }
+}
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let without_dlls_of_the_compiler: Vec<str> = if std.os.target() is .Windows { ["-static"] } else { [] }
+    live.cxx.compile(mut place, "stand_in", without_dlls_of_the_compiler, ["tests/build_sh/stand_in.cpp"])?
+}
+
+pub struct OldRun { pub name: str, pub case: Case, pub script: str }
+
+@derive(std.Json)
+pub struct OldResults { runs: Vec<OldResult> }
+
+@derive(std.Json)
+priv struct OldResult { name: str, did: Did }
+
+const OLD_RESULTS: str = "old.json"
+
+priv fn old_results(place: live.place.Place, own_test: str) -> live.built.Product needs { std.sys.Fs } fails { core.Problem } {
+    let sources = [ text_of(std.path.join(place.sdk, "tools/blood/live/$name.blood"))? for name in ["build_scripts", "own/$own_test"] ]
+    live.built.Product { command: sources, folder: place.out.clone(), names: [OLD_RESULTS] }
+}
+
+pub fn has_old_results(place: live.place.Place, own_test: str) -> bool needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    live.built.take(place, live.built.Tree.of(place)?, old_results(place, own_test)?)?
+}
+
+pub fn keep_old_results(place: live.place.Place, own_test: str, all: Vec<(str, Did)>) needs { std.sys.Fs } fails { core.Problem } {
+    let runs = [ OldResult { name: name.clone(), did: did.clone() } for (name, did) in all ]
+    host.files.write(std.path.join(place.out, OLD_RESULTS), std.json.encode(OldResults { runs }))?
+    live.built.keep(place, live.built.Tree.of(place)?, old_results(place, own_test)?)?
+}
+
+pub fn OldResults.read(place: live.place.Place) -> OldResults needs { std.sys.Fs } fails { core.Problem } {
+    std.json.decode<OldResults>(host.files.read_text(std.path.join(place.out, OLD_RESULTS))?) catch {
+        std.json.Bad { .. } => fail core.Problem { why: "$OLD_RESULTS holds no results of the old scripts" },
+        core.Problem { why } => fail core.Problem { why: why.clone() },
+    }
+}
+
+pub fn OldResults.of(all: OldResults, name: str) -> Did fails { core.Problem } {
+    for one in all.runs { if one.name == name { return one.did.clone() } }
+    fail core.Problem { why: "the old scripts did not run for `$name`" }
+}
+
+pub fn old_script(place: live.place.Place, game: Game, name: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let commits_of_compare = std.path.join(std.sys.Env.var_non_empty(live.place.BUILT) ?? place.sdk, "out/compare")
+    let folder = if game.is_template() {
+        std.path.join(host.checkout.at(game.repo, game.commit_with_old_script, commits_of_compare)?, "templates/game")
+    } else {
+        host.checkout.game_at(game.repo, game.commit_with_old_script, commits_of_compare)?
+    }
+    text_of(std.path.join(folder, name))?
+}
+
+pub fn changed(script: str, change: WantedChange) -> str fails { core.Problem } {
+    let count = script.split(change.old).len() - 1
+    if count != 1 { fail core.Problem { why: "the old script has `${change.old.trim()}` $count times, not once" } }
+    script.replace(change.old, change.new)
+}
+
+pub fn caller(place: live.place.Place, game: Game, name: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let out = text_of(std.path.join(place.sdk, "templates/game/$name"))?
+    let values: Vec<(str, str, str)> = [
+        ("GAME_EXE", TEMPLATE.program.clone(), game.program.clone()), ("GAME_TITLE", TEMPLATE.title.clone(), game.title.clone()),
+        ("CONFIG_RULE", TEMPLATE.config_rule.clone(), game.config_rule.clone()),
+    ]
+    for (key, old, new) in values {
+        out = out.replace("$key=\"$old\"", "$key=\"$new\"").replace("\"$key=$old\"", "\"$key=$new\"")
+    }
+    out
+}
+
+priv fn text_of(path: str) -> str needs { std.sys.Fs } fails { core.Problem } { host.files.read_text(path)?.replace("\r\n", "\n") }
+
+pub fn write_with_line_ends_of_its_shell(path: str, text: str) needs { std.sys.Fs } fails { core.Problem } {
+    host.files.write(path, if path.ends_with(".bat") { text.replace("\n", "\r\n") } else { text.clone() })?
+}
+
+pub fn put_missing_stand_ins(run: Run, folder: str, names: Vec<str>) needs { std.sys.Fs } fails { core.Problem } {
+    for name in names {
+        let path = "${run.folder}/$folder/${live.cxx.file_name(name)}"
+        if !host.files.is_there(path)? { host.files.copy(run.stand_in, path)? }
+    }
+}
+
+pub fn path_with(folder: str) -> str needs { std.sys.Env } {
+    let rest = std.sys.Env.var("PATH") ?? ""
+    if std.os.target() is .Windows { "${live.place.native(folder)};$rest" } else { "$folder:$rest" }
+}
+
+pub fn lay_out(run: Run, case: Case, name: str, script: str) needs { std.sys.Fs } fails { core.Problem } {
+    let game = "${run.folder}/game"
+    host.files.remove(game)?
+    host.files.write("$game/assets/default.xbe", "a made-up XBE")?
+    host.files.write("$game/sdk/cmake/XbeRecomp.cmake", "a made-up SDK")?
+    write_with_line_ends_of_its_shell("$game/sdk/$name", text_of(std.path.join(run.sdk, name))?)?
+    write_with_line_ends_of_its_shell("$game/$name", script)?
+    if case.config is .Some(text) { host.files.write("$game/config/game.toml", text)? }
+    host.files.make_folder("${run.folder}/elsewhere")?
+    for (path, text) in case.files { host.files.write("${run.folder}/$path", text)? }
+    for path in case.without { host.files.remove("${run.folder}/$path")? }
+}
+
+@derive(std.Json)
+pub struct Did { pub exit: u64, pub stdout: str, pub stderr: str, pub calls: str, pub config: str }
+
+pub fn start(run: Run, case: Case, words: Vec<str>, env: Vec<(str, str)>) -> Did needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = "${run.folder}/${if case.from_elsewhere { "elsewhere" } else { "game" }}"
+    let all = env.clone()
+    all.append_cloned(case.env)
+    all.push(("STAND_IN_FAILS", case.failing_call.clone()))
+    let ended = match host.program.start(host.program.Call { words: words.clone(), folder, env: all, limit_s: 300 })? {
+        .NoExitCode(why) => fail core.Problem { why: why.clone() },
+        .Ended(ended) => ended.clone(),
+    }
+    let (calls, config) = ("${run.folder}/game/calls.txt", "${run.folder}/game/config/game.toml")
+    Did {
+        exit: ended.exit,
+        stdout: without_folder(run, ended.stdout),
+        stderr: without_folder(run, ended.stderr),
+        calls: if host.files.is_there(calls)? { without_folder(run, text_of(calls)?) } else { "" },
+        config: if host.files.is_there(config)? { text_of(config)? } else { "no file" },
+    }
+}
+
+priv fn as_msys2_writes(path: str) -> str {
+    let drive = path[..1].clone()
+    "/${std.text.ascii_lower_str(drive)}${path[2..]}"
+}
+
+priv fn without_folder(run: Run, text: str) -> str {
+    let out = text.replace(live.place.native(run.folder), "{run}").replace(run.folder, "{run}")
+    if std.os.target() is .Windows { out.replace(as_msys2_writes(run.folder), "{run}") } else { out }
+}
+
+pub fn compare(mut c: live.checks.Checks, name: str, got: Did, want: Did) {
+    c.that(got.exit == want.exit, "$name: exit code ${got.exit}, not ${want.exit}: ${got.stderr.trim()}")
+    c.equal("$name: calls", got.calls, want.calls)
+    c.equal("$name: config", got.config, want.config)
+    c.equal("$name: stdout", got.stdout, want.stdout)
+    c.equal("$name: stderr", got.stderr, want.stderr)
+}
+
+pub fn builds_without_a_config(mut c: live.checks.Checks, name: str, got: Did) {
+    let calls = [line.clone() for line in got.calls.lines() if line.starts_with("cmake ") || line.starts_with("xbe_symbols ")]
+    c.that(got.exit == 0 && calls.len() == 4 && got.config.contains("[symbols]"), "$name: a build without a config ends with ${got.exit}, makes ${calls.len()} calls and writes ${std.text.fmt_quoted(got.config)}: ${std.text.fmt_quoted("${got.stdout}${got.stderr}")}")
+}
+
+pub fn stops_before_the_first_call(mut c: live.checks.Checks, name: str, got: Did, said: str) {
+    let printed = "${got.stdout}${got.stderr}"
+    c.that(got.exit == 1 && got.calls.is_empty() && printed.contains(said), "$name: exit code ${got.exit}, starts ${std.text.fmt_quoted(got.calls)}, prints ${std.text.fmt_quoted(printed)}")
+}

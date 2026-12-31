@@ -1,7 +1,8 @@
-/// Files and folders, with a sentence for each failure.
 namespace host.files
 
-priv fn problem(e: std.sys.IoError) -> core.Problem { core.Problem { why: "${e.path}: ${reason(e.kind)}" } }
+const PART: u64 = 1048576
+
+pub fn problem(e: std.sys.IoError) -> core.Problem { core.Problem { why: "${e.path}: ${reason(e.kind)}" } }
 
 priv fn reason(kind: std.sys.IoKind) -> str {
     match kind {
@@ -15,8 +16,40 @@ priv fn reason(kind: std.sys.IoKind) -> str {
     }
 }
 
-pub fn is_there(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+pub fn parent(path: str) -> str {
+    let folder = std.path.parent_in(std.path.host_flavor(), path) ?? ""
+    if folder.is_empty() { "." } else { folder }
+}
+
+pub fn is_there(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } { followed(path)?.is_some() }
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } { followed(path)? is .Some(stat) && stat.kind is .File }
+
+pub fn is_taken(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
     std.sys.Fs.exists(path) catch { e => fail problem(e) }
+}
+
+priv fn followed(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { core.Problem } {
+    try { .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?) } catch {
+        std.sys.IoError { kind: .NotFound | .NotDir, .. } => .None,
+        std.sys.IoError { kind: .Other(code), .. } if code == std.os.ELOOP => .None,
+        e => fail problem(e),
+    }
+}
+
+pub fn real_path(root: str, path: str) -> Option<str> needs { std.sys.Fs } fails { core.Problem } {
+    let at = if path.starts_with("/") { "/" } else { root.clone() }
+    for part in path.split("/") {
+        at = match part {
+            "" | "." => at,
+            ".." => std.path.parent(at) ?? at,
+            _ => {
+                let next = std.path.join(at, part)
+                absolute(next) catch { core.Problem { .. } => next }
+            }
+        }
+    }
+    if is_there(at)? { .Some(at) } else { .None }
 }
 
 pub fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { core.Problem } {
@@ -30,28 +63,31 @@ pub fn read_text(path: str) -> str needs { std.sys.Fs } fails { core.Problem } {
     }
 }
 
-/// Writes the file in place and makes its folder.
 pub fn write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { core.Problem } {
     try {
-        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        std.sys.Fs.make_dir_all(parent(path))?
         let file = std.sys.Fs.open(path, .Truncate)?
         defer std.sys.Fs.close_quiet(move file)
         std.sys.Fs.write_all(file, bytes)?
     } catch { e => fail problem(e) }
 }
 
+pub fn link_target(path: str) -> Option<str> needs { std.sys.Fs } { (try std.sys.Fs.read_link(path)).ok() }
+
+pub fn link(path: str, to: str) needs { std.sys.Fs } fails { core.Problem } {
+    make_folder(parent(path))?
+    std.sys.Fs.symlink(to, path) catch { e => fail problem(e) }
+}
+
 pub fn make_folder(path: str) needs { std.sys.Fs } fails { core.Problem } {
     std.sys.Fs.make_dir_all(path) catch { e => fail problem(e) }
 }
 
-/// The names in a folder, sorted. A folder that is not there has none.
 pub fn names(folder: str) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
     if !is_there(folder)? { return [] }
     [entry.name.clone() for entry in std.sys.Fs.list(folder) catch { e => fail problem(e) }]
 }
 
-/// The paths of all files below a folder, relative to it and with `/`. Hidden files count, and a linked folder is not
-/// entered. A folder that is not there has none.
 pub fn below(folder: str) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
     let out: Vec<str> = []
     for entry in std.sys.Fs.list(folder) catch { std.sys.IoError { kind: .NotFound, .. } => [], e => fail problem(e) } {
@@ -68,7 +104,50 @@ pub fn stat(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { core.Problem
     std.sys.Fs.stat(path) catch { e => fail problem(e) }
 }
 
-/// Removes a folder with all that is in it. A link in it is removed and not followed.
+pub fn size_behind(path: str) -> Option<u64> needs { std.sys.Fs } fails { core.Problem } { followed(path)?.map { move stat => stat.len } }
+
+const PROBE_NAMES: u64 = 64
+
+pub fn has_case(folder: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    make_folder(folder)?
+    let (pid, seed) = std.sys.Fs.temp_seed("Case")
+    for n in 0..PROBE_NAMES {
+        let nonce = std.u64.wrapping_add(seed, n)
+        let probe = std.path.join(folder, std.os.temp_name("", "Case", pid, nonce))
+        let other_case = std.path.join(folder, std.os.temp_name("", "case", pid, nonce))
+        if is_taken(other_case)? { continue }
+        std.sys.Fs.create_dir(probe) catch { std.sys.IoError { kind: .Exists, .. } => continue, e => fail problem(e) }
+        let same = try is_taken(other_case)
+        std.sys.Fs.remove(probe) catch { e => fail problem(e) }
+        return !same?
+    }
+    fail core.Problem { why: "$folder: no free name for a new folder in it" }
+}
+
+pub struct Parts { pub bytes: std.bytes.Bytes, at: u64, left: u64 }
+
+pub fn Parts.of(at: u64, size: u64) -> Parts { Parts { bytes: std.bytes.Bytes.new(), at, left: size } }
+
+pub fn Parts.next(mut p: Parts, file: std.os.Fd) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    p.bytes.clear()
+    if p.left == 0 { return false }
+    let got = std.sys.Fs.read_at(file, p.at, std.num.min(PART, p.left), mut p.bytes)?
+    p.at += got
+    p.left -= got
+    got > 0
+}
+
+pub fn sha256(path: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let sum = std.crypto.Sha256.new()
+    try {
+        let file = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move file)
+        let parts = Parts.of(0, std.sys.MAX_FILE_LEN)
+        while parts.next(file)? { sum.update(parts.bytes) }
+    } catch { std.sys.IoError { kind, .. } => fail problem(std.sys.IoError { kind, path: path.clone() }) }
+    std.enc.hex_str(sum.finish())
+}
+
 pub fn remove(folder: str) needs { std.sys.Fs } fails { core.Problem } {
     std.sys.Fs.remove_tree(folder) catch { e => fail problem(e) }
 }
@@ -77,8 +156,63 @@ pub fn rename(from_path: str, to_path: str) needs { std.sys.Fs } fails { core.Pr
     std.sys.Fs.rename(from_path, to_path) catch { e => fail problem(e) }
 }
 
-/// The absolute path, with `/` on every system.
 pub fn absolute(path: str) -> str needs { std.sys.Fs } fails { core.Problem } {
     let full = std.sys.Fs.resolve(path) catch { e => fail problem(e) }
     if std.os.target() is .Windows { full.replace("\\", "/") } else { full }
+}
+
+pub fn absolute_without_following_links(path: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let here = std.sys.Fs.resolve(".") catch { e => fail problem(e) }
+    let flavor = std.path.host_flavor()
+    std.path.normalize_in(flavor, std.path.anchor_in(flavor, here, path))
+}
+
+pub fn name(path: str) -> str { std.path.file_name_in(std.path.host_flavor(), path) ?? path }
+
+pub fn set_modified(path: str, seconds: i64) needs { std.sys.Fs } fails { core.Problem } {
+    let time = std.sys.FileTime.At { value: std.time.Timestamp { ns: 0 } }
+    std.sys.Fs.set_times(path, time, time) catch { e => fail problem(e) }
+}
+
+pub fn copy(from_path: str, to_path: str) needs { std.sys.Fs } fails { core.Problem } {
+    make_folder(parent(to_path))?
+    let _ = std.sys.Fs.copy_file(from_path, to_path) catch { e => fail problem(e) }
+}
+
+pub fn append(path: str, bytes: [u8]) needs { std.sys.Fs } fails { core.Problem } {
+    try {
+        let file = std.sys.Fs.open(path, .Append)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.write_all(file, bytes)?
+    } catch { e => fail problem(e) }
+}
+
+pub fn remove_file(path: str) needs { std.sys.Fs } fails { core.Problem } {
+    if is_taken(path)? { std.sys.Fs.remove(path) catch { e => fail problem(e) } }
+}
+
+pub fn copy_with_time(from_path: str, to_path: str) needs { std.sys.Fs } fails { core.Problem } {
+    copy(from_path, to_path)?
+    let time = std.sys.FileTime.At { value: stat(from_path)?.modified }
+    std.sys.Fs.set_times(to_path, time, time) catch { e => fail problem(e) }
+}
+
+pub fn copy_folder(from_path: str, to_path: str, except: str) needs { std.sys.Fs } fails { core.Problem } {
+    make_folder(to_path)?
+    for name in names(from_path)? {
+        if name == except { continue }
+        let (source, target) = (std.path.join(from_path, name), std.path.join(to_path, name))
+        if stat(source)?.kind is .Dir { copy_folder(source, target, except)? } else { copy_with_time(source, target)? }
+    }
+}
+
+pub fn copy_start(from_path: str, to_path: str, longest: u64) needs { std.sys.Fs } fails { core.Problem } {
+    try {
+        let source = std.sys.Fs.open(from_path, .Read)?
+        defer std.sys.Fs.close_quiet(move source)
+        let target = std.sys.Fs.open(to_path, .Truncate)?
+        defer std.sys.Fs.close_quiet(move target)
+        let parts = Parts.of(0, longest)
+        while parts.next(source)? { std.sys.Fs.write_all(target, parts.bytes)? }
+    } catch { e => fail problem(e) }
 }

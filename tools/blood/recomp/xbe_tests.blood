@@ -6,8 +6,7 @@ test "a config stands on the layout of its XDK and on its includes, which stand 
         host.files.write("config/deep/most.toml", "[symbols]\nfrom_most = 4\nshared = 4\n")?
         host.files.write("config/more.toml", "includes = [\"deep/most.toml\"]\n[symbols]\nfrom_more = 2\nshared = 2\n")?
         host.files.write("config/game.toml", "includes = [\"more.toml\"]\n[xbe]\nxdk = 5558\n[symbols]\nown = 3\nshared = 3\n")?
-        let config = core.xbe_config.Config.new()
-        add_config(mut config, "config/game.toml", "xdk")?
+        let config = config_of("config/game.toml", .Some("xdk"))?
         assert config.keys("symbols") == ["from_xdk", "shared", "from_most", "from_more", "own"]
         assert core.xbe_config.number(config.values("symbols")[1], "shared")? == 3
     }
@@ -16,8 +15,38 @@ test "a config stands on the layout of its XDK and on its includes, which stand 
 test "a config that is no TOML gives its path and line" {
     provide { std.sys.MemFs } {
         host.files.write("config/game.toml", "[xbe]\npath = \n")?
-        let config = core.xbe_config.Config.new()
-        assert (try add_config(mut config, "config/game.toml", "xdk")) is .Err(core.Problem { why }) && why.starts_with("config/game.toml:2: ")
+        assert (try config_of("config/game.toml", .Some("xdk"))) is .Err(core.Problem { why }) && why.starts_with("config/game.toml:2: ")
+    }
+}
+
+test "a file that two configs include is read twice, because that is no circle" {
+    provide { std.sys.MemFs } {
+        host.files.write("config/game.toml", "includes = [\"a.toml\", \"b.toml\", \"deep/game.toml\"]\n")?
+        for name in ["a", "b"] { host.files.write("config/$name.toml", "includes = [\"shared.toml\"]\n[symbols]\n$name = 1\n")? }
+        host.files.write("config/shared.toml", "[[hook]]\nat = 1\n")?
+        host.files.write("config/deep/game.toml", "[symbols]\nof_the_same_name = 1\n")?
+        let config = config_of("config/game.toml", .None)?
+        assert config.items("hook").len() == 2
+        assert config.keys("symbols") == ["a", "b", "of_the_same_name"]
+    }
+}
+
+priv fn circle_from(path: str) -> str needs { std.sys.Fs } {
+    let .Err(core.Problem { why }) = (try config_of(path, .Some("xdk"))) else { return "no circle" }
+    why.replace("these configs include each other in a circle: ", "")
+}
+
+test "a circle of includes names its files, and not the config that leads into it" {
+    provide { std.sys.MemFs } {
+        host.files.write("config/itself.toml", "includes = [\"itself.toml\"]\n")?
+        host.files.write("config/game.toml", "includes = [\"a.toml\"]\n")?
+        host.files.write("config/a.toml", "includes = [\"deep/b.toml\"]\n")?
+        host.files.write("config/deep/b.toml", "includes = [\"../a.toml\"]\n")?
+        host.files.write("config/layout.toml", "[xbe]\nxdk = 5558\n")?
+        host.files.write("xdk/5558/layout.toml", "[xbe]\nxdk = 5558\n")?
+        assert circle_from("config/itself.toml") == "config/itself.toml, config/itself.toml"
+        assert circle_from("config/game.toml") == "config/a.toml, config/deep/b.toml, config/a.toml"
+        assert circle_from("config/layout.toml") == "xdk/5558/layout.toml, xdk/5558/layout.toml"
     }
 }
 

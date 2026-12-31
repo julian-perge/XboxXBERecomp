@@ -1,0 +1,47 @@
+namespace live.own.launcher
+
+const CASES: str = "tests/launcher/release-file-cases.json"
+const MANIFESTS: str = "tests/launcher/manifests"
+const SCHEMA: str = "tools/launcher/recomplauncher.schema.json"
+const SYSTEMS: [str; 3] = ["windows", "linux", "macos"]
+
+priv fn json(place: live.place.Place, file: str) -> std.json.Value needs { std.sys.Fs } fails { core.Problem } {
+    let text = host.files.read_text(std.path.join(place.sdk, file))?
+    std.json.Value.parse(text) catch { std.json.Bad { at, .. } => fail core.Problem { why: "$file is no JSON at byte $at" } }
+}
+
+priv fn cases_of_the_launcher(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Fs } fails { core.Problem } {
+    let cases = core.json.items(core.json.field(json(place, CASES)?, "cases"))
+    c.that(!cases.is_empty(), "$CASES has no case")
+    for case in cases {
+        let system = core.release_file.System.named(core.json.field(case, "system").as_str() ?? "")?
+        let picked = core.release_file.pick(core.json.texts(core.json.field(case, "files")), system, core.json.field(case, "pattern").as_str())?
+        c.equal("${core.json.field(case, "name").as_str() ?? ""} on ${system.name()}", picked ?? "no file", core.json.field(case, "picks").as_str() ?? "no file")
+    }
+}
+
+priv fn names_of_both_games(mut c: live.checks.Checks) fails { core.Problem } {
+    for start in ["SimsBustinOut-v0.1.0-jp.4", "Urbz-v0.6.0-jp.3"] {
+        let names: Vec<str> = ["$start-windows-x64.zip", "$start-linux-x64.tar.zst", "$start-macos-arm64.zip"]
+        let release = names.clone()
+        release.push("SHA256SUMS.txt")
+        for i in 0..SYSTEMS.len() { c.equal("$start on ${SYSTEMS[i]}", core.release_file.pick(release, core.release_file.System.named(SYSTEMS[i])?, .None)? ?? "no file", names[i]) }
+        c.equal("$start without a package for macOS", core.release_file.pick(names.slice(0, 2), .MacOs, .None)? ?? "no file", "no file")
+    }
+}
+
+priv fn manifests_of_both_games(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Fs } fails { core.Problem } {
+    let schema = json(place, SCHEMA)?
+    let names = [name.clone() for name in host.files.names(std.path.join(place.sdk, MANIFESTS))? if name.ends_with(".json")]
+    c.that(names.len() == 6, "$MANIFESTS has ${names.len()} manifests, not one for each game and system")
+    for name in names {
+        let checked = core.json_schema.check(schema, json(place, "$MANIFESTS/$name")?)?
+        c.that(checked.rules > 0 && checked.failures.is_empty(), "$name does not fit the schema: ${std.text.join([ "${f.path}: ${f.why}" for f in checked.failures ], "; ")}")
+    }
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Fs } fails { core.Problem } {
+    cases_of_the_launcher(place, mut c)?
+    names_of_both_games(mut c)?
+    manifests_of_both_games(place, mut c)?
+}

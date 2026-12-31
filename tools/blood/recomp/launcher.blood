@@ -1,0 +1,50 @@
+namespace recomp.launcher
+
+@derive(cli.Command)
+pub enum Command {
+    /// Check the recomplauncher.json in a release package, a .zip or a .tar.zst
+    CheckFile {
+        /// The package, in a folder that holds every file of its release and nothing else
+        @cli.Command(positional: true)
+        package: str
+        /// A settings.toml that the game saved. Every key of the manifest must be in it
+        settings: Option<str>
+    }
+    /// Drive a running RecompLauncher through its test control
+    Ctl(recomp.launcher_ctl.Command)
+    /// Run the setup step of a built game the way the launcher does, also when it goes wrong
+    SetupCases(recomp.launcher_setup.Options)
+    /// Answer the launcher in place of recomplauncher.com, from a folder with releases, to try an install or an update
+    Site(recomp.launcher_site.Options)
+    /// Rehearse a release inside a clean macOS guest
+    Lab(recomp.launcher_lab.Command)
+    /// Drive a clone of a clean macOS guest from the host
+    Vm(recomp.launcher_vm.Command)
+}
+
+const SCHEMA: str = "tools/launcher/recomplauncher.schema.json"
+
+pub fn run(command: Command) -> recomp.Done needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
+    match command {
+        .CheckFile { package, settings } => .Judged(check_file(package, settings)?),
+        .Ctl(inner) => { recomp.launcher_ctl.run(inner)?; .Data }
+        .SetupCases(options) => .Judged(recomp.launcher_setup.run(options)?),
+        .Site(options) => { recomp.launcher_site.run(options)?; .Data }
+        .Lab(inner) => .Ended(recomp.launcher_lab.run(inner)?),
+        .Vm(inner) => .Ended(recomp.launcher_vm.run(inner)?),
+    }
+}
+
+priv fn check_file(path: str, settings: Option<str>) -> core.Report needs { std.sys.Fs } fails { core.Problem } {
+    let schema_file = std.path.join(host.sdk.folder()?, SCHEMA)
+    let text = host.files.read_text(schema_file)?
+    let schema = core.json.parse(text) catch { bad => fail core.Problem { why: "$schema_file: $bad" } }
+    let saved: Option<toml.Value> = match settings { .Some(file) => .Some(table(file)?), .None => .None }
+    let package = host.package_file.read(path)?
+    core.Report.of(package.name, core.launcher_file.criteria(), core.launcher_file.judge(package, schema, saved)?)
+}
+
+priv fn table(path: str) -> toml.Value needs { std.sys.Fs } fails { core.Problem } {
+    let text = host.files.read_text(path)?
+    toml.parse(text) catch { toml.Error { line, msg, .. } => fail core.Problem { why: "$path:$line: $msg" } }
+}

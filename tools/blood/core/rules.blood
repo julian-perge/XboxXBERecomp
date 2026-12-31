@@ -1,0 +1,242 @@
+namespace core.rules
+
+pub struct Change {
+    pub path: str
+    pub old: Option<str>
+    pub new: Option<str>
+}
+
+pub struct Commit {
+    pub short_sha: str
+    pub message: str
+    pub changes: Vec<Change>
+}
+
+pub struct Branch {
+    pub commits_without_merges: Vec<Commit>
+    pub base_to_head: Vec<Change>
+}
+
+pub struct Source { pub path: str, pub text: str }
+
+@derive(Eq)
+pub struct Found { pub wrong: Vec<str>, pub count: u64 }
+
+pub fn Found.verdict(f: Found) -> core.Verdict {
+    if f.wrong.is_empty() { return .passed(f.count) }
+    let more = if f.wrong.len() == 1 { "" } else { " (and ${f.wrong.len() - 1} more)" }
+    .Fail("${f.wrong[0]}$more")
+}
+
+pub fn Commit.title(c: Commit) -> str { c.message.lines().get(0) ?? "" }
+
+priv struct Ban { pattern: str, owner: str, use: str }
+
+const BANS: [Ban; 2] = [
+    Ban {
+        pattern: r"\b(?:MessageBox(?:Ex|Indirect)?[AW]?|TaskDialog\w*|SDL_Show(?:Simple)?MessageBox)\s*\(",
+        owner: "runtime/app/message.cpp",
+        use: "call app::ShowError or app::Ask of app/message.h, because a box of its own hangs an unattended start",
+    },
+    Ban {
+        pattern: r"\bstd::_Exit\s*\(",
+        owner: "runtime/core/log.cpp",
+        use: "call logx::Exit of core/log.h, because std::_Exit loses the log lines that still wait for the writer thread",
+    },
+]
+const ATOMIC: str = r"\bstd::atomic(?:\s*<[^;{}]+?>|_\w+)?(?:\s*[*&]\s*|\s+)(\w+)"
+const WAIT: str = r"\bstd::(?:latch|barrier|counting_semaphore|binary_semaphore)\b|\bstd::atomic_(?:flag_)?(?:wait(?:_explicit)?|notify_one|notify_all)\s*\(|(\b\w+)\s*(?:\.|->)\s*(?:wait|notify_one|notify_all)\s*\("
+const NO_WAIT: str = "use std::mutex and std::condition_variable to avoid importing MSVCP140_ATOMIC_WAIT.dll on Windows"
+
+pub fn matcher(pattern: str) -> regex.Matcher fails { core.Problem } {
+    regex.Matcher.compile(pattern, regex.CompileOptions { budget: .Runtime }) catch { regex.Refused { .. } => fail core.Problem { why: "the pattern $pattern does not compile" } }
+}
+
+priv fn without_bracket(call: str) -> str {
+    let end = call.len()
+    while end > 0 && (call.byte(end - 1) == '(' || call.byte(end - 1) == ' ') { end -= 1 }
+    call[..end].clone()
+}
+
+pub fn calls(sources: Vec<Source>) -> Found fails { core.Problem } {
+    let wrong: Vec<str> = []
+    let bans = [ matcher(ban.pattern)? for ban in BANS ]
+    let (atomic, wait) = (matcher(ATOMIC)?, matcher(WAIT)?)
+    let atomics: Set<str> = Set.new()
+    for source in sources {
+        for found in atomic.captures_all(source.text) { let _ = atomics.insert(found.text(source.text, 1) ?? "") }
+        let lines = source.text.lines()
+        for i in 0..lines.len() {
+            for b in 0..BANS.len() {
+                let ban = BANS[b]
+                if source.path == ban.owner { continue }
+                if bans[b].captures(lines[i]) is .Some(found) {
+                    wrong.push("${source.path}:${i + 1}: ${without_bracket(found.text(lines[i], 0) ?? "")} belongs in ${ban.owner}: ${ban.use}")
+                }
+            }
+        }
+    }
+    for source in sources {
+        for found in wait.captures_all(source.text) {
+            if found.text(source.text, 1) is .Some(object) && !atomics.contains(object) { continue }
+            let at = found.group(0) ?? (0, 0)
+            let before = source.text[..at.0].clone()
+            let line = before.split("\n").len()
+            wrong.push("${source.path}:$line: ${without_bracket(source.text[at.0..at.1])}: $NO_WAIT")
+        }
+    }
+    Found { wrong, count: sources.len() }
+}
+
+const FIX: str = r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b.{0,100}?(?:#|/issues/)[0-9]+"
+const UNTESTED: str = r"(?m)^Untested: \S.{19,}"
+const OWN_TESTS: str = "tools/blood/live/own/"
+
+priv fn is_test(path: str) -> bool {
+    path.starts_with("tests/") && !path.ends_with(".md") || path.starts_with(OWN_TESTS) || path.ends_with("_tests.blood")
+}
+
+priv fn lines_that_can_prove(text: Option<str>) -> Vec<str> {
+    let .Some(content) = text else { return [] }
+    if content.contains("\x00") { return [] }
+    [line.trim() for line in content.lines() if !line.trim().is_empty() && !line.starts_with("namespace ")]
+}
+
+priv fn lines_gained(more: Vec<str>, less: Vec<str>) -> u64 {
+    let left: Map<str, u64> = Map.new()
+    for line in less { left.insert(line.clone(), (left.lookup(line) ?? 0) + 1) }
+    let out: u64 = 0
+    for line in more {
+        let there = left.lookup(line) ?? 0
+        if there == 0 { out += 1 } else { left.insert(line.clone(), there - 1) }
+    }
+    out
+}
+
+priv fn has_proof(base_to_head: Vec<Change>) -> bool {
+    let (old, new): (Vec<str>, Vec<str>) = ([], [])
+    let (known_old, known_new): (Vec<str>, Vec<str>) = ([], [])
+    for change in base_to_head {
+        if !is_test(change.path) { continue }
+        old.append_cloned(lines_that_can_prove(change.old))
+        new.append_cloned(lines_that_can_prove(change.new))
+        if change.path.ends_with("/known_mismatches.toml") {
+            known_old.append_cloned(lines_that_can_prove(change.old))
+            known_new.append_cloned(lines_that_can_prove(change.new))
+        }
+    }
+    lines_gained(new, old) > 0 || lines_gained(known_old, known_new) > 0
+}
+
+pub fn fixes(branch: Branch) -> Found fails { core.Problem } {
+    let (fix, untested) = (matcher(FIX)?, matcher(UNTESTED)?)
+    let wrong: Vec<str> = []
+    if !has_proof(branch.base_to_head) {
+        for commit in branch.commits_without_merges {
+            let paths = [change.path.clone() for change in commit.changes if change.path.starts_with("runtime/") || change.path.starts_with("tools/")]
+            if paths.is_empty() || fix.captures(commit.message).is_none() || untested.captures(commit.message).is_some() { continue }
+            wrong.push("${commit.short_sha} '${commit.title()}' fixes an issue and the branch adds nothing to a test: put the program that proved the fix in tests/ or in a Blood test, or say in a line 'Untested: ...' of the commit message why no test can hold it and where the proof is")
+        }
+    }
+    Found { wrong, count: branch.commits_without_merges.len() }
+}
+
+pub fn faults(rows: Vec<str>, mutations: Vec<core.mutations.Mutation>) -> Found {
+    let wrong: Vec<str> = []
+    for row in rows {
+        if ![m.checks_row(row) for m in mutations].contains(true) {
+            wrong.push("no file of tests/mutations has `check = \"test.$row\"`: plant a fault that this test must catch")
+        }
+    }
+    Found { wrong, count: rows.len() }
+}
+
+const COMPARE: str = "tests/compare/"
+pub const FIXTURES: str = "tests/compare/FIXTURES.toml"
+
+pub fn is_of_a_game(file: [u8]) -> bool {
+    let volume = core.disc.DESCRIPTOR * core.disc.SECTOR
+    std.bytes.starts_with(file, "XBEH") || file.len() >= volume && std.bytes.starts_with(file[volume..], core.disc.MAGIC)
+}
+
+pub struct Fixture { pub file: str, pub command: str }
+
+pub fn fixtures_in(text: str) -> Vec<Fixture> fails { core.Problem } {
+    let table = toml.parse(text) catch { toml.Error { line, msg, .. } => fail core.Problem { why: "$FIXTURES:$line: $msg" } }
+    [
+        Fixture { file: entry.get_str("file") ?? "", command: entry.get_str("command") ?? "" }
+        for entry in table.get_array("fixture") ?? []
+    ]
+}
+
+priv fn is_record(path: str) -> bool { path.ends_with(".json") && path.split("/").len() == 4 }
+
+pub fn fixtures(tracked: Vec<str>, of_a_game: Vec<str>, named: Vec<Fixture>) -> Found {
+    let wrong: Vec<str> = []
+    let made = [fixture.file.clone() for fixture in named if !fixture.command.trim().is_empty()]
+    for path in tracked {
+        if made.contains(path) || path == FIXTURES { continue }
+        if of_a_game.contains(path) { wrong.push("$path starts like a file of a game, and $FIXTURES names no command that made it") }
+        else if path.starts_with(COMPARE) && !is_record(path) { wrong.push("$path is no record, and $FIXTURES names no command that made it") }
+    }
+    for fixture in named {
+        if fixture.command.trim().is_empty() { wrong.push("$FIXTURES names no command for `${fixture.file}`") }
+        if !tracked.contains(fixture.file) { wrong.push("$FIXTURES names `${fixture.file}`, which is not there") }
+    }
+    Found { wrong, count: tracked.len() }
+}
+
+const SCRIPTS: Vec<str> = [".py", ".sh", ".bat", ".ps1"]
+
+priv fn new_scripts(changes: Vec<Change>) -> Vec<str> {
+    let out: Vec<str> = []
+    for change in changes {
+        if change.old.is_some() || !change.path.starts_with("tools/") && !change.path.starts_with("tests/") { continue }
+        for suffix in SCRIPTS { if change.path.ends_with(suffix) { out.push(change.path.clone()) } }
+    }
+    out
+}
+
+pub fn scripts(branch: Branch) -> Found {
+    let wrong: Vec<str> = []
+    let known: Vec<str> = []
+    let sets = [ (commit.short_sha.clone(), new_scripts(commit.changes)) for commit in branch.commits_without_merges ]
+    sets.push(("the branch", new_scripts(branch.base_to_head)))
+    for (adds, names) in sets {
+        for name in names {
+            if known.contains(name) { continue }
+            known.push(name.clone())
+            wrong.push("$adds adds $name: write a new tool or test in Blood, in tools/blood")
+        }
+    }
+    Found { wrong, count: branch.commits_without_merges.len() }
+}
+
+pub const BUILD_SCRIPTS: Vec<str> = ["build.sh", "build.bat"]
+const VALUES_OF_A_CALLER: Vec<str> = ["GAME_EXE=", "GAME_TITLE=", "CONFIG_RULE="]
+
+pub struct Caller { pub name: str, pub of_the_game: str, pub of_the_template: str }
+
+priv fn without_values(caller: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in caller.replace("\r\n", "\n").lines() {
+        let is_one_quoted_value = line.ends_with("\"") && line.split("\"").len() == 3
+        let names = [name.clone() for name in VALUES_OF_A_CALLER if is_one_quoted_value && (line.starts_with("$name\"") || line.starts_with("set \"$name"))]
+        out.push(if names.is_empty() { line.clone() } else { names[0].clone() })
+    }
+    out
+}
+
+pub fn callers(all: Vec<Caller>) -> Found {
+    let wrong: Vec<str> = []
+    for caller in all {
+        let (name, got, want) = (caller.name.clone(), without_values(caller.of_the_game), without_values(caller.of_the_template))
+        for i in 0..std.num.max(got.len(), want.len()) {
+            let (a, b) = (got.get(i) ?? "no line", want.get(i) ?? "no line")
+            if a == b { continue }
+            wrong.push("$name:${i + 1} is `$a`, and sdk/templates/game/$name has `$b`: change only the values, and put the rest into $name of the SDK")
+            break
+        }
+    }
+    Found { wrong, count: all.len() }
+}

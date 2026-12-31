@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
+#include <cstdlib>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
@@ -953,13 +955,22 @@ void PrintSigned(const fs::path& out, const std::vector<fs::path>& configs, SigF
             std::fprintf(stderr, "  %s from %s\n", n.c_str(), o.c_str());
 }
 
+bool WriteOrSayWhyNot(const fs::path& out, const std::string& text) {
+    std::ofstream file(out, std::ios::binary);
+    file << text;
+    file.close();
+    if (file) return true;
+    std::fprintf(stderr, "%s cannot be written: is its folder there, and may you write in it?\n", out.string().c_str());
+    return false;
+}
+
 // signatures of every named function of the given titles; the first title that has a name wins
 int Sign(const fs::path& out, const std::vector<fs::path>& configs, const std::set<std::string>& skip) {
     SigFile sf;
     std::map<std::string, std::string> origin;
     for (auto& cp : configs)
         if (!SignTitle(cp, skip, sf, origin)) return 1;
-    std::ofstream(out, std::ios::binary) << SigFileText(sf);
+    if (!WriteOrSayWhyNot(out, SigFileText(sf))) return 1;
     PrintSigned(out, configs, sf, origin);
     return 0;
 }
@@ -1012,20 +1023,28 @@ std::vector<uint16_t> WantedBuilds(const xbe::Image& x) {
     return want;
 }
 
-// the signature folder for the image's library builds, empty after listing the available ones
+// the signature folder for the image's library builds, else the nearest build's, empty when there is none
 fs::path SignatureDir(const xbe::Image& x, const fs::path& xdk, uint16_t& build) {
-    for (auto b : WantedBuilds(x)) {
+    std::vector<uint16_t> want = WantedBuilds(x);
+    if (want.empty()) return {};
+    for (auto b : want) {
         if (!fs::exists(xdk / std::to_string(b) / "signatures.toml")) continue;
         build = b;
         return xdk / std::to_string(b);
     }
-    std::fprintf(stderr, "no signatures for these library builds; available:");
+    build = want[0];
+    fs::path nearest;
+    int away = INT_MAX;
     std::error_code ec;
-    for (auto& e : fs::directory_iterator(xdk, ec))
-        if (fs::exists(e.path() / "signatures.toml"))
-            std::fprintf(stderr, " %s", e.path().filename().string().c_str());
-    std::fprintf(stderr, "\n");
-    return {};
+    for (auto& e : fs::directory_iterator(xdk, ec)) {
+        int d = std::abs(std::atoi(e.path().filename().string().c_str()) - build);
+        if (d >= away || !fs::exists(e.path() / "signatures.toml")) continue;
+        away = d;
+        nearest = e.path();
+    }
+    std::fprintf(stderr, "  no signatures for build %u, using the nearest ones; it needs its own xdk/%u with a layout.toml\n",
+                 build, build);
+    return nearest;
 }
 
 // unique hits, and the nth of identical functions; several hits for one name are reported
@@ -1360,7 +1379,11 @@ int Scan(const fs::path& xbe_path, const fs::path& xdk, const fs::path& out, con
 
     uint16_t build = 0;
     fs::path dir = SignatureDir(x, xdk, build);
-    if (dir.empty()) return 1;
+    if (dir.empty()) {
+        std::fprintf(stderr, "no signatures to use: %s has no <build>/signatures.toml, or the XBE names no library\n",
+                     xdk.string().c_str());
+        return 1;
+    }
     SigFile sf;
     if (!LoadSigs(dir / "signatures.toml", sf)) return 1;
     std::fprintf(stderr, "  using %s\n", dir.string().c_str());
@@ -1390,8 +1413,8 @@ int Scan(const fs::path& xbe_path, const fs::path& xdk, const fs::path& out, con
     s += "\n# functions the host replaces or calls by name, 0 where the image has none\n[symbols]\n" + Table(symbols);
     s += "\n[data]\n" + Table(data);
     s += AbiTable(abi);
-    if (out.empty()) std::fwrite(s.data(), 1, s.size(), stdout);
-    else std::ofstream(out, std::ios::binary) << s;
+    if (!out.empty()) return WriteOrSayWhyNot(out, s) ? 0 : 1;
+    std::fwrite(s.data(), 1, s.size(), stdout);
     return 0;
 }
 

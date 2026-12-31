@@ -1,0 +1,35 @@
+namespace live.site
+
+priv fn answer(pages: Vec<core.compare.Page>, url: str) -> core.docs.Answer needs { std.sys.Env, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+    match start(pages, host.web.call(url, 1))? {
+        .Ended(done) => core.docs.answer_of(done.exit, done.stdout, done.stderr),
+        .NoExitCode(why) => fail core.Problem { why: why.clone() },
+    }
+}
+
+test "curl gives the status of a page with a body and of one without, and goes where a page sends it" {
+    let pages: Vec<core.compare.Page> = [
+        core.compare.Page { url: "http://a.test/", answer: .Status(200) },
+        core.compare.Page { url: "http://a.test/gone", answer: .Status(404) },
+        core.compare.Page { url: "http://a.test/moved", answer: .Redirect("http://a.test/gone") },
+        core.compare.Page { url: "http://a.test/round", answer: .Redirect("http://a.test/round") },
+    ]
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert answer(pages, "http://a.test/")? == .Status(200)
+        assert answer(pages, "http://a.test/gone")? == .Status(404)
+        assert answer(pages, "http://a.test/moved")? == .Status(404)
+        assert answer(pages, "http://a.test/round")? == .Status(302)
+    }
+}
+
+test "a site that closes, that says nothing until the limit, or that fails after a redirect gives no answer" {
+    let pages: Vec<core.compare.Page> = [
+        core.compare.Page { url: "http://a.test/silent", answer: .Silent },
+        core.compare.Page { url: "http://a.test/moved", answer: .Redirect("http://a.test/closes") },
+    ]
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        assert answer(pages, "http://a.test/closes")? is .None(why) && why.contains("(52)")
+        assert answer(pages, "http://a.test/silent")? is .None(why) && why.contains("(28)")
+        assert answer(pages, "http://a.test/moved")? is .None(why) && why.contains("(52)")
+    }
+}

@@ -1,0 +1,28 @@
+namespace recomp.cases
+
+priv fn no_sdk() -> core.xbe_info.Sdk { core.xbe_info.Sdk { names: Map.new(), builds: Map.new() } }
+
+priv fn is_readable(bytes: Vec<u8>) -> bool {
+    try {
+        let report = core.xbe_info.Report.of(core.xbe.read("a.xbe", bytes)?, "/a.xbe", no_sdk())?
+        report.text().len() > 0 && report.json().len() > 0 && report.markdown("a.xbe").len() > 0
+    } catch { core.Problem { .. } => false }
+}
+
+test "an XBE that is cut anywhere in its header gives a report or a problem" {
+    let file = whole([])
+    assert is_readable(file)
+    let readable: u64 = 0
+    for length in 0..0x900 { if is_readable(file[..length].to_vec()) { readable += 1 } }
+    assert readable == 0x900 - 0x81C
+}
+
+test "a number of the header with any extreme value gives a report or a problem" {
+    let (readable, damaged): (u64, u64) = (0, 0)
+    for i in 0..(0x820 - 0x104) / 4 {
+        for value in [0u64, 0x7FFFFFFF, 0xFFFFFFFF] {
+            if is_readable(whole([(0x104 + 4 * i, u32s([value]))])) { readable += 1 } else { damaged += 1 }
+        }
+    }
+    assert readable > 0 && damaged > 0
+}

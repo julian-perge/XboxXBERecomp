@@ -5,6 +5,10 @@ on:
       runner:
         required: true
         type: string
+      parts:
+        description: The jobs of `recomp mutations`, as a list of the numbers from 1 on.
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
@@ -31,6 +35,7 @@ jobs:
       - uses: ./sdk/.github/actions/build-game
         with:
           changes-in: sdk
+          may-lack-values: ${{ matrix.game != 'templates/game' }}
   tests:
     name: tests
     runs-on: ${{ inputs.runner }}
@@ -46,16 +51,39 @@ jobs:
       - run: blood --frozen check
       - run: blood --frozen lint
       - run: blood --frozen test
+      - uses: ./.github/actions/compilers
+      - run: blood --frozen run recomp.main -- test
+  compare:
+    name: compare
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - uses: ./.github/actions/blood
+      - uses: ./.github/actions/compilers
       - run: blood --frozen build recomp.main -o out/recomp
+      - run: blood --frozen run recomp.main -- rules
+      - run: blood --frozen run recomp.main -- facts --check
+      - run: blood --frozen run recomp.main -- pins
       - run: blood --frozen run recomp.main -- compare
-      - if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          C:\msys64\usr\bin\bash.exe -lc "pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-{clang,lld,cmake,ninja}"
-          "C:\msys64\ucrt64\bin", "C:\msys64\usr\bin" | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
-      - if: runner.os == 'Linux'
-        run: >-
-          sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang lld ninja-build
-          libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev libxtst-dev
-          libxkbcommon-dev libwayland-dev libudev-dev libdbus-1-dev
-      - run: uv run tests/run.py
+  mutations:
+    name: mutations ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.parts) }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - uses: ./.github/actions/blood
+      - uses: ./.github/actions/compilers
+      - run: blood --frozen run --dev recomp.main -- mutations --part ${{ matrix.part }}/${{ strategy.job-total }}

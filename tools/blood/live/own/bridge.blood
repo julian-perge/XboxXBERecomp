@@ -1,0 +1,719 @@
+namespace live.own.bridge
+
+const SECOND: u64 = 1000000000
+const RING: u64 = 4096
+const PAGE: u64 = 1000
+const FLAG: str = "0x12000"
+const HOLD_FOR_FLAG: u64 = 7
+const ALL_BUTTONS: str = "a,b,x,y,black,white,lt,rt,up,down,left,right,start,back,ls,rs"
+const PIXELS: [u8; 24] = [3, 2, 1, 255, 43, 42, 41, 255, 83, 82, 81, 255, 123, 122, 121, 255, 163, 162, 161, 255, 203, 202, 201, 255]
+const STATES: str = """
+    [flag_set]
+    type = "u8"
+    address = 0x00012000
+    value = 1
+
+    [flag_clear]
+    type = "u8"
+    address = 0x12000
+    op = "!="
+    value = 1
+
+    [broken]
+    type = "u64"
+    address = 0x12000
+    value = 1
+
+    [chain]
+    type = "u32"
+    address = 0x14000
+    offsets = [0x4, 0x8]
+    value = 42
+
+    [bad_offsets]
+    type = "u32"
+    address = 0x14000
+    offsets = 4
+    value = 42
+    """
+
+priv struct At { host: str, recomp: str, home: str }
+
+priv fn At.start(at: At, game: str, mode: str) -> live.bridge_host.Start { live.bridge_host.Start { program: at.host.clone(), game: game.clone(), mode: mode.clone(), home: at.home.clone() } }
+
+priv struct Reply { exit: u64, json: std.json.Value, text: str }
+
+priv fn Reply.error(r: Reply) -> str { if r.json.get_view("error") is .Some(e) { e.as_str() ?? "" } else { "" } }
+
+priv fn Reply.number(r: Reply, key: str) -> u64 { if r.json.get_view(key) is .Some(n) { n.as_u64() ?? 0 } else { 0 } }
+
+priv fn beside(at: At, game: str, mode: str, mut c: live.checks.Checks, work: |mut live.bridge_host.Running, mut live.checks.Checks| -> Result<(), core.Problem>) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let running = live.bridge_host.start(at.start(game, mode))?
+    let done = work(mut running, mut c)
+    let ended = running.end()
+    c.that(ended == .Some(0), "the host $game ended with ${ended.map { move code => "$code" } ?? "no exit code"}, not 0")
+    done?
+}
+
+priv fn begin(at: At, folder: str, words: [str]) -> std.sys.IoChild needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let line: Vec<str> = [at.recomp.clone(), "bridge"]
+    for word in words { line.push(word.clone()) }
+    let command = host.program.command(host.program.Call { words: line, folder: folder.clone(), env: [live.bridge_host.home(at.home)], limit_s: 60 })?
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true }
+    std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail core.Problem { why: "the client does not start" } }
+}
+
+priv fn finish(move client: std.sys.IoChild) -> Reply needs { std.sys.Process } fails { core.Problem } {
+    let out = std.sys.IoChild.close(move client) catch { std.sys.IoError { .. } => fail core.Problem { why: "the client did not end within 60 s" } }
+    let exit: u64 = match out.status { .Code(code) => code.to_u64(), _ => 256 }
+    let text = if exit == 0 { out.stdout.trim() } else { out.stderr.trim() }
+    Reply { exit, json: std.json.Value.parse(text) catch { std.json.Bad { .. } => .Null }, text }
+}
+
+priv fn ask_in(at: At, folder: str, words: [str]) -> Reply needs { std.sys.Env, std.sys.Process } fails { core.Problem } { finish(begin(at, folder, words)?)? }
+
+priv fn ask(at: At, words: [str]) -> Reply needs { std.sys.Env, std.sys.Process } fails { core.Problem } { ask_in(at, at.home, words)? }
+
+priv fn gives(mut c: live.checks.Checks, name: str, reply: Reply, want: str) {
+    c.that(reply.exit == 0 && reply.json == (std.json.Value.parse(want) ?? .Null), "$name: exit ${reply.exit} with ${reply.text}, not $want")
+}
+
+priv fn refuses(mut c: live.checks.Checks, name: str, reply: Reply, want: str) {
+    let is_there = if want.starts_with(": ") { reply.error().ends_with(want) } else { reply.error().contains(want) }
+    c.that(reply.exit == 1 && is_there, "$name: exit ${reply.exit} with ${reply.text}, not an error with `$want`")
+}
+
+priv fn seconds_since(start: u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - start).to_f64() / 1000000000.0 }
+
+priv struct Pad { held: bool, buttons: str, analog: str, held_frames: u64 }
+
+priv fn pad(mut r: live.bridge_host.Running) -> Pad fails { core.Problem } {
+    let fields: Map<str, str> = Map.new()
+    for part in r.tell("seen")?.split(" ") {
+        let at = part.find("=") ?? 0
+        fields.insert(part[..at].clone(), part[at + 1..].clone())
+    }
+    Pad { held: (fields.get("held") ?? "") == "1", buttons: fields.get("buttons") ?? "", analog: fields.get("analog") ?? "", held_frames: std.num.parse_u64(fields.get("held_frames") ?? "") ?? 0 }
+}
+
+priv fn pad_when(mut r: live.bridge_host.Running, ready: |Pad| -> bool) -> Pad needs { std.sys.Clock } fails { core.Problem } {
+    let start = std.sys.Clock.now()
+    loop {
+        let seen = pad(mut r)?
+        if ready(seen) || seconds_since(start) > 10.0 { return seen }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+priv fn session_path(at: At, game: str, pid: u32) -> str { "${live.bridge_host.sessions(at.home)}/$game-$pid.json" }
+
+priv fn session(at: At, game: str, pid: u32) -> host.bridge.Session needs { std.sys.Fs } fails { core.Problem } {
+    let path = session_path(at, game, pid)
+    let .Some(session) = host.bridge.parse_session(host.files.read_text(path)?) else { fail core.Problem { why: "$path is no session file" } }
+    session
+}
+
+priv fn no_answer(e: std.sys.IoError) -> core.Problem { core.Problem { why: "no answer from ${e.path}" } }
+
+priv fn dial(port: u16, bytes: str) -> std.os.Fd needs { std.sys.Net } fails { core.Problem } {
+    let fd = host.bridge.connect(port) catch { e => fail no_answer(e) }
+    if (try std.sys.Net.send(fd, bytes)) is .Err(e) {
+        std.sys.Net.close_quiet(move fd)
+        fail no_answer(e)
+    }
+    fd
+}
+
+priv fn answer(move fd: std.os.Fd) -> str needs { std.sys.Clock, std.sys.Net } fails { core.Problem } {
+    let got = try host.bridge.answer_on(fd, 10 * SECOND)
+    std.sys.Net.close_quiet(move fd)
+    match got { .Ok(bytes) => std.text.from_utf8_lossy(bytes).trim(), .Err(e) => fail no_answer(e) }
+}
+
+priv fn raw(port: u16, bytes: str) -> str needs { std.sys.Clock, std.sys.Net } { answer(dial(port, bytes)?)? catch { core.Problem { why } => why.clone() } }
+
+priv fn raw_error(mut c: live.checks.Checks, s: host.bridge.Session, request: str, want: str) needs { std.sys.Clock, std.sys.Net } {
+    c.equal(request, raw(s.port, "${s.token} $request\n"), "{\"error\":\"$want\"}")
+}
+
+priv fn is_open(port: u16) -> bool needs { std.sys.Net } {
+    let fd = host.bridge.connect(port) catch { std.sys.IoError { .. } => return false }
+    std.sys.Net.close_quiet(move fd)
+    true
+}
+
+priv fn session_files(at: At) -> str needs { std.sys.Fs } fails { core.Problem } { std.text.join(host.files.names(live.bridge_host.sessions(at.home))?, " ") }
+
+priv fn session_file(at: At, game: str, pid: u32, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    let path = session_path(at, game, pid)
+    let text = host.files.read_text(path)?
+    let .Object { keys, .. } = std.json.Value.parse(text) ?? .Null else { fail core.Problem { why: "$path is no object" } }
+    let names: Vec<str> = []
+    for i in 0..keys.len() { names.push(keys[i].clone()) }
+    c.equal("the fields of a session file", std.text.join(names, " "), "game pid port token started")
+    let v = std.json.Value.parse(text) ?? .Null
+    let reply = Reply { exit: 0, json: v, text: text.clone() }
+    c.that(reply.number("pid") == pid.to_u64() && text.contains("\"game\":\"$game\""), "the game and the process of $path: $text")
+    let token = session(at, game, pid)?.token
+    let digits = [b for b in std.bytes.of_str(token) if "0123456789abcdef".contains(std.text.from_utf8_lossy([b]))]
+    c.that(token.len() == 32 && digits.len() == 32, "the token of $path: $token")
+    let now = std.sys.Clock.wall().ns.to_f64() / 1000000000.0
+    c.that(std.f64.abs(now - reply.number("started").to_f64()) < 120.0, "the start time of $path: $text")
+    if !(std.os.target() is .Windows) { c.that(host.files.stat(path)?.mode % 512 == 0o600, "$path is not only for its owner") }
+}
+
+priv fn games(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { core.Problem } {
+    beside(at, "off", "off", mut c) { mut _, mut c => try {
+        c.equal("a game without the bridge: its session files", session_files(at)?, "")
+        refuses(mut c, "a game without the bridge", ask(at, ["status"])?, "no running game")
+    } }?
+    host.files.write("${at.home}/file", "")?
+    let blocked = host.program.start(host.program.Call { words: [at.host.clone(), "blocked", "on"], env: [live.bridge_host.home("${at.home}/file")], limit_s: 10 })?
+    c.that(blocked is .Ended(e) && e.exit == 1, "a game without a session folder must not start its bridge")
+
+    let last_port: u16 = 0
+    beside(at, "alpha", "on", mut c) { mut a, mut c => try {
+        session_file(at, "alpha", a.pid, mut c)?
+        last_port = session(at, "alpha", a.pid)?.port
+        c.that(is_open(last_port), "the port of a game that runs refuses a connection")
+        c.equal("one game: its files", session_files(at)?, "alpha-${a.pid}.json")
+        gives(mut c, "status", ask(at, ["status"])?, "{\"host\":\"bridge test\",\"pid\":${a.pid}}")
+        beside(at, "alpha", "on", mut c) { mut b, mut c => try {
+            session_file(at, "alpha", b.pid, mut c)?
+            let port = session(at, "alpha", b.pid)?.port
+            c.that(session(at, "alpha", a.pid)?.port != port, "two games have one port")
+            refuses(mut c, "two games", ask(at, ["status"])?, "2 running games")
+            refuses(mut c, "two games of one name", ask(at, ["status", "--game", "alpha"])?, "2 running games")
+            for pid in [a.pid, b.pid] {
+                gives(mut c, "one of two games", ask(at, ["status", "--pid", "$pid"])?, "{\"host\":\"bridge test\",\"pid\":$pid}")
+            }
+            refuses(mut c, "a name that no game has", ask(at, ["status", "--game", "nosuch"])?, "no running game")
+            b.tell("stop")?
+            c.that(!host.files.is_taken(session_path(at, "alpha", b.pid))?, "a stopped bridge left its session file")
+            c.that(!is_open(port), "a stopped bridge left its port open")
+            gives(mut c, "the game that is left", ask(at, ["status"])?, "{\"host\":\"bridge test\",\"pid\":${a.pid}}")
+        } }?
+        let gamma = live.bridge_host.start(at.start("gamma", "on"))?
+        let left = session_path(at, "gamma", gamma.pid)
+        let checked = try session_file(at, "gamma", gamma.pid, mut c)
+        gamma.kill()
+        checked?
+        c.that(host.files.is_there(left)?, "a killed game must leave its session file")
+        let stale = "\"stale\":${std.json.encode(Vec.filled(1, live.place.native(left)))}"
+        let reply = ask(at, ["status", "--game", "gamma"])?
+        refuses(mut c, "a killed game", reply, "no running game")
+        c.that(reply.text.replace("\": ", "\":").contains(stale), "a killed game must be stale: ${reply.text}")
+        gives(mut c, "a game beside a killed one", ask(at, ["status"])?, "{\"host\":\"bridge test\",\"pid\":${a.pid},$stale}")
+        c.that(host.files.is_there(left)?, "the client removed the file of a killed game")
+        host.files.remove(left)?
+    } }?
+    c.that(!is_open(last_port), "the port of the last game takes a connection after its end")
+    c.equal("the session files after the last game", session_files(at)?, "")
+}
+
+priv fn stale(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    for i in 1..=15 {
+        host.files.write("${live.bridge_host.sessions(at.home)}/gone-$i.json", "{\"game\":\"gone\",\"pid\":${1999999000 + i},\"port\":$i,\"token\":\"0\"}")?
+    }
+    beside(at, "alpha", "on", mut c) { mut a, mut c => try {
+        let start = std.sys.Clock.now()
+        let reply = ask(at, ["status"])?
+        let took = seconds_since(start)
+        c.that(reply.exit == 0 && reply.number("pid") == a.pid.to_u64(), "a game beside 15 that are gone: ${reply.text}")
+        let files: u64 = if reply.json.get_view("stale") is .Some(list) { list.len() } else { 0 }
+        c.that(files == 15, "$files of 15 files are stale: ${reply.text}")
+        c.that(took < 1.0, "a status beside 15 games that are gone took $took s, not less than 1")
+    } }?
+}
+
+priv fn log_lines(first: u64, last: u64) -> str { std.text.join([ "{\"seq\":$n,\"text\":\"line $n\"}" for n in first..last + 1 ], ",") }
+
+priv fn log(at: At, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    beside(at, "alpha", "on", mut c) { mut a, mut c => try {
+        gives(mut c, "the log of an empty ring", ask(at, ["log"])?, "{\"lines\":[],\"next\":0,\"dropped\":0}")
+        a.tell("add 5")?
+        gives(mut c, "the log", ask(at, ["log"])?, "{\"lines\":[${log_lines(1, 5)}],\"next\":5,\"dropped\":0}")
+        gives(mut c, "the log since 3", ask(at, ["log", "--since", "3"])?, "{\"lines\":[${log_lines(4, 5)}],\"next\":5,\"dropped\":0}")
+        for since in ["5", "99"] {
+            gives(mut c, "the log since $since", ask(at, ["log", "--since", since.clone()])?, "{\"lines\":[],\"next\":5,\"dropped\":0}")
+        }
+        let last = 5 + RING + 2000
+        a.tell("add ${last - 5}")?
+        let (since, pages): (u64, u64) = (0, 0)
+        let dropped = last - RING
+        while since < last && pages < 10 {
+            let first = std.num.max(since, dropped) + 1
+            let next = std.num.min(first + PAGE - 1, last)
+            gives(mut c, "page ${pages + 1} of a full ring", ask(at, ["log", "--since", "$since"])?, "{\"lines\":[${log_lines(first, next)}],\"next\":$next,\"dropped\":$dropped}")
+            since = next
+            pages += 1
+        }
+        c.that(pages == 5, "a full ring has $pages pages, not 5")
+
+        let bad = "\\ufffd"
+        let texts: Vec<([u8], str)> = [
+            (b"quote \" backslash \\ slash /", "quote \\\" backslash \\\\ slash /"),
+            (b"tab\tbell\x07nul\x00unit\x1fdel\x7f", "tab\\tbell\\u0007nul\\u0000unit\\u001fdel\\u007f"),
+            (b"inner\nnewline", "inner\\nnewline"),
+            (b"\xc3\xa9 \xc3\xbc \xe6\x97\xa5\xe6\x9c\xac \xf0\x9f\x98\x80", "é ü 日本 😀"),
+            (b"\xff bad", "$bad bad"),
+            (b"cut \xe2\x82", "cut $bad$bad"),
+            (b"overlong \xc0\xaf", "overlong $bad$bad"),
+            (b"surrogate \xed\xa0\x80", "surrogate $bad$bad$bad"),
+            (b"crlf\r\n", "crlf"),
+        ]
+        for (bytes, _) in texts { a.tell("text ${std.enc.hex_str(bytes)}")? }
+        for i in 0..texts.len() {
+            let reply = ask(at, ["log", "--since", "${last + i}"])?
+            let got = if reply.json.get_view("lines") is .Some(lines) && lines.at_view(0) is .Some(line) && line.get_view("text") is .Some(text) { text.to_owned() } else { std.json.Value.Null }
+            c.that(got == (std.json.Value.parse("\"${texts[i].1}\"") ?? .Null), "log text ${i + 1}: ${got.encode()}, not \"${texts[i].1}\"")
+        }
+    } }?
+}
+
+priv fn requests(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { core.Problem } {
+    let bad_presses: Vec<(str, str)> = [
+        ("press q 5", "bad buttons q"),
+        ("press a, 5", "bad buttons a,"),
+        ("press a 0", "bad frames 0, 1 to 36000"),
+        ("press a 36001", "bad frames 36001, 1 to 36000"),
+        ("press a 5 until", "usage: press <buttons> <frames> [until <condition>]"),
+        ("press a 5 when u8@0x0==0", "usage: press <buttons> <frames> [until <condition>]"),
+        ("wait 5", "usage: wait <frames> until <condition>"),
+    ]
+    let bad_conditions: Vec<str> = [
+        "u64@0x10==1", "u8@0x10=1", "u8@0x10==nan", "f32@0x10==1e39", "f32@0x10==-1e39", "u8@0x123456789==1", "value:==1",
+        "u32@[[[[[[[[[0x14030]]]]]]]]]==0", "u8@[0x10==1", "u8@0x10]==1", "u8@[0x10]]==1", "u8@[0x10]+==1", "u8@[0x10]0x4==1",
+        "u8@[]==1", "u8@0x10+0x4==1", "u8@[0x10]+0x123456789==1",
+    ]
+    beside(at, "alpha", "on", mut c) { mut a, mut c => try {
+        let s = session(at, "alpha", a.pid)?
+        c.equal("a wrong token", raw(s.port, "${"0".repeat(32)} status\n"), "{\"error\":\"bad token\"}")
+        raw_error(mut c, s, "bogus", "unknown command bogus")
+        raw_error(mut c, s, "log abc", "bad sequence abc")
+        raw_error(mut c, s, "frame now", "usage: frame")
+        c.equal("a long request", raw(s.port, "x".repeat(5000)), "{\"error\":\"request longer than 4096 bytes\"}")
+        c.equal("status after the bad requests", raw(s.port, "${s.token} status\r\n"), "{\"host\":\"bridge test\",\"pid\":${a.pid}}")
+        for (request, error) in bad_presses { raw_error(mut c, s, request, error) }
+        for text in bad_conditions { raw_error(mut c, s, "press a 5 until $text", "bad condition $text") }
+    } }?
+}
+
+priv fn drip(port: u16, first: str) needs { std.sys.Clock, std.sys.Net } {
+    let fd = dial(port, first) catch { core.Problem { .. } => return }
+    for _ in 0..25 {
+        std.sys.Clock.sleep(std.time.millis(200))
+        if (try std.sys.Net.send(fd, "x")) is .Err(_) { break }
+    }
+    std.sys.Net.close_quiet(move fd)
+}
+
+priv fn slow_client(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+    for (name, first) in [("request", "x"), ("drain", "x\n")] {
+        beside(at, "slow-$name", "on", mut c) { mut a, mut c => try {
+            let s = session(at, "slow-$name", a.pid)?
+            let (reply, took) = scope {
+                let slow = fork { drip(s.port, first) }
+                std.sys.Clock.sleep(std.time.millis(50))
+                let start = std.sys.Clock.now()
+                let reply = raw(s.port, "${s.token} status\n")
+                let took = seconds_since(start)
+                slow.join_ok()
+                (reply, took)
+            }
+            let answered = Reply { exit: 0, json: std.json.Value.parse(reply) ?? .Null, text: reply.clone() }
+            c.that(answered.number("pid") == a.pid.to_u64() && took < 3.0, "slow $name: the next client got $reply after $took s, not within 3 s")
+            let (stopped, took) = scope {
+                let slow = fork { drip(s.port, first) }
+                std.sys.Clock.sleep(std.time.millis(300))
+                let start = std.sys.Clock.now()
+                let stopped = try a.tell("stop")
+                let took = seconds_since(start)
+                slow.join_ok()
+                (stopped, took)
+            }
+            stopped?
+            c.that(took < 3.0, "slow $name: the bridge stopped after $took s, not within 3 s")
+        } }?
+    }
+}
+
+priv fn memory(at: At, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    beside(at, "alpha", "on", mut c) { mut _, mut c => try {
+        gives(mut c, "read 8 bytes", ask(at, ["read", "0x10010", "8"])?, "{\"address\":\"0x00010010\",\"bytes\":\"1011121314151617\"}")
+        let whole = std.enc.hex_str([ (i % 256).to_u8() for i in 0..4096 ])
+        gives(mut c, "read 4096 bytes", ask(at, ["read", "10000", "4096"])?, "{\"address\":\"0x00010000\",\"bytes\":\"$whole\"}")
+        for (address, size) in [("0", "4"), ("1fffc", "8"), ("ffffffff", "2")] {
+            refuses(mut c, "read $address $size", ask(at, ["read", address.clone(), size.clone()])?, ": unreadable")
+        }
+        for (address, size) in [("10000", "0"), ("10000", "4097"), ("xyz", "4"), ("123456789", "4")] {
+            refuses(mut c, "read $address $size", ask(at, ["read", address.clone(), size.clone()])?, "usage: read")
+        }
+    } }?
+    beside(at, "epsilon", "native", mut c) { mut _, mut c => try {
+        gives(mut c, "a named value without memory", ask(at, ["wait", "--frames", "2", "--until", "value:a_frames==0"])?, "{\"frames\":1,\"matched\":true,\"value\":0}")
+        refuses(mut c, "read without memory", ask(at, ["read", "0x10000", "4"])?, ": no guest memory")
+        refuses(mut c, "wait without memory", ask(at, ["wait", "--until", "u8@0x12000==1"])?, ": no guest memory")
+    } }?
+}
+
+priv fn held(frames: u64, matched: bool, value: str) -> str { "{\"frames\":$frames,\"matched\":$matched,\"value\":$value}" }
+
+priv fn conditions(at: At, rows: Vec<(str, bool, str)>, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    for (text, matched, value) in rows {
+        gives(mut c, text, ask(at, ["wait", "--frames", "2", "--until", text.clone()])?, held(if matched { 1 } else { 2 }, matched, value))
+    }
+}
+
+priv fn presses(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { core.Problem } {
+    beside(at, "alpha", "on", mut c) { mut a, mut c => try {
+        for frames in ["-601", "1000000000000"] {
+            refuses(mut c, "press for $frames frames", ask(at, ["press", "a", "--frames", frames.clone()])?, ": bad frames $frames, 1 to 36000")
+        }
+        a.tell("reset")?
+        gives(mut c, "press for 10 frames", ask(at, ["press", "a", "--frames", "10"])?, held(10, true, "null"))
+        let seen = pad(mut a)?
+        c.that(seen.held_frames == 10, "a press of 10 frames was held for ${seen.held_frames}")
+        c.that(!seen.held, "a press of 10 frames is still held after it")
+
+        a.tell("reset")?
+        gives(mut c, "press until the flag", ask(at, ["press", "a", "--frames", "100", "--until", "u8@$FLAG == 1"])?, held(HOLD_FOR_FLAG, true, "1"))
+        let seen = pad(mut a)?
+        c.that(seen.held_frames == HOLD_FOR_FLAG, "a press until the flag was held for ${seen.held_frames} frames")
+
+        a.tell("reset")?
+        a.tell("poke $FLAG 01")?
+        gives(mut c, "press until what is true before", ask(at, ["press", "b", "--frames", "50", "--until", "u8@$FLAG==1"])?, held(1, true, "1"))
+        c.that(pad(mut a)?.held_frames == 1, "a press until what is true before is held for one frame")
+
+        a.tell("reset")?
+        gives(mut c, "wait for what never comes", ask(at, ["wait", "--frames", "5", "--until", "u8@$FLAG==2"])?, held(5, false, "0"))
+
+        a.tell("poke 13000 fbffffff0000c03fefcdab89cdcccc3dffff7f7f")?
+        conditions(at, [
+            ("i32@0x13000==-5", true, "-5"),
+            ("u32@13000>4294967290", true, "4294967291"),
+            ("u16@0x13000==65531", true, "65531"),
+            ("f32@0x13004>=1.5", true, "1.5"),
+            ("f32@0x13004<1.5", false, "1.5"),
+            ("f32@0x1300c==0.1", true, "0.100000001"),
+            ("f32@0x1300c!=0.1", false, "0.100000001"),
+            ("f32@0x1300c==0.100000001", true, "0.100000001"),
+            ("f32@0x13010==3.40282347e+38", true, "3.40282347e+38"),
+            ("u32@0x13008<=2309737967", true, "2309737967"),
+            ("u16@0x13008!=52719", false, "52719"),
+            ("u8@0x13008>239", false, "239"),
+            ("value:a_frames==0", true, "0"),
+            ("value:nosuch==0", false, "null"),
+            ("u8@0x0==0", false, "null"),
+        ], mut c)?
+        a.tell("reset")?
+        conditions(at, [
+            ("u32@[[0x14000]+0x4]+0x8==42", true, "42"),
+            ("u32@[0x14010]+0x10000==50462976", false, "null"),
+            ("u32@[[0x14020]+0x4]+0x8==42", false, "null"),
+            ("u32@[0x0]==0", false, "null"),
+            ("u32@[0x14030]+0xffffffff==0", false, "null"),
+            ("u32@[[[[[[[[0x14030]]]]]]]]==81968", true, "81968"),
+        ], mut c)?
+
+        a.tell("reset")?
+        let client = begin(at, at.home, ["wait", "--frames", "600", "--until", "u32@[[0x14010]+0x4]+0x8==42"])?
+        let set = try {
+            pad_when(mut a, { seen => seen.held_frames >= 3 })?
+            a.tell("poke 14010 00410100")?
+        }
+        let reply = finish(move client)?
+        set?
+        let frames = reply.number("frames")
+        c.that(reply.exit == 0 && reply.text.contains("\"matched\": true, \"value\": 42") && frames >= 3 && frames < 600, "a chain whose pointer comes later: ${reply.text}")
+    } }?
+}
+
+priv fn overlap(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { core.Problem } {
+    beside(at, "alpha", "on", mut c) { mut a, mut c => try {
+        let s = session(at, "alpha", a.pid)?
+        let long_press = dial(s.port, "${s.token} press $ALL_BUTTONS 120\n")?
+        let during = try {
+            let seen = pad_when(mut a, { seen => seen.held })?
+            c.that(seen.buttons == "00ff" && seen.analog == "ff".repeat(8), "every button: ${seen.buttons} ${seen.analog}")
+            for request in ["press a 1", "wait 1 until u8@0x0==0", "frame"] { raw_error(mut c, s, request, "busy") }
+            let reply = ask(at, ["status"])?
+            c.that(reply.exit == 0 && reply.number("pid") == a.pid.to_u64(), "status during a press: ${reply.text}")
+            gives(mut c, "read during a press", ask(at, ["read", "10000", "2"])?, "{\"address\":\"0x00010000\",\"bytes\":\"0001\"}")
+            c.that(ask(at, ["log"])?.exit == 0, "log during a press fails")
+            c.that(pad(mut a)?.held, "status, read and log ended a press")
+        }
+        let end = answer(move long_press)?
+        during?
+        c.equal("the long press", end, held(120, true, "null"))
+
+        let client = begin(at, at.home, ["press", "up,a", "--frames", "600"])?
+        let seen = try pad_when(mut a, { seen => seen.held })
+        std.sys.IoChild.abort(move client)
+        let seen = seen?
+        c.that(seen.held && seen.buttons == "0001" && seen.analog.starts_with("ff"), "the press of a client that is killed: ${seen.buttons} ${seen.analog}")
+        c.that(!pad_when(mut a, { seen => !seen.held })?.held, "a killed client left the pad held")
+        gives(mut c, "the press after a killed client", ask(at, ["press", "a"])?, held(1, true, "null"))
+    } }?
+}
+
+priv fn states(at: At, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let game = "${at.home}/game"
+    let below = "$game/a/b"
+    let path = live.place.native("$game/tools/states.toml")
+    host.files.write(path, STATES)?
+    host.files.make_folder(below)?
+    beside(at, "alpha", "on", mut c) { mut a, mut c => try {
+        for folder in [below.clone(), game.clone()] {
+            a.tell("reset")?
+            gives(mut c, "a state from $folder", ask_in(at, folder, ["press", "a", "--frames", "100", "--until", "flag_set"])?, held(HOLD_FOR_FLAG, true, "1"))
+        }
+        gives(mut c, "a state from --states", ask(at, ["wait", "--frames", "3", "--until", "flag_clear", "--states", path.clone()])?, held(3, false, "1"))
+        gives(mut c, "a state with offsets", ask_in(at, below, ["wait", "--frames", "2", "--until", "chain"])?, held(1, true, "42"))
+        refuses(mut c, "an unknown state", ask_in(at, below, ["wait", "--until", "nosuch"])?, "known: bad_offsets, broken, chain, flag_clear, flag_set")
+        refuses(mut c, "a state with a bad type", ask_in(at, below, ["wait", "--until", "broken"])?, "needs type")
+        refuses(mut c, "a state with bad offsets", ask_in(at, below, ["wait", "--until", "bad_offsets"])?, "offsets (a list of hex offsets)")
+        refuses(mut c, "no states.toml", ask(at, ["wait", "--until", "flag_set"])?, "no tools/states.toml")
+    } }?
+}
+
+priv fn is_picture(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    if !host.files.is_there(path)? { return false }
+    let .Ok(picture) = (try image.png_decode(host.files.read(path)?, image.Caps {}, .Libpng)) else { return false }
+    picture.w == 3 && picture.h == 2 && picture.pixels == PIXELS.to_vec()
+}
+
+priv fn frame(at: At, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = "${at.home}/frames with spaces é 日本"
+    host.files.make_folder(folder)?
+    let out = live.place.native("$folder/a frame ü.png")
+    beside(at, "alpha", "on", mut c) { mut _, mut c => try {
+        gives(mut c, "frame", ask(at, ["frame", out.clone()])?, "{\"path\":${std.json.encode(out)},\"width\":3,\"height\":2}")
+        c.that(is_picture(out)?, "$out is not the picture of the game")
+        refuses(mut c, "frame into a missing folder", ask(at, ["frame", live.place.native("$folder/gone/x.png")])?, "cannot write")
+        refuses(mut c, "frame without a file", ask(at, ["frame"])?, "out.png")
+    } }?
+}
+
+priv fn game_ends_during_a_frame(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    for how in ["quit", "kill"] {
+        let running = live.bridge_host.start(at.start("exit-$how", "on"))?
+        let path = session_path(at, "exit-$how", running.pid)
+        let out = "${at.home}/exit $how.png"
+        let client = try { running.tell("frames off")?; begin(at, at.home, ["frame", out.clone()])? }
+        std.sys.Clock.sleep(std.time.millis(500))
+        let start = std.sys.Clock.now()
+        if how == "quit" { c.that(running.end() == .Some(0), "a game that quits during a frame wait must end with 0") } else { running.kill() }
+        let reply = finish(client?)?
+        let took = seconds_since(start)
+        host.files.remove(path)?
+        let is_lost = reply.error().contains("closed the connection without an answer") || reply.error().contains("did not answer")
+        c.that(reply.exit == 1 && is_lost && took < 5.0, "a game that ends by $how during a frame wait: ${reply.text} after $took s")
+        c.that(!host.files.is_taken(out)?, "a game that ends by $how during a frame wait left a picture")
+    }
+}
+
+priv fn client_ends_during_a_frame(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { core.Problem } {
+    beside(at, "theta", "on", mut c) { mut a, mut c => try {
+        let s = session(at, "theta", a.pid)?
+        a.tell("frames off")?
+        let client = begin(at, at.home, ["frame", "${at.home}/gone.png"])?
+        std.sys.Clock.sleep(std.time.millis(500))
+        std.sys.IoChild.abort(move client)
+        std.sys.Clock.sleep(std.time.millis(200))
+        let next = dial(s.port, "${s.token} frame\n")?
+        std.sys.Clock.sleep(std.time.millis(200))
+        let on = try a.tell("frames on")
+        let reply = answer(move next)?
+        on?
+        c.that(reply.starts_with("{\"width\":3,\"height\":2,\"bgra\":"), "the frame after a killed client: $reply")
+    } }?
+}
+
+priv fn press_without_frames(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { core.Problem } {
+    beside(at, "delta", "on", mut c) { mut a, mut c => try {
+        let start = std.sys.Clock.now()
+        let client = begin(at, at.home, ["press", "a", "--frames", "60"])?
+        let off = try { pad_when(mut a, { seen => seen.held_frames >= 3 })?; a.tell("frames off")? }
+        let reply = finish(move client)?
+        let took = seconds_since(start)
+        off?
+        let seen = pad(mut a)?
+        let frames = reply.number("frames")
+        refuses(mut c, "a press without frames", reply, ": no frames")
+        c.that(frames > 0 && frames < 60 && seen.held_frames == frames, "a press without frames: ${reply.text}, and the game saw ${seen.held_frames}")
+        c.that(took >= 12.0 && took < 17.0, "a press without frames ended after $took s, not 12 to 17")
+        c.that(!seen.held, "a press without frames left the pad held")
+    } }?
+}
+
+priv fn frame_without_frames(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { core.Problem } {
+    let out = "${at.home}/stalled frame.png"
+    beside(at, "epsilon", "on", mut c) { mut a, mut c => try {
+        let s = session(at, "epsilon", a.pid)?
+        a.tell("frames off")?
+        let start = std.sys.Clock.now()
+        let client = begin(at, at.home, ["frame", out.clone()])?
+        let questions: Vec<Vec<str>> = [["status"], ["read", "10000", "2"], ["log"]]
+        let during = try {
+            std.sys.Clock.sleep(std.time.millis(500))
+            for words in questions {
+                let asked = std.sys.Clock.now()
+                let reply = ask(at, words)?
+                let took = seconds_since(asked)
+                c.that(reply.exit == 0 && took < 2.0, "${words[0]} during a frame wait: ${reply.text} after $took s")
+            }
+            for request in ["frame", "press a 1", "wait 1 until u8@0x0==0"] { raw_error(mut c, s, request, "busy") }
+        }
+        let reply = finish(move client)?
+        let took = seconds_since(start)
+        during?
+        refuses(mut c, "a frame without frames", reply, ": no frames")
+        c.that(took >= 10.0 && took < 15.0, "a frame without frames ended after $took s, not 10 to 15")
+        c.that(!host.files.is_taken(out)?, "a frame without frames left a file")
+        a.tell("frames on")?
+        let reply = ask(at, ["frame", out.clone()])?
+        c.that(reply.exit == 0 && is_picture(out)?, "a frame once frames come back: ${reply.text}")
+    } }?
+}
+
+priv fn serve(listener: std.os.Fd, parts: Vec<str>, wait_s: u64) needs { std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
+    let look = std.sys.Net.accept(listener)?
+    std.sys.Net.close_quiet(move look)
+    let fd = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move fd)
+    let request = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv(fd, mut request)?
+    for part in parts {
+        std.sys.Net.send(fd, part)?
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    std.sys.Clock.sleep(std.time.millis(wait_s.to_i64() * 1000))
+}
+
+priv fn answers(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { core.Problem } {
+    let listener = std.sys.Net.listen(.localhost(0), std.sys.ListenOptions {}) catch { e => fail no_answer(e) }
+    let served = try {
+        let port = std.sys.Net.local_port(listener) catch { e => fail no_answer(e) }
+        host.files.write("${live.bridge_host.sessions(at.home)}/made-up.json", "{\"game\":\"made-up\",\"pid\":${std.sys.Process.pid()},\"port\":$port,\"token\":\"0\"}")?
+        let rows: Vec<(str, Vec<str>, u64, str)> = [
+            ("status", ["not JSON"], 0, "answered something that is not JSON: "),
+            ("status", ["{\"half\": "], 0, "answered something that is not JSON: "),
+            ("status", ["[1]"], 0, "answered something that is not a JSON object"),
+            ("status", [], 0, " closed the connection without an answer"),
+            ("status", [], 6, " did not answer: timed out"),
+            ("frame", ["{\"width\":2,\"height\":2,\"bgra\":\"AAAA\"}"], 0, "the frame in the reply does not match its width and height"),
+            ("frame", ["{\"width\":1,\"height\":1,\"bgra\":\"????\"}"], 0, "the frame in the reply does not match its width and height"),
+            ("frame", ["{\"width\":1,\"height\":1}"], 0, "the frame in the reply does not match its width and height"),
+        ]
+        for (word, parts, wait_s, want) in rows {
+            let words: Vec<str> = if word == "frame" { ["frame", "${at.home}/one.png"] } else { [word.clone()] }
+            let client = begin(at, at.home, words)?
+            let done = try serve(listener, parts, wait_s)
+            let reply = finish(move client)?
+            if done is .Err(e) && wait_s == 0 { fail no_answer(e) }
+            refuses(mut c, "the answer ${std.json.encode(parts)} to $word", reply, want)
+        }
+        c.that(!host.files.is_taken("${at.home}/one.png")?, "a wrong picture left a file")
+        let client = begin(at, at.home, ["status"])?
+        let done = try serve(listener, ["{\"one\": 1", ", \"two\": \"", "é\"}"], 0)
+        let reply = finish(move client)?
+        if done is .Err(e) { fail no_answer(e) }
+        gives(mut c, "an answer in three parts", reply, "{\"one\":1,\"two\":\"é\"}")
+        c.equal("a text that is not ASCII", reply.text, "{\"one\": 1, \"two\": \"\\u00e9\"}")
+        let client = begin(at, at.home, ["status"])?
+        let done = try serve(listener, ["{\"one\": 1, \"two\": {\"a\": 1, \"a\": 2}, \"one\": \"x\"}"], 0)
+        let reply = finish(move client)?
+        if done is .Err(e) { fail no_answer(e) }
+        c.equal("an answer with a member twice", reply.text, "{\"one\": \"x\", \"two\": {\"a\": 2}}")
+    }
+    std.sys.Net.close_quiet(move listener)
+    served?
+}
+
+priv fn why(r: host.bridge.Refusal) -> core.Problem { core.Problem { why: r.why.clone() } }
+
+priv fn found(at: At, game: str, pid: u32) -> host.bridge.Session needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { core.Problem } {
+    let (name, folder) = live.bridge_host.home(at.home)
+    let patch = std.sys.EnvPatch.new().set(name, folder) catch { std.Malformed { .. } => fail core.Problem { why: "$name is no variable" } }
+    provide { std.sys.Env.Overlay(move patch) } { host.bridge.find(.Some(game.clone()), .Some(pid.to_i64())) catch { e => fail why(e) } }.session
+}
+
+priv fn library(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { core.Problem } {
+    beside(at, "alpha", "on", mut c) { mut a, mut c => try {
+        let game = found(at, "alpha", a.pid)?
+        try {
+            c.equal("status of the library", game.status()?.encode(), "{\"host\":\"bridge test\",\"pid\":${a.pid}}")
+            let flag = host.bridge.Condition.of_state("flag_set", STATES, "states.toml")?
+            a.tell("reset")?
+            let held = game.press([.A, .Up], host.bridge.Frames { count: 100 }, .Some(flag.clone()))?
+            c.that(held == host.bridge.Held { frames: HOLD_FOR_FLAG, matched: true, value: .Some(1.0) }, "press of the library: $held")
+            let held = game.press([], host.bridge.Frames { count: 3 }, .None)?
+            c.that(held == host.bridge.Held { frames: 3, matched: true, value: .None }, "a press of no button: $held")
+            let never = host.bridge.Condition.written("u8@$FLAG==2")
+            let held = game.wait_frames(never, host.bridge.Frames { count: 4 })?
+            c.that(held == host.bridge.Held { frames: 4, matched: false, value: .Some(1.0) }, "a wait for 4 frames: $held")
+            a.tell("frame us 1000")?
+            let start = std.sys.Clock.now()
+            let held = game.wait_seconds(never, host.bridge.Seconds { count: 1.2 })?
+            let took = seconds_since(start)
+            c.that(!held.matched && held.frames > 30 && took >= 1.2 && took < 4.0, "a wait for 1.2 s: $held after $took s")
+            a.tell("frame us 16667")?
+            let start = std.sys.Clock.now()
+            let held = game.wait_seconds(flag, host.bridge.Seconds { count: 60.0 })?
+            c.that(held.matched && held.frames == 1 && seconds_since(start) < 4.0, "a wait of seconds for what is true: $held")
+            let picture = game.frame("${at.home}/library.png")?
+            c.that(picture.width == 3 && picture.height == 2 && is_picture("${at.home}/library.png")?, "the picture of the library: ${picture.path}")
+        } catch {
+            core.Problem { why } => fail core.Problem { why: why.clone() },
+            refused => fail why(refused),
+        }
+    } }?
+}
+
+@derive(Copy)
+priv enum Part { Games, Stale, Log, Requests, SlowClient, Memory, Presses, Overlap, States, Frame, GameEnds, ClientEnds, PressWithoutFrames, FrameWithoutFrames, Answers, Library }
+const PARTS: [Part; 16] = [.PressWithoutFrames, .FrameWithoutFrames, .SlowClient, .Games, .Stale, .Log, .Requests, .Memory, .Presses, .Overlap, .States, .Frame, .GameEnds, .ClientEnds, .Answers, .Library]
+
+priv fn checked(part: Part, at: At, vars: std.sys.EnvMap) -> live.checks.Checks needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
+    let c = live.checks.Checks.new()
+    provide { std.sys.Env.Fixed(vars.clone()) } {
+        try {
+            match part {
+                .Games => games(at, mut c)?,
+                .Stale => stale(at, mut c)?,
+                .Log => log(at, mut c)?,
+                .Requests => requests(at, mut c)?,
+                .SlowClient => slow_client(at, mut c)?,
+                .Memory => memory(at, mut c)?,
+                .Presses => presses(at, mut c)?,
+                .Overlap => overlap(at, mut c)?,
+                .States => states(at, mut c)?,
+                .Frame => frame(at, mut c)?,
+                .GameEnds => game_ends_during_a_frame(at, mut c)?,
+                .ClientEnds => client_ends_during_a_frame(at, mut c)?,
+                .PressWithoutFrames => press_without_frames(at, mut c)?,
+                .FrameWithoutFrames => frame_without_frames(at, mut c)?,
+                .Answers => answers(at, mut c)?,
+                .Library => library(at, mut c)?,
+            }
+        } catch { core.Problem { why } => c.that(false, why) }
+    }
+    c
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+    let work = place.new_folder("work")?
+    let ats: Vec<At> = []
+    for i in 0..PARTS.len() {
+        let home = "$work/$i"
+        host.files.make_folder(home)?
+        ats.push(At { host: live.cxx.program(place, "host"), recomp: live.place.recomp()?, home })
+    }
+    let vars = std.sys.Env.snapshot()
+    let parts = std.tasks.for_n_bounded(PARTS.len(), PARTS.len()) { i => checked(PARTS[i], ats[i], vars) }
+    for part in parts { c.add(part) }
+    let all: Vec<host.bridge.Button> = [.A, .B, .X, .Y, .Black, .White, .Lt, .Rt, .Up, .Down, .Left, .Right, .Start, .Back, .Ls, .Rs]
+    c.equal("the names of the buttons", std.text.join([b.name() for b in all], ","), ALL_BUTTONS)
+}

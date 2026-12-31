@@ -1,0 +1,126 @@
+namespace core.facts
+
+const SHA1: str = "a9993e364706816aba3e25717850c26c9cd0d89d"
+const RECOMP_JSON: str = "{\n  \"sha1\": \"$SHA1\"\n}\n"
+
+priv fn sha1_in_json() -> values.Place { values.Place { file: ".recomp.json", before: "\"sha1\": \"", fact: .Text(SHA1), after: "\"" } }
+
+priv fn text(file: str, before: str, value: str, after: str) -> values.Place { values.Place { file: file.clone(), before: before.clone(), fact: .Text(value.clone()), after: after.clone() } }
+
+priv fn found(place: values.Place, content: str) -> core.rules.Found fails { core.Problem } { check(place.file, [place.clone()], content)? }
+
+priv fn wrong(place: values.Place, content: str) -> Vec<str> fails { core.Problem } { found(place, content)?.wrong }
+
+priv fn after_writing(place: values.Place, content: str) -> str fails { core.Problem } { written(place.file, [place.clone()], content)? }
+
+test "a place that says the value passes, and one changed digit fails and is shown" {
+    assert found(sha1_in_json(), RECOMP_JSON)? == core.rules.Found { wrong: [], count: 1 }
+    assert wrong(sha1_in_json(), RECOMP_JSON.replace("a9993e", "a9993f"))? == ["`\"sha1\": \"a9993f364706816aba3e25717850c26c9cd0d89d\"`, and tools/game says `$SHA1`"]
+}
+
+test "a file without the place fails" {
+    assert wrong(text("src/common/game_info.cpp", ".releases = {{\"default.xbe\", \"", SHA1, "\""), "    .picture_height = 448,\n")?.len() == 1
+}
+
+test "a right value in a comment is no place, in each kind of file that a game names" {
+    let cases: Vec<(str, str, str, str, str)> = [
+        ("tools/check_linux.sh", "WANT_SHA1=\"$${A:-", "}\"", "# WANT_SHA1=\"$${A:-one}\"\n", "WANT_SHA1=$${A:-two}\n"),
+        ("build.bat", "set \"GAME_EXE=", "\"", "rem set \"GAME_EXE=one\"\n", "set GAME_EXE=two\n"),
+        ("CMakeLists.txt", "add_xbe_image(", " ", "# add_xbe_image(one a)\n", "add_xbe_image(\n    two a)\n"),
+        ("src/common/game_info.cpp", ".name = L\"", "\"", "// .name = L\"one\"\n", ".name = LR\"(two)\"\n"),
+        ("config/game.toml", "library = \"", ".dll\"", "# library = \"one.dll\"\n", "library = 'two.dll'\n"),
+        ("tools/release/release.py", "\nEXE = \"", "\"", "# a\n\"\"\"\nEXE = \"one\"\n\"\"\"\n", "EXE = 'two'\n"),
+        ("docs/status.md", "sha1 `", "`", "<!-- sha1 `one` -->\n", "sha1 two\n"),
+    ]
+    for (file, before, after, comment, active) in cases {
+        let place = text(file, before, "one", after)
+        assert wrong(place, "$comment$active")? == ["it has no `$before...$after`"]
+        assert wrong(place, "$active$comment")? == ["it has no `$before...$after`"]
+    }
+}
+
+test "a value in quotes counts also with the sign of a comment in it" {
+    let cases: Vec<(str, str, str, str)> = [
+        ("build.bat", "set \"GAME_TITLE=", "Mars & Rem", "\""),
+        ("tools/check_linux.sh", "TITLE='", "Mars # Rem", "'"),
+        ("config/game.toml", "title = \"", "Mars # Rem", "\""),
+        ("src/common/game_info.cpp", ".name = L\"", "Mars // Rem /* 2", "\""),
+        ("src/common/game_info.cpp", ".name = LR\"(", "\"Mars\" // Rem", ")\""),
+        ("docs/status.md", "title `", "Mars <!-- Rem", "`"),
+        ("CMakeLists.txt", "set(TITLE \"", "Mars # Rem", "\")"),
+        ("CMakeLists.txt", "set(TITLE [[", "Mars # Rem", "]])"),
+    ]
+    for (file, before, title, after) in cases {
+        assert found(text(file, before, title, after), "$before$title$after\n")? == core.rules.Found { wrong: [], count: 1 }
+    }
+}
+
+test "a comment with another value is no failure, and the active value counts" {
+    let place = text("build.sh", "GAME_EXE=\"", "one", "\"")
+    assert found(place, "# GAME_EXE=\"two\"\nGAME_EXE=\"one\"  # GAME_EXE=\"three\"\n")? == core.rules.Found { wrong: [], count: 1 }
+    assert after_writing(place, "# GAME_EXE=\"two\"\nGAME_EXE=\"three\"\n")? == "# GAME_EXE=\"two\"\nGAME_EXE=\"one\"\n"
+}
+
+test "a text that stands more often or less often than the place says is a failure, also with the right value" {
+    let place = text("a.md", "SHA-1 `", "one", "`")
+    assert wrong(place, "SHA-1 `one`, SHA-1 `one`")? == ["`SHA-1 `...`` stands 2 times, and tools/game says 1"]
+    let twice = values.Place { times: 2, ..place }
+    assert found(twice, "SHA-1 `one`, SHA-1 `one`")? == core.rules.Found { wrong: [], count: 2 }
+    assert wrong(twice, "SHA-1 `one`, SHA-1 `two`")? == ["`SHA-1 `two``, and tools/game says `one`"]
+    assert wrong(twice, "SHA-1 `one`")? == ["`SHA-1 `...`` stands 1 times, and tools/game says 2"]
+}
+
+test "a name that the top level sets once more in another way is a failure" {
+    for more in ["WANT_SHA1=two\n", "export WANT_SHA1='two'\n", "WANT_SHA1=\n"] {
+        let place = text("a.sh", "WANT_SHA1=\"", "one", "\"")
+        assert wrong(place, "WANT_SHA1=\"one\"\n$more")? == ["it sets WANT_SHA1 2 times, and tools/game says 1"]
+        assert wrong(place, "${more}WANT_SHA1=\"one\"\n")? == ["it sets WANT_SHA1 2 times, and tools/game says 1"]
+    }
+    assert wrong(text("a.bat", "set \"GAME_EXE=", "one", "\""), "set \"GAME_EXE=one\"\nset GAME_EXE=two\n")? == ["it sets GAME_EXE 2 times, and tools/game says 1"]
+    assert wrong(text("a.py", "\nEXE = \"", "one", "\""), "\nEXE = \"one\"\nEXE = 'two'\n")? == ["it sets EXE 2 times, and tools/game says 1"]
+}
+
+test "a condition may set a name once more, and reading, comparing or setting one that ends like it is no second value" {
+    let place = text("a.sh", "\nBIN=\"", "one", "\"")
+    assert wrong(place, "\nBIN=\"one\"\nif [ -n \"$$1\" ]; then\n    BIN=\"$$1\"\nfi\nXBIN=b\n# BIN=c\n[[ $$BIN == a ]]\n")?.is_empty()
+    assert wrong(text("a.py", "\nEXE = \"", "one", "\""), "\nEXE = \"one\"\nif EXE == 'two':\n")?.is_empty()
+}
+
+test "a value never spans two lines, so two lines with one start are told apart by their ends" {
+    let start = "- SHA-1 `"
+    let places: Vec<values.Place> = [text("a.md", start, "one", "`: retail"), text("a.md", start, "two", "`: patched")]
+    assert check("a.md", places, "- SHA-1 `one`: retail\n- SHA-1 `two`: patched\n")? == core.rules.Found { wrong: [], count: 2 }
+}
+
+test "a number may be written in another way, and not with another value" {
+    let place = values.Place { file: "a.py", before: "MAX = ", fact: .Number(16000000.0), after: "\n" }
+    assert wrong(place, "MAX = 16_000_000\n")?.is_empty()
+    assert wrong(place, "MAX = 16000000.0\n")?.is_empty()
+    assert wrong(place, "MAX = 16000001\n")?.len() == 1
+    assert wrong(place, "MAX = many\n")?.len() == 1
+}
+
+test "writing puts the value into each spot and changes nothing else" {
+    let other = RECOMP_JSON.replace(SHA1, "no hash")
+    assert after_writing(values.Place { times: 2, ..sha1_in_json() }, "$other$other")? == "$RECOMP_JSON$RECOMP_JSON"
+    assert after_writing(sha1_in_json(), "$other$other")? == "$other$other"
+    assert after_writing(sha1_in_json(), RECOMP_JSON)? == RECOMP_JSON
+    let number = values.Place { file: "a.py", before: "LIT = ", fact: .Number(0.5), after: "  #" }
+    assert after_writing(number, "LIT = 0.50  # share")? == "LIT = 0.50  # share"
+    assert after_writing(number, "LIT = 0.40  # share")? == "LIT = 0.5  # share"
+}
+
+test "the hashes come from the XBE itself" {
+    let patched = values.PatchedXbe { sha1: std.enc.hex_str(std.crypto.sha1("aBc")), byte_at: 1, becomes: 'B' }
+    let xbe = values.Xbe { sha1: SHA1, also_accepted: [patched.clone()] }
+    assert hashes(xbe, b"abc") == core.rules.Found { wrong: [], count: 2 }
+    assert hashes(xbe, b"abd").wrong.len() == 2
+    assert hashes(values.Xbe { sha1: SHA1, also_accepted: [values.PatchedXbe { byte_at: 2, ..patched.clone() }] }, b"abc").wrong.len() == 1
+    assert hashes(values.Xbe { sha1: SHA1, also_accepted: [values.PatchedXbe { byte_at: 3, ..patched }] }, b"abc").wrong == ["the XBE has no byte 3"]
+}
+
+test "a quote with an empty part fails" {
+    let limit = values.Limit { value: 1.0, direction: .AtMost, accepted: .Quote { who: "Julian", date: "2026-12-29", place: "a", text: "b" }, limits: "walks" }
+    assert quotes([limit.clone(), values.Limit { accepted: .NotAccepted, ..limit.clone() }]) == core.rules.Found { wrong: [], count: 2 }
+    assert quotes([values.Limit { accepted: .Quote { who: "Julian", date: "", place: "a", text: "b" }, ..limit }]).wrong.len() == 1
+}

@@ -1,0 +1,54 @@
+namespace live.own.exit_codes
+
+const GAME: str = "the game"
+const NO_DISC: u64 = 20
+const OTHER_RELEASE: u64 = 21
+const REFUSED: str = "The game cannot start from"
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.write("${place.out}/image_symbols.h", "#define IMAGE_XBE \"default.xbe\"\n")?
+    let sha1 = std.enc.hex_str(std.crypto.sha1(GAME))
+    let flags: Vec<str> = ["-DNDEBUG", "-I", place.out.clone(), "-I", "tests/exit_codes", "-DGAME_SHA1=\"$sha1\""]
+    live.cxx.compile(mut place, "host", flags, [
+        "tests/exit_codes/host.cpp", "runtime/app/game_files.cpp", "runtime/kernel/disc.cpp", "runtime/kernel/crypto.cpp",
+        "runtime/core/log.cpp", "runtime/core/host.cpp",
+    ])?
+}
+
+priv struct Start {
+    name: str
+    folder: str = "."
+    args: Vec<str>
+    exit: u64
+    said: str
+    logged: str = ""
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let root = place.new_folder("work")?
+    host.files.write("$root/game/assets/default.xbe", GAME)?
+    host.files.write("$root/other/assets/default.xbe", "another release")?
+    host.files.make_folder("$root/empty/assets")?
+    host.files.write("$root/text.iso", "no disc image")?
+    let (game, other, empty) = ("$root/game/assets", "$root/other/assets", "$root/empty/assets")
+    let starts: Vec<Start> = [
+        Start { name: "the game", args: ["--game", game.clone()], exit: 0, said: "boxes 0" },
+        Start { name: "a missing file", args: ["--game", "$root/gone.iso"], exit: NO_DISC, said: "boxes 0", logged: REFUSED },
+        Start { name: "a text file", args: ["--game", "$root/text.iso"], exit: NO_DISC, said: "boxes 0", logged: REFUSED },
+        Start { name: "an empty folder", args: ["--game", empty], exit: NO_DISC, said: "boxes 0", logged: REFUSED },
+        Start { name: "another release", args: ["--game", other], exit: OTHER_RELEASE, said: "boxes 0", logged: REFUSED },
+        Start { name: "questions", args: ["--game", game.clone(), "--ask"], exit: 0, said: "stop 1, start anyway 0, boxes 0" },
+        Start { name: "the game in assets", folder: "game", args: [], exit: 0, said: "boxes 0" },
+        Start { name: "nothing in assets", folder: "empty", args: [], exit: NO_DISC, said: "boxes 1", logged: "No game in assets." },
+        Start { name: "another release in assets", folder: "other", args: [], exit: OTHER_RELEASE, said: "boxes 1", logged: "not started" },
+        Start { name: "questions without --game", args: ["--ask"], exit: 0, said: "stop 0, start anyway 0, boxes 2" },
+    ]
+    for start in starts {
+        let words: Vec<str> = [live.cxx.program(place, "host")]
+        words.append_cloned(start.args)
+        let done = place.ended(host.program.Call { words, folder: std.path.join(root, start.folder), unset: ["XBE_SKIP_LAUNCHER"], limit_s: 30 })?
+        c.that(done.exit == start.exit, "${start.name}: exit code ${done.exit}, not ${start.exit}")
+        c.equal(start.name, done.stdout.trim(), start.said)
+        c.that(done.stderr.contains(start.logged), "${start.name}: the log has no `${start.logged}`: ${done.stderr}")
+    }
+}

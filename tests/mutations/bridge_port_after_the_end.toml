@@ -1,0 +1,21 @@
+check = "test.bridge"
+file = "runtime/bridge/bridge.cpp"
+search = '''    static bool registered = std::atexit(Stop) == 0;'''
+replace = '''    static bool registered = std::atexit([] {
+#ifdef _WIN32
+        SetHandleInformation(reinterpret_cast<HANDLE>(g_listener), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+        STARTUPINFOA start = {};
+        start.cb = sizeof(start);
+        PROCESS_INFORMATION child = {};
+        char line[] = "ping -n 3 127.0.0.1";
+        CreateProcessA(nullptr, line, nullptr, nullptr, TRUE, 0, nullptr, nullptr, &start, &child);
+#else
+        if (fork() == 0) {
+            sleep(2);
+            _exit(0);
+        }
+#endif
+        Stop();
+    }) == 0;'''
+expect = '''the port of the last game takes a connection after its end'''
+why = "a program that the game started kept the port, so the next look for a game found one that was gone"

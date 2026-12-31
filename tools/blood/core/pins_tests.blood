@@ -1,0 +1,27 @@
+namespace core.pins
+
+const WORKSPACE: str = "Workspace {\n    members: [\"tools/*\", \"sdk/tools/blood/*\"]\n    toolchain: \"0.0.28\"\n    grants: [\n        Grant { via: [\"git\", \"walk\"] }\n    ]\n}\n"
+const LOCK: str = "Lock {\n  deps: [\n    LockedDep {\n      name: \"git\"\n      hash: \"1\"\n    }\n    LockedDep {\n      name: \"toml\"\n      hash: \"2\"\n    }\n  ]\n}\n"
+
+test "a copy passes, also with the line ends of Windows" {
+    assert same_file(WORKSPACE.replace("\n", "\r\n"), WORKSPACE, "sdk") is .Pass(_)
+    assert same_lock(LOCK.replace("\n", "\r\n"), LOCK, "sdk") is .Pass(_)
+}
+
+test "another toolchain and another grant fail" {
+    assert same_file(WORKSPACE.replace("0.0.28", "0.0.27"), WORKSPACE, "sdk/a") == .Fail("line 3 is `toolchain: \"0.0.27\"`, and sdk/a has `toolchain: \"0.0.28\"`. Copy the file")
+    assert same_file(WORKSPACE.replace("walk", "diff"), WORKSPACE, "sdk/a") is .Fail(_)
+}
+
+test "the template may differ from the workspace of the SDK in its members only" {
+    let sdk = WORKSPACE.replace("\"tools/*\", \"sdk/tools/blood/*\"", "\"tools/blood/*\"")
+    assert same_workspace(WORKSPACE, sdk, "workspace.blood") is .Pass(_)
+    assert same_workspace(WORKSPACE.replace("walk", "diff"), sdk, "workspace.blood") is .Fail(_)
+}
+
+test "a stale lock fails with the name of the package" {
+    let newer = LOCK.replace("\n  ]", "\n    LockedDep {\n      name: \"md\"\n    }\n  ]")
+    assert same_lock(LOCK, newer, "sdk/package.lock") == .Fail("its entry for md is not the one of sdk/package.lock. Copy the file")
+    assert same_lock(newer, LOCK, "sdk/package.lock") == .Fail("its entry for md is not the one of sdk/package.lock. Copy the file")
+    assert same_lock(LOCK.replace("\"2\"", "\"3\""), LOCK, "sdk/package.lock") == .Fail("its entry for toml is not the one of sdk/package.lock. Copy the file")
+}

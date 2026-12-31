@@ -1,0 +1,86 @@
+namespace host.files
+
+test "a file gets its folder, also when the path is written as this system does" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let root = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let slash = if std.os.target() is .Windows { "\\" } else { "/" }
+        let path = "$root${slash}new${slash}deep${slash}one.txt"
+        write(path, "1")?
+        copy(path, "$root${slash}other${slash}two.txt")?
+        assert below(root)? == ["new/deep/one.txt", "other/two.txt"]
+    }
+}
+
+test "a name without a folder is in the start folder" { assert parent("one.txt") == "." }
+
+test "the look for the case of the disk leaves nothing behind" {
+    provide { std.sys.MemFs } {
+        make_folder("out")?
+        assert has_case("out")?
+        assert below("out")?.is_empty() && names("out")?.is_empty()
+    }
+}
+
+test "the look for the case of the disk leaves the folders of others alone" {
+    provide { std.sys.MemFs } {
+        let (pid, seed) = std.sys.Fs.temp_seed("Case")
+        let taken = [".Case-of-the-disk", std.os.temp_name("", "Case", pid, seed), std.os.temp_name("", "case", pid, seed + 1)]
+        for name in taken { make_folder("out/$name")? }
+        assert has_case("out")?
+        let left = names("out")?
+        assert left.len() == taken.len()
+        for name in taken { assert left.contains(name) }
+    }
+}
+
+layer WithoutCase: std.sys.Fs needs { std.sys.Fs } {
+    fn exists(path: str) -> bool fails { std.sys.IoError } {
+        std.sys.Fs.exists(path)? || std.sys.Fs.exists(path.replace(".case", ".Case"))?
+    }
+    ..
+}
+
+test "a disk without case is recognized" {
+    provide { std.sys.MemFs, WithoutCase } {
+        make_folder("out")?
+        assert !has_case("out")?
+    }
+}
+
+test "a link to nothing is not there, and its name is taken" {
+    provide { std.sys.MemFs } {
+        write("one.txt", "four")?
+        make_folder("folder")?
+        for (name, to) in [("nothing", "gone"), ("around", "around"), ("file", "one.txt"), ("in", "folder")] { link(name, to)? }
+        for name in ["nothing", "around"] { assert is_taken(name)? && !is_there(name)? && !is_file(name)? && size_behind(name)? == .None }
+        for name in ["one.txt", "file"] { assert is_taken(name)? && is_there(name)? && is_file(name)? }
+        for name in ["folder", "in"] { assert is_taken(name)? && is_there(name)? && !is_file(name)? }
+        for name in ["gone", "one.txt/x"] { assert !is_taken(name)? && !is_there(name)? && !is_file(name)? }
+    }
+}
+
+test "a path goes up from the target of a link in it" {
+    provide { std.sys.MemFs } {
+        write("/root/docs/a.md", "")?
+        write("/root/far/b.md", "")?
+        make_folder("/root/far/deep")?
+        link("/root/docs/in", "../far/deep")?
+        link("/root/docs/gone", "../nothing")?
+        let rows: Vec<(str, Option<str>)> = [
+            ("docs/a.md", .Some("/root/docs/a.md")), ("docs/./in/../b.md", .Some("/root/far/b.md")), ("docs/in/../a.md", .None),
+            ("docs/none/../a.md", .Some("/root/docs/a.md")), ("docs/gone", .None), ("docs/gone/x", .None), ("docs/a.md/x", .None),
+            ("docs/a.md/../a.md", .Some("/root/docs/a.md")), ("/docs/a.md", .None), ("docs/in/", .Some("/root/far/deep")),
+        ]
+        for (path, want) in rows { assert real_path("/root", path)? == want }
+    }
+}
+
+test "the size of what is there" {
+    provide { std.sys.MemFs } {
+        write("one.txt", "four")?
+        assert size_behind("one.txt")? == .Some(4)
+        assert size_behind("two.txt")? == .None
+    }
+}

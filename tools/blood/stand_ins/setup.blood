@@ -1,0 +1,105 @@
+namespace stand_ins.setup
+
+@derive(cli.Command)
+pub struct Options {
+    /// The folder for `Urbz.app` or `game/Urbz.exe`, `disc.iso` and `other.iso`
+    @cli.Command(positional: true)
+    folder: str
+    /// Make an app, not a program with its compiler folder
+    app: bool
+    /// A fault of the game: wrong-code, noisy, stderr, leaves-a-process, no-stamp, to-the-player, unfinished or needs-room-at-once
+    fault: Option<str>
+    /// Make an empty drive of 20 MB in `drive`, on macOS. Another process has the file open that fills it
+    drive: bool
+    /// How long that process has the file open after it is deleted, in milliseconds (default: 500)
+    held_ms: Option<u64>
+    @cli.Command(positional: true, trailing_var_arg: true)
+    /// The command. `{folder}` is the folder as an absolute path
+    command: Vec<str>
+}
+
+priv fn without_numbers(line: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let in_number = false
+    for i in 0..line.len() {
+        let digit = line.byte(i) >= '0' && line.byte(i) <= '9'
+        if digit && !in_number { out.push_str("{pid}") }
+        if !digit { out.push_byte(line.byte(i)) }
+        in_number = digit
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn plain(text: str, folder: str) -> str {
+    let lines: Vec<str> = []
+    for line in (if std.os.target() is .Windows { text.replace("\\\\", "/").replace("\\", "/") } else { text.clone() }).replace(folder, "{folder}").split("\n") {
+        let words: Vec<str> = []
+        let given = line.split(" ")
+        for i in 0..given.len() {
+            let word = given[i].clone()
+            let is_kill = line.starts_with("     killed: exit") || line.starts_with("     with --data: exit") || line.starts_with("     without --data: exit")
+            if is_kill && i > 0 && given[i - 1] == "exit" { word = "{killed}," }
+            if i + 1 < given.len() && given[i + 1].starts_with("s,") && word.contains(".") { word = "{time}" }
+            words.push(word)
+        }
+        let known = without_folder(std.text.join(words, " "))
+        lines.push(if known.contains("still running: ") { without_numbers(known) } else { known })
+    }
+    std.text.join(lines, "\n")
+}
+
+const FOLDER: str = "setup-cases-"
+const HOLDER_WAITS_S: i64 = 60
+
+priv fn without_folder(line: str) -> str {
+    let at = line.find(FOLDER) catch { NotFound { .. } => return line.clone() }
+    let (start, end) = (at, at + FOLDER.len())
+    while start > 0 && line.byte(start - 1) != ' ' && line.byte(start - 1) != '\'' && line.byte(start - 1) != '"' { start -= 1 }
+    while end < line.len() && line.byte(end) != '/' && line.byte(end) != ' ' && line.byte(end) != ',' && line.byte(end) != '\'' && line.byte(end) != '"' { end += 1 }
+    "${line[..start]}{work}${without_folder(line[end..].clone())}"
+}
+
+priv fn wait_for_the_process_that_stays(lock: str) needs { std.sys.Fs } fails { core.Problem } {
+    std.sys.Fs.Lock.release(std.sys.Fs.lock_path(lock) catch { std.sys.IoError { .. } => fail core.Problem { why: "no lock at $lock" } })
+}
+
+pub fn hold_open(file: str, after_the_delete_ms: u64) -> u8 needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    for _ in 0..HOLDER_WAITS_S * 200 {
+        std.sys.Clock.sleep(std.time.millis(5))
+        let held = std.sys.Fs.open(file, .Read) catch { std.sys.IoError { .. } => continue }
+        defer std.sys.Fs.close_quiet(move held)
+        while host.files.is_there(file)? { std.sys.Clock.sleep(std.time.millis(5)) }
+        std.sys.Clock.sleep(std.time.millis(after_the_delete_ms.to_i64()))
+        return 0
+    }
+    1
+}
+
+pub fn run(options: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let folder = host.files.absolute(options.folder)?
+    let game = if options.app { "$folder/Urbz.app" } else { "$folder/game" }
+    if options.app {
+        host.files.write("$game/Contents/Info.plist", stand_ins.pack.info_plist(stand_ins.game.NAME))?
+        stand_ins.copy_as("$game/Contents/MacOS/${stand_ins.game.NAME}")?
+    } else {
+        stand_ins.copy_as("$game/${stand_ins.game.NAME}.exe")?
+        host.files.write("$game/libfirst.dylib", "a library beside the game")?
+        host.files.write("$game/compiler/config/game.toml", "key = 1\n")?
+        host.files.write("$game/compiler/work/old", "it stays out of a copy")?
+    }
+    host.files.write("$folder/disc.iso", "a disc")?
+    host.files.write("$folder/other.iso", "another disc")?
+    if options.drive { let _ = host.program.must(["hdiutil", "create", "-size", "20m", "-fs", "HFS+", "-type", "SPARSE", "-volname", "stand-in", "-quiet", "$folder/drive.sparseimage"], ".", [])?; let _ = host.program.must(["hdiutil", "attach", "$folder/drive.sparseimage", "-nobrowse", "-quiet", "-mountpoint", "$folder/drive"], ".", [])? }
+    if options.drive { stand_ins.start_again(["hold-open", "$folder/drive/${stand_ins.game.FILLER}", "${options.held_ms ?? 500}"])? }
+    let fault = match options.fault { .Some(name) => name.clone(), .None => "" }
+    let lock = "$folder/stays"
+    let env: Vec<(str, str)> = [(stand_ins.game.FAULT, fault), (stand_ins.game.LOCK_WHILE_IT_STAYS, lock.clone())]
+    let words = [word.replace("{folder}", folder) for word in options.command]
+    let ran = try stand_ins.passed_on(host.program.Call { words, folder: folder.clone(), env }, { text => plain(text, folder) })
+    if options.drive { let _ = host.program.must(["hdiutil", "detach", "$folder/drive", "-force", "-quiet"], ".", [])? }
+    wait_for_the_process_that_stays(lock)?
+    let left = [name.clone() for name in host.files.names(folder)? if name.starts_with(FOLDER)]
+    if !left.is_empty() { stand_ins.say("--- left in the work folder: ${std.text.join(left, ", ")}\n")? }
+    for name in host.files.names(folder)? { if host.files.stat("$folder/$name")?.kind is .Dir { host.files.remove("$folder/$name")? } else { host.files.remove_file("$folder/$name")? } }
+    ran?
+}

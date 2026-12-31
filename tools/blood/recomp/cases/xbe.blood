@@ -1,0 +1,328 @@
+namespace recomp.cases
+
+const CERTIFICATE: u64 = 0x200
+const SECTIONS: u64 = 0x400
+const LIBRARIES: u64 = 0x700
+const TLS: u64 = 0x780
+const IMPORTS: u64 = 0x800
+
+priv fn u32s(words: Vec<u64>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for word in words { out.push_u32_le(word.to_u32()) }
+    out.into_vec()
+}
+
+priv fn library(name: str, version: Vec<u64>) -> Vec<u8> {
+    let out = std.bytes.Bytes.from_vec(std.bytes.of_str(name))
+    while out.len() < 8 { out.push_byte(0) }
+    for number in version { out.push_u16_le(number.to_u16()) }
+    out.into_vec()
+}
+
+priv fn section(words: Vec<u64>, bytes: [u8], with_length: bool) -> Vec<u8> {
+    let sum = std.crypto.Sha1.new()
+    if with_length { sum.update(u32s([bytes.len()])) }
+    sum.update(bytes)
+    let out = std.bytes.Bytes.from_vec(u32s(words))
+    out.push_bytes(sum.finish())
+    out.into_vec()
+}
+
+const CODE: Vec<u8> = b"\xc3\x90\xc3\x90"
+
+priv fn whole(more: Vec<(u64, Vec<u8>)>) -> Vec<u8> {
+    let bytes = CODE.clone()
+    bytes.append_cloned(b"data\x00\x01\x02\x03")
+    let at = core.xbe_write.HEADER
+    let base = core.xbe_write.BASE
+    let header: Vec<(u64, Vec<u8>)> = [
+        (0x114, u32s([0x3FB35AF9])),
+        (0x124, u32s([0x8000000D])),
+        (0x12C, u32s([base + TLS, 0x10000, 0x100000, 0x1000, 0x10C20])),
+        (0x148, u32s([0xFFFFFFFF, base + 0x680, base + 0x68A])),
+        (0x174, u32s([0x120])),
+        (0x680, b"a\\b\xe9.exe\x00\x00"),
+        (0x68A, b"b.exe\x00"),
+        (CERTIFICATE + 4, u32s([0x3FBBC50F, 0x4541E943])),
+        (CERTIFICATE + 12, b"\xc9\x00t\x00\x3d\xd8\x00\xde\"\x00\x7f\x00|\x00"),
+        (CERTIFICATE + 0x5C, u32s([0, 0x45410001, 0, 0x45410002])),
+        (CERTIFICATE + 0x9C, u32s([0xC00003FF, 0x80000007, 0xFFFFFFFF, 1, 0x100])),
+        (0x11C, u32s([4])),
+        (SECTIONS, section([0x16, 0x11000, 4, at, 4, base + 0x600, 1, base + 0x6F0, base + 0x6F2], CODE, true)),
+        (SECTIONS + 0x38, section([0x27, 0x12000, 0x100, at + 4, 4, base + 0x608, 2, 0, 0], b"data", true)),
+        (SECTIONS + 0x70, section([0x8, 0x13000, 4, at + 8, 4, base + 0x610, 0, 0, 0], b"\x00\x01\x02\x03", false)),
+        (SECTIONS + 0xA8, section([0, 0x14000, 0, 0, 0, 0x99999999, 0, 0, 0], b"", true)),
+        (0x600, b".text\x00\x00\x00.data\x00\x00\x00a_long_name_$$\xe9\x00"),
+        (0x160, u32s([4, base + LIBRARIES])),
+        (LIBRARIES, library("XAPILIB", [1, 0, 5849, 0x4001])),
+        (LIBRARIES + 16, library("D3D8LTCG", [1, 0, 5558, 0x2002])),
+        (LIBRARIES + 32, library("A\0B", [65535, 1, 5849, 0x9FFF])),
+        (LIBRARIES + 48, library("D3DX8", [1, 0, 5659, 0x6000])),
+        (TLS, u32s([0x12000, 0x12004, 0x12008, 0, 16, 0x300000])),
+        (IMPORTS, u32s([0x8000012D, 0x80000001, 0x80000008, 0x80000001, 0x80000FFF, 0x800003E7, 0])),
+    ]
+    header.append_cloned(more)
+    let image = core.xbe_write.Image { section: .Some(core.xbe_write.Section { name: "", data: bytes }), thunk: base + IMPORTS }
+    core.xbe_write.build(image, header)
+}
+
+priv fn xbe(bytes: Vec<u8>) -> Vec<core.compare.File> { [core.compare.File { path: "assets/default.xbe", content: .Bytes(bytes.clone()) }] }
+
+priv fn kept_xbe(game: str) -> Vec<core.compare.File> {
+    [core.compare.File { path: "assets/default.xbe", content: .Kept("$game/default.xbe") }]
+}
+
+@derive(Copy)
+priv enum XbeTool { Info, Kernel, Verify }
+
+priv fn old_name(tool: XbeTool) -> str { match tool { .Info => "xbe_info.py", .Kernel => "kernel_coverage.py", .Verify => "xbe_verify.py" } }
+
+priv fn new_name(tool: XbeTool) -> str { match tool { .Info => "info", .Kernel => "kernel", .Verify => "verify" } }
+
+const THE_XBE: str = "{game}/assets/default.xbe"
+
+priv fn xbe_case(tool: XbeTool, name: str, files: Vec<core.compare.File>, words: Vec<str>) -> core.compare.Case {
+    let old: Vec<str> = ["uv", "run", "--quiet", "--python", "3.15", "{repo}/tools/${old_name(tool)}"]
+    old.append_cloned(words)
+    let new: Vec<str> = ["xbe", new_name(tool)]
+    new.append_cloned(words)
+    core.compare.Case { name: "${new_name(tool)}_$name", input: .Empty, files: files.clone(), old, new }
+}
+
+priv fn damaged(tool: XbeTool, name: str, bytes: Vec<u8>, wanted: Vec<core.compare.Difference>) -> core.compare.Case {
+    core.compare.Case { wanted: wanted.clone(), ..xbe_case(tool, name, xbe(bytes), [THE_XBE]) }
+}
+
+priv fn of_stand_in(tool: XbeTool, name: str, input: core.compare.Input, words: Vec<str>) -> core.compare.Case {
+    core.compare.Case { input: input.clone(), prepare: ["xbe", "stand-in", "{game}"], ..xbe_case(tool, name, [], words) }
+}
+
+const SAME_READER: str = "a sentence says what is missing from the file, and not the struct module of Python"
+const NO_NAME_OF_PYTHON: str = "a sentence, and not a traceback"
+const FILE_SENTENCE: str = "the sentence that every command says for a file"
+const FINDS_THE_SDK: str = "without --sdk the tool takes the SDK of the game folder that it is in, and not only a folder sdk in the start folder"
+const NEW_GENERATOR: str = "the report names the command that wrote it, because the script is gone"
+const STDOUT_OF_KERNEL: str = "default.xbe: 1 kernel imports\n  implemented by the SDK runtime: 1\n  not implemented (traps if called): 0\n  SDK registers 270 exports in total\n"
+const NO_ABBREVIATION: str = "cli.Command takes no shortened option"
+
+const OLD_INFO_USAGE: str = "usage: xbe_info.py [-h] [--sdk SDK] [--json JSON] [--markdown MARKDOWN]\n                   [--quiet]\n                   xbe\n"
+const OLD_INFO_HELP: str = """
+    XBE header / import reader
+
+    positional arguments:
+      xbe
+
+    options:
+      -h, --help           show this help message and exit
+      --sdk SDK            path to the XboxXBERecomp SDK checkout
+      --json JSON          write the full report as JSON to this path
+      --markdown MARKDOWN  write a markdown report to this path
+      --quiet              suppress the text report
+
+    """
+const NEW_INFO_HELP: str = """
+    Print the header, the certificate, the sections, the libraries and the kernel imports of an XBE
+
+    Usage: recomp xbe info [OPTIONS] <XBE>
+
+    Arguments:
+      <XBE>  The XBE
+
+    Options:
+          --sdk <FOLDER>     The SDK to read, by default the one of this folder
+          --json <FILE>      Also write the report as JSON
+          --markdown <FILE>  Also write the report as Markdown
+          --quiet            Print no report
+      -h, --help             Print help
+
+    """
+const OLD_KERNEL_HELP: str = """
+    usage: kernel_coverage.py [-h] [--sdk SDK] [--markdown MARKDOWN] xbe
+
+    kernel import coverage for an XBE
+
+    positional arguments:
+      xbe
+
+    options:
+      -h, --help           show this help message and exit
+      --sdk SDK
+      --markdown MARKDOWN  write the report to this path as well
+
+    """
+const NEW_KERNEL_HELP: str = """
+    Print which kernel imports of an XBE the runtime of the SDK implements
+
+    Usage: recomp xbe kernel [OPTIONS] <XBE>
+
+    Arguments:
+      <XBE>  The XBE
+
+    Options:
+          --sdk <FOLDER>     The SDK to read, by default the one of this folder
+          --markdown <FILE>  Also write the report as Markdown
+      -h, --help             Print help
+
+    """
+const OLD_VERIFY_HELP: str = """
+    usage: xbe_verify.py [-h] xbe
+
+    check the section digests and the header signature of an XBE
+
+    positional arguments:
+      xbe
+
+    options:
+      -h, --help  show this help message and exit
+
+    """
+const NEW_VERIFY_HELP: str = """
+    Check the digest of each section of an XBE and the signature of its header by Microsoft
+
+    Usage: recomp xbe verify <XBE>
+
+    Arguments:
+      <XBE>  The XBE
+
+    Options:
+      -h, --help  Print help
+
+    """
+
+priv fn says(old: str, new: str, why: str) -> Vec<core.compare.Difference> { [differs(.Stderr, old, "error: $new\n", why)] }
+
+priv fn too_short(old: str, len: u64, count: u64, at: u64) -> Vec<core.compare.Difference> {
+    says("$old: unpack_from requires a buffer of at least ${at + count} bytes for unpacking $count bytes at offset $at (actual buffer size is $len)\n", "the file has $len bytes, and the XBE needs $count bytes at $at", SAME_READER)
+}
+
+const STRUCT_ERROR: str = "{traceback} struct.error"
+
+priv fn no_xbe(old_usage: str, script: str, new_usage: str) -> Vec<core.compare.Difference> {
+    [differs(
+        .Stderr,
+        "$old_usage$script: error: the following arguments are required: xbe\n",
+        "error: the following required arguments were not provided:\n  <XBE>\n\nUsage: $new_usage\n\nFor more information, try '--help'.\n",
+        OTHER_PARSER,
+    )]
+}
+
+priv fn generator() -> core.compare.Difference {
+    core.compare.Difference { one_line: true, ..differs(.Written, "Generated by `tools/xbe_info.py` from `default.xbe`.", "Generated by `recomp xbe info` from `default.xbe`.", NEW_GENERATOR) }
+}
+
+priv fn info_words() -> Vec<str> { [THE_XBE, "--json", "{game}/out/i.json", "--markdown", "{game}/out/i.md"] }
+
+priv fn with_reports(case: core.compare.Case) -> core.compare.Case {
+    core.compare.Case { texts: ["out/i.json", "out/i.md"], wanted: [generator()], ..case.clone() }
+}
+
+priv fn endless_imports() -> Vec<u8> {
+    let after = core.xbe_write.HEADER + 12
+    let file = whole([(0x158, u32s([0x13000 ^ 0x5B6D40B6])), (SECTIONS + 0x70 + 12, u32s([after]))])
+    file.append_cloned(Vec.filled(5120, 0x80))
+    file
+}
+
+priv fn one_import() -> Vec<u8> { whole([(IMPORTS + 4, u32s([0]))]) }
+
+priv fn cut(at: u64) -> Vec<u8> { whole([])[..at].to_vec() }
+
+pub fn xbe_tools() -> core.compare.Tool {
+    let games: Vec<(str, core.compare.Input)> = [
+        ("the_template", .Sdk("sdk/templates/game")),
+        ("bustinout", .Repo { name: "bustinout-recomp", commit: BUSTINOUT }),
+        ("urbz", .Repo { name: "urbz-recomp", commit: URBZ }),
+    ]
+    let cases: Vec<core.compare.Case> = []
+    for (game, input) in games {
+        cases.push(with_reports(of_stand_in(.Info, "of_the_stand_in_of_$game", input, info_words())))
+        cases.push(of_stand_in(.Kernel, "of_the_stand_in_of_$game", input, [THE_XBE, "--markdown", "{game}/out/k.md"]))
+        cases.push(of_stand_in(.Verify, "of_the_stand_in_of_$game", input, [THE_XBE]))
+    }
+    cases.append_cloned([
+        core.compare.Case { timed: true, ..with_reports(xbe_case(.Info, "every_field", xbe(whole([])), info_words())) },
+        core.compare.Case { timed: true, ..xbe_case(.Kernel, "every_field", xbe(whole([])), [THE_XBE, "--markdown", "{game}/deep/er/k.md"]) },
+        core.compare.Case { timed: true, ..damaged(.Verify, "every_field", whole([]), []) },
+        damaged(.Verify, "fewer_bytes_than_the_header_says", whole([(SECTIONS + 0x70, section([0x8, 0x13000, 8, core.xbe_write.HEADER + 8, 8, core.xbe_write.BASE + 0x610, 0, 0, 0], b"\x00\x01\x02\x03", true))]), []),
+        damaged(.Verify, "a_signature", whole([(4, [(i * 7 + 3).to_u8() for i in 0..36])]), []),
+        damaged(.Verify, "a_signature_above_the_key", whole([(4, Vec.filled(256, 0xFF))]), []),
+        core.compare.Case { texts: ["i.md"], wanted: [generator()], ..xbe_case(.Info, "quiet", xbe(whole([])), ["--quiet", THE_XBE, "--markdown={game}/i.md"]) },
+        xbe_case(.Info, "another_sdk", xbe(whole([])), [THE_XBE, "--sdk", "{game}"]),
+        damaged(.Info, "not_an_xbe", b"MZ\x90\x00'\"", []),
+        damaged(.Verify, "not_an_xbe", b"'\\\n\xff", []),
+        damaged(.Kernel, "of_an_empty_file", [], []),
+        damaged(.Info, "cut_in_the_header", cut(0x122),too_short(STRUCT_ERROR, 290, 4, 288)),
+        damaged(.Kernel, "cut_in_the_header", cut(0x122),too_short(STRUCT_ERROR, 290, 4, 288)),
+        damaged(.Verify, "cut_in_the_header", cut(0x122),too_short("error", 290, 4, 288)),
+        damaged(.Info, "cut_in_the_certificate", cut(CERTIFICATE + 0x60),too_short(STRUCT_ERROR, 608, 64, 604)),
+        damaged(.Info, "cut_in_the_section_headers", cut(SECTIONS + 0x40),too_short(STRUCT_ERROR, 1088, 36, 1080)),
+        damaged(.Verify, "cut_in_a_section", cut(core.xbe_write.HEADER + 9), []),
+        damaged(.Info, "certificate_outside", whole([(0x118, u32s([0x11000]))]),says("{traceback} AttributeError: 'Xbe' object has no attribute 'sections'\n", "virtual address 0x00011000 is outside every section", NO_NAME_OF_PYTHON)),
+        damaged(.Info, "certificate_at_zero", whole([(0x118, u32s([0]))]), []),
+        damaged(.Info, "sections_outside", whole([(0x120, u32s([0xFFFFFFFF]))]), []),
+        damaged(.Info, "too_many_sections", whole([(0x11C, u32s([0xFFFFFFFF]))]),too_short(STRUCT_ERROR, 4108, 36, 4104)),
+        damaged(.Info, "too_many_libraries", whole([(0x160, u32s([0xFFFFFFFF]))]),too_short(STRUCT_ERROR, 4108, 8, 4104)),
+        damaged(.Info, "libraries_outside", whole([(0x164, u32s([0x12080]))]), []),
+        damaged(.Info, "no_libraries", whole([(0x164, u32s([0]))]),says("{traceback} AttributeError: 'Xbe' object has no attribute 'xdk_build'\n", "the XBE names no library, so the build of its XDK is not known", NO_NAME_OF_PYTHON)),
+        damaged(.Kernel, "no_libraries", whole([(0x164, u32s([0]))]), []),
+        damaged(.Info, "zero_libraries", whole([(0x160, u32s([0]))]), []),
+        damaged(.Info, "no_sections", whole([(0x11C, u32s([0]))]), []),
+        damaged(.Info, "title_is_no_text", whole([(CERTIFICATE + 14, b"\x00\xdc")]),says("{traceback} decoding with 'utf-16-le' codec failed\n", "the title of the certificate is not UTF-16", NO_NAME_OF_PYTHON)),
+        damaged(.Info, "tls_outside", whole([(0x12C, u32s([0x15000]))]), []),
+        damaged(.Info, "tls_at_the_end", whole([(0x12C, u32s([0x13002]))]),too_short(STRUCT_ERROR, 4108, 24, 4106)),
+        damaged(.Info, "raw_offset_past_the_end", whole([(SECTIONS + 12, u32s([0xFFFFFFF0])), (0x12C, u32s([0x11000]))]),too_short(STRUCT_ERROR, 4108, 24, 0xFFFFFFF0)),
+        damaged(.Verify, "raw_offset_past_the_end", whole([(SECTIONS + 12, u32s([0xFFFFFFF0]))]), []),
+        damaged(.Kernel, "imports_outside", whole([(0x158, u32s([0x99999999]))]), []),
+        damaged(.Info, "imports_outside", whole([(0x158, u32s([0x99999999]))]), []),
+        damaged(.Info, "no_ordinal_import", whole([(IMPORTS + 8, u32s([0x12345678]))]), []),
+        damaged(.Info, "endless_imports", endless_imports(), []),
+        damaged(.Info, "cut_in_the_imports", whole([(0x158, u32s([0x11000 ^ 0x5B6D40B6]))])[..core.xbe_write.HEADER + 4].to_vec(),too_short(STRUCT_ERROR, 4100, 4, 4100)),
+        damaged(.Info, "debug_build", whole([(0x128, u32s([0x10000 ^ 0x94859D4B])), (0x158, u32s([(0x10000 + IMPORTS) ^ 0xEFB1F152]))]), []),
+        damaged(.Info, "chihiro_build", whole([(0x128, u32s([0x10000 ^ 0x40B5C16E])), (0x158, u32s([(0x10000 + IMPORTS) ^ 0x2290059D]))]), []),
+        damaged(.Info, "entry_outside", whole([(0x128, u32s([0]))]), []),
+        damaged(.Verify, "headers_below_the_signed_part", whole([(0x108, u32s([0x103])), (0x118, u32s([0x10040])), (0x160, u32s([0, 0])), (0x120, u32s([0x10000]))]), []),
+        core.compare.Case { wanted: says("error: [Errno 2] No such file or directory: '{game}/nope.xbe'\n", "{game}/nope.xbe: no such file or folder", FILE_SENTENCE), ..xbe_case(.Info, "no_file", [], ["{game}/nope.xbe"]) },
+        core.compare.Case { wanted: says("error: [Errno 2] No such file or directory: '{game}/nope.xbe'\n", "{game}/nope.xbe: no such file or folder", FILE_SENTENCE), ..xbe_case(.Kernel, "no_file", [], ["{game}/nope.xbe"]) },
+        core.compare.Case { wanted: says("error: [Errno 2] No such file or directory: '{game}/nope.xbe'\n", "{game}/nope.xbe: no such file or folder", FILE_SENTENCE), ..xbe_case(.Verify, "no_file", [], ["{game}/nope.xbe"]) },
+        xbe_case(.Kernel, "no_exports", xbe(whole([])), [THE_XBE, "--sdk", "{game}"]),
+        core.compare.Case {
+            start_in: .Game,
+            wanted: [core.compare.Difference { one_line: true, ..differs(.Stdout, "SDK support       signatures.toml=NO, layout.toml=NO (SDK has: none)", "SDK support       signatures.toml=yes, layout.toml=yes (SDK has: 4831, 5558, 5659, 5849)", FINDS_THE_SDK) }],
+            ..xbe_case(.Info, "below_the_game", xbe(whole([(IMPORTS, u32s([0]))])), ["assets/../assets/default.xbe"]),
+        },
+        core.compare.Case {
+            start_in: .Game,
+            wanted: [
+                differs(.Exit, "1", "0", FINDS_THE_SDK),
+                differs(.Stdout, "", STDOUT_OF_KERNEL, FINDS_THE_SDK),
+                differs(.Stderr, "error: no kernel export registrations found under sdk/runtime/kernel\n", "", FINDS_THE_SDK),
+            ],
+            ..xbe_case(.Kernel, "below_the_game", xbe(one_import()), ["assets/default.xbe"]),
+        },
+        core.compare.Case { wanted: [differs(.Stdout, "$OLD_INFO_USAGE\n$OLD_INFO_HELP", NEW_INFO_HELP, OTHER_PARSER)], ..xbe_case(.Info, "help", xbe(whole([])), ["--help"]) },
+        core.compare.Case { wanted: [differs(.Stdout, OLD_KERNEL_HELP, NEW_KERNEL_HELP, OTHER_PARSER)], ..xbe_case(.Kernel, "help", xbe(whole([])), ["--help"]) },
+        core.compare.Case { wanted: [differs(.Stdout, OLD_VERIFY_HELP, NEW_VERIFY_HELP, OTHER_PARSER)], ..xbe_case(.Verify, "help", xbe(whole([])), ["--help"]) },
+        core.compare.Case { wanted: no_xbe(OLD_INFO_USAGE, "xbe_info.py", "recomp xbe info [OPTIONS] <XBE>"), ..xbe_case(.Info, "no_xbe", xbe(whole([])), []) },
+        core.compare.Case { wanted: no_xbe("usage: kernel_coverage.py [-h] [--sdk SDK] [--markdown MARKDOWN] xbe\n", "kernel_coverage.py", "recomp xbe kernel [OPTIONS] <XBE>"), ..xbe_case(.Kernel, "no_xbe", xbe(whole([])), []) },
+        core.compare.Case { wanted: no_xbe("usage: xbe_verify.py [-h] xbe\n", "xbe_verify.py", "recomp xbe verify <XBE>"), ..xbe_case(.Verify, "no_xbe", xbe(whole([])), []) },
+        core.compare.Case {
+            wanted: [
+                differs(.Exit, "0", "2", NO_ABBREVIATION),
+                differs(.Stdout, STDOUT_OF_KERNEL, "", NO_ABBREVIATION),
+                differs(.Stderr, "", "error: unexpected argument '--sd' found\n\n  tip: to pass '--sd' as a value, use '-- --sd'\n\nUsage: recomp xbe kernel [OPTIONS] <XBE>\n\nFor more information, try '--help'.\n", NO_ABBREVIATION),
+            ],
+            ..xbe_case(.Kernel, "short_option", xbe(one_import()), ["--sd", "{sdk}", THE_XBE]),
+        },
+        core.compare.Case { wanted: [differs(.Stderr, "${OLD_INFO_USAGE}xbe_info.py: error: unrecognized arguments: {game}/assets/default.xbe\n", "error: unexpected argument '{game}/assets/default.xbe' found\n\nUsage: recomp xbe info [OPTIONS] <XBE>\n\nFor more information, try '--help'.\n", OTHER_PARSER)], ..xbe_case(.Info, "two_files", xbe(whole([])), [THE_XBE, THE_XBE]) },
+    ])
+    for game in ["bustinout-recomp", "urbz-recomp"] {
+        let files = kept_xbe(game)
+        let short = game.replace("-recomp", "")
+        cases.push(with_reports(xbe_case(.Info, "of_$short", files, info_words())))
+        cases.push(xbe_case(.Info, "of_${short}_with_the_sdk", files, [THE_XBE, "--sdk", "{sdk}"]))
+        cases.push(xbe_case(.Kernel, "of_$short", files, [THE_XBE, "--markdown", "{game}/out/k.md"]))
+        cases.push(xbe_case(.Kernel, "of_${short}_with_the_sdk", files, [THE_XBE, "--sdk", "{sdk}"]))
+        cases.push(xbe_case(.Verify, "of_$short", files, [THE_XBE]))
+    }
+    core.compare.Tool { name: "xbe", game: .Some("bustinout-recomp"), commit: BUSTINOUT, cases }
+}

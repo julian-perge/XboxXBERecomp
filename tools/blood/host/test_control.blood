@@ -1,0 +1,85 @@
+namespace host.test_control
+
+pub struct Launcher {
+    port: u64
+    token: str
+    session: str
+}
+
+pub fn Launcher.at(port: u64, token: str) -> Launcher { Launcher { port, token: token.clone(), session: "" } }
+
+pub enum Answer { Json { value: std.json.Value }, Picture { png: Vec<u8> } }
+
+pub const LIMIT_S: f64 = 130.0
+const HANDSHAKE_S: f64 = 30.0
+const CURL_REFUSED: u64 = 7
+const CURL_TOO_LATE: u64 = 28
+const INITIALIZE: str = "{\"jsonrpc\": \"2.0\", \"id\": 1, \"method\": \"initialize\", \"params\": {\"protocolVersion\": \"2025-06-18\", \"capabilities\": {}, \"clientInfo\": {\"name\": \"recomp\", \"version\": \"1\"}}}"
+const INITIALIZED: str = "{\"jsonrpc\": \"2.0\", \"method\": \"notifications/initialized\"}"
+
+priv fn problem(why: str) -> core.Problem { core.Problem { why: "the launcher: $why" } }
+
+priv fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\"" }
+
+priv fn request_that_keeps_the_token_off_the_command_line(l: Launcher, body: str, limit_s: f64) -> str {
+    let headers: Vec<str> = ["Content-Type: application/json", "Accept: application/json, text/event-stream", "Authorization: Bearer ${l.token}", "Expect:"]
+    if !l.session.is_empty() { headers.push("Mcp-Session-Id: ${l.session}") }
+    let lines: Vec<str> = ["url = \"http://127.0.0.1:${l.port}/mcp\"", "silent", "show-error", "include", "noproxy = \"*\"", "max-time = ${std.text.fmt_f64_fixed(limit_s, 3)}"]
+    for header in headers { lines.push("header = ${quoted(header)}") }
+    lines.push("data-binary = ${quoted(body)}")
+    "${std.text.join(lines, "\n")}\n"
+}
+
+priv fn body_of(text: str) -> std.json.Value fails { core.Problem } {
+    let json = text.trim()
+    if json.starts_with("event:") || json.starts_with("data:") {
+        json = std.text.join([line[5..].trim() for line in json.lines() if line.starts_with("data:")], "\n")
+    }
+    if json.is_empty() { return .Null }
+    core.json.parse(json) catch { std.json.Bad { at, .. } => fail problem("its answer is no JSON at byte $at") }
+}
+
+priv fn post(mut l: Launcher, body: str, limit_s: f64) -> std.json.Value needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let done = match host.program.start(host.program.Call { words: ["curl", "--config", "-"], input: request_that_keeps_the_token_off_the_command_line(l, body, limit_s) })? {
+        .NoExitCode(why) => fail core.Problem { why: why.clone() },
+        .Ended(ended) => ended.clone(),
+    }
+    match done.exit {
+        0 => {}
+        CURL_REFUSED => fail problem("nothing answers on port ${l.port}"),
+        CURL_TOO_LATE => fail problem("no answer in ${std.text.fmt_f64_fixed(limit_s, 1)} s"),
+        _ => fail problem(done.stderr.trim()),
+    }
+    let parts = std.text.split_once(done.stdout, "\n\n") catch { NotFound { .. } => fail problem("its answer has no body") }
+    let head = parts.before.lines()
+    let status = head[0].split(" ").get(1) ?? ""
+    for line in head { if std.text.ascii_lower_str(line).starts_with("mcp-session-id:") { l.session = line[15..].trim() } }
+    if !status.starts_with("2") { fail problem("it answered $status: ${parts.after.trim()}") }
+    body_of(parts.after)?
+}
+
+pub fn Launcher.call(mut l: Launcher, tool: str, arguments: std.json.Value, limit_s: f64) -> Answer needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    if l.session.is_empty() {
+        let _ = post(mut l, INITIALIZE, HANDSHAKE_S)?
+        let _ = post(mut l, INITIALIZED, HANDSHAKE_S)?
+    }
+    let answer = post(mut l, "{\"jsonrpc\": \"2.0\", \"id\": 2, \"method\": \"tools/call\", \"params\": {\"name\": ${std.json.encode(tool)}, \"arguments\": ${arguments.encode()}}}", limit_s)?
+    let wrong = core.json.field(answer, "error")
+    if !wrong.is_null() { fail problem(core.json.spaced(wrong)) }
+    let result = core.json.field(answer, "result")
+    let texts: Vec<str> = []
+    for part in core.json.items(core.json.field(result, "content")) {
+        if core.json.field(part, "type").as_str() == .Some("image") {
+            let data = core.json.field(part, "data").as_str() ?? ""
+            return .Picture(std.enc.base64_decode_vec(data, .Standard) catch { std.Malformed { .. } => fail problem("its picture is no base64") })
+        }
+        texts.push(core.json.field(part, "text").as_str() ?? "")
+    }
+    let text = std.text.join(texts, "")
+    if core.json.field(result, "isError").as_bool() == .Some(true) { fail problem(text) }
+    .Json(core.json.parse(text) catch { std.json.Bad { .. } => .Str(text) })
+}
+
+pub fn Launcher.ask(mut l: Launcher, tool: str, arguments: std.json.Value, limit_s: f64) -> std.json.Value needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    match l.call(tool, arguments, limit_s)? { .Json(value) => value.clone(), .Picture(_) => fail problem("$tool gives a picture. Save it with `shot`") }
+}

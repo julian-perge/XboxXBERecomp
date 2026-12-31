@@ -1,0 +1,134 @@
+namespace recomp.cases
+
+const CLICK_LOG: str = "each click and wait is in the log state/log.jsonl, so that a fault that somebody clicked past can be found"
+const AMBIGUOUS: str = "two controls that fit are refused, because the first one was the wrong one in SDK issue 188"
+const EXACT: str = "the one control with this label is meant, and not the first one that starts with it, SDK issue 188"
+const REPEATED: str = "a second click without a change of the screen fails, because it hides a control that does not work"
+const OWN_WORDS: str = "a sentence of the new tool"
+
+
+priv fn control(id: str, label: str, more: str) -> str { "{\"ref\": \"$id\", \"role\": \"button\", \"label\": \"$label\"$more}" }
+
+priv fn screen(controls: Vec<str>) -> str { "{\"json\": {\"page\": {\"view\": \"game\"}, \"headings\": [\"Urbz\"], \"elements\": [${std.text.join(controls, ", ")}], \"more\": 0, \"text\": \"Ready to Play\"}}" }
+
+priv fn screens(all: Vec<str>) -> str { "{\"ui_snapshot\": [${std.text.join(all, ", ")}]}" }
+
+priv fn settings_page() -> str {
+    screen([
+        control("1", "HUD: Modern", ", \"disabled\": true"), control("2", "HUD settings", ""), control("3", "Original Xbox", ""), control("4", "Original", ""),
+        control("5", "Automatic", ""), control("6", "Automatic", ""), control("7", "Größe", ""),
+    ])
+}
+
+priv struct Ctl {
+    name: str
+    answers: str = "{}"
+    scene: Vec<str> = []
+    words: Vec<str>
+    old: str = ""
+    log: str = ""
+    more: Vec<core.compare.Difference> = []
+}
+
+priv fn ctl_line(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = [words[0].clone(), "state"]
+    for i in 1..words.len() { out.push(words[i].clone()) }
+    out
+}
+
+priv fn old_ctl(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["uv", "run", "--quiet", "--python", "3.15", "{sdk}/tools/launcher/rlctl.py"]
+    out.append_cloned(words)
+    out
+}
+
+priv fn new_ctl(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["launcher", "ctl"]
+    out.append_cloned(words)
+    out
+}
+
+priv fn beside_a_launcher(name: str, answers: str, scene: Vec<str>, old: Vec<str>, new: Vec<str>, wanted: Vec<core.compare.Difference>) -> core.compare.Case {
+    let through: Vec<str> = ["{stand_ins}", "launcher", "{game}", "--answers", answers.clone()]
+    through.append_cloned(scene)
+    through.push("--")
+    core.compare.Case { name: name.clone(), input: .Empty, through, old: old.clone(), new: new.clone(), wanted: wanted.clone() }
+}
+
+priv fn ctl(c: Ctl) -> core.compare.Case {
+    let wanted = c.more.clone()
+    if !c.log.is_empty() { wanted.push(differs(.Stdout, c.old, "${c.old}--- log\n${c.log}", CLICK_LOG)) }
+    let words = ctl_line(c.words)
+    beside_a_launcher(c.name, c.answers, c.scene, old_ctl(words), new_ctl(words), wanted)
+}
+
+priv fn fails_with(old: str, new: str) -> core.compare.Difference { differs(.Stderr, "$old\n", "$new\n", OWN_WORDS) }
+
+pub fn launcher_ctl() -> core.compare.Tool {
+    let page = screens([settings_page()])
+    let cases: Vec<core.compare.Case> = [
+        ctl(Ctl { name: "snap", answers: page.clone(), words: ["snap"] }),
+        ctl(Ctl { name: "snap_with_text", answers: page.clone(), words: ["snap", "--text"] }),
+        ctl(Ctl { name: "snap_of_items", answers: screens(["{\"json\": {\"front\": \"dialog\", \"title\": \"\", \"messages\": [\"A\"], \"items\": [${control("1", std.text.repeat("ä", 250), "")}]}}"]), words: ["snap"] }),
+        ctl(Ctl { name: "snap_without_a_known_part", answers: screens(["{\"json\": {\"other\": [1, 2.5, true, null]}}"]), words: ["snap"] }),
+        ctl(Ctl { name: "snap_of_a_text", answers: screens(["{\"text\": \"no page yet\"}"]), words: ["snap"] }),
+        ctl(Ctl { name: "snap_as_events", answers: screens(["{\"events\": \"no page yet\"}"]), words: ["snap"] }),
+        ctl(Ctl { name: "call", answers: "{\"read_logs\": [{\"json\": {\"lines\": [\"a\", \"é\"], \"none\": [], \"nothing\": {}}}]}", words: ["call", "read_logs", "{\"log\": \"game\", \"lines\": 5}"], old: "{\n \"lines\": [\n  \"a\",\n  \"é\"\n ],\n \"none\": [],\n \"nothing\": {}\n}\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nread_logs {\"log\": \"game\", \"lines\": 5}\n", log: "call read_logs {\"log\": \"game\", \"lines\": 5}: done\n" }),
+        ctl(Ctl { name: "call_that_gives_a_member_twice", answers: "{\"ui_eval\": [{\"json\": {\"a\": \"x\", \"b\": [{\"c\": 1, \"c\": null}], \"a\": 2}}]}", words: ["call", "ui_eval"], old: "{\n \"a\": 2,\n \"b\": [\n  {\n   \"c\": null\n  }\n ]\n}\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_eval {}\n", log: "call ui_eval {}: done\n" }),
+        ctl(Ctl { name: "call_that_gives_text", answers: "{\"ui_eval\": [{\"text\": \"plain text\"}]}", words: ["call", "ui_eval"], old: "plain text\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_eval {}\n", log: "call ui_eval {}: done\n" }),
+        ctl(Ctl { name: "click", answers: page.clone(), words: ["click", "HUD"], old: "clicked HUD settings\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {}\nui_click {\"ref\": \"2\"}\n", log: "click HUD settings: done\n" }),
+        ctl(Ctl { name: "click_with_the_same_label_as_a_start", answers: page.clone(), words: ["click", "Original"], more: [
+            differs(.Stdout, "clicked Original Xbox\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {}\nui_click {\"ref\": \"3\"}\n", "clicked Original\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {}\nui_click {\"ref\": \"4\"}\n--- log\nclick Original: done\n", EXACT),
+        ] }),
+        ctl(Ctl { name: "click_with_two_equal_labels", answers: page.clone(), words: ["click", "Automatic"], more: [
+            differs(.Exit, "0", "1", AMBIGUOUS),
+            differs(.Stdout, "clicked Automatic\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {}\nui_click {\"ref\": \"5\"}\n", "--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {}\n--- log\nclick Automatic: 2 controls fit \"Automatic\": \"Automatic\" with ref 5, \"Automatic\" with ref 6. Click the right one with `call ui_click` and its ref\n", AMBIGUOUS),
+            differs(.Stderr, "", "2 controls fit \"Automatic\": \"Automatic\" with ref 5, \"Automatic\" with ref 6. Click the right one with `call ui_click` and its ref\n", AMBIGUOUS),
+        ] }),
+        ctl(Ctl { name: "click_with_two_that_start_alike", answers: page.clone(), words: ["click", "Orig"], more: [
+            differs(.Exit, "0", "1", AMBIGUOUS),
+            differs(.Stdout, "clicked Original Xbox\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {}\nui_click {\"ref\": \"3\"}\n", "--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {}\n--- log\nclick Orig: 2 controls fit \"Orig\": \"Original Xbox\" with ref 3, \"Original\" with ref 4. Click the right one with `call ui_click` and its ref\n", AMBIGUOUS),
+            differs(.Stderr, "", "2 controls fit \"Orig\": \"Original Xbox\" with ref 3, \"Original\" with ref 4. Click the right one with `call ui_click` and its ref\n", AMBIGUOUS),
+        ] }),
+        ctl(Ctl { name: "click_without_a_control", answers: page.clone(), words: ["click", "HUD: Modern"], old: "--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {}\n", log: "click HUD: Modern: no enabled control starts with \"HUD: Modern\"\n", more: [fails_with("no enabled element starting with 'HUD: Modern'", "no enabled control starts with \"HUD: Modern\"")] }),
+        ctl(Ctl { name: "click_twice_on_the_same_screen", answers: page.clone(), scene: ["--twice"], words: ["click", "HUD"], more: [
+            differs(.Exit, "0", "1", REPEATED),
+            differs(.Stdout, "clicked HUD settings\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {}\nui_click {\"ref\": \"2\"}\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {}\nui_click {\"ref\": \"2\"}\n", "--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {}\nui_click {\"ref\": \"2\"}\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {}\n--- log\nclick HUD settings: done\nclick refused HUD settings: the click on \"HUD settings\" at T changed nothing on the screen, so a second one is refused. Find out why, or click it with `call ui_click`\n", REPEATED),
+            differs(.Stderr, "", "the click on \"HUD settings\" at T changed nothing on the screen, so a second one is refused. Find out why, or click it with `call ui_click`\n", REPEATED),
+        ] }),
+        ctl(Ctl { name: "click_twice_on_a_changed_screen", answers: screens([settings_page(), screen([control("9", "HUD settings", ""), control("10", "Back", "")])]), scene: ["--twice"], words: ["click", "HUD"], old: "clicked HUD settings\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {}\nui_click {\"ref\": \"2\"}\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {}\nui_click {\"ref\": \"9\"}\n", log: "click HUD settings: done\nclick HUD settings: done\n" }),
+        ctl(Ctl { name: "click_that_fails", answers: "{\"ui_snapshot\": [${settings_page()}], \"ui_click\": [{\"fails\": \"it is gone\"}]}", words: ["click", "HUD"], old: "--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {}\nui_click {\"ref\": \"2\"}\n", log: "click HUD settings: the launcher: it is gone\n", more: [fails_with("{traceback} RuntimeError: it is gone", "the launcher: it is gone")] }),
+        ctl(Ctl { name: "pick_after_the_list_closed", answers: picks(), words: ["pick", "HUD", "Original"], old: "HUD: Original\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {}\nui_click {\"ref\": \"1\"}\nui_snapshot {}\nui_snapshot {}\nui_click {\"ref\": \"1\"}\nui_snapshot {}\nui_click {\"ref\": \"2\"}\n", log: "open list HUD: Modern: done\nopen list HUD: Modern: done\npick Original: done\n" }),
+        ctl(Ctl { name: "pick_without_the_choice", answers: picks(), words: ["pick", "HUD", "None"], old: "--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {}\nui_click {\"ref\": \"1\"}\nui_snapshot {}\nui_snapshot {}\nui_click {\"ref\": \"1\"}\nui_snapshot {}\n", log: "open list HUD: Modern: done\nopen list HUD: Modern: done\npick None: no choice \"None\" for \"HUD\"\n", more: [fails_with("no choice 'None' for 'HUD'", "no choice \"None\" for \"HUD\"")] }),
+        ctl(Ctl { name: "pick_without_a_list", answers: screens([screen([control("1", "HUD: Modern", "")])]), words: ["pick", "HUD", "Original"], old: "--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {}\nui_click {\"ref\": \"1\"}\nui_snapshot {}\nui_snapshot {}\nui_click {\"ref\": \"1\"}\nui_snapshot {}\nui_snapshot {}\nui_click {\"ref\": \"1\"}\nui_snapshot {}\n", log: "open list HUD: Modern: done\nopen list HUD: Modern: done\nopen list HUD: Modern: done\npick Original: no choice \"Original\" for \"HUD\"\n", more: [fails_with("no choice 'Original' for 'HUD'", "no choice \"Original\" for \"HUD\"")] }),
+        ctl(Ctl { name: "wait", answers: screens([screen([]), screen([control("1", "Try Again", "")])]), words: ["wait", "30", "Failed", "Try"], old: "saw Try\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {\"text\": true}\nui_snapshot {\"text\": true}\n", log: "wait \"Failed\" or \"Try\": saw \"Try\" after N s\n" }),
+        ctl(Ctl { name: "wait_for_a_text_of_the_page", answers: page.clone(), words: ["wait", "30", "Ready to Play"], old: "saw Ready to Play\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {\"text\": true}\n", log: "wait \"Ready to Play\": saw \"Ready to Play\" after N s\n" }),
+        ctl(Ctl { name: "press", words: ["press", "down*3", "a"], answers: "{\"controller_press\": [{\"json\": {\"pressed\": \"down\"}}]}", old: "{\"pressed\": \"down\"}\n{\"pressed\": \"down\"}\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\ncontroller_press {\"button\": \"down\", \"times\": 3}\ncontroller_press {\"button\": \"a\", \"times\": 1}\n", log: "press down*3: done\npress a: done\n" }),
+        ctl(Ctl { name: "shot", answers: "{\"screenshot\": [{\"image\": \"iVBORw0KGgo=\"}]}", words: ["shot", "window.png"] }),
+        ctl(Ctl { name: "shot_of_the_screen", answers: "{\"screenshot\": [{\"image\": \"iVBORw0KGgo=\"}]}", words: ["shot", "screen.png", "--screen"] }),
+        ctl(Ctl { name: "stop", words: ["stop"] }),
+        ctl(Ctl { name: "stop_when_it_is_gone", scene: ["--gone"], words: ["stop"] }),
+        ctl(Ctl { name: "start_in_a_new_home", scene: ["--not-running"], answers: DRAWN, words: ["start", PROGRAM, "--home", "home", "--library", "games", "--api", "http://127.0.0.1:1", "--env", "XBE_MUTE=1=2"], old: "{\"version\": \"1\", \"games\": []}\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nlauncher_status {}\nui_eval {\"code\": \"return (document.getElementById('main')||{dataset:{}}).dataset.v||''\"}\nlauncher_status {}\nui_eval {\"code\": \"return (document.getElementById('main')||{dataset:{}}).dataset.v||''\"}\n--- variables\nHOME={folder}/home\nRL_API=http://127.0.0.1:1\nXDG_CONFIG_HOME={folder}/home/.config\nXDG_DATA_HOME={folder}/home/.local/share\nXDG_CACHE_HOME={folder}/home/.cache\nXDG_STATE_HOME={folder}/home/.local/state\nXBE_MUTE=1=2\n--- output of the launcher\nthe stand-in started\n--- home/{data}/com.recomplauncher.app/library.json\n{\"format\": 4, \"installed\": {}, \"settings\": {\"library_dir\": \"games\", \"setup_done\": true, \"asked_location\": true, \"data_asked\": true}}\n", log: "start scene/launcher/recomplauncher.exe: ready\n" }),
+        core.compare.Case { systems: [.MacOs, .Linux], ..ctl(Ctl { name: "start_in_a_home_without_a_library", scene: ["--not-running"], answers: DRAWN, words: ["start", PROGRAM, "--home=home"], old: "{\"version\": \"1\", \"games\": []}\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nlauncher_status {}\nui_eval {\"code\": \"return (document.getElementById('main')||{dataset:{}}).dataset.v||''\"}\nlauncher_status {}\nui_eval {\"code\": \"return (document.getElementById('main')||{dataset:{}}).dataset.v||''\"}\n--- variables\nHOME={folder}/home\nXDG_CONFIG_HOME={folder}/home/.config\nXDG_DATA_HOME={folder}/home/.local/share\nXDG_CACHE_HOME={folder}/home/.cache\nXDG_STATE_HOME={folder}/home/.local/state\n--- output of the launcher\nthe stand-in started\n--- home/{data}/com.recomplauncher.app/library.json\n{\"format\": 4, \"installed\": {}, \"settings\": {\"library_dir\": \"{folder}/home/Recomp Library\", \"setup_done\": true, \"asked_location\": true, \"data_asked\": true}}\n", log: "start scene/launcher/recomplauncher.exe: ready\n" }) },
+        ctl(Ctl { name: "start_as_a_new_player", scene: ["--not-running"], answers: "{\"launcher_status\": [{\"json\": {\"version\": \"1\"}}]}", words: ["start", PROGRAM, "--home=home", "--first-run"], old: "{\"version\": \"1\"}\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nlauncher_status {}\nui_eval {\"code\": \"return (document.getElementById('main')||{dataset:{}}).dataset.v||''\"}\n--- variables\nHOME={folder}/home\nXDG_CONFIG_HOME={folder}/home/.config\nXDG_DATA_HOME={folder}/home/.local/share\nXDG_CACHE_HOME={folder}/home/.cache\nXDG_STATE_HOME={folder}/home/.local/state\n--- output of the launcher\nthe stand-in started\n", log: "start scene/launcher/recomplauncher.exe: ready\n" }),
+        ctl(Ctl { name: "start_that_closes_by_itself", scene: ["--not-running"], answers: "{\"exit\": 3}", words: ["start", PROGRAM], more: [fails_with("the launcher closed by itself with code 3, see launcher-output.txt", "the launcher closed by itself with code 3, see state/launcher-output.txt")] }),
+        ctl(Ctl { name: "a_tool_that_fails", answers: "{\"ui_eval\": [{\"fails\": \"no such thing\"}]}", words: ["call", "ui_eval"], more: [fails_with("{traceback} RuntimeError: no such thing", "the launcher: no such thing")] }),
+        ctl(Ctl { name: "a_request_that_fails", answers: "{\"ui_eval\": [{\"error\": \"unknown tool\"}]}", words: ["call", "ui_eval"], more: [fails_with("{traceback} RuntimeError: {\"code\": -32602, \"message\": \"unknown tool\"}", "the launcher: {\"code\": -32602, \"message\": \"unknown tool\"}")] }),
+        ctl(Ctl { name: "a_server_that_fails", answers: "{\"ui_eval\": [{\"status\": 500}]}", words: ["call", "ui_eval"], more: [fails_with("{traceback} urllib.error.HTTPError: HTTP Error 500: Internal Server Error", "the launcher: it answered 500: {\"error\": \"as told\"}")] }),
+        ctl(Ctl { name: "call_that_gives_a_picture", answers: "{\"screenshot\": [{\"image\": \"iVBORw0KGgo=\"}]}", words: ["call", "screenshot"], more: [fails_with("{traceback} TypeError: Object of type bytes is not JSON serializable", "the launcher: screenshot gives a picture. Save it with `shot`")] }),
+        ctl(Ctl { name: "call_with_broken_arguments", words: ["call", "ui_eval", "{"], more: [fails_with("{traceback} json.decoder.JSONDecodeError: Expecting property name enclosed in double quotes: line 1 column 2 (char 1)", "the arguments are no JSON at byte 1: {")] }),
+        ctl(Ctl { name: "wait_too_long", answers: screens([screen([])]), words: ["wait", "0.2", "Failed"], old: "--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nui_snapshot {\"text\": true}\n", log: "wait \"Failed\": did not see \"Failed\" in N s\n", more: [fails_with("did not see ['Failed'] in 0.2 s", "did not see \"Failed\" in 0.2 s")] }),
+        core.compare.Case { systems: [.MacOs, .Linux], ..ctl(Ctl { name: "the_launcher_is_gone", scene: ["--gone"], words: ["snap"], more: [fails_with("{traceback} urllib.error.URLError: <urlopen error [Errno {refused}] Connection refused>", "the launcher: nothing answers on port {port}")] }) },
+        ctl(Ctl { name: "press_without_a_number", words: ["press", "a*b"], more: [fails_with("{traceback} ValueError: invalid literal for int() with base 10: 'b'", "`a*b` is not <button>*<times>")] }),
+    ]
+    core.compare.Tool { name: "launcher_ctl", commit: LAUNCHER_COMMIT, cases }
+}
+
+const PROGRAM: str = "scene/launcher/recomplauncher.exe"
+const DRAWN: str = "{\"launcher_status\": [{\"json\": {\"version\": \"1\", \"games\": []}}], \"ui_eval\": [{\"text\": \"\"}, {\"text\": \"home\"}]}"
+
+priv fn picks() -> str {
+    let row = control("1", "HUD: Modern", "")
+    let list = screen([row.clone(), "{\"ref\": \"2\", \"role\": \"option\", \"label\": \"Original\"}", control("3", "Original", "")])
+    screens([screen([row.clone()]), screen([row.clone()]), screen([row]), list])
+}

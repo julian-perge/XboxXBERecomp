@@ -1,0 +1,401 @@
+namespace recomp.cases
+
+const OLD_DOCS: str = "tools/check_docs.py"
+const DOCS_REPORT: str = "a line for each rule, and the verdict line of every command"
+const NOTHING_COMPARED: str = "a check that compared nothing fails"
+const EVERY_SOURCE: str = "both games read every source file below src/game"
+const GITHUB_RULE: str = "links and headings are what GitHub makes of the file, and not what a pattern finds in a line"
+const NO_ANSWER: str = "a site that closes without an answer is a fault of the link, and not a traceback"
+
+const DOCS_README: str = """
+    # Game
+
+    [Build](https://github.com/owner/game/blob/master/docs/building.md#the-checks), [mail](mailto:a@site.test)
+    """
+const BUILDING: str = """
+    # Building
+
+    [The list](deviations.md), [the source](../src/game/hooks.cpp), [up](#building), [again](#the-checks-1)
+
+    ## The checks
+
+    ## The checks
+    """
+const LISTED: str = "# Deviations\n\n`sub_00010000`\n"
+const REPLACES: str = "X86_FUNC(sub_00010000) {\n}\n"
+
+priv fn docs_input(files: Vec<core.compare.File>) -> Vec<core.compare.File> {
+    let out: Vec<core.compare.File> = [
+        core.compare.File { path: OLD_DOCS, content: .Old(OLD_DOCS) },
+        file("tools/release/recomplauncher-linux.json", "{\"repo\": \"owner/game\"}\n"),
+        file("README.md", DOCS_README),
+        file("docs/building.md", BUILDING),
+        file("docs/deviations.md", LISTED),
+        file("src/game/hooks.cpp", REPLACES),
+    ]
+    out.append_cloned(files)
+    out
+}
+
+priv fn docs_case(name: str, files: Vec<core.compare.File>, wanted: Vec<core.compare.Difference>) -> core.compare.Case {
+    core.compare.Case {
+        name: name.clone(), input: .Empty, files: docs_input(files), wanted: wanted.clone(),
+        old: ["uv", "run", "--quiet", "--python", "3.15", "{game}/$OLD_DOCS"],
+        new: ["docs", "--root", "{game}", "--repo", "owner/game"],
+    }
+}
+
+priv fn docs_of(name: str, repo: str, commit: str, wanted: Vec<core.compare.Difference>) -> core.compare.Case {
+    core.compare.Case {
+        input: .Repo { name: repo.clone(), commit: commit.clone() },
+        files: [core.compare.File { path: OLD_DOCS, content: .Old(OLD_DOCS) }],
+        new: ["docs", "--root", "{game}", "--repo", "julian-perge/$repo"],
+        ..docs_case(name, [], wanted)
+    }
+}
+
+priv fn asks(case: core.compare.Case, site: Vec<core.compare.Page>) -> core.compare.Case {
+    let (old, new) = (case.old.clone(), case.new.clone())
+    old.push("--external")
+    new.push("--external")
+    core.compare.Case { old, new, site: site.clone(), ..case.clone() }
+}
+
+priv struct DocsRun { links: u64, ascii: u64 = 3, functions: u64 = 1, asked: Option<u64> = .None, files: u64 = 3, faults: Vec<(str, str)> = [], notes: Vec<str> = [] }
+
+priv fn docs_passed(run: DocsRun) -> str {
+    let asked = if run.asked is .Some(count) { ", $count of them fetched" } else { "" }
+    "${lines_of(run.notes)}PASS: ${run.links} links in ${run.files} files$asked, and README.md is ASCII\n"
+}
+
+priv fn lines_of(texts: Vec<str>) -> str { std.text.join([ "$text\n" for text in texts ], "") }
+
+priv fn docs_failed(faults: Vec<str>) -> str { lines_of([ "FAIL: $fault" for fault in faults ]) }
+
+priv fn docs_report(run: DocsRun) -> str {
+    let out = lines_of(run.notes)
+    let rows: Vec<(str, u64)> = [("links", run.links), ("ascii", run.ascii), ("deviations", run.functions)]
+    if run.asked is .Some(count) { rows.push(("external", count)) }
+    let report = ""
+    let failed: u64 = 0
+    for (rule, count) in rows {
+        let mine = [what.clone() for (broken, what) in run.faults if broken == rule]
+        if mine.is_empty() { report.push("PASS Game docs.$rule: $count compared\n"); continue }
+        failed += 1
+        if mine[0] != EMPTY { out.push(lines_of(mine)) }
+        let more = if mine.len() == 1 { "" } else { " (and ${mine.len() - 1} more)" }
+        report.push("FAIL Game docs.$rule: ${mine[0]}$more\n")
+    }
+    let word = if failed == 0 { "pass" } else { "fail" }
+    "$out${report}VERDICT $word: ${rows.len() - failed} passed, $failed failed, 0 could not be judged, 0 not run\n"
+}
+
+const EMPTY: str = "it compared nothing"
+
+priv fn docs_pass(run: DocsRun) -> Vec<core.compare.Difference> { [differs(.Stdout, docs_passed(run), docs_report(run), DOCS_REPORT)] }
+
+priv fn docs_fail(run: DocsRun) -> Vec<core.compare.Difference> {
+    [differs(.Stdout, "${lines_of(run.notes)}${docs_failed([ what.clone() for (_, what) in run.faults ])}", docs_report(run), DOCS_REPORT)]
+}
+
+priv fn docs_now_fail(run: DocsRun, why: str) -> Vec<core.compare.Difference> {
+    [exit_becomes(0, 1, why), differs(.Stdout, docs_passed(DocsRun { notes: [], ..run.clone() }), docs_report(run), why)]
+}
+
+priv fn missing_row(source: str, name: str) -> (str, str) { ("deviations", "$source: $name is replaced, and docs/deviations.md does not name it: add its row") }
+
+const DEAD_LINKS: str = """
+    # Building
+
+    [gone](gone.md), [gone too](../src/gone.cpp#a), [here](deviations.md#gone), [below](#gone), [none](#the-checks-2)
+    [here](deviations.md#deviations), [and here](https://github.com/owner/game/blob/master/README.md#game)
+
+    ## The checks
+
+    ## The checks
+
+    ![picture](gone.png), [address](https://github.com/owner/game/blob/master/gone.md)
+    [other](https://github.com/owner/game/blob/other/gone.md), `[code](gone.md)`
+
+    ```
+    [code](gone.md)
+    ```
+    """
+const BRACKETS_THAT_ARE_NO_LINK: str = """
+    # Building
+
+    \\[escaped](gone1.md), [a list](deviations.md)
+
+        [indented code](gone2.md)
+
+    <div>
+    [raw HTML](gone3.md)
+    </div>
+
+    ### Closing hashes ###
+
+    [a heading](#closing-hashes)
+    """
+const LINKS_OF_OTHER_FORMS: str = """
+    # Building
+
+    [with a title](gone1.md "A title"), [by reference][one]
+
+    [one]: gone2.md
+    """
+
+const LINKS_TO_SYMBOLIC_LINKS: str = """
+    # Building
+
+    [a](../assets/guide.txt), [b](../assets/list.txt), [c](shots), [d](shots/one.png)
+    [a](old-shots), [b](old-shots/one.png)
+    [a](far/../b.md), [b](far/../building.md)
+    [a](../assets/b.md#b), [b](../assets/b.md#c)
+    [a](round.txt), [b](deviations.md/x), [c](gone/../deviations.md), [d](/docs/deviations.md)
+    [a](https://github.com/owner/game/blob/master/assets/guide.txt)
+
+    ## The checks
+    """
+
+priv fn symbolic_link(path: str, to: str) -> core.compare.File { core.compare.File { path: path.clone(), content: .SymbolicLink(to.clone()) } }
+
+const MARKDOWN: str = """
+    # Building
+
+    [Two
+    lines](gone1.md), [title](gone2.md "A title"), [round](gone(3).md), [name][ref], [![picture](gone4.png)](gone5.md)
+    A `span over
+    two lines` before a [link](gone6.md), ``a [span](code.md) ` with two``, [square [in] square](gone7.md)
+
+    <!-- [comment](comment.md) -->
+
+        [indented](indented.md)
+
+    > ## A quote
+
+    [quote](#a-quote), [line](#a-line), [`a_b` & c - d](#a_b--c---d), [tag](#a-tag)
+
+    A line
+    ------
+
+    ## `a_b` & c - d
+
+    ## A <b>tag</b>
+
+    | Name | Link |
+    | --- | --- |
+    | one | [cell](gone8.md) |
+    | `a\\|b` | [cell](gone9.md) |
+
+    [ref]: gone10.md
+    """
+
+const HOOKS: str = """
+    X86_EXTERN_FUNC(__imp__sub_00010000);
+    X86_FUNC(sub_00010000) {
+    }
+    X86_FUNC(__imp__sub_00090000);
+    X86_FUNC(sub_00020000) {
+    }
+    HLE_STDCALL(sub_00030000, 4) {
+    }
+    HLE_FASTCALL(sub_00040000, 4) {
+    }
+    HLE_CDECL(sub_00050000, 4) {
+    }
+    HLE_WRAP(sub_00060000, 4)
+    HLE_WRAP(sub_00060000, 4)
+      X86_FUNC(sub_00070000)
+    // X86_FUNC(sub_00080000)
+    """
+
+const OLD_DOCS_HELP: str = """
+    usage: check_docs.py [-h] [--external]
+
+    check the links of README.md, docs/ and tools/, that README.md is ASCII, and
+    that docs/deviations.md names each function that src/game replaces
+
+    options:
+      -h, --help  show this help message and exit
+      --external  also fetch each http link (needs the network)
+
+    """
+const NEW_DOCS_HELP: str = """
+    Check the documents: their links, a README in ASCII, and a row for each replaced function
+
+    Usage: recomp docs [OPTIONS]
+
+    Options:
+          --external           Also ask each outside link for its status (needs the network and curl)
+          --root <ROOT>        Check the documents of another checkout
+          --repo <OWNER/NAME>  Their repository on GitHub, by default the one in tools/game
+      -h, --help               Print help
+
+    """
+
+priv fn docs_words(name: str, words: Vec<str>, wanted: Vec<core.compare.Difference>) -> core.compare.Case {
+    let case = docs_case(name, [], wanted)
+    let old = case.old.clone()
+    old.append_cloned(words)
+    let new: Vec<str> = ["docs"]
+    new.append_cloned(words)
+    core.compare.Case { old, new, ..case }
+}
+
+priv fn links_to(urls: Vec<str>) -> core.compare.File { file("docs/links.md", "# Links\n\n${lines_of([ "- [a]($url)" for url in urls ])}") }
+
+priv fn page(url: str, answer: core.compare.Answer) -> core.compare.Page { core.compare.Page { url: url.clone(), answer: answer.clone() } }
+
+pub fn docs_urbz() -> core.compare.Tool {
+    let cases: Vec<core.compare.Case> = [
+        core.compare.Case { timed: true, ..docs_of("real_documents", "urbz-recomp", URBZ, docs_pass(DocsRun { links: 142, ascii: 321, functions: 21, files: 20 })) },
+        docs_case("every_rule_is_kept", [], docs_pass(DocsRun { links: 6 })),
+        docs_case("windows_line_ends", [
+            file("README.md", DOCS_README.replace("\n", "\r\n")), file("docs/building.md", BUILDING.replace("\n", "\r\n")), file("src/game/hooks.cpp", REPLACES.replace("\n", "\r\n")),
+        ], docs_pass(DocsRun { links: 6 })),
+        docs_case("relative_links_in_the_readme", [file("README.md", "# Game\n\n[disc](#the-disc), [saves](docs/building.md#the-checks)\n[licence](LICENSE)\n")], docs_fail(DocsRun { links: 7, ascii: 4, faults: [
+            ("links", "README.md:3: relative link in the packaged README: #the-disc"),
+            ("links", "README.md:3: relative link in the packaged README: docs/building.md#the-checks"),
+            ("links", "README.md:4: relative link in the packaged README: LICENSE"),
+        ] })),
+        docs_case("dead_links", [file("docs/building.md", DEAD_LINKS)], docs_fail(DocsRun { links: 12, faults: [
+            ("links", "docs/building.md:3: gone.md does not exist"),
+            ("links", "docs/building.md:3: ../src/gone.cpp does not exist"),
+            ("links", "docs/building.md:3: docs/deviations.md has no heading #gone"),
+            ("links", "docs/building.md:3: docs/building.md has no heading #gone"),
+            ("links", "docs/building.md:3: docs/building.md has no heading #the-checks-2"),
+            ("links", "docs/building.md:10: gone.png does not exist"),
+            ("links", "docs/building.md:10: gone.md does not exist"),
+        ] })),
+        core.compare.Case { systems: [.MacOs, .Linux], ..docs_case("links_to_symbolic_links", [
+            file("docs/building.md", LINKS_TO_SYMBOLIC_LINKS),
+            symbolic_link("assets/guide.txt", "missing.txt"), symbolic_link("assets/list.txt", "../docs/deviations.md"),
+            symbolic_link("docs/shots", "../pictures"), file("pictures/one.png", "a picture"), symbolic_link("docs/old-shots", "../gone"),
+            symbolic_link("docs/far", "../tools/deep/er"), file("tools/deep/er/a.txt", "a"), file("tools/deep/b.md", "# B\n"),
+            symbolic_link("assets/b.md", "../tools/deep/b.md"), symbolic_link("docs/round.txt", "round.txt"),
+        ], docs_fail(DocsRun { links: 17, files: 4, faults: [
+            ("links", "docs/building.md:3: ../assets/guide.txt does not exist"),
+            ("links", "docs/building.md:4: old-shots does not exist"),
+            ("links", "docs/building.md:4: old-shots/one.png does not exist"),
+            ("links", "docs/building.md:5: far/../building.md does not exist"),
+            ("links", "docs/building.md:6: tools/deep/b.md has no heading #c"),
+            ("links", "docs/building.md:7: round.txt does not exist"),
+            ("links", "docs/building.md:7: deviations.md/x does not exist"),
+            ("links", "docs/building.md:7: /docs/deviations.md does not exist"),
+            ("links", "docs/building.md:8: assets/guide.txt does not exist"),
+        ] })) },
+        docs_case("a_dead_link_below_tools",[file("tools/deep/er/a.md", "[a](../../../docs/building.md#building), [b](../gone.md)\n")], docs_fail(DocsRun { links: 8, files: 4, faults: [("links", "tools/deep/er/a.md:1: ../gone.md does not exist")] })),
+        docs_case("a_readme_that_is_not_ascii", [file("README.md", "$DOCS_README\nA \u{2019} and \u{e9}\nB\n\u{a0}\n")], docs_fail(DocsRun { links: 6, ascii: 6, faults: [
+            ("ascii", "README.md:4: a character outside ASCII"), ("ascii", "README.md:6: a character outside ASCII"),
+        ] })),
+        docs_case("replaced_functions", [file("src/game/hooks.cpp", HOOKS), file("src/game/cheats.cpp", "X86_FUNC(sub_00020000) {\n}\n")], docs_fail(DocsRun { links: 6, functions: 7, faults: [
+            missing_row("src/game/cheats.cpp", "sub_00020000"),
+            missing_row("src/game/hooks.cpp", "sub_00020000"),
+            missing_row("src/game/hooks.cpp", "sub_00030000"),
+            missing_row("src/game/hooks.cpp", "sub_00040000"),
+            missing_row("src/game/hooks.cpp", "sub_00050000"),
+            missing_row("src/game/hooks.cpp", "sub_00060000"),
+        ] })),
+        docs_case("a_function_in_a_header_or_a_folder", [file("src/game/a.h", "X86_FUNC(sub_00020000) {\n}\n"), file("src/game/deep/b.cpp", "X86_FUNC(sub_00030000) {\n}\n")], docs_now_fail(DocsRun { links: 6, functions: 3, faults: [
+            missing_row("src/game/a.h", "sub_00020000"), missing_row("src/game/deep/b.cpp", "sub_00030000"),
+        ] }, EVERY_SOURCE)),
+        docs_case("each_rule_is_broken", [file("README.md", "# G\u{e4}me\n\n[a](a.md)\n"), file("src/game/cheats.cpp", "X86_FUNC(sub_00020000) {\n}\n")], docs_fail(DocsRun { links: 5, functions: 2, faults: [
+            ("links", "README.md:3: relative link in the packaged README: a.md"), ("ascii", "README.md:1: a character outside ASCII"), missing_row("src/game/cheats.cpp", "sub_00020000"),
+        ] })),
+        docs_case("what_a_pattern_does_not_see", [file("README.md", "# Game\n"), file("docs/building.md", MARKDOWN)], [differs(.Stdout, docs_failed([
+            "docs/building.md:4: gone4.png does not exist",
+            "docs/building.md:8: comment.md does not exist",
+            "docs/building.md:10: indented.md does not exist",
+            "docs/building.md:14: docs/building.md has no heading #a-quote",
+            "docs/building.md:14: docs/building.md has no heading #a-line",
+            "docs/building.md:14: docs/building.md has no heading #a-tag",
+            "docs/building.md:25: gone8.md does not exist",
+            "docs/building.md:26: gone9.md does not exist",
+        ]), docs_report(DocsRun { links: 14, ascii: 1, faults: [
+            ("links", "docs/building.md:3: gone1.md does not exist"),
+            ("links", "docs/building.md:4: gone2.md does not exist"),
+            ("links", "docs/building.md:4: gone(3).md does not exist"),
+            ("links", "docs/building.md:4: gone10.md does not exist"),
+            ("links", "docs/building.md:4: gone5.md does not exist"),
+            ("links", "docs/building.md:4: gone4.png does not exist"),
+            ("links", "docs/building.md:6: gone6.md does not exist"),
+            ("links", "docs/building.md:6: gone7.md does not exist"),
+            ("links", "docs/building.md:25: gone8.md does not exist"),
+            ("links", "docs/building.md:26: gone9.md does not exist"),
+        ] }), GITHUB_RULE)]),
+        docs_case("brackets_that_are_no_link", [file("README.md", "# Game\n"), file("docs/building.md", BRACKETS_THAT_ARE_NO_LINK)], [
+            exit_becomes(1, 0, GITHUB_RULE),
+            differs(.Stdout, docs_failed([
+                "docs/building.md:3: gone1.md does not exist",
+                "docs/building.md:5: gone2.md does not exist",
+                "docs/building.md:8: gone3.md does not exist",
+                "docs/building.md:13: docs/building.md has no heading #closing-hashes",
+            ]), docs_report(DocsRun { links: 2, ascii: 1 }), GITHUB_RULE),
+        ]),
+        docs_case("links_of_other_forms", [file("README.md", "# Game\n"), file("docs/building.md", LINKS_OF_OTHER_FORMS)], [
+            exit_becomes(0, 1, GITHUB_RULE),
+            differs(.Stdout, "PASS: 0 links in 3 files, and README.md is ASCII\n", docs_report(DocsRun { links: 2, ascii: 1, faults: [
+                ("links", "docs/building.md:3: gone1.md does not exist"), ("links", "docs/building.md:3: gone2.md does not exist"),
+            ] }), GITHUB_RULE),
+        ]),
+        docs_case("no_link",[file("README.md", "# Game\n"), file("docs/building.md", "# Building\n")], docs_now_fail(DocsRun { links: 0, ascii: 1, faults: [("links", EMPTY)] }, NOTHING_COMPARED)),
+        asks(docs_case("external_pages", [file("README.md", "# Game\n"), links_to([
+            "http://site.test/", "http://site.test/moved", "http://site.test/gone", "http://site.test/never", "http://site.test/private",
+            "http://site.test/broken", "http://site.test/round", "http://site.test/#again", "http://site.test/gone#again",
+        ])], docs_fail(DocsRun { links: 13, ascii: 1, asked: .Some(7), files: 4, notes: [
+            "NOTE: docs/links.md:7: http://site.test/private gives 403",
+            "NOTE: docs/links.md:8: http://site.test/broken gives 500",
+            "NOTE: docs/links.md:9: http://site.test/round gives 302",
+        ], faults: [("external", "docs/links.md:5: http://site.test/gone gives 404"), ("external", "docs/links.md:6: http://site.test/never gives 410")] })), [
+            page("http://site.test/", .Status(200)), page("http://site.test/moved", .Redirect("http://site.test/")), page("http://site.test/gone", .Status(404)),
+            page("http://site.test/never", .Status(410)), page("http://site.test/private", .Status(403)), page("http://site.test/broken", .Status(500)),
+            page("http://site.test/round", .Redirect("http://site.test/round")),
+        ]),
+        asks(docs_case("external_pages_that_answer", [file("README.md", "# Game\n"), links_to(["http://site.test/a"])], docs_pass(DocsRun { links: 5, ascii: 1, asked: .Some(1), files: 4 })), [page("http://site.test/a", .Status(200))]),
+        asks(docs_case("an_external_page_without_an_answer", [file("README.md", "# Game\n"), links_to(["http://site.test/a"])], [
+            differs(.Stdout, "", docs_report(DocsRun { links: 5, ascii: 1, asked: .Some(1), faults: [("external", "docs/links.md:3: http://site.test/a does not answer: curl: (52) Empty reply from server")] }), NO_ANSWER),
+            differs(.Stderr, "{traceback} http.client.RemoteDisconnected: Remote end closed connection without response\n", "", NO_ANSWER),
+        ]), [page("http://site.test/a", .Closes)]),
+        asks(docs_case("no_external_link", [file("README.md", "# Game\n")], docs_now_fail(DocsRun { links: 4, ascii: 1, asked: .Some(0), faults: [("external", EMPTY)] }, NOTHING_COMPARED)), []),
+        core.compare.Case {
+            files: docs_input([file("README.md", "# Game\n")]).filter { one => one.path != "docs/deviations.md" && one.path != "docs/building.md" },
+            ..docs_case("no_list_of_deviations", [], [
+                differs(.Stdout, "", docs_report(DocsRun { links: 0, ascii: 1, faults: [("links", EMPTY), missing_row("src/game/hooks.cpp", "sub_00010000")] }), NO_TRACEBACK),
+                differs(.Stderr, "{traceback} FileNotFoundError: [Errno 2] No such file or directory: '{game}/docs/deviations.md'\n", "", NO_TRACEBACK),
+            ])
+        },
+        core.compare.Case {
+            files: docs_input([]).filter { one => one.path != "README.md" },
+            ..docs_case("no_readme", [], [differs(.Stderr, "{traceback} FileNotFoundError: [Errno 2] No such file or directory: '{game}/README.md'\n", "{game}/README.md: no such file or folder\n", NO_TRACEBACK)])
+        },
+        docs_case("a_readme_that_is_no_text", [core.compare.File { path: "README.md", content: .Bytes(b"# A\n\xff\n") }], [
+            differs(.Stderr, "{traceback} UnicodeDecodeError: 'utf-8' codec can't decode byte 0xff in position 4: invalid start byte\n", "{game}/README.md: byte 4 is not UTF-8\n", NO_TRACEBACK),
+        ]),
+        docs_words("help", ["--help"], [differs(.Stdout, OLD_DOCS_HELP, NEW_DOCS_HELP, OTHER_PARSER)]),
+        docs_words("unknown_option", ["--nope"], [differs(.Stderr, "usage: check_docs.py [-h] [--external]\ncheck_docs.py: error: unrecognized arguments: --nope\n", "error: unexpected argument '--nope' found\n\nUsage: recomp docs [OPTIONS]\n\nFor more information, try '--help'.\n", OTHER_PARSER)]),
+        docs_words("a_word", ["docs"], [differs(.Stderr, "usage: check_docs.py [-h] [--external]\ncheck_docs.py: error: unrecognized arguments: docs\n", "error: unexpected argument 'docs' found\n\nUsage: recomp docs [OPTIONS]\n\nFor more information, try '--help'.\n", OTHER_PARSER)]),
+        core.compare.Case {
+            start_in: .Game,
+            files: docs_input([file("workspace.blood", "Workspace {}\n"), file("tools/game/values.blood", "namespace game\n")]),
+            old: ["uv", "run", "--quiet", "--python", "3.15", OLD_DOCS], new: ["docs", "--repo", "owner/game"],
+            ..docs_case("the_game_of_the_start_folder", [], docs_pass(DocsRun { links: 6 }))
+        },
+    ]
+    core.compare.Tool { name: "docs_urbz", game: .Some("urbz-recomp"), commit: URBZ, cases }
+}
+
+pub fn docs_bustinout() -> core.compare.Tool {
+    let cases: Vec<core.compare.Case> = [
+        docs_of("real_documents", "bustinout-recomp", "5866024fb0d37363cc342fc9e8c376e2f92fdf46", docs_pass(DocsRun { links: 222, ascii: 323, functions: 17, files: 32 })),
+        docs_of("real_documents_before_194", "bustinout-recomp", BUSTINOUT, docs_now_fail(DocsRun { links: 221, ascii: 323, functions: 17, files: 32, faults: [missing_row("src/game/cheats.cpp", "sub_00012280")] }, EVERY_SOURCE)),
+        docs_case("replaced_functions", [file("src/game/hooks.cpp", HOOKS)], [differs(.Stdout, docs_failed([missing_row("src/game/hooks.cpp", "sub_00020000").1, missing_row("src/game/hooks.cpp", "sub_00030000").1]), docs_report(DocsRun { links: 6, functions: 6, faults: [
+            missing_row("src/game/hooks.cpp", "sub_00020000"),
+            missing_row("src/game/hooks.cpp", "sub_00030000"),
+            missing_row("src/game/hooks.cpp", "sub_00040000"),
+            missing_row("src/game/hooks.cpp", "sub_00050000"),
+            missing_row("src/game/hooks.cpp", "sub_00060000"),
+        ] }), "both games know each macro of xdk/hle.h that replaces a function")]),
+        docs_words("help", ["--help"], [differs(.Stdout, OLD_DOCS_HELP.replace("src/game replaces", "src/game/hooks.cpp replaces"), NEW_DOCS_HELP, OTHER_PARSER)]),
+    ]
+    core.compare.Tool { name: "docs_bustinout", game: .Some("bustinout-recomp"), commit: BUSTINOUT, cases }
+}

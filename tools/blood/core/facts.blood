@@ -1,0 +1,110 @@
+namespace core.facts
+
+priv fn agrees(fact: values.Fact, written: str) -> bool {
+    match fact {
+        .Text(text) => text == written,
+        .Number(number) => (try std.num.parse_f64(written.replace("_", ""))).ok() == .Some(number),
+    }
+}
+
+pub fn text_of(fact: values.Fact) -> str {
+    match fact { .Text(text) => text.clone(), .Number(number) => values.number_text(number) }
+}
+
+@derive(Copy)
+priv struct Spot { start: u64, end: u64 }
+
+priv struct Active { content: str, inactive: Vec<core.inactive.Range> }
+
+priv fn Active.of(file: str, content: str) -> Active fails { core.Problem } {
+    Active { content: content.clone(), inactive: core.inactive.ranges(file, content)? }
+}
+
+priv fn Active.has(a: Active, start: u64, end: u64) -> bool {
+    for range in a.inactive { if range.start < end && range.end > start { return false } }
+    true
+}
+
+priv fn spots(place: values.Place, a: Active) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let from_byte: u64 = 0
+    loop {
+        let at = a.content.find_from(place.before, from_byte) catch { NotFound { .. } => return out }
+        let start = at + place.before.len()
+        let end = a.content.find_from(place.after, start) catch { NotFound { .. } => return out }
+        let value = a.content[start..end].clone()
+        if !value.contains("\n") && a.has(at, end) { out.push(Spot { start, end }) }
+        from_byte = start
+    }
+}
+
+const SET_AT_TOP_LEVEL: str = r#"(?m)^(?:set "|set |export |readonly |local |declare )?([A-Z_][A-Z0-9_]*)[ \t]*=(?:[^=]|$)"#
+
+priv fn times_set(place: values.Place, a: Active) -> Option<(str, u64)> fails { core.Problem } {
+    let setter = core.rules.matcher(SET_AT_TOP_LEVEL)?
+    let .Some(own) = setter.captures(place.before) else { return .None }
+    let name = own.text(place.before, 1) ?? ""
+    let count: u64 = 0
+    for found in setter.captures_all(a.content) {
+        let (start, end) = found.group(1) ?? (0, 0)
+        if a.content[start..end] == name && a.has(start, end) { count += 1 }
+    }
+    .Some((name, count))
+}
+
+pub fn check(file: str, places: Vec<values.Place>, content: str) -> core.rules.Found fails { core.Problem } {
+    let active = Active.of(file, content)?
+    let wrong: Vec<str> = []
+    let count: u64 = 0
+    for place in places {
+        let found = spots(place, active)
+        if found.is_empty() { wrong.push("it has no `${place.before}...${place.after}`") }
+        else if found.len() != place.times { wrong.push("`${place.before}...${place.after}` stands ${found.len()} times, and tools/game says ${place.times}") }
+        else if times_set(place, active)? is .Some((name, times)) && times > place.times { wrong.push("it sets $name $times times, and tools/game says ${place.times}") }
+        for spot in found {
+            count += 1
+            let written = content[spot.start..spot.end].clone()
+            if !agrees(place.fact, written) { wrong.push("`${place.before}$written${place.after}`, and tools/game says `${text_of(place.fact)}`") }
+        }
+    }
+    core.rules.Found { wrong, count }
+}
+
+pub fn written(file: str, places: Vec<values.Place>, content: str) -> str fails { core.Problem } {
+    let out = content.clone()
+    for place in places {
+        let found = spots(place, Active.of(file, out)?)
+        if found.len() != place.times { continue }
+        for i in 0..found.len() {
+            let spot = found[found.len() - 1 - i]
+            if agrees(place.fact, out[spot.start..spot.end]) { continue }
+            out = "${out[..spot.start]}${text_of(place.fact)}${out[spot.end..]}"
+        }
+    }
+    out
+}
+
+pub fn quotes(limits: Vec<values.Limit>) -> core.rules.Found {
+    let wrong: Vec<str> = []
+    for limit in limits {
+        if limit.limits.trim().is_empty() { wrong.push("a limit of ${limit.text()} does not say what it limits") }
+        if limit.accepted is .Quote { who, date, place, text } {
+            if who.trim().is_empty() || date.trim().is_empty() || place.trim().is_empty() || text.trim().is_empty() { wrong.push("the quote for `${limit.limits}` has an empty part") }
+        }
+    }
+    core.rules.Found { wrong, count: limits.len() }
+}
+
+pub fn hashes(xbe: values.Xbe, file: Vec<u8>) -> core.rules.Found {
+    let wrong: Vec<str> = []
+    let own = std.enc.hex_str(std.crypto.sha1(file))
+    if own != xbe.sha1 { wrong.push("the XBE has SHA-1 $own, and tools/game says ${xbe.sha1}") }
+    for patched in xbe.also_accepted {
+        if patched.byte_at >= file.len() { wrong.push("the XBE has no byte ${patched.byte_at}"); continue }
+        let changed = file.clone()
+        changed[patched.byte_at] = patched.becomes
+        let got = std.enc.hex_str(std.crypto.sha1(changed))
+        if got != patched.sha1 { wrong.push("the XBE with its changed byte has SHA-1 $got, and tools/game says ${patched.sha1}") }
+    }
+    core.rules.Found { wrong, count: 1 + xbe.also_accepted.len() }
+}

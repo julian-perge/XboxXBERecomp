@@ -1,0 +1,168 @@
+namespace recomp.status
+
+@derive(cli.Command)
+pub enum Command {
+    /// Build both games with this commit on this Mac, run the checks and post recomp-build/macos
+    Macos {
+        /// Where both games are, each with its files in assets. Default: beside the primary checkout of the SDK
+        @cli.Command(value_name: "DIR")
+        games: Option<str>
+        /// Build and test also with changes in the checkout, and post nothing
+        no_status: bool
+    }
+}
+
+const OWNER: str = "julian-perge"
+const REPOSITORY: str = "XboxXBERecomp"
+const CONTEXT: str = "recomp-build/macos"
+const NOT_RUN: u8 = 4
+const LAST_LINES: u64 = 30
+
+pub fn run(command: Command) -> core.Report needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    match command { .Macos { games, no_status } => macos(games, no_status)? }
+}
+
+priv fn macos(games: Option<str>, no_status: bool) -> core.Report needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    if !(std.os.target() is .MacOs) { fail core.Problem { why: "This runs on a Mac only." } }
+    let sdk = host.sdk.folder()?
+    if !no_status && !is_clean(sdk)? { fail core.Problem { why: "The checkout has changes. Commit and push them, or pass --no-status." } }
+    let sha = git(sdk, ["rev-parse", "HEAD"])?
+    if !no_status { refuse_without_login()? }
+    let tested = Tested { sdk: sdk.clone(), sha: sha.clone() }
+    let library = games ?? folder_of_primary_checkout(sdk)?
+
+    let run = core.status.Run.new()
+    for game in core.status.GAMES {
+        if !run.goes_on() { break }
+        let folder = prepare_game(tested, game, library)?
+        step(mut run, sdk, game, game, ["./build.sh"], folder)?
+        if run.goes_on() { tools_of(mut run, sdk, game, folder)? }
+    }
+    if run.goes_on() { tools_of(mut run, sdk, core.status.TEMPLATE, prepare_template(tested)?)? }
+    let own: Vec<core.status.Step> = [core.status.fetch()]
+    own.append_cloned(core.status.in_sdk())
+    for one in own { if run.goes_on() { step(mut run, sdk, one.name, one.name, one.words, sdk)? } }
+
+    if git(sdk, ["rev-parse", "HEAD"])? != sha || !(no_status || is_clean(sdk)?) {
+        fail core.Problem { why: "The checkout changed during the run, so the result does not count." }
+    }
+    if !no_status { post(sha, run.status())? }
+    run.report(game.GAME.program)
+}
+
+priv struct Tested { sdk: str, sha: str }
+
+priv fn git(folder: str, words: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let line: Vec<str> = ["git", "-C", folder.clone()]
+    line.append_cloned(words)
+    host.program.must(line, ".", [])?.trim()
+}
+
+priv fn is_clean(sdk: str) -> bool needs { std.sys.Env, std.sys.Process } fails { core.Problem } { git(sdk, ["status", "--porcelain"])?.is_empty() }
+
+priv fn folder_of_primary_checkout(sdk: str) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    host.files.parent(host.files.parent(git(sdk, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?))
+}
+
+priv fn refuse_without_login() needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    match host.program.run(["gh", "auth", "status", "--active", "--hostname", "github.com"], ".", [])? {
+        .Ended(done) if done.exit == 0 => {}
+        .Ended(done) => fail core.Problem { why: "gh has no working login for github.com, so the status could not be posted. `gh auth login` makes one.\n${done.stderr.trim()}" },
+        .NoExitCode(why) => fail core.Problem { why: why.clone() },
+    }
+}
+
+priv fn check_out_sdk_as_real_files(tested: Tested, folder: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if host.files.is_there(std.path.join(folder, ".git"))? {
+        let _ = git(folder, ["checkout", "--quiet", "--force", "--detach", tested.sha.clone()])?
+        return
+    }
+    host.files.remove(folder)?
+    let _ = git(tested.sdk, ["worktree", "prune"])?
+    let _ = git(tested.sdk, ["worktree", "add", "--quiet", "--detach", folder.clone(), tested.sha.clone()])?
+}
+
+priv fn is_link(path: str) -> bool needs { std.sys.Fs } { host.files.link_target(path).is_some() }
+
+priv fn prepare_game(tested: Tested, game: str, library: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let assets = host.files.absolute(std.path.join(library, "$game/assets"))?
+    if !host.files.is_there(assets)? { fail core.Problem { why: "$assets: no such file or folder" } }
+    let folder = std.path.join(tested.sdk, "out/games/$game")
+    if is_link(folder) { fail core.Problem { why: "$folder is a link, and this script replaces folders in it. Remove the link." } }
+    if !host.files.is_there(std.path.join(folder, ".git"))? {
+        host.files.make_folder(host.files.parent(folder))?
+        let _ = git(tested.sdk, ["clone", "--quiet", "--depth", "1", "https://github.com/$OWNER/$game.git", folder.clone()])?
+    }
+    let own_sdk = std.path.join(folder, "sdk")
+    if is_link(own_sdk) { host.files.remove(own_sdk)? }
+    let _ = git(folder, ["fetch", "--quiet", "--no-recurse-submodules", "--depth", "1", "origin", "HEAD"])?
+    let _ = git(folder, ["-c", "submodule.recurse=false", "checkout", "--quiet", "--force", "FETCH_HEAD"])?
+    check_out_sdk_as_real_files(tested, own_sdk)?
+    let link = std.path.join(folder, "assets")
+    host.files.remove(link)?
+    std.sys.Fs.symlink(assets, link) catch { std.sys.IoError { .. } => fail core.Problem { why: "$link: the link cannot be made" } }
+
+    let xbe = std.path.join(assets, "default.xbe")
+    if std.enc.hex_str(std.crypto.sha1(host.files.read(xbe)?)) != sha1_of(std.path.join(folder, ".recomp.json"))? {
+        fail core.Problem { why: "$xbe is not the XBE that .recomp.json of $game names." }
+    }
+    folder
+}
+
+priv fn sha1_of(path: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let text = host.files.read_text(path)?
+    let settings = core.json.parse(text) catch { std.json.Bad { at, .. } => fail core.Problem { why: "$path is no JSON at byte $at" } }
+    let .Some(sha1) = core.json.field(core.json.field(settings, "original"), "sha1").as_str() else { fail core.Problem { why: "$path: it has no sha1 in `original`" } }
+    sha1
+}
+
+priv fn prepare_template(tested: Tested) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let (source, folder) = (std.path.join(tested.sdk, "templates/game"), std.path.join(tested.sdk, "out/games/${core.status.TEMPLATE}"))
+    for file in host.files.below(source)? { host.files.copy(std.path.join(source, file), std.path.join(folder, file))? }
+    check_out_sdk_as_real_files(tested, std.path.join(folder, "sdk"))?
+    folder
+}
+
+priv fn start(words: Vec<str>, folder: str, stdout: std.sys.Stream, stderr: std.sys.Stream) -> std.sys.Exit needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let command = host.program.command(host.program.Call { words: words.clone(), folder: folder.clone() })?
+    command.stdout = stdout.clone()
+    command.stderr = stderr.clone()
+    let done = std.sys.Process.run_status(command) catch { std.sys.IoError { .. } => fail core.Problem { why: "${words[0]} does not start in $folder" } }
+    done.status
+}
+
+priv fn step(mut run: core.status.Run, sdk: str, part: str, name: str, words: Vec<str>, folder: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    recomp.say("== $name")?
+    let log = std.path.join(sdk, "out/$name.log")
+    let exit = start(words, folder, .File { path: log.clone() }, .MergeStdout)?
+    let why = match exit { .Code(code) => "it ended with $code", .Signal { .. } | .Unknown => "a signal stopped it" }
+    let passed = exit == .Code(0)
+    if !passed {
+        let lines = std.text.from_utf8_lossy(host.files.read(log)?).lines()
+        let first = if lines.len() > LAST_LINES { lines.len() - LAST_LINES } else { 0 }
+        recomp.say(std.text.join(lines.slice(first, lines.len()), "\n"))?
+    }
+    recomp.say("${if passed { "PASS" } else { "FAIL" }} $name, the log is $log")?
+    run.add(part, name, if passed { core.Verdict.passed(1) } else { core.Verdict.Fail { why: "$why, the log is $log" } })
+}
+
+priv fn tools_of(mut run: core.status.Run, sdk: str, name: str, folder: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let words: Vec<str> = ["blood", "--frozen", "run", "recomp.main", "--", "pins", "--copy", folder.clone()]
+    let copy = core.status.copy_of(name)
+    match start(words, sdk, .Inherit, .Inherit)? {
+        .Code(0) => run.add(name, copy, core.Verdict.passed(1)),
+        .Code(code) if code == NOT_RUN => { run.found_no_values(name, host.sdk.has_values(folder)?); return }
+        .Code(code) => run.add(name, copy, .Fail("it ended with $code")),
+        .Signal { .. } | .Unknown => run.add(name, copy, .Fail("a signal stopped it")),
+    }
+    for tool in core.status.in_game() {
+        if run.goes_on() { step(mut run, sdk, name, core.status.tool_of(name, tool), tool.words, folder)? }
+    }
+}
+
+priv fn post(sha: str, status: core.status.Status) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let words: Vec<str> = ["gh", "api", "--silent", "repos/$OWNER/$REPOSITORY/statuses/$sha"]
+    for field in ["state=${status.state}", "context=$CONTEXT", "description=${status.description}"] { words.push("-f"); words.push(field.clone()) }
+    if start(words, ".", .Inherit, .Inherit)? != .Code(0) { fail core.Problem { why: "The status of $sha was not posted. Is the commit on GitHub?" } }
+    recomp.say("Posted $CONTEXT=${status.state} on $sha")?
+}

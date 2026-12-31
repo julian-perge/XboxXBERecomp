@@ -1,0 +1,76 @@
+namespace core.rules
+
+priv fn mutation(check: str) -> core.mutations.Mutation fails { core.Problem } {
+    core.mutations.Mutation.parse("one", "check = \"$check\"\nfile = \"a\"\nsearch = \"b\"\nreplace = \"c\"\nexpect = \"d\"\nwhy = \"e\"\n")?
+}
+
+test "a test without a planted fault breaks the rule" {
+    let found = faults(["files", "stand_in"], [mutation("test.files")?, mutation("compare.stand_in.one")?])
+    assert found.count == 2
+    assert found.wrong == ["no file of tests/mutations has `check = \"test.stand_in\"`: plant a fault that this test must catch"]
+}
+
+test "a table without tests fails the rule" { assert faults([], []).verdict() == .Fail("it compared nothing") }
+
+test "a file of a game is found by its start" {
+    let disc = std.bytes.Bytes.from_vec(Vec.filled(0x10000, 0))
+    assert !is_of_a_game(disc)
+    disc.push_str("MICROSOFT*XBOX*MEDIA")
+    assert is_of_a_game(disc)
+    assert is_of_a_game(b"XBEH\x00")
+    assert !is_of_a_game(b"")
+    assert !is_of_a_game(b" XBEH")
+}
+
+test "each file beside the records needs the command that made it, and so does each file like one of a game" {
+    let tracked: Vec<str> = ["README.md", "assets/a.xbe", "tests/compare/disc/one.json", "tests/compare/disc/one.iso", FIXTURES]
+    let two: Vec<str> = ["assets/a.xbe", "tests/compare/disc/one.iso"]
+    assert fixtures(tracked, two, []).wrong.len() == 2
+    assert fixtures(tracked, [], []).wrong == ["tests/compare/disc/one.iso is no record, and tests/compare/FIXTURES.toml names no command that made it"]
+    let named = fixtures_in("[[fixture]]\nfile = \"assets/a.xbe\"\ncommand = \"make a\"\n[[fixture]]\nfile = \"tests/compare/disc/one.iso\"\ncommand = \"make one\"\n")?
+    assert fixtures(tracked, two, named).wrong.is_empty()
+    let bad = fixtures_in("[[fixture]]\nfile = \"assets/a.xbe\"\n[[fixture]]\nfile = \"gone\"\ncommand = \"make gone\"\n")?
+    assert fixtures(["assets/a.xbe"], [], bad).wrong == ["tests/compare/FIXTURES.toml names no command for `assets/a.xbe`", "tests/compare/FIXTURES.toml names `gone`, which is not there"]
+}
+
+priv fn change(path: str, old: Option<str>, new: Option<str>) -> Change { Change { path: path.clone(), old: old.clone(), new: new.clone() } }
+
+priv fn fix_with(message: str, more: Vec<Change>) -> Branch {
+    let changes: Vec<Change> = [change("runtime/a.cpp", .Some("int a;\n"), .Some("int a = 1;\n"))]
+    changes.append_cloned(more)
+    Branch { commits_without_merges: [Commit { short_sha: "abc1234", message: message.clone(), changes: changes.clone() }], base_to_head: changes }
+}
+
+test "a reason of 19 letters does not stand in for a test, and one of 20 does" {
+    assert fixes(fix_with("fix: a\n\nFixes #1\n\nUntested: 1234567890123456789", []))?.wrong.len() == 1
+    assert fixes(fix_with("fix: a\n\nFixes #1\n\nUntested: 12345678901234567890", []))?.wrong.is_empty()
+}
+
+test "a check that moved to another test proves no fix, and a new one does" {
+    let moved: Vec<Change> = [change("tests/a/host.cpp", .Some("one();\ntwo();\n"), .Some("one();\n")), change("tests/b/host.cpp", .None, .Some("  two();\n"))]
+    assert fixes(fix_with("fix: a\n\nFixes #1", moved))?.wrong.len() == 1
+    assert fixes(fix_with("fix: a\n\nFixes #1", [change("tests/b/host.cpp", .None, .Some("three();\n"))]))?.wrong.is_empty()
+}
+
+test "a message box in another file than the one that owns it is found" {
+    let box = "void a() { SDL_ShowSimpleMessageBox(0, 0, 0, 0); }\n"
+    let found = calls([Source { path: "runtime/app/message.cpp", text: box.clone() }, Source { path: "runtime/b.cpp", text: "\n$box" }])?
+    assert found.wrong.len() == 1
+    assert found.wrong[0].starts_with("runtime/b.cpp:2: SDL_ShowSimpleMessageBox belongs in runtime/app/message.cpp")
+}
+
+test "a script that only the whole branch adds is found, because a merge commit added it" {
+    let branch = Branch { commits_without_merges: [], base_to_head: [change("tests/odd/run.py", .None, .Some("a\n")), change("tools/old.py", .Some("a\n"), .Some("b\n"))] }
+    assert scripts(branch).wrong == ["the branch adds tests/odd/run.py: write a new tool or test in Blood, in tools/blood"]
+}
+
+test "a caller of the build scripts differs from the template only in its values" {
+    let own = "#!/usr/bin/env bash\nGAME_EXE=\"Urbz\"\nCONFIG_RULE=\"keep\"\nexec sdk/build.sh\n"
+    let shell = Caller { name: "build.sh", of_the_game: own.clone(), of_the_template: "#!/usr/bin/env bash\nGAME_EXE=\"Game\"\nCONFIG_RULE=\"symbols\"\nexec sdk/build.sh\n" }
+    let batch = Caller { name: "build.bat", of_the_game: "set \"GAME_TITLE=The Urbz\"\ncall sdk\\build.bat\n", of_the_template: "set \"GAME_TITLE=Game Title\"\r\ncall sdk\\build.bat\r\n" }
+    assert callers([shell.clone(), batch]) == Found { wrong: [], count: 2 }
+    assert callers([Caller { of_the_game: "${own}echo built\n", ..shell.clone() }]).wrong == ["build.sh:5 is `echo built`, and sdk/templates/game/build.sh has `no line`: change only the values, and put the rest into build.sh of the SDK"]
+    assert callers([Caller { of_the_game: own.replace("GAME_EXE", "PROGRAM"), ..shell.clone() }]).wrong[0].starts_with("build.sh:2 is `PROGRAM=")
+    assert callers([Caller { of_the_game: own.replace("\"Urbz\"", "\"Urbz\" CC=\"gcc\""), ..shell.clone() }]).wrong[0].starts_with("build.sh:2 is `GAME_EXE=")
+    assert callers([]).verdict() == .Fail("it compared nothing")
+}

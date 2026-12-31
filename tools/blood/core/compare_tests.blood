@@ -78,6 +78,44 @@ test "a wanted difference passes only with the old text of the record and the ne
     assert fails_with(judged(empty, stored, did(old), did(old)), "the same text twice")
 }
 
+test "a wanted difference of one line needs that line exactly once, and the rest must be equal" {
+    let old = ran(0, "head\nby old\nend\n")
+    let want = a_case([Difference { part: .Stdout, old: "by old", new: "by new", why: "a reason", one_line: true }])
+    assert judged(want, record_of(old), did(old), did(ran(0, "head\nby new\nend\n"))) == .passed(3)
+    assert fails_with(judged(want, record_of(old), did(old), did(old)), "stdout: line 2 is `by old`, want `by new`")
+    assert fails_with(judged(want, record_of(old), did(old), did(ran(0, "head\nby new\nEND\n"))), "stdout: line 3 is `END`, want `end`")
+    let counts: Vec<(str, u64)> = [("head\n", 0), ("by old\nby old\n", 2)]
+    for (text, count) in counts {
+        let other = ran(0, text)
+        assert fails_with(judged(want, record_of(other), did(other), did(other)), "the old line of a wanted difference stands $count times in stdout: `by old`")
+    }
+}
+
+test "a written file that is compared as text names its first other line" {
+    let old = Ran { written: [Written { path: "a.md", size: 0, sha256: "", text: "one\ntwo\n" }], ..ran(0, "a\n") }
+    let new = Ran { written: [Written { path: "a.md", size: 0, sha256: "", text: "one\n2\n" }], ..ran(0, "a\n") }
+    assert fails_with(judged(a_case([]), record_of(old), did(old), did(new)), "the written files: line 3 is `2`, want `two`")
+}
+
+priv fn line(old: str) -> Case { a_case([Difference { part: .Stdout, old: old.clone(), new: "x\ny", why: "a reason", one_line: true }]) }
+
+test "a wanted difference of one line changes only that line, which must stand there once" {
+    let old = ran(0, "a\nb\nb\n")
+    assert judged(line("a"), record_of(old), did(old), did(ran(0, "x\ny\nb\nb\n"))) == .passed(3)
+    assert fails_with(judged(line("a"), record_of(old), did(old), did(old)), "stdout: line 1 is `a`, want `x`")
+    assert fails_with(judged(line("b"), record_of(old), did(old), did(old)), "stands 2 times in stdout: `b`")
+    assert fails_with(judged(line("c"), record_of(old), did(old), did(old)), "stands 0 times in stdout: `c`")
+}
+
+test "a case for other systems may be not run, and a record names the words before both commands" {
+    let elsewhere = Case { systems: [.Wasm], through: ["sh", "stage.sh"], ..a_case([]) }
+    assert elsewhere.other_system(.Wasm) == .None
+    assert elsewhere.other_system(.Linux).is_some()
+    assert a_case([]).other_system(.Linux) == .None
+    assert criterion(a_tool(), elsewhere).may_skip.is_some()
+    assert Record.of(a_tool(), elsewhere, "input", ran(0, "")).command == "sh stage.sh old {game}"
+}
+
 test "a case in which the old tool leaves no text and no file fails" {
     let quiet = Ran { exit: 0, stdout: "", stderr: "", written: [] }
     assert fails_with(judged(a_case([]), record_of(quiet), did(quiet), did(quiet)), "the case compares nothing")
@@ -87,4 +125,33 @@ test "only a case with a file from a game may be not run" {
     assert criterion(a_tool(), a_case([])).may_skip == .None
     let kept = Case { files: [File { path: "a.xbe", content: .Kept("a.xbe") }], ..a_case([]) }
     assert criterion(a_tool(), kept).may_skip == .Some(NO_GAME)
+}
+
+priv fn took(ms: u64) -> Time { .Ended { exit: 0, ns: ms * 1000000 } }
+
+test "the new median may equal the old one and may not be above it" {
+    let old: Vec<u64> = [90, 10, 50, 1000, 40]
+    let equal: Vec<u64> = [50, 50, 50, 50, 50]
+    let slower: Vec<u64> = [51, 51, 51, 1, 1]
+    assert judge_times([(took(old[i]), took(equal[i])) for i in 0..5]) == .passed(5)
+    assert judge_times([(took(old[i]), took(slower[i])) for i in 0..5]) == .Fail("the new median is 51.0 ms, above the old one of 50.0 ms")
+}
+
+test "a pair that did not both run, or that ended in two ways, gives no time" {
+    assert fails_with(judge_times([(took(9), took(1)), (.NotStarted("no uv"), took(1))]), "the old tool did not start: no uv")
+    assert fails_with(judge_times([(took(9), took(1)), (took(9), .NotStarted("gone"))]), "the new tool did not start: gone")
+    assert fails_with(judge_times([(took(9), .Ended { exit: 1, ns: 1 })]), "did not do the same work")
+    assert fails_with(judge_times([]), "it compared nothing")
+}
+
+test "a case that names a file in the records needs the game, and one about a kind of disk may be skipped" {
+    let words: Vec<str> = ["old.py", "{records}/disc/game.iso"]
+    let with_game = Case { name: "a", input: .Empty, old: words, new: [] }
+    assert with_game.kept_in_place() == ["disc/game.iso"]
+    let tool = Tool { name: "t", commit: "c", cases: [] }
+    assert criterion(tool, with_game).may_skip == .Some(NO_GAME)
+    let about_a_disk = Case { name: "b", input: .Empty, old: [], new: [], disk: .WithCase }
+    assert !about_a_disk.needs_game()
+    assert criterion(tool, about_a_disk).may_skip == Disk.reason(.WithCase)
+    assert criterion(tool, Case { disk: .Any, ..about_a_disk.clone() }).may_skip is .None
 }

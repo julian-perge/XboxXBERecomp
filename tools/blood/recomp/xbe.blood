@@ -8,31 +8,168 @@ pub enum Command {
         @cli.Command(positional: true, value_name: "GAME_FOLDER")
         game: str
     }
+    /// Print the header, the certificate, the sections, the libraries and the kernel imports of an XBE
+    Info {
+        /// The XBE
+        @cli.Command(positional: true, value_name: "XBE")
+        xbe: str
+        /// The SDK to read, by default the one of this folder
+        @cli.Command(value_name: "FOLDER", last_wins: true)
+        sdk: Option<str>
+        /// Also write the report as JSON
+        @cli.Command(value_name: "FILE", last_wins: true)
+        json: Option<str>
+        /// Also write the report as Markdown
+        @cli.Command(value_name: "FILE", last_wins: true)
+        markdown: Option<str>
+        /// Print no report
+        quiet: bool
+    }
+    /// Print which kernel imports of an XBE the runtime of the SDK implements
+    Kernel {
+        /// The XBE
+        @cli.Command(positional: true, value_name: "XBE")
+        xbe: str
+        /// The SDK to read, by default the one of this folder
+        @cli.Command(value_name: "FOLDER", last_wins: true)
+        sdk: Option<str>
+        /// Also write the report as Markdown
+        @cli.Command(value_name: "FILE", last_wins: true)
+        markdown: Option<str>
+    }
+    /// Write a flat PE of an XBE for Ghidra, with the names of its functions as exports
+    ToPe {
+        /// The config of the image, such as config/game.toml
+        @cli.Command(positional: true, value_name: "CONFIG")
+        config: str
+        /// The PE to write
+        @cli.Command(positional: true, value_name: "PE")
+        pe: str
+    }
+    /// Check the digest of each section of an XBE and the signature of its header by Microsoft
+    Verify {
+        /// The XBE
+        @cli.Command(positional: true, value_name: "XBE")
+        xbe: str
+    }
 }
 
 pub fn run(command: Command) -> recomp.Done needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
-    match command { .StandIn(game) => stand_in(game)? }
-    .Data
+    if command is .StandIn(game) { stand_in(game)?; return .Data }
+    let is_yes = read_only(command) catch { core.Problem { why } => fail core.Problem { why: "error: $why" } }
+    if is_yes { .Data } else { .No }
 }
 
-/// Puts a config file on top of the layout of its XDK and of the files that it includes.
-priv fn add_config(mut config: core.xbe_config.Config, path: str, xdk: str) needs { std.sys.Fs } fails { core.Problem } {
-    let text = host.files.read_text(path)?
-    let own = toml.parse(text) catch {
-        toml.Error { line, msg, .. } => fail core.Problem { why: "$path:$line: $msg" },
+priv fn read_only(command: Command) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    match command {
+        .StandIn { .. } => true,
+        .ToPe { config, pe } => { to_pe(config, pe)?; true }
+        .Info { xbe, sdk, json, markdown, quiet } => {
+            let report = core.xbe_info.Report.of(read(xbe)?, host.files.absolute_without_following_links(xbe)?, known(sdk_of(sdk))?)?
+            if !quiet { recomp.print(report.text())? }
+            if json is .Some(path) && !path.is_empty() { host.files.write(path, report.json())? }
+            if markdown is .Some(path) && !path.is_empty() { host.files.write(path, report.markdown(host.files.name(xbe)))? }
+            true
+        }
+        .Kernel { xbe, sdk, markdown } => {
+            let image = read(xbe)?
+            let sdk = sdk_of(sdk)
+            let names = names(sdk)?
+            let exports = exports(sdk)?
+            if exports.len() == 0 { fail core.Problem { why: "no kernel export registrations found under $sdk/runtime/kernel" } }
+            let coverage = core.kernel_exports.Coverage.of(image, names, exports)
+            recomp.print(coverage.text(host.files.name(xbe)))?
+            if markdown is .Some(path) && !path.is_empty() { host.files.write(path, coverage.markdown(host.files.name(xbe)))? }
+            true
+        }
+        .Verify(xbe) => {
+            let result = core.xbe_verify.verify(read(xbe)?, xbe)?
+            recomp.print(result.text)?
+            result.is_signed
+        }
     }
-    if (own.get_table("xbe") ?? .Table([])).get("xdk") is .Some(build) {
+}
+
+priv fn read(path: str) -> core.xbe.Xbe needs { std.sys.Fs } fails { core.Problem } { core.xbe.read(path, host.files.read(path)?)? }
+
+priv fn sdk_of(named: Option<str>) -> str needs { std.sys.Fs } {
+    if named is .Some(folder) { folder.clone() } else { host.sdk.folder() catch { core.Problem { .. } => "sdk" } }
+}
+
+priv fn names(sdk: str) -> Map<u64, str> needs { std.sys.Fs } fails { core.Problem } {
+    let path = std.path.join(sdk, "runtime/kernel/ordinals.cpp")
+    if !host.files.is_there(path)? { return Map.new() }
+    core.kernel_exports.names(host.files.read_text(path)?.replace("\r\n", "\n"))?
+}
+
+priv fn exports(sdk: str) -> Map<u64, core.kernel_exports.Export> needs { std.sys.Fs } fails { core.Problem } {
+    let folder = std.path.join(sdk, "runtime/kernel")
+    let found: Map<u64, core.kernel_exports.Export> = Map.new()
+    for name in host.files.names(folder)? {
+        if name.ends_with(".cpp") || name.ends_with(".h") { core.kernel_exports.add(mut found, std.text.from_utf8_lossy(host.files.read(std.path.join(folder, name))?))? }
+    }
+    found
+}
+
+priv fn known(sdk: str) -> core.xbe_info.Sdk needs { std.sys.Fs } fails { core.Problem } {
+    let builds: Map<u64, core.xbe_info.Files> = Map.new()
+    let xdk = std.path.join(sdk, "xdk")
+    for name in host.files.names(xdk)? {
+        let build = std.num.parse_u64(name) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
+        builds.insert(build, core.xbe_info.Files { layout_toml: host.files.is_there("$xdk/$name/layout.toml")?, signatures_toml: host.files.is_there("$xdk/$name/signatures.toml")? })
+    }
+    core.xbe_info.Sdk { names: names(sdk)?, builds }
+}
+
+priv fn config_of(path: str, xdk: Option<str>) -> core.xbe_config.Config needs { std.sys.Fs } fails { core.Problem } {
+    let config = core.xbe_config.Config.new()
+    add_config(mut config, path, xdk, [])?
+    config
+}
+
+priv struct Reading { file: str, path: str }
+
+priv fn with_another(above: Vec<Reading>, path: str) -> Vec<Reading> needs { std.sys.Fs } fails { core.Problem } {
+    let file = std.path.join(host.files.absolute(host.files.parent(path))?, host.files.name(path))
+    let out = above.clone()
+    out.push(Reading { file: file.clone(), path: std.path.normalize(path) })
+    for i in 0..above.len() {
+        if above[i].file == file { fail core.Problem { why: "these configs include each other in a circle: ${std.text.join([one.path.clone() for one in out.slice(i, out.len())], ", ")}" } }
+    }
+    out
+}
+
+priv fn add_config(mut config: core.xbe_config.Config, path: str, xdk: Option<str>, above: Vec<Reading>) needs { std.sys.Fs } fails { core.Problem } {
+    let own = core.xbe_config.parse(path, host.files.read_text(path)?)?
+    let open = with_another(above, path)?
+    if xdk is .Some(builds) && (own.get_table("xbe") ?? .Table([])).get("xdk") is .Some(build) {
         let build = core.xbe_config.number(build, "$path: xdk in [xbe]")?
-        if build != 0 { add_config(mut config, "$xdk/$build/layout.toml", xdk)? }
+        if build != 0 { add_config(mut config, "$builds/$build/layout.toml", xdk, open)? }
     }
     for name in own.get_array("includes") ?? [] {
         let .Str(name) = name else { fail core.Problem { why: "$path: an entry of includes is not a text" } }
-        add_config(mut config, std.path.join(std.path.parent(path) ?? "", name), xdk)?
+        add_config(mut config, std.path.join(std.path.parent(path) ?? "", name), xdk, open)?
     }
     config.add(own)
 }
 
-/// The newest XDK build with signatures.
+priv fn to_pe(path: str, pe: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let config = config_of(path, .None)?
+    let game = host.files.parent(host.files.parent(host.files.absolute_without_following_links(path)?))
+    let xbe = read_named_by(config, path, game)?
+    let .Some(.Str(out)) = config.xbe("out") else { fail core.Problem { why: "$path: [xbe] has no out, the folder of the recompiled code" } }
+    let mapping = std.path.join(std.path.join(game, out), "x86_func_mapping.cpp")
+    let recompiled = if host.files.is_there(mapping)? { host.files.read_text(mapping)? } else { "" }
+    let names = core.pe_write.names_with_symbols_over_functions_over_recompiled(config, recompiled)?
+    host.files.write(pe, core.pe_write.flat_pe(xbe, names)?)?
+    recomp.say("$pe ${names.len()} exports")?
+}
+
+pub fn read_named_by(config: core.xbe_config.Config, path: str, game: str) -> core.xbe.Xbe needs { std.sys.Fs } fails { core.Problem } {
+    let .Some(xbe) = config.path() else { fail core.Problem { why: "$path: [xbe] has no path" } }
+    read(std.path.join(game, xbe))?
+}
+
 priv fn newest(xdk: str) -> u64 needs { std.sys.Fs } fails { core.Problem } {
     let out: u64 = 0
     for name in host.files.names(xdk)? {
@@ -51,12 +188,10 @@ priv fn stand_in(game: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Pro
         if path.ends_with(".cpp") || path.ends_with(".h") { sources.push(host.files.read_text(std.path.join(src, path))?) }
     }
     let folder = std.path.normalize(std.path.join(game, "config"))
-    // Every config is read before the first file is written, so a broken one leaves nothing behind.
     let xbes: Vec<(str, core.xbe_config.Config)> = []
     for name in host.files.names(folder)? {
         if !name.ends_with(".toml") { continue }
-        let config = core.xbe_config.Config.new()
-        add_config(mut config, std.path.join(folder, name), xdk)?
+        let config = config_of(std.path.join(folder, name), .Some(xdk.clone()))?
         if config.path() is .Some(xbe) { xbes.push((std.path.normalize(std.path.join(game, xbe)), config)) }
     }
     if xbes.is_empty() { fail core.Problem { why: "No file in $folder has [xbe] path." } }

@@ -1,0 +1,237 @@
+namespace core.inactive
+
+@derive(Copy, Eq, Show)
+pub struct Range { pub start: u64, pub end: u64 }
+
+priv enum Language { Lexed { name: str }, Batch, Cpp, CMake, Markdown }
+
+const LANGUAGES: Vec<(str, Language)> = [
+    (".sh", .Lexed("sh")), (".py", .Lexed("py")), (".json", .Lexed("json")), (".toml", .Lexed("toml")),
+    (".cpp", .Cpp), (".h", .Cpp),
+    (".bat", .Batch), (".md", .Markdown), (".cmake", .CMake), ("CMakeLists.txt", .CMake),
+]
+
+pub fn ranges(file: str, content: str) -> Vec<Range> fails { core.Problem } {
+    for (ending, language) in LANGUAGES {
+        if !file.ends_with(ending) { continue }
+        return match language {
+            .Lexed(name) => lexed(name, content),
+            .Batch => batch(content),
+            .Cpp => cpp(content),
+            .CMake => cmake(content),
+            .Markdown => markdown(content),
+        }
+    }
+    fail core.Problem { why: "$file: nobody says what a comment is in this kind of file" }
+}
+
+priv fn goes_on_as_text(state: syntax.State) -> bool {
+    match state {
+        .TripleDouble | .TripleSingle | .QuoteDouble | .QuoteSingle | .QuoteAnsiC | .RawString { .. } | .Heredoc { .. } => true,
+        _ => false,
+    }
+}
+
+priv fn lexed(language: str, content: str) -> Vec<Range> {
+    let out: Vec<Range> = []
+    let lexer = syntax.start(language)
+    let spans: Vec<syntax.Span> = []
+    let at: u64 = 0
+    for line in content.split("\n") {
+        let starts_in_text = goes_on_as_text(lexer.state())
+        syntax.lex_line(mut lexer, line, mut spans)
+        for span in spans {
+            let is_text = starts_in_text && span.start == 0 && span.tone == .StringLit
+            if span.tone == .Comment || is_text { out.push(Range { start: at + span.start, end: at + span.end }) }
+        }
+        at += line.len() + 1
+    }
+    out
+}
+
+priv fn is_word(byte: u8) -> bool { byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' || byte == '_' }
+
+priv fn starts_a_remark(command: str) -> bool {
+    let bare = std.text.ascii_lower_str(command).trim()
+    while bare.starts_with("@") || bare.starts_with("(") { bare = bare[1..].trim() }
+    bare.starts_with(":") || bare.starts_with("rem") && (bare.len() == 3 || !is_word(bare.byte(3)))
+}
+
+priv fn commands(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let at: u64 = 0
+    let quoted = false
+    while at < line.len() {
+        let byte = line.byte(at)
+        if byte == '"' { quoted = !quoted }
+        else if byte == '^' && !quoted { at += 1 }
+        else if byte == '&' && !quoted { out.push(line[start..at].clone()); start = at + 1 }
+        at += 1
+    }
+    out.push(line[start..].clone())
+    out
+}
+
+priv fn batch(content: str) -> Vec<Range> {
+    let out: Vec<Range> = []
+    let at: u64 = 0
+    for line in content.split("\n") {
+        let start: u64 = 0
+        for command in commands(line) {
+            if starts_a_remark(command) { out.push(Range { start: at + start, end: at + line.len() }); break }
+            start += command.len() + 1
+        }
+        at += line.len() + 1
+    }
+    out
+}
+
+priv fn end_of(content: str, closing: str, from_byte: u64) -> u64 {
+    let found = content.find_from(closing, from_byte) catch { NotFound { .. } => return content.len() }
+    found + closing.len()
+}
+
+const COMMENT: str = "<!--"
+
+priv fn html_comments(html: str) -> Vec<Range> {
+    let out: Vec<Range> = []
+    let at: u64 = 0
+    loop {
+        let start = html.find_from(COMMENT, at) catch { NotFound { .. } => return out }
+        at = end_of(html, "-->", start + 2)
+        out.push(Range { start, end: at })
+    }
+}
+
+priv struct Paragraph { text: str, at: u64, comments: Vec<Range> }
+
+priv fn Paragraph.pass(mut p: Paragraph, words: str) -> Range {
+    let start = p.text.find_from(words, p.at) ?? p.at
+    p.at = std.num.min(start + words.len(), p.text.len())
+    Range { start, end: p.at }
+}
+
+priv fn Paragraph.pass_code(mut p: Paragraph) {
+    let start = p.text.find_from("`", p.at) ?? p.text.len()
+    let end = start
+    while end < p.text.len() && p.text.byte(end) == '`' { end += 1 }
+    let marks = p.text[start..end].clone()
+    for _ in 0..2 { let _ = p.pass(marks) }
+}
+
+priv fn Paragraph.read(mut p: Paragraph, event: md.Inline) {
+    match event {
+        .Code { .. } => p.pass_code(),
+        .Html { text: tag } => {
+            let html = std.text.from_utf8_lossy(tag)
+            let place = p.pass(html)
+            if html.starts_with(COMMENT) { p.comments.push(place) }
+        }
+        _ => {}
+    }
+}
+
+priv fn markdown(content: str) -> Vec<Range> {
+    let out: Vec<Range> = []
+    md.parse_events(content, .Gfm) { batch, mut inlines =>
+        for block in batch.events {
+            let (span, comments) = match block {
+                .Raw { text: span } => (span, html_comments(std.text.from_utf8_lossy(span.slice(batch.text)))),
+                .Heading { text: span, .. } | .Para { text: span, .. } | .Table { text: span, .. } => {
+                    let p = Paragraph { text: std.text.from_utf8_lossy(span.slice(batch.text)), at: 0, comments: [] }
+                    inlines.parse(span.slice(batch.text)) { event => p.read(event) }
+                    (span, p.comments.clone())
+                }
+                _ => continue,
+            }
+            for comment in comments {
+                let source = batch.source_span(md.Span { start: span.start + comment.start, end: span.start + comment.end })
+                out.push(Range { start: source.start, end: source.end })
+            }
+        }
+    }
+    out
+}
+
+priv fn closing_bracket(content: str, at: u64) -> Option<str> {
+    if at >= content.len() || content.byte(at) != '[' { return .None }
+    let end = at + 1
+    while end < content.len() && content.byte(end) == '=' { end += 1 }
+    if end == content.len() || content.byte(end) != '[' { return .None }
+    .Some("]${"=".repeat(end - at - 1)}]")
+}
+
+priv fn end_of_quote(content: str, open: u64, last: u64) -> u64 {
+    let at = open + 1
+    while at < last && content.byte(at) != content.byte(open) { at += if content.byte(at) == '\\' { 2 } else { 1 } }
+    std.num.min(at + 1, last)
+}
+
+priv fn has_two_lines(content: str, start: u64, end: u64) -> bool { (content.find_from("\n", start) ?? end) < end }
+
+priv fn end_of_carried_line(content: str, from_byte: u64) -> u64 {
+    let end = content.find_from("\n", from_byte) catch { NotFound { .. } => return content.len() }
+    let line = content[from_byte..end].clone()
+    if line.ends_with("\\") || line.ends_with("\\\r") { end_of_carried_line(content, end + 1) } else { end }
+}
+
+priv fn end_of_word(content: str, start: u64) -> u64 {
+    let is_number = content.byte(start) >= '0' && content.byte(start) <= '9'
+    let at = start
+    while at < content.len() {
+        let separates_digits = is_number && content.byte(at) == '\'' && at + 1 < content.len() && is_word(content.byte(at + 1))
+        if !is_word(content.byte(at)) && !separates_digits { return at }
+        at += 1
+    }
+    at
+}
+
+const BEFORE_A_RAW_TEXT: Vec<str> = ["R", "LR", "uR", "UR", "u8R"]
+
+priv fn end_of_raw_text(content: str, open: u64) -> u64 {
+    let bracket = content.find_from("(", open) ?? content.len()
+    if bracket == content.len() { bracket } else { end_of(content, ")${content[open + 1..bracket]}\"", bracket) }
+}
+
+priv fn cpp(content: str) -> Vec<Range> {
+    let out: Vec<Range> = []
+    let at: u64 = 0
+    while at < content.len() {
+        let byte = content.byte(at)
+        let next = if at + 1 < content.len() { content.byte(at + 1) } else { 0 }
+        let start = at
+        if byte == '/' && (next == '/' || next == '*') {
+            at = if next == '/' { end_of_carried_line(content, at) } else { end_of(content, "*/", at + 2) }
+            out.push(Range { start, end: at })
+        } else if byte == '"' || byte == '\'' {
+            at = end_of_quote(content, at, end_of_carried_line(content, at))
+            if has_two_lines(content, start, at) { out.push(Range { start, end: at }) }
+        } else if is_word(byte) {
+            at = end_of_word(content, at)
+            if at < content.len() && content.byte(at) == '"' && BEFORE_A_RAW_TEXT.contains(content[start..at]) {
+                at = end_of_raw_text(content, at)
+                if has_two_lines(content, start, at) { out.push(Range { start, end: at }) }
+            }
+        } else { at += 1 }
+    }
+    out
+}
+
+priv fn cmake(content: str) -> Vec<Range> {
+    let out: Vec<Range> = []
+    let at: u64 = 0
+    while at < content.len() {
+        let byte = content.byte(at)
+        let start = at
+        if byte == '#' {
+            at = if closing_bracket(content, at + 1) is .Some(closing) { end_of(content, closing, at + 1) } else { content.find_from("\n", at) ?? content.len() }
+            out.push(Range { start, end: at })
+        } else if byte == '\\' { at += 2 }
+        else if byte == '"' || closing_bracket(content, at).is_some() {
+            at = if closing_bracket(content, at) is .Some(closing) { end_of(content, closing, at) } else { end_of_quote(content, at, content.len()) }
+            if has_two_lines(content, start, at) { out.push(Range { start, end: at }) }
+        } else { at += 1 }
+    }
+    out
+}

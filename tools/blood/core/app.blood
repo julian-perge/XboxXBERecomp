@@ -1,0 +1,69 @@
+namespace core.app
+
+const BAD_LIST: str = "cannot read Info.plist"
+
+pub fn executable(info_plist: [u8]) -> str fails { core.Problem } {
+    let name = text_of(info_plist, "CFBundleExecutable") catch {
+        core.Problem { why } => fail core.Problem { why: why.clone() },
+        _ => fail core.Problem { why: BAD_LIST },
+    }
+    let is_file_name = !name.is_empty() && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") && !name.contains("\0")
+    if !is_file_name { fail core.Problem { why: "Info.plist needs a file name in CFBundleExecutable" } }
+    name
+}
+
+priv fn text_of(list: [u8], wanted: str) -> str fails { core.Problem, xml.Error } {
+    if list.len() >= 6 && list[0..6].eq("bplist") { fail core.Problem { why: "Info.plist is a binary property list" } }
+    let scanner = xml.Scanner.new()
+    scanner.push(list)
+    scanner.finish()
+    let entries = Entries {}
+    let has_dictionary = false
+    let open: Vec<str> = []
+    let text = ""
+    while scanner.next()? is .Token(token) {
+        let name = std.text.from_utf8_lossy(token.qualified(scanner.buffer()))
+        match token.kind {
+            .Text => text.push(xml.decode(token.content(scanner.buffer()))),
+            .Cdata => text.push(std.text.from_utf8_lossy(token.content(scanner.buffer()))),
+            .StartTag => {
+                if open.is_empty() && name != "plist" { fail core.Problem { why: BAD_LIST } }
+                if open.len() == 1 {
+                    if name != "dict" { return "" }
+                    entries = Entries {}
+                    has_dictionary = true
+                }
+                open.push(name.clone())
+                text = ""
+            }
+            .EmptyTag => {
+                if open.len() == 1 && name == "dict" { entries = Entries {}; has_dictionary = true }
+                if open.len() == 2 { entries.add(name, "")? }
+            }
+            .EndTag => {
+                let was = open.pop() catch { NotFound { .. } => fail core.Problem { why: BAD_LIST } }
+                if was != name { fail core.Problem { why: BAD_LIST } }
+                if open.len() == 2 { entries.add(name, text)? }
+                if open.len() == 1 && entries.key.is_some() { fail core.Problem { why: BAD_LIST } }
+            }
+            _ => {}
+        }
+    }
+    if !open.is_empty() || !has_dictionary { fail core.Problem { why: BAD_LIST } }
+    match entries.values.lookup(wanted) { .Some(.Text(name)) => name.clone(), _ => "" }
+}
+
+priv enum Value { Text(str), OfAnotherType }
+
+priv struct Entries { key: Option<str> = .None, values: Map<str, Value> = Map.new() }
+
+priv fn Entries.add(mut e: Entries, kind: str, text: str) fails { core.Problem } {
+    match e.key.clone() {
+        .None if kind == "key" => e.key = .Some(text.clone()),
+        .Some(name) if kind != "key" => {
+            e.values.insert(name.clone(), if kind == "string" { .Text(text.clone()) } else { .OfAnotherType })
+            e.key = .None
+        }
+        _ => fail core.Problem { why: BAD_LIST },
+    }
+}

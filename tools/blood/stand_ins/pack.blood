@@ -1,0 +1,186 @@
+namespace stand_ins.pack
+
+@derive(cli.Command)
+pub struct Options {
+    /// The folder with the manifests. The package goes into its folder `release`
+    @cli.Command(positional: true)
+    folder: str
+    /// The manifest without .json, such as urbz-macos. Its package has the name of a real release
+    @cli.Command(positional: true)
+    draft: str
+    /// Another name for the package
+    name: Option<str>
+    /// Change the manifest, as `start.program=["Urbz.exe"]`. Without a value, the member goes
+    @cli.Command(value_name: "PATH=JSON")
+    edit: Vec<str>
+    /// Change a file of the package, as `Urbz.app/Contents/Info.plist=<plist>`. Without a value, the file goes. `{manifest}` stands for the manifest
+    @cli.Command(value_name: "PATH=TEXT")
+    file: Vec<str>
+    /// The mode of the program in an app, in octal
+    @cli.Command(default: "100755")
+    mode: str
+    /// How the manifest is written: cut, utf-16, mark, wrong-format-first or wrong-format-last
+    write: Option<str>
+    /// Put the package of this manifest beside it
+    @cli.Command(value_name: "DRAFT")
+    beside: Vec<str>
+    /// Put an empty file with this name beside it
+    @cli.Command(value_name: "NAME")
+    empty: Vec<str>
+    @cli.Command(positional: true, trailing_var_arg: true)
+    command: Vec<str>
+}
+
+priv fn problem(what: str) -> core.Problem { core.Problem { why: what.clone() } }
+
+priv fn parts(draft: str) -> (str, str, str) fails { core.Problem } {
+    let words = draft.split("-")
+    if words.len() != 2 { fail problem("$draft is no manifest") }
+    let (exe, tag) = match words[0] { "bustinout" => ("SimsBustinOut", "v0.1.0-jp.4"), "urbz" => ("Urbz", "v0.6.0-jp.3"), _ => fail problem("$draft is no manifest") }
+    (exe.clone(), tag.clone(), words[1].clone())
+}
+
+pub fn package_name(draft: str) -> str fails { core.Problem } {
+    let (exe, tag, system) = parts(draft)?
+    let ending = match system { "windows" => "windows-x64.zip", "linux" => "linux-x64.tar.zst", "macos" => "macos-arm64.zip", _ => fail problem("$draft is no manifest") }
+    "$exe-$tag-$ending"
+}
+
+pub fn info_plist(executable: str) -> str {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>CFBundleExecutable</key>\n\t<string>$executable</string>\n</dict>\n</plist>\n"
+}
+
+priv fn layout(draft: str, manifest: Vec<u8>) -> Map<str, Vec<u8>> fails { core.Problem } {
+    let (exe, _, system) = parts(draft)?
+    let files: Map<str, Vec<u8>> = Map.new()
+    match system {
+        "windows" => {
+            files.insert("$exe.exe", [])
+            files.insert("compiler/xbe_recomp.exe", [])
+            files.insert(core.launcher_file.MANIFEST.clone(), manifest.clone())
+        }
+        "macos" => {
+            files.insert("$exe.app/Contents/Info.plist", std.bytes.of_str(info_plist(exe)))
+            files.insert("$exe.app/Contents/MacOS/$exe", std.bytes.of_str("program"))
+            files.insert(core.launcher_file.MANIFEST.clone(), manifest.clone())
+        }
+        _ => {
+            files.insert("$exe-linux-x64/$exe", [])
+            files.insert("$exe-linux-x64/compiler/xbe_recomp", [])
+            files.insert("$exe-linux-x64/${core.launcher_file.MANIFEST}", manifest.clone())
+        }
+    }
+    files
+}
+
+priv fn edited(value: std.json.Value, path: [str], new: Option<std.json.Value>) -> std.json.Value fails { core.Problem } {
+    if value.is_array() {
+        let at = std.num.parse_u64(path[0]) catch { _ => fail problem("${path[0]} is no place in a list") }
+        let texts: Vec<str> = []
+        let items = core.json.items(value)
+        for i in 0..items.len() {
+            if i != at { texts.push(items[i].encode()); continue }
+            if path.len() > 1 { texts.push(edited(items[i], path[1..], new)?.encode()) } else if new is .Some(there) { texts.push(there.encode()) }
+        }
+        return parsed("[${std.text.join(texts, ",")}]")?
+    }
+    let out = std.json.object()
+    let seen = false
+    for (name, inner) in core.json.members(value) {
+        if name != path[0] { out.push(name, inner); continue }
+        seen = true
+        if path.len() > 1 { out.push(name, edited(inner, path[1..], new)?) } else if new is .Some(there) { out.push(name, there) }
+    }
+    if !seen {
+        if path.len() > 1 { fail problem("the manifest has no ${path[0]}") }
+        if new is .Some(there) { out.push(path[0], there) }
+    }
+    out.finish()
+}
+
+priv fn parsed(text: str) -> std.json.Value fails { core.Problem } { std.json.Value.parse(text) catch { _ => fail problem("$text is no JSON") } }
+
+priv fn split(edit: str) -> (str, Option<str>) {
+    let two = std.text.split_once(edit, "=") catch { NotFound { .. } => return (edit.clone(), .None) }
+    (two.before.clone(), .Some(two.after.clone()))
+}
+
+priv fn manifest(options: Options) -> Vec<u8> needs { std.sys.Fs } fails { core.Problem } {
+    let text = host.files.read_text(std.path.join(options.folder, "${options.draft}.json"))?
+    if !options.edit.is_empty() {
+        let value = parsed(text)?
+        for edit in options.edit {
+            let (path, new) = split(edit)
+            let there: Option<std.json.Value> = match new { .Some(json) => .Some(parsed(json)?), .None => .None }
+            value = edited(value, path.split("."), there)?
+        }
+        text = value.encode()
+    }
+    match options.write ?? "" {
+        "" => std.bytes.of_str(text),
+        "cut" => std.bytes.of_str(text.trim()[..text.trim().len() - 1]),
+        "wrong-format-first" => std.bytes.of_str("{\"format\": 2, ${text.trim()[1..]}"),
+        "wrong-format-last" => std.bytes.of_str("${text.trim()[..text.trim().len() - 1]}, \"format\": 2}"),
+        "mark" => { let out = b"\xEF\xBB\xBF".to_vec(); out.push_bytes(text); out }
+        "utf-16" => { let out = b"\xFF\xFE".to_vec(); for i in 0..text.len() { out.push(text.byte(i)); out.push(0) }; out }
+        other => fail problem("no way to write the manifest as $other"),
+    }
+}
+
+priv fn zipped(files: Map<str, Vec<u8>>, mode: u32) -> Vec<u8> fails { zip.Error } {
+    let archive = zip.Archive.new()
+    for path in files.keys() {
+        let bytes = files.lookup(path) ?? []
+        let attributes: u32 = if path.contains("/MacOS/") { mode << 16 } else { 0 }
+        archive.put_entry(zip.Entry { path: path.clone(), method: .Stored, crc32: std.hash.crc32(bytes), uncompressed_size: bytes.len(), raw_compressed: bytes, version_made_by: 0x0314, external_attrs: attributes })?
+    }
+    archive.to_bytes()
+}
+
+priv fn tarred(files: Map<str, Vec<u8>>) -> Vec<u8> fails { std.compress.zstd.EncodeError, tar.Error } {
+    let writer = tar.Writer.for_format(.Gnu, tar.Options.standard())
+    let plain: Vec<u8> = []
+    for path in files.keys() {
+        let bytes = files.lookup(path) ?? []
+        writer.write_entry(tar.Header.file(path, bytes.len()), bytes, mut plain)?
+    }
+    writer.finish(mut plain)?
+    let packed: Vec<u8> = []
+    let encoder = std.compress.zstd.Encoder.new()
+    encoder.push(plain, mut packed)
+    encoder.finish(mut packed)?
+    packed
+}
+
+priv fn make(options: Options, name: str) needs { std.sys.Fs } fails { core.Problem } {
+    let manifest = manifest(options)?
+    let files = layout(options.draft, manifest)?
+    for change in options.file {
+        let (path, new) = split(change)
+        let _ = files.shift_remove(path)
+        if new is .Some(text) { files.insert(path, if text == "{manifest}" { manifest.clone() } else { std.bytes.of_str(text) }) }
+    }
+    let mode: u32 = 0
+    for i in 0..options.mode.len() { mode = mode * 8 + (options.mode.byte(i) - '0').to_u32() }
+    let bytes = try { if name.ends_with(".zip") { zipped(files, mode)? } else { tarred(files)? } } catch { _ => fail problem("the package cannot be made") }
+    host.files.write(std.path.join(options.folder, "release/$name"), bytes)?
+}
+
+priv fn in_order(text: str) -> str {
+    let lines: Vec<str> = []
+    for given in text.split("\n") {
+        let line = if given.contains(" does not match ") { given.replace("\\", "{b}") } else { given.clone() }
+        let two = std.text.split_once(line, " the launcher takes ") catch { NotFound { .. } => { lines.push(line.clone()); continue } }
+        let names = two.after.split(" or ")
+        names.sort()
+        lines.push("${two.before} the launcher takes ${std.text.join(names, " or ")}")
+    }
+    std.text.join(lines, "\n")
+}
+
+pub fn run(options: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    make(options, options.name ?? package_name(options.draft)?)?
+    for draft in options.beside { make(Options { draft: draft.clone(), edit: [], file: [], write: .None, ..options.clone() }, package_name(draft)?)? }
+    for name in options.empty { host.files.write(std.path.join(options.folder, "release/$name"), "")? }
+    stand_ins.passed_on(host.program.Call { words: options.command.clone() }, in_order)?
+}

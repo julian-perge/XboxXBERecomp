@@ -1,12 +1,15 @@
 # Tests
 
 ```
-uv run tests/run.py
+blood run recomp.main -- test
 ```
 
-This runs every `tests/*/run.py` that this computer can run. `blood test` in the root runs the tests of the tools in `tools/blood`. A merge into `main` needs it to pass on Windows, Linux and macOS, because `recomp-build/windows`, `recomp-build/linux` and `recomp-build/macos` cover it ([AGENTS.md](../AGENTS.md)).
-A new folder with a `run.py` needs no entry anywhere, unless it runs on one system only (`ONLY_ON` in `tests/run.py`).
-Name folders to run only those, such as `uv run tests/run.py memory files`.
+This runs every test of the table `tools/blood/live/table.blood` that this computer can run, and ends with one line for each. `blood test` in the root runs the tests of the tools in `tools/blood`. A merge into `main` needs both to pass on Windows, Linux and macOS, because `recomp-build/windows`, `recomp-build/linux` and `recomp-build/macos` cover them ([AGENTS.md](../AGENTS.md)).
+Name tests to run only those, such as `blood run recomp.main -- test memory files`. A test that is named twice runs twice.
+
+A row of the table is a C++ program with its sources, a Blood test in `tools/blood/live/own`, or a `run.py` that has no Blood port yet. A folder here without a row fails the run, and so does a row without its files. A test that needs another system is `not run`, and nothing else is: a missing program is a failure.
+The tests run side by side. One with time limits that a busy computer breaks has `turn: .Alone` in its row, and runs after the others.
+The exit code is 0 for a pass, 1 for a failure, 2 for a name that no test has, and 4 when nothing ran.
 
 The two shader tests and the x86 oracle compare a part of the SDK with an independent implementation. The others check what a part does.
 The shader oracle runs on Windows only and the stand-in test on macOS only, so a run on one computer alone does not check a shader change.
@@ -14,33 +17,162 @@ The shader oracle runs on Windows only and the stand-in test on macOS only, so a
 ## Stand-in XBE
 
 ```
-uv run tests/stand_in_xbe/run.py
+blood run recomp.main -- test stand_in_xbe
 ```
 
 It checks that `xbe_recomp` translates the file that `recomp xbe stand-in` writes for a made-up game, with a function at each address that a config or a source file names.
-Run it before you merge a change in `tools/blood/core/stand_in.blood` or in the config that `xbe_recomp` reads. It needs `uv`, `blood`, `clang`, `cmake` and `ninja` on PATH.
+Run it before you merge a change in `tools/blood/core/stand_in.blood` or in the config that `xbe_recomp` reads. It needs `blood`, `clang`, `cmake` and `ninja` on PATH.
+
+## XDK signatures
+
+```
+blood run recomp.main -- test xbe_symbols
+```
+
+It checks which signature folder `xbe_symbols` takes for an XBE: the one of its build, else the one of the nearest build, and an error when there is none. It also checks that a file that cannot be written is an error. The XBE is a stand-in, and `xbe_symbols --sign` makes its signatures.
+Run it before you merge a change in `tools/symbols/main.cpp`. It needs `blood`, `clang`, `cmake` and `ninja` on PATH, and the network for its first build.
+With `RECOMP_RECORDS`, it also scans the XBE of The Sims: Bustin' Out (build 5558) with the signatures of the builds 4831 and 5849 alone, which must find 187 functions and 12 data addresses. Without the variable, the output says that this part did not run.
+
+## Exit codes of a built game
+
+```
+blood run recomp.main -- check exit-codes <program> <folder with its XBE>
+```
+
+It starts the built program of a game and checks how it ends: 20 without a disc, 23 without a display (Linux only), and 22 without game code. The test `exit_codes` covers 20 and 21 for each kind of disc, with the disc check alone.
+The program runs from a copy without its `compiler` folder, so it never runs the XBE. The action `build-game` calls it with the stand-in XBE after each build on GitHub.
+
+## Build scripts
+
+```
+blood run recomp.main -- test build_sh build_bat build_again build_again_bat
+```
+
+`build_sh` and `build_bat` run `build.sh` and `build.bat` of the SDK with the callers of both games and of the template, beside the scripts that each of them had before. A stand-in (`tests/build_sh/stand_in.cpp`) takes the place of `cmake`, `ninja` and `clang` and logs each call, so nothing is built. The old and the new script must end with the same exit code, print the same, make the same calls and write the same `config/game.toml`. The wanted differences are the `WantedChange` values of each test: the old script with that change must do what the new one does.
+The old scripts come from the last commits that had them, which the tests fetch from GitHub into `out/compare`. `build_bat` runs on Windows only. On Linux and macOS, `build_sh` shows Linux, macOS and MSYS2 with a stand-in for `uname`. On Windows it shows only MSYS2, and leaves out the cases in which a program is missing. The Urbz runs only the cases for its config, because its old scripts were the ones of Bustin' Out with other names, which the tests check.
+
+`build_again` and `build_again_bat` show that a build folder never keeps an object of another compiler. They build a tiny game with a downloaded library (`tests/build_again`) with the real `cmake`, `ninja` and `clang`. The stand-in only answers `--version` and passes each other call on. Between the builds the test changes the version or the path of the compiler, removes the note, or cuts a build off. After each build it counts the objects that are older than its start. `build_again` runs `build.sh` on every system, and `build_again_bat` runs `build.bat` on Windows.
+
+Run all four before you merge a change in one of the four scripts.
 
 ## Old tools beside their Blood ports
 
 ```
-blood run recomp.main -- compare [TOOL]
+blood run recomp.main -- compare [TOOL] [CASE]
 ```
 
 For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool and the new one on the same game folder. It compares the exit code, stdout, stderr and the written files. The old tool runs from a checkout of the last commit that has it, which `compare` fetches from GitHub into `out/compare`, so the file can be gone from the tree. It needs `uv` and `git`.
 
 - The output of the old tool must be the record `tests/compare/<tool>/<case>.json`. The new tool must give that record too, except for the differences that the case lists with their old text, new text and reason.
 - `--record` writes the record of a case that has none. A record does not change after that: a changed one fails, because the old tool does not give it.
-- A case with a file from a game needs `RECOMP_RECORDS`, a folder outside the repository that holds the file and the record. It is `not run` when the variable is not set.
+- A case with a file from a game needs `RECOMP_RECORDS`, a folder outside the repository that holds the file and the record. It is `not run` when the variable is not set. A file that is too large to copy stays there, and the words of the case name it as `{records}/<path>`.
+- A case with `disk` needs a disk on which `a` and `A` are one name, or one on which they are two. `compare` asks the disk, and the case is `not run` on the other kind.
+- `--time` runs each side of the cases with `timed: true` 5 times in turn. It fails when the median of the new tool is above the one of the old tool, or when the two did not both run.
+- A tool of a game names it in `game`. Its checkout is that game with the SDK that the commit pins in `sdk`.
+- `prepare` is a command of `recomp` that both sides run first in their folder, such as `xbe stand-in {game}`.
+- `texts` lists the written files that are compared as text, because they name the game folder. Its folder becomes `{game}` in them. On Windows, the line ends that Python puts into the text of the old tool do not count. The ones of the new tool count on every system.
+- A wanted difference with `one_line` names one line of the output, which must stand there exactly once. The rest must be equal.
+- `history` makes the game folder a Git repository, from commits that the case lists.
+- `.SymbolicLink` as the content of a file makes a symbolic link, also one to nothing. Its case names macOS and Linux in `systems`, because the tools make no link on Windows.
+- `site` lists the pages of a made-up site. Both sides reach it through the variable `http_proxy`, so a case with an `http` link needs no network.
+- `bridge` starts hosts of `tests/bridge` beside each side, for a client that needs a game that runs. The process of the host NAME is `{pid.NAME}` in the words and in the record.
+- The cases of a tool run beside each other, each in a folder of its own, so a case must not need a fixed port or folder that another one uses. `--time` runs them one after the other.
+- A PNG in the written files has the size and the hash of its pixels.
+- `through` puts a program before both commands, which sets the scene and then runs them. `{stand_ins}` in it is the program of `tools/blood/stand_ins`: it makes release packages, and it stands in for RecompLauncher, a game with only its setup step, `limactl`, `hdiutil` and `pgrep`.
+- `systems` names the systems that can run the case. On another one it is `not run`.
 - A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
+
+## The macOS status
+
+```
+blood run recomp.main -- status macos [--games DIR] [--no-status]
+```
+
+It builds both games at their default branch with this commit, runs the tools in each game and in the template, runs the steps of the jobs `tests`, `compare` and `mutations` of `system.yml`, and posts `recomp-build/macos` for the commit. The report has a line for each step, and a step that did not run fails it. Only a game without `tools/game/values.blood` may skip its tools.
+
+- It needs the files of the games in `DIR/bustinout-recomp/assets` and `DIR/urbz-recomp/assets`. `DIR` is by default the folder that holds the primary checkout of this repository.
+- The commit must be on GitHub, the checkout must have no changes, and `gh` must be logged in. With `--no-status` it needs none of the three and posts nothing.
+- It clones the games into `out/games`, where a second run is incremental. The log of a step is `out/<step>.log`.
+- It posts nothing when the checkout changed during the run, and when a game folder cannot be prepared.
+- The steps are in `tools/blood/core/status.blood`. A step that only the workflow or only that file has fails `blood test`, and so does a condition, a key or a shell that lets a workflow of GitHub pass over a check.
 
 ## Rules
 
 ```
-uv run tests/rules/run.py
+blood run recomp.main -- rules
 ```
 
-It searches the source and the commits of the branch for what `AGENTS.md` forbids, such as a new script under `tools` or `tests`, and each finding names what to use instead.
-`--root <checkout>` checks another checkout, and `--base <commit>` names the commit that the branch started from (default: the merge base with `origin/main`).
+It searches the source and the commits of the branch for what `AGENTS.md` forbids, and each finding names what to use instead. It needs the history of the branch, so it fails in a shallow clone.
+`--root <checkout>` checks another checkout, and `--base <commit>` names the commit that the branch started from (default: the merge base with `origin/main` or `origin/master`).
+
+A game has only `rules.callers`, `rules.fixtures` and `rules.limits`, because the others are for the source of the SDK.
+
+- `rules.calls`: a message box, `std::_Exit` or a wait on an atomic in `runtime`, outside the one file that may have it.
+- `rules.fixes`: a commit that fixes an issue needs a new line in a test of its branch, or a line `Untested: ...`. A test is a file in `tests`, a file in `tools/blood/live/own` or a `*_tests.blood`. A line that only moved to another test does not count.
+- `rules.scripts`: no commit adds a `.py`, `.sh`, `.bat` or `.ps1` file under `tools` or `tests`.
+- `rules.faults`: each C++ program and each Blood test of the table has a planted fault.
+- `rules.callers`: `build.sh` and `build.bat` of a game are the ones of `sdk/templates/game`, except for the values of `GAME_EXE`, `GAME_TITLE` and `CONFIG_RULE`. Only a game has this rule.
+- `rules.fixtures`: a file in `tests/compare` that is no record, and a file that starts like an XBE or an Xbox disc image, needs an entry in `tests/compare/FIXTURES.toml` with the command that made it:
+
+```toml
+[[fixture]]
+file = "tests/compare/<tool>/<name>"
+command = "<the command that made the file>"
+```
+
+- `rules.limits`: a commit that changes or removes a `values.Limit` in `tools/game` needs a new quote in the record, and a line `Accepted: <place>, <date>` in its message that names the quote. A limit is a `pub const` of its own with its acceptance in it. Code that takes a `values.Limit` compares with no bare number but 0 and 1.
+
+## The values of a game
+
+`tools/game` of a game holds its names, its hashes, its modes, its limits and the places that repeat one of them. In this repository, `templates/game` stands in for the game.
+
+```
+blood run recomp.main -- facts --check
+blood run recomp.main -- pins
+```
+
+- `facts --check` fails when a place says something else, when a place is gone, and when the game lists no place. A text in a comment is no place. One that stands more than once needs its number in `times`. `--write` puts the values into the places first. With the real XBE in `assets`, it also takes the hashes from the file.
+- `pins` fails when `workspace.blood` or `package.lock` of the game is not the one of its SDK. A game that moves its `sdk` pin copies `sdk/templates/game/workspace.blood` and `sdk/package.lock`. In this repository it compares the workspace of the template with the one in the root, so a new grant goes into both.
+- `pins --copy <game folder>` gives a game the two files of this SDK. The action `build-game` and `recomp status macos` do that with the default branch of each game, because its files can be older than the SDK of the pull request.
+
+## The documents of a game
+
+```
+blood run recomp.main -- docs
+```
+
+It checks `README.md` and each `.md` file below `docs` and `tools` of a game, prints every fault with its file and line, and ends with a line for each rule:
+
+- `docs.links`: a link to a file or a heading of the repository leads to one that is there, also when it is written as `https://github.com/<repo>/blob/master/...`. The README has no relative link, because it goes into a package without the other files. `repo` of `tools/game/values.blood` names the repository.
+- `docs.ascii`: the README has only ASCII characters.
+- `docs.deviations`: `docs/deviations.md` names each function that a `.cpp` or `.h` file below `src/game` replaces. It is `not run` when there is neither such a function nor that file.
+- `docs.external`, only with `--external`: each outside link answers within 20 s, and not with 404 or 410. Another status than 200 is printed as a `NOTE`. It needs the network and `curl`.
+
+The action `build-game` runs it in the Linux job of each pull request of a game, without `--external`. `--root <checkout> --repo <owner>/<name>` checks another checkout.
+
+## Planted faults
+
+```
+blood run recomp.main -- mutations [NAME...] [--part K/N]
+```
+
+Each file `tests/mutations/<name>.toml` plants one fault that its check must catch:
+
+```toml
+check = "test.files"
+file = "runtime/kernel/files.cpp"
+search = "if (write && std::fflush(f->fp)) n = 0;"
+replace = ""
+expect = "FAIL another handle sees the whole write while the file is open"
+why = "issue 97: only fclose saw that the disk was full"
+```
+
+`check` is `test.<row of the table>`, `compare.<tool>.<case>`, `unit.<name that blood test prints>`, or the name of a line of another command, such as `rules.calls`. All six keys are needed.
+The runner copies the tracked files into folders below `out/mutations`, one for each processor. There it runs the check, which must pass. Faults of one check share that run. Then it writes the fault, runs the check again and takes the fault out. A test that runs alone in `recomp test` runs alone here too. The fault is caught when the named line is a `FAIL` with the text of `expect` in it, and no other line of the report changed.
+These are failures too: no fault file, a search text that does not stand exactly once, a file outside the copy, a fault that does not compile, and a check that fails without the fault. A check that needs another system is `not run`.
+A new file counts after `git add`. The runner builds the programs of the named tests in the checkout, unless `recomp test` built them from the same sources, and the copies take them from there.
+
+`--part K/N` plants share K of N. The N shares together hold each fault once, and the verdict line names the share. A share without a fault fails. On GitHub each share has a job, and the list `parts` of `build.yml` sets their number for each system: one more entry makes one more share. GitHub runs 20 jobs at once, also those of the games. `status macos` plants all faults in one run. The line before the results gives the seconds of each stage.
 
 ## x86 oracle
 
@@ -255,11 +387,11 @@ Run it before you merge a change in `tools/windows_round.py`. It needs `uv`, sta
 ## Parts of the renderers
 
 ```
-uv run tests/gpu/run.py
+blood run recomp.main -- test gpu
 ```
 
 It checks the parts of `runtime/gpu` that work without a GPU: the ranges of a memory block that textures share (`free_ranges.h`), and the list of pipelines that the Direct3D 12 renderer keeps between runs (`pipeline_list.cpp`).
-Run it before you merge a change in one of them. It needs `uv` and `clang++` on PATH, and takes about 10 seconds with the build.
+Run it before you merge a change in one of them. It needs `blood` and `clang++` on PATH, and takes about 10 seconds with the build.
 
 What it checks:
 
@@ -272,12 +404,12 @@ It does not make a pipeline or a texture. How long a frame takes with them shows
 ## Guest memory
 
 ```
-uv run tests/memory/run.py
+blood run recomp.main -- test memory
 ```
 
 It checks how `AllocateVirtual`, `FreeVirtual` and `QueryVirtual` of `runtime/kernel/memory.cpp` free a part of a block, the functions behind `NtAllocateVirtualMemory`, `NtFreeVirtualMemory` and `NtQueryVirtualMemory`.
 Run it before you merge a change in `runtime/kernel/memory.cpp`, on macOS and on Windows: each has its own code to give pages back.
-It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows).
+It needs `blood` and `clang++` on PATH (MSYS2 UCRT64 on Windows).
 A run builds `tests/memory/host.cpp` with `runtime/kernel/memory.cpp` into `out/memory` and takes a few seconds. Off Windows the build has AddressSanitizer, so a write past the page list of a block ends the run.
 
 What it checks:
@@ -295,36 +427,36 @@ What it checks:
 ## Texture coordinates
 
 ```
-uv run tests/texcoords/run.py
+blood run recomp.main -- test texcoords
 ```
 
 It checks `CopiedTexcoords` of `runtime/gpu/vertex_program.h`, which says which texture coordinates a vertex program passes on unchanged.
 The renderers read wrap as clamp only for those (`ClampedStages` in `runtime/gpu/backend_common.cpp`): a program that scrolls a texture needs the wrap that the title set.
 Each case is a small program in microcode with the register that each stage must report. One of them has the two layers of the limousine's tub in The Sims: Bustin' Out, where the clamp removed the ripples (julian-perge/bustinout-recomp#104).
 It does not draw, so it does not check the samplers of a renderer. The group `clamped stages` of the stand-in test checks `ClampedStages`.
-It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows), and takes a few seconds.
+It needs `blood` and `clang++` on PATH (MSYS2 UCRT64 on Windows), and takes a few seconds.
 
 ## Files
 
 ```
-uv run tests/files/run.py
+blood run recomp.main -- test files
 ```
 
 It checks what `NtWriteFile` of `runtime/kernel/files.cpp` leaves on the disk while the file is still open: another handle sees every byte of a finished write.
 On Linux it also writes to `/dev/full`, where the write itself has to fail with 0xC000007F (disk full). Neither Windows nor macOS has that file, so run the test on Linux too when you change `Transfer`.
 Run it before you merge a change in `runtime/kernel/files.cpp`.
-It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows), and takes a few seconds.
+It needs `blood` and `clang++` on PATH (MSYS2 UCRT64 on Windows), and takes a few seconds.
 
 ## Bridge
 
 ```
-uv run tests/bridge/run.py
+blood run recomp.main -- test bridge
 ```
 
-It checks the listener that `XBE_BRIDGE=1` starts in a game (`runtime/bridge`) and its client `tools/xbe-drive.py`.
+It checks the listener that `XBE_BRIDGE=1` starts in a game (`runtime/bridge`) and its client `recomp bridge`.
 Run it before you merge a change to either, on macOS and on Windows: the sockets and the session folder differ between them.
-It needs `uv` and `clang++` on PATH (MSYS2 UCRT64 on Windows).
-A run builds `tests/bridge/host.cpp` with `runtime/bridge/bridge.cpp` into `out/bridge`, both as C++11, and takes about 15 seconds: the checks of the no-frames caps wait 12 and 10 seconds beside the other checks.
+It needs `blood` and `clang++` on PATH (MSYS2 UCRT64 on Windows).
+A run builds `tests/bridge/host.cpp` with `runtime/bridge/bridge.cpp` into `out/bridge`, both as C++11, and takes about 15 seconds. Its 16 parts run beside each other, each with hosts and a session folder of its own, because the no-frames caps wait 12 and 10 seconds.
 
 What it checks:
 
@@ -346,18 +478,21 @@ What it checks:
 - A state name resolves through `tools/states.toml`, from `--states` or from a folder below the one that holds `tools`. An unknown name gets an error that lists the known names. A state with `offsets` reads through the chain that they make. A state with a bad type, a state whose `offsets` is not a list and a name with no `tools/states.toml` above the current folder get an error.
 - A host with no guest memory (argument `native`) takes named values, and `read` and a condition on an address get the error `no guest memory`.
 - A press whose frames stop (the host stops calling `bridge::OnFrame`) ends at its cap of frames / 30 + 10 seconds with the error `no frames` and the frames it held, and the pad is released.
-- `frame OUT` writes the next frame of the fake game as a PNG to a path with spaces and non-ASCII characters, and prints the path, the width and the height. The PNG holds the 3 x 2 picture of the fake game, with red, green and blue in their places. A folder that does not exist gets `cannot write`, a missing OUT gets the usage of the client, and a word after `frame` gets `usage: frame`.
+- `frame OUT` writes the next frame of the fake game as a PNG to a path with spaces and non-ASCII characters, and prints the path, the width and the height. The PNG holds the 3 x 2 picture of the fake game, with red, green and blue in their places. A folder that does not exist gets `cannot write`, a missing file name gets the usage of the client, and a word after `frame` gets `usage: frame`.
 - During a frame wait, `status`, `read` and `log` answer within 2 seconds, and a second `frame`, a `press` and a `wait` get `busy`. A `frame` during a press gets `busy`.
 - A frame wait whose frames stop ends at its cap of 10 seconds with the error `no frames`, and no file is written. When the frames come back, the next `frame` runs.
 - A game that quits or is killed during a frame wait makes the client fail within 5 seconds, and no file is written. A client killed during a frame wait frees the listener: the next `frame` runs.
+- A `status` beside the session files of 15 games that are gone answers in less than 1 second and lists all 15 as `stale`.
+- Answers that the bridge never gives, from a listener of the test: text that is no JSON, a JSON list, no answer, 6 seconds of silence and a picture that does not fit its size each give their error. An answer in three parts is read to its end.
+- The library `host/bridge.blood`, which a driver uses without a process for each call: `status`, a press, a wait for frames, a wait for seconds and a picture.
 
-How it works: `host.cpp` starts the bridge with a fixed status (argument `on`, `native` for no guest memory, or `off` to leave it off) and reads commands on its standard input: `add N` adds N log lines, `text HEX` adds one line of these bytes, `stop` calls `bridge::Stop`, and the end of the input ends the host.
+How it works: `host.cpp` starts the bridge with a fixed status (argument `on`, `native` for no guest memory, or `off` to leave it off) and reads commands on its standard input: `add N` adds N log lines, `text HEX` adds one line of these bytes, `stop` calls `bridge::Stop`, `stop on frame` and `stop on press` call it once a client waits for a picture or holds the pad, and the end of the input ends the host.
 It also runs a fake guest: 64 KiB of guest memory at 0x10000 (byte i holds i & 0xFF), a thread that calls `bridge::OnFrame` 60 times a second, a pad that the bridge sets, and the named value `a_frames`.
 When `bridge::FrameWanted` is true, the same thread gives the bridge a 3 x 2 BGRA picture through `bridge::DeliverFrame`, as the renderers do with the guest's front buffer: pixel i has blue i * 40 + 1, green i * 40 + 2 and red i * 40 + 3.
 The memory holds a pointer chain: the u32 at 0x14000 is 0x14100, the u32 at 0x14104 is 0x14200 and the u32 at 0x14208 is 42. The u32 at 0x14010 is 0, the u32 at 0x14020 points outside the memory and the u32 at 0x14030 points to itself.
 On each frame that A is held, `a_frames` counts up, and at 7 the fake game sets the byte at 0x12000 to 1.
-The commands for the fake guest are `frames on` and `frames off`, `reset` (memory, pointer chain, counts and the byte at 0x12000), `poke ADDRESS HEX`, and `seen`, which prints the pad and the number of frames it was held.
-`run.py` sets `HOME` (`LOCALAPPDATA` on Windows) to a new temporary folder, so the hosts and the client see no session file of a game that runs on this computer.
+The commands for the fake guest are `frames on` and `frames off`, `frame us N` (the microseconds between two frames), `reset` (memory, pointer chain, counts and the byte at 0x12000), `poke ADDRESS HEX`, and `seen`, which prints the pad and the number of frames it was held.
+The test sets `HOME` (`LOCALAPPDATA` on Windows) to a new temporary folder, so the hosts and the client see no session file of a game that runs on this computer.
 
 ### Result
 

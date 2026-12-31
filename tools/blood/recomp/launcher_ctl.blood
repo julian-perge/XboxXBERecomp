@@ -1,0 +1,319 @@
+namespace recomp.launcher_ctl
+
+@derive(cli.Command)
+pub enum Command {
+    /// Start the launcher and wait until its window answers
+    Start(Start)
+    /// Call one tool of the test control and print its answer
+    Call {
+        @cli.Command(positional: true)
+        state: str
+        @cli.Command(positional: true)
+        tool: str
+        /// The arguments of the tool as JSON
+        @cli.Command(positional: true, default: "{}")
+        arguments: str
+    }
+    /// Print what is on the screen: page, headings, messages and controls
+    Snap {
+        @cli.Command(positional: true)
+        state: str
+        /// Print the text of the page too
+        text: bool
+    }
+    /// Click the one enabled control with this label, or whose label starts with it
+    Click {
+        @cli.Command(positional: true)
+        state: str
+        @cli.Command(positional: true)
+        label: str
+    }
+    /// Pick a choice of a drop-down list
+    Pick {
+        @cli.Command(positional: true)
+        state: str
+        @cli.Command(positional: true)
+        setting: str
+        @cli.Command(positional: true)
+        choice: str
+    }
+    /// Wait until one of the texts is on the screen
+    Wait {
+        @cli.Command(positional: true)
+        state: str
+        @cli.Command(positional: true)
+        seconds: f64
+        @cli.Command(positional: true)
+        text: str
+        @cli.Command(positional: true, value_name: "OTHER_TEXT")
+        others: Vec<str>
+    }
+    /// Press buttons of a controller, one after another. `down*3` repeats one
+    Press {
+        @cli.Command(positional: true)
+        state: str
+        @cli.Command(positional: true)
+        button: str
+        @cli.Command(positional: true, value_name: "NEXT_BUTTON")
+        others: Vec<str>
+    }
+    /// Save a picture of the window. The launcher gives one on Windows only
+    Shot {
+        @cli.Command(positional: true)
+        state: str
+        /// The PNG to write
+        @cli.Command(positional: true)
+        file: str
+        /// The whole screen
+        screen: bool
+    }
+    /// Stop the launcher
+    Stop {
+        @cli.Command(positional: true)
+        state: str
+    }
+}
+
+@derive(cli.Command)
+pub struct Start {
+    /// The folder that keeps the port, the token, the process and the log of the clicks
+    @cli.Command(positional: true)
+    state: str
+    /// The program of the launcher
+    @cli.Command(positional: true)
+    program: str
+    /// A data folder of its own, on Linux and macOS. Windows takes the folder from the system
+    home: Option<str>
+    /// The library folder of a new home (default: `Recomp Library` in it)
+    library: Option<str>
+    /// The address of a stand-in for the website
+    api: Option<str>
+    /// A variable for the launcher
+    @cli.Command(value_name: "NAME=VALUE")
+    env: Vec<str>
+    /// Show the welcome steps of a first start
+    first_run: bool
+}
+
+@derive(std.Json)
+priv struct Session { port: u64, token: str, pid: u64 }
+
+const SESSION: str = "rlctl.json"
+const OUTPUT: str = "launcher-output.txt"
+const LOG: str = "log.jsonl"
+const START_LIMIT_S: u64 = 120
+const NS: u64 = 1000000000
+
+priv fn session(state: str) -> Session needs { std.sys.Fs } fails { core.Problem } {
+    let path = std.path.join(state, SESSION)
+    let text = host.files.read_text(path)?
+    std.json.decode<Session>(text) catch { std.json.Bad { at, .. } => fail core.Problem { why: "$path is broken at byte $at" } }
+}
+
+@derive(std.Json)
+priv struct Event {
+    at: str = ""
+    did: str
+    what: str
+    screen: str = ""
+    result: str = "done"
+}
+
+priv fn events(state: str) -> Vec<Event> needs { std.sys.Fs } fails { core.Problem } {
+    let path = std.path.join(state, LOG)
+    if !host.files.is_there(path)? { return [] }
+    let out: Vec<Event> = []
+    for line in host.files.read_text(path)?.lines() { out.push(std.json.decode<Event>(line) catch { std.json.Bad { .. } => fail core.Problem { why: "$path has a broken line: $line" } }) }
+    out
+}
+
+priv fn log(state: str, event: Event) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    let line = std.json.encode(Event { at: std.time.format_rfc3339(std.sys.Clock.wall()), ..event.clone() })
+    host.files.append(std.path.join(state, LOG), "$line\n")?
+}
+
+priv fn snapshot(mut launcher: host.test_control.Launcher) -> std.json.Value needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    launcher.ask("ui_snapshot", core.json.object([]), host.test_control.LIMIT_S)?
+}
+
+priv fn press(mut launcher: host.test_control.Launcher, state: str, did: str, control: core.launcher_screen.Control, screen: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let done = try launcher.ask("ui_click", core.json.object([("ref", .Str(control.id.clone()))]), host.test_control.LIMIT_S)
+    log(state, Event { did: did.clone(), what: control.label.clone(), screen: screen.clone(), result: match done { .Ok(_) => "done", .Err(problem) => problem.why.clone() } })?
+    if done is .Err(problem) { fail core.Problem { why: problem.why.clone() } }
+}
+
+priv fn click(mut launcher: host.test_control.Launcher, state: str, label: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let snapshot = snapshot(mut launcher)?
+    let control = core.launcher_screen.to_click(snapshot, label) catch { core.Problem { why } => { log(state, Event { did: "click", what: label.clone(), result: why.clone() })?; fail core.Problem { why: why.clone() } } }
+    let screen = core.launcher_screen.fingerprint(snapshot)
+    let clicks = [event.clone() for event in events(state)? if event.did == "click"]
+    if !clicks.is_empty() {
+        let last = clicks[clicks.len() - 1]
+        if last.what == control.label && last.screen == screen {
+            let why = "the click on ${std.text.fmt_quoted(control.label)} at ${last.at} changed nothing on the screen, so a second one is refused. Find out why, or click it with `call ui_click`"
+            log(state, Event { did: "click refused", what: control.label.clone(), screen, result: why.clone() })?
+            fail core.Problem { why }
+        }
+    }
+    press(mut launcher, state, "click", control, screen)?
+    control.label.clone()
+}
+
+priv fn pick(mut launcher: host.test_control.Launcher, state: str, setting: str, choice: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    for _ in 0..3 {
+        let before = snapshot(mut launcher)?
+        press(mut launcher, state, "open list", core.launcher_screen.to_click(before, "$setting:")?, core.launcher_screen.fingerprint(before))?
+        let after = snapshot(mut launcher)?
+        let open = core.launcher_screen.options(after)
+        if core.launcher_screen.option(open, choice)? is .Some(option) { return press(mut launcher, state, "pick", option, core.launcher_screen.fingerprint(after))? }
+        if !open.is_empty() { break }
+    }
+    let why = "no choice ${std.text.fmt_quoted(choice)} for ${std.text.fmt_quoted(setting)}"
+    log(state, Event { did: "pick", what: choice.clone(), result: why.clone() })?
+    fail core.Problem { why }
+}
+
+priv fn seconds_since(start: u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - start).to_f64() / NS.to_f64() }
+
+priv fn wait(mut launcher: host.test_control.Launcher, state: str, seconds: f64, texts: Vec<str>) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let start = std.sys.Clock.now()
+    let wanted = std.text.join([ std.text.fmt_quoted(text) for text in texts ], " or ")
+    loop {
+        let left = seconds - seconds_since(start)
+        if left <= 0.0 { break }
+        let snapshot = launcher.ask("ui_snapshot", core.json.object([("text", .Bool(true))]), left) catch { core.Problem { why } => { log(state, Event { did: "wait", what: wanted.clone(), result: why.clone() })?; fail core.Problem { why: why.clone() } } }
+        if core.launcher_screen.seen(snapshot, texts) is .Some(text) {
+            log(state, Event { did: "wait", what: wanted.clone(), screen: core.launcher_screen.fingerprint(snapshot), result: "saw ${std.text.fmt_quoted(text)} after ${std.text.fmt_f64_fixed(seconds_since(start), 1)} s" })?
+            return text.clone()
+        }
+        std.sys.Clock.sleep(std.time.millis(if left < 0.5 { (left * 1000.0).to_i64() } else { 500 }))
+    }
+    let why = "did not see $wanted in ${std.text.fmt_f64_fixed(seconds, 1)} s"
+    log(state, Event { did: "wait", what: wanted, result: why.clone() })?
+    fail core.Problem { why }
+}
+
+priv fn parsed(text: str) -> std.json.Value fails { core.Problem } {
+    core.json.parse(text) catch { std.json.Bad { at, .. } => fail core.Problem { why: "the arguments are no JSON at byte $at: $text" } }
+}
+
+pub fn run(command: Command) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { core.Problem } {
+    let state = match command {
+        .Start(options) => return start(options)?,
+        .Call { state, .. } | .Snap { state, .. } | .Click { state, .. } | .Pick { state, .. } | .Wait { state, .. } | .Press { state, .. } | .Shot { state, .. } | .Stop { state } => state.clone(),
+    }
+    let there = session(state)?
+    let launcher = host.test_control.Launcher.at(there.port, there.token)
+    match command {
+        .Start(_) => {}
+        .Call { tool, arguments, .. } => {
+            let answer = launcher.ask(tool, parsed(arguments)?, host.test_control.LIMIT_S)?
+            log(state, Event { did: "call $tool", what: arguments.clone() })?
+            recomp.say(if answer is .Str(text) { text.clone() } else { indented(answer) })?
+        }
+        .Snap { text, .. } => recomp.say(core.launcher_screen.short(launcher.ask("ui_snapshot", core.json.object([("text", .Bool(text))]), host.test_control.LIMIT_S)?, text))?,
+        .Click { label, .. } => recomp.say("clicked ${click(mut launcher, state, label)?}")?,
+        .Pick { setting, choice, .. } => { pick(mut launcher, state, setting, choice)?; recomp.say("$setting: $choice")? }
+        .Wait { seconds, text, others, .. } => recomp.say("saw ${wait(mut launcher, state, seconds, joined(text, others))?}")?,
+        .Press { button, others, .. } => for button in joined(button, others) {
+            let (name, times) = repeated(button)?
+            let answer = launcher.ask("controller_press", core.json.object([("button", .Str(name)), ("times", std.json.Value.from_u64(times))]), host.test_control.LIMIT_S)?
+            log(state, Event { did: "press", what: button.clone() })?
+            recomp.say(core.json.spaced(answer))?
+        }
+        .Shot { file, screen, .. } => {
+            let .Picture(png) = launcher.call("screenshot", core.json.object([("screen", .Bool(screen))]), host.test_control.LIMIT_S)? else { fail core.Problem { why: "the launcher gave no picture" } }
+            host.files.write(file, png)?
+            recomp.say(file)?
+        }
+        .Stop { .. } => { host.program.stop_group(there.pid)?; recomp.say("stopped")? }
+    }
+}
+
+priv fn joined(first: str, others: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = [first.clone()]
+    out.append_cloned(others)
+    out
+}
+
+priv fn repeated(button: str) -> (str, u64) fails { core.Problem } {
+    let two = std.text.split_once(button, "*") catch { NotFound { .. } => return (button.clone(), 1) }
+    (two.before.clone(), std.num.parse_u64(two.after) catch { _ => fail core.Problem { why: "`$button` is not <button>*<times>" } })
+}
+
+priv fn indented(value: std.json.Value) -> str {
+    std.json.format_pretty_with(value.encode(), std.json.PrettyOptions { indent: 1 }) catch { std.json.Bad { .. } => value.encode() }
+}
+
+priv fn free_port() -> u64 needs { std.sys.Net } fails { core.Problem } {
+    try {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(0x7F000001), 0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.local_port(listener)?.to_u64()
+    } catch { std.sys.IoError { .. } => fail core.Problem { why: "this computer has no free port" } }
+}
+
+priv fn at_home(options: Start) -> Vec<(str, str)> needs { std.sys.Fs } fails { core.Problem } {
+    let .Some(given) = options.home else { return [] }
+    host.files.make_folder(given)?
+    let home = host.files.absolute(given)?
+    let data = std.path.join(home, if std.os.target() is .MacOs { "Library/Application Support" } else { ".local/share" })
+    let library = std.path.join(data, "com.recomplauncher.app/library.json")
+    if !options.first_run && !host.files.is_there(library)? {
+        let games = options.library ?? "$home/Recomp Library"
+        host.files.make_folder(games)?
+        let settings = "{\"library_dir\": ${std.json.encode(games)}, \"setup_done\": true, \"asked_location\": true, \"data_asked\": true}"
+        host.files.write(library, "{\"format\": 4, \"installed\": {}, \"settings\": $settings}")?
+    }
+    [("HOME", home.clone()), ("XDG_CONFIG_HOME", "$home/.config"), ("XDG_DATA_HOME", "$home/.local/share"), ("XDG_CACHE_HOME", "$home/.cache"), ("XDG_STATE_HOME", "$home/.local/state")]
+}
+
+priv fn variables(options: Start, port: u64, token: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { core.Problem } {
+    let out: Vec<(str, str)> = [("RECOMPLAUNCHER_TEST_CONTROL", token.clone()), ("RECOMPLAUNCHER_TEST_CONTROL_PORT", "$port")]
+    if options.api is .Some(address) { out.push(("RL_API", address.clone())) }
+    for pair in options.env {
+        let two = std.text.split_once(pair, "=") ?? std.text.Pair { before: pair.clone(), after: "" }
+        out.push((two.before.clone(), two.after.clone()))
+    }
+    out.append_cloned(at_home(options)?)
+    out
+}
+
+priv fn ready(mut launcher: host.test_control.Launcher, first_run: bool) -> Option<std.json.Value> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let status = launcher.ask("launcher_status", core.json.object([]), 10.0)?
+    let drawn = launcher.ask("ui_eval", core.json.object([("code", .Str("return (document.getElementById('main')||{dataset:{}}).dataset.v||''"))]), 25.0)?
+    if first_run || !core.json.is_empty(drawn) { .Some(status) } else { .None }
+}
+
+priv fn start(options: Start) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { core.Problem } {
+    host.files.make_folder(options.state)?
+    let port = free_port()?
+    let token = std.enc.hex_str(std.sys.Random.bytes(16) catch { std.os.Errno { .. } => fail core.Problem { why: "the system gives no random bytes" } })
+    let env = variables(options, port, token)?
+    let output = std.path.join(options.state, OUTPUT)
+    let child = host.program.in_background(host.program.Call { words: [options.program.clone()], env }, output)?
+    let pid = child.pid().to_u64()
+    let launched = try {
+        host.files.write(std.path.join(options.state, SESSION), std.json.encode(Session { port, token: token.clone(), pid }))?
+        host.files.remove_file(std.path.join(options.state, LOG))?
+        until_ready(mut child, port, token, options, output)?
+    }
+    host.program.leave(move child)
+    match launched {
+        .Ok(status) => { log(options.state, Event { did: "start", what: options.program.clone(), result: "ready" })?; recomp.say(core.json.spaced(status))? }
+        .Err(problem) => fail core.Problem { why: problem.why.clone() },
+    }
+}
+
+priv fn until_ready(mut child: std.sys.IoChild, port: u64, token: str, options: Start, output: str) -> std.json.Value needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let launcher = host.test_control.Launcher.at(port, token)
+    let start = std.sys.Clock.now()
+    let last = "it did not answer"
+    while std.sys.Clock.now() - start < START_LIMIT_S * NS {
+        if host.program.ended_with(mut child)? is .Some(code) { fail core.Problem { why: "the launcher closed by itself with code $code, see $output" } }
+        let answer = try ready(mut launcher, options.first_run)
+        match answer { .Ok(.Some(status)) => return status.clone(), .Ok(.None) => { last = "its page is not drawn" }, .Err(problem) => { last = problem.why.clone() } }
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
+    fail core.Problem { why: "the window never answered in $START_LIMIT_S s: $last" }
+}

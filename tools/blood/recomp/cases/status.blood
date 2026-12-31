@@ -1,0 +1,338 @@
+namespace recomp.cases
+
+const STATUS_COMMIT: str = "912c7da2a592ec0699c7575390d904ea88c10fd0"
+
+const STAGE: str = r#"export STAGE="$PWD" PATH="$PWD/bin:$PATH" LC_ALL=C
+mkdir -p bin tools
+: > calls
+cp "$1/tools/post_macos.py" tools
+for name in git gh blood; do cp stand_in "bin/$name"; done
+chmod +x bin/*
+shift
+. ./scene
+"$@"
+code=$?
+echo "calls:"
+cat calls
+echo "games:"
+if [ -d out/games ]; then
+    find out/games -type f -exec cksum {} + | sort -k 3
+    find out/games -type l -exec sh -c 'echo "$1 -> $(readlink "$1")"' - {} \; | sort
+fi
+rm -rf bin tools calls out/games
+exit $code
+"#
+const STAND_IN: str = r#"#!/bin/sh
+call="${0##*/} $*"
+case "$call" in *--git-common-dir) echo "$STAGE/library/primary/.git"; exit ;; esac
+echo "$call, in $PWD" >> "$STAGE/calls"
+. "$STAGE/breaks"
+for last; do :; done
+case "$call" in
+    *" rev-parse HEAD") cat "$STAGE/head" ;;
+    *" status --porcelain") cat "$STAGE/changes" ;;
+    *" clone "*)
+        game=${last##*/}
+        mkdir -p "$last"
+        cp "$STAGE/origin/$game.json" "$last/.recomp.json"
+        cp "$STAGE/stand_in" "$last/build.sh"
+        chmod +x "$last/build.sh"
+        echo clone > "$last/.git" ;;
+    *" worktree add "*) mkdir "$7"; echo worktree > "$7/.git" ;;
+    git*) ;;
+    *) echo "$call did its work" ;;
+esac
+"#
+const NO_VALUES_YET: str = r#"case "$call" in *"pins --copy "*-recomp) exit 4 ;; esac"#
+
+const SHA: str = "1111111111111111111111111111111111111111"
+const FIRST_CLONE: str = "git -C {game} clone --quiet --depth 1 https://github.com/julian-perge/bustinout-recomp.git {game}/out/games/bustinout-recomp, in {game}"
+const LOGIN: str = "gh auth status --active --hostname github.com, in {game}"
+
+const LOGIN_FIRST: str = "a login that does not work ends the run before the builds, and not after them"
+const STATUS_REPORT: str = "a line for each step, and the verdict line of every command that judges"
+const STATUS_PARSER: str = "the text is the one of cli.Command and not of argparse"
+const STATUS_SENTENCE: str = "one sentence with the cause, and not a traceback"
+const GIT_SENTENCE: str = "one sentence with the command, its exit code and what git said"
+
+const VALUES_MUST_BE_THERE: str = "only a game that has no Blood values yet may skip its tools, and the old tool let the template skip them too"
+
+const STEPS: [str; 25] = [
+    "bustinout-recomp", "bustinout-recomp-copy", "bustinout-recomp-tools-test", "bustinout-recomp-facts", "bustinout-recomp-pins",
+    "urbz-recomp", "urbz-recomp-copy", "urbz-recomp-tools-test", "urbz-recomp-facts", "urbz-recomp-pins",
+    "template-copy", "template-tools-test", "template-facts", "template-pins",
+    "blood-fetch", "blood-check", "blood-lint", "blood-test", "blood-build", "rules", "facts", "pins", "compare", "tests", "mutations",
+]
+
+@derive(Copy)
+priv enum Values { All, Template }
+
+priv fn status_report(values: Values, failed: str, why: str) -> str {
+    let out = ""
+    let (passed, not_run): (u64, u64) = (0, 0)
+    let is_over = false
+    for step in STEPS {
+        let lacks_values = match values { .All => false, .Template => step.contains("-recomp-") }
+        if is_over { out.push("NOT RUN Game status.$step: an earlier step failed\n"); not_run += 1 }
+        else if step == failed { out.push("FAIL Game status.$step: $why\n"); is_over = true }
+        else if lacks_values { out.push("NOT RUN Game status.$step: this game has no Blood values yet\n"); not_run += 1 }
+        else { out.push("PASS Game status.$step: 1 compared\n"); passed += 1 }
+    }
+    let verdict = if is_over { "fail: $passed passed, 1 failed" } else { "pass: $passed passed, 0 failed" }
+    "${out}VERDICT $verdict, 0 could not be judged, $not_run not run"
+}
+
+priv fn after(line: str, text: str, why: str) -> core.compare.Difference {
+    core.compare.Difference { part: .Stdout, old: line.clone(), new: "$line\n$text", why: why.clone(), one_line: true }
+}
+
+priv fn before(line: str, text: str, why: str) -> core.compare.Difference {
+    core.compare.Difference { part: .Stdout, old: line.clone(), new: "$text\n$line", why: why.clone(), one_line: true }
+}
+
+priv fn logs_in() -> core.compare.Difference { before(FIRST_CLONE, LOGIN, LOGIN_FIRST) }
+
+priv fn reports_after(line: str, report: str) -> core.compare.Difference { after(line, report, STATUS_REPORT) }
+
+priv fn posts(state: str, report: str) -> Vec<core.compare.Difference> { [logs_in(), reports_after("Posted recomp-build/macos=$state on $SHA", report)] }
+
+priv fn failed_with(exit: u64, log: str) -> str { "it ended with $exit, the log is {game}/out/$log.log" }
+
+priv struct Scene {
+    breaks: str = NO_VALUES_YET
+    scene: str = ""
+    changes: str = ""
+    words: Vec<str> = []
+}
+
+priv fn status_case(name: str, s: Scene, wanted: Vec<core.compare.Difference>) -> core.compare.Case {
+    let old: Vec<str> = ["uv", "run", "--quiet", "--python", "3.15", "tools/post_macos.py"]
+    old.append_cloned(s.words)
+    let new: Vec<str> = ["status", "macos"]
+    new.append_cloned(s.words)
+    let files: Vec<core.compare.File> = [
+        text_file("stage.sh", STAGE), text_file("stand_in", STAND_IN), text_file("breaks", "${s.breaks}\n"), text_file("scene", "${s.scene}\n"),
+        text_file("head", "$SHA\n"), text_file("changes", s.changes),
+        text_file("xdk/readme.txt", "The mark of an SDK.\n"),
+        text_file("templates/game/workspace.blood", "the workspace of the template\n"),
+        text_file("templates/game/tools/game/values.blood", "the values of the template\n"),
+    ]
+    for game in ["bustinout-recomp", "urbz-recomp"] {
+        let sha1 = std.enc.hex_str(std.crypto.sha1("the XBE of $game"))
+        files.push(text_file("library/$game/assets/default.xbe", "the XBE of $game"))
+        files.push(text_file("origin/$game.json", "{\"original\": {\"sha1\": \"$sha1\"}}\n"))
+    }
+    core.compare.Case {
+        name: name.clone(), input: .Empty, files, start_in: .Game, through: ["sh", "stage.sh", "{sdk}"], systems: [.MacOs], old, new, wanted: wanted.clone(),
+    }
+}
+
+const RUN_IT: str = "\"$$@\"\ncode=$$?\n"
+const SHOW_ONLY_THE_RESULT: str = r#""$@" > all
+code=$?
+grep '^FAIL' all
+grep 'gh api' calls
+rm -rf all bin tools calls out
+exit $code
+"#
+
+priv fn no_values_found(name: str, breaks: str, failed: str) -> core.compare.Case {
+    let whole = status_case(name, Scene { breaks: breaks.clone() }, [])
+    let result = "gh api --silent repos/julian-perge/XboxXBERecomp/statuses/$SHA -f state=STATE -f context=recomp-build/macos -f description=TEXT, in {game}\n"
+    core.compare.Case {
+        files: [if file.path == "stage.sh" { text_file("stage.sh", "${STAGE[..STAGE.find(RUN_IT) ?? 0]}$SHOW_ONLY_THE_RESULT") } else { file.clone() } for file in whole.files],
+        wanted: [
+            exit_becomes(0, 1, VALUES_MUST_BE_THERE),
+            differs(
+                .Stdout,
+                result.replace("STATE", "success").replace("TEXT", "Both games from the real XBE, and the tests"),
+                "FAIL Game status.$failed-copy: it found no Blood values, and $failed must have them\n${result.replace("STATE", "failure").replace("TEXT", "FAIL in $failed")}",
+                VALUES_MUST_BE_THERE,
+            ),
+        ],
+        ..whole
+    }
+}
+
+priv fn status_help() -> core.compare.Case {
+    core.compare.Case { wanted: [differs(.Stdout, "${OLD_STATUS_HELP}calls:\ngames:\n", "${NEW_STATUS_HELP}calls:\ngames:\n", STATUS_PARSER)], ..status_case("help", Scene { words: ["--help"] }, []) }
+}
+
+priv fn refused_words(name: str, words: Vec<str>, old: str, new: str) -> core.compare.Case {
+    status_case(name, Scene { words: words.clone() }, [
+        differs(.Stderr, "usage: post_macos.py [-h] [--games DIR] [--no-status]\npost_macos.py: error: $old\n", "error: $new\n\nFor more information, try '--help'.\n", STATUS_PARSER),
+    ])
+}
+
+const LAST_STEP: str = "PASS mutations, the log is {game}/out/mutations.log"
+const ONLY_HEAD: str = "git -C {game} rev-parse HEAD, in {game}"
+const CHANGED: str = " M README.md\n"
+const NO_LOGIN: str = "gh has no working login for github.com, so the status could not be posted. `gh auth login` makes one.\nThe token is invalid.\n"
+const OLD_WITHOUT_LOGIN: str = """
+    == bustinout-recomp
+
+    FAIL bustinout-recomp, the log is {game}/out/bustinout-recomp.log
+    calls:
+    git -C {game} status --porcelain, in {game}
+    git -C {game} rev-parse HEAD, in {game}
+    git -C {game} clone --quiet --depth 1 https://github.com/julian-perge/bustinout-recomp.git {game}/out/games/bustinout-recomp, in {game}
+    git -C {game}/out/games/bustinout-recomp fetch --quiet --no-recurse-submodules --depth 1 origin HEAD, in {game}
+    git -C {game}/out/games/bustinout-recomp -c submodule.recurse=false checkout --quiet --force FETCH_HEAD, in {game}
+    git -C {game} worktree prune, in {game}
+    git -C {game} worktree add --quiet --detach {game}/out/games/bustinout-recomp/sdk 1111111111111111111111111111111111111111, in {game}
+    build.sh , in {game}/out/games/bustinout-recomp
+    git -C {game} rev-parse HEAD, in {game}
+    git -C {game} status --porcelain, in {game}
+    gh api --silent repos/julian-perge/XboxXBERecomp/statuses/1111111111111111111111111111111111111111 -f state=failure -f context=recomp-build/macos -f description=FAIL in bustinout-recomp, in {game}
+    games:
+    3111105412 6 out/games/bustinout-recomp/.git
+    1941155978 67 out/games/bustinout-recomp/.recomp.json
+    2616377911 667 out/games/bustinout-recomp/build.sh
+    531437639 9 out/games/bustinout-recomp/sdk/.git
+    out/games/bustinout-recomp/assets -> {game}/library/bustinout-recomp/assets
+
+    """
+const GONE: str = "[Errno 2] No such file or directory:"
+
+const LATER_RUN: str = r#"for game in bustinout-recomp urbz-recomp template; do
+    mkdir -p "out/games/$game/sdk"
+    echo earlier > "out/games/$game/sdk/.git"
+done
+for game in bustinout-recomp urbz-recomp; do
+    echo earlier > "out/games/$game/.git"
+    cp "origin/$game.json" "out/games/$game/.recomp.json"
+    cp stand_in "out/games/$game/build.sh"
+    chmod +x "out/games/$game/build.sh"
+    mkdir "out/games/$game/assets"
+    echo copy > "out/games/$game/assets/default.xbe"
+done
+echo earlier > out/games/template/workspace.blood
+echo earlier > out/games/template/more.txt"#
+const OLD_LINKS: str = r#"mkdir -p elsewhere out/games/bustinout-recomp
+echo kept > elsewhere/kept.txt
+echo another checkout > elsewhere/.git
+echo earlier > out/games/bustinout-recomp/.git
+cp origin/bustinout-recomp.json out/games/bustinout-recomp/.recomp.json
+cp stand_in out/games/bustinout-recomp/build.sh
+chmod +x out/games/bustinout-recomp/build.sh
+ln -s "$STAGE/elsewhere" out/games/bustinout-recomp/sdk
+ln -s "$STAGE/elsewhere" out/games/bustinout-recomp/assets"#
+const LINKED_GAME: str = r#"mkdir -p elsewhere out/games
+echo kept > elsewhere/kept.txt
+ln -s "$STAGE/elsewhere" out/games/bustinout-recomp"#
+
+const LINT: str = "\"blood --frozen lint,\"*"
+
+priv fn when(calls: str, does: str) -> str { "case \"$$call, in $$PWD\" in $calls) $does ;; esac\n$NO_VALUES_YET" }
+
+const OLD_STATUS_HELP: str = """
+    usage: post_macos.py [-h] [--games DIR] [--no-status]
+
+    Builds both games with this commit on a Mac, runs the checks and posts recomp-build/macos.
+
+      uv run tools/post_macos.py [--games DIR] [--no-status]
+
+    The games build from the real XBE, so this needs DIR/bustinout-recomp/assets and
+    DIR/urbz-recomp/assets with the files of the games. DIR is by default the folder that holds the
+    primary checkout of this repository. Each game is cloned at its default branch into out/games of
+    this checkout, where a second run is incremental.
+
+    The commit must be on GitHub and the checkout must have no changes. --no-status builds and tests
+    without both rules and posts nothing.
+
+    options:
+      -h, --help   show this help message and exit
+      --games DIR
+      --no-status
+
+    """
+const NEW_STATUS_HELP: str = """
+    Build both games with this commit on this Mac, run the checks and post recomp-build/macos
+
+    Usage: recomp status macos [OPTIONS]
+
+    Options:
+          --games <DIR>  Where both games are, each with its files in assets. Default: beside the
+                         primary checkout of the SDK
+          --no-status    Build and test also with changes in the checkout, and post nothing
+      -h, --help         Print help
+
+    """
+
+pub fn status() -> core.compare.Tool {
+    let passed = status_report(.Template, "", "")
+    let cases: Vec<core.compare.Case> = [
+        core.compare.Case { timed: true, ..status_case("passes", Scene {}, posts("success", passed)) },
+        status_case("games_with_values", Scene { breaks: "" }, posts("success", status_report(.All, "", ""))),
+        no_values_found("the_template_finds_no_values", r#"case "$call" in *"pins --copy "*) exit 4 ;; esac"#, "template"),
+        no_values_found("a_game_with_values_finds_none", "case \"$$call\" in *\"pins --copy \"*/urbz-recomp) mkdir -p \"$$STAGE/out/games/urbz-recomp/tools/game\"; echo values > \"$$STAGE/out/games/urbz-recomp/tools/game/values.blood\" ;; esac\n$NO_VALUES_YET", "urbz-recomp"),
+        status_case("no_status_with_changes", Scene { changes: CHANGED, words: ["--no-status"] }, [reports_after(LAST_STEP, passed)]),
+        status_case("another_folder_of_games", Scene { scene: "mv library other", words: ["--games", "other", "--no-status"] }, [reports_after(LAST_STEP, passed)]),
+        status_case("a_later_run", Scene { scene: LATER_RUN }, [
+            before("git -C {game}/out/games/bustinout-recomp fetch --quiet --no-recurse-submodules --depth 1 origin HEAD, in {game}", LOGIN, LOGIN_FIRST),
+            reports_after("Posted recomp-build/macos=success on $SHA", passed),
+        ]),
+        status_case("links_of_an_older_tool", Scene { scene: OLD_LINKS }, [
+            before("git -C {game}/out/games/bustinout-recomp fetch --quiet --no-recurse-submodules --depth 1 origin HEAD, in {game}", LOGIN, LOGIN_FIRST),
+            reports_after("Posted recomp-build/macos=success on $SHA", passed),
+        ]),
+        status_case("a_game_folder_that_is_a_link", Scene { scene: LINKED_GAME }, [after(ONLY_HEAD, LOGIN, LOGIN_FIRST)]),
+
+        status_case("changes", Scene { changes: CHANGED }, []),
+        status_case("no_login", Scene { breaks: "case \"$$call\" in gh*) echo The token is invalid. >&2; exit 1 ;; build.sh*) exit 1 ;; esac" }, [
+            differs(.Stdout, OLD_WITHOUT_LOGIN, "calls:\ngit -C {game} status --porcelain, in {game}\n$ONLY_HEAD\n$LOGIN\ngames:\n", LOGIN_FIRST),
+            differs(.Stderr, "The token is invalid.\nThe status of $SHA was not posted. Is the commit on GitHub?\n", NO_LOGIN, LOGIN_FIRST),
+            differs(.Written, "out/bustinout-recomp.log 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "", LOGIN_FIRST),
+        ]),
+        status_case("a_status_that_github_refuses", Scene { breaks: when("\"gh api\"*", "echo HTTP 422 >&2; exit 1") }, [logs_in()]),
+
+        status_case("a_build_fails", Scene { breaks: when("build.sh*", "seq 40; exit 7") }, posts("failure", status_report(.Template, "bustinout-recomp", failed_with(7, "bustinout-recomp")))),
+        status_case("a_signal_stops_a_build", Scene { breaks: when("build.sh*/urbz-recomp", "kill -9 $$$$") }, posts("failure", status_report(.Template, "urbz-recomp", "a signal stopped it, the log is {game}/out/urbz-recomp.log"))),
+        status_case("the_files_of_the_sdk_do_not_go_in", Scene { breaks: "case \"$$call\" in *\"pins --copy \"*/urbz-recomp) exit 1 ;; esac" }, posts("failure", status_report(.All, "urbz-recomp-copy", "it ended with 1"))),
+        status_case("a_tool_of_a_game_fails", Scene { breaks: "case \"$$call, in $$PWD\" in *facts*/urbz-recomp) echo 1 is wrong; exit 1 ;; esac" }, posts("failure", status_report(.All, "urbz-recomp-facts", failed_with(1, "urbz-recomp-facts")))),
+        status_case("a_tool_of_the_template_fails", Scene { breaks: when("*pins,*/template", "exit 1") }, posts("failure", status_report(.Template, "template-pins", failed_with(1, "template-pins")))),
+        status_case("a_step_fails", Scene { breaks: when(LINT, "echo a finding >&2; exit 1") }, posts("failure", status_report(.Template, "blood-lint", failed_with(1, "blood-lint")))),
+        status_case("the_last_step_fails", Scene { breaks: when("*mutations,*", "exit 3"), words: ["--no-status"] }, [
+            reports_after("FAIL mutations, the log is {game}/out/mutations.log", status_report(.Template, "mutations", failed_with(3, "mutations"))),
+        ]),
+
+        status_case("the_head_moves", Scene { breaks: when(LINT, "echo 2222 > \"$$STAGE/head\"") }, [logs_in()]),
+        status_case("the_head_moves_without_a_status", Scene { breaks: when(LINT, "echo 2222 > \"$$STAGE/head\""), words: ["--no-status"] }, []),
+        status_case("changes_during_the_run", Scene { breaks: when(LINT, "echo ' M README.md' > \"$$STAGE/changes\"") }, [logs_in()]),
+
+        status_case("another_xbe", Scene { scene: "echo other > library/urbz-recomp/assets/default.xbe" }, [logs_in()]),
+        status_case("no_xbe", Scene { scene: "rm library/urbz-recomp/assets/default.xbe" }, [
+            logs_in(),
+            differs(.Stderr, "{traceback} FileNotFoundError: $GONE '{game}/library/urbz-recomp/assets/default.xbe'\n", "{game}/library/urbz-recomp/assets/default.xbe: no such file or folder\n", STATUS_SENTENCE),
+        ]),
+        status_case("no_assets", Scene { scene: "rm -r library/bustinout-recomp/assets" }, [
+            after(ONLY_HEAD, LOGIN, LOGIN_FIRST),
+            differs(.Stderr, "{traceback} FileNotFoundError: $GONE '{game}/library/bustinout-recomp/assets'\n", "{game}/library/bustinout-recomp/assets: no such file or folder\n", STATUS_SENTENCE),
+        ]),
+        status_case("no_sha1", Scene { scene: "echo '{}' > origin/bustinout-recomp.json" }, [
+            logs_in(),
+            differs(.Stderr, "{traceback} KeyError: 'original'\n", "{game}/out/games/bustinout-recomp/.recomp.json: it has no sha1 in `original`\n", STATUS_SENTENCE),
+        ]),
+        status_case("no_build_script", Scene { breaks: when("*FETCH_HEAD,*", "rm \"$$STAGE/out/games/bustinout-recomp/build.sh\"") }, [
+            logs_in(),
+            differs(.Stderr, "{traceback} FileNotFoundError: $GONE './build.sh'\n", "./build.sh does not start in {game}/out/games/bustinout-recomp\n", STATUS_SENTENCE),
+        ]),
+        status_case("git_fails", Scene { breaks: when("*clone*", "echo fatal: no network >&2; exit 128") }, [
+            logs_in(),
+            differs(
+                .Stderr,
+                "fatal: no network\ngit clone --quiet --depth 1 https://github.com/julian-perge/bustinout-recomp.git {game}/out/games/bustinout-recomp failed in {game}\n",
+                "git -C {game} clone --quiet --depth 1 https://github.com/julian-perge/bustinout-recomp.git {game}/out/games/bustinout-recomp ended with 128: fatal: no network\n",
+                GIT_SENTENCE,
+            ),
+        ]),
+
+        status_help(),
+        refused_words("an_unknown_option", ["--post"], "unrecognized arguments: --post", "unexpected argument '--post' found\n\nUsage: recomp status macos [OPTIONS]"),
+        refused_words("games_without_a_folder", ["--games"], "argument --games: expected one argument", "a value is required for '--games <DIR>' but none was supplied\n\nUsage: recomp status macos [OPTIONS]"),
+        core.compare.Case {
+            name: "another_system", input: .Empty, systems: [.Linux, .Windows], old: ["uv", "run", "--quiet", "--python", "3.15", "{sdk}/tools/post_macos.py"], new: ["status", "macos"],
+        },
+    ]
+    core.compare.Tool { name: "status", commit: STATUS_COMMIT, cases }
+}

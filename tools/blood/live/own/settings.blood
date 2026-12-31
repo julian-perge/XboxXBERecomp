@@ -1,0 +1,66 @@
+namespace live.own.settings
+
+// It is `key_line` of the launcher: https://github.com/elripalda/RecompLauncher/blob/v0.95.0-beta.2/src-tauri/src/profile.rs
+const KEY_LINE: str = r#"^(\s*disc\s*=\s*)((?:"[^"]*"|[^#\s])*)(.*)$"#
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    live.cxx.cmake(mut place, "settings", [])?
+}
+
+pub fn read(path: str) -> toml.Value needs { std.sys.Fs } fails { core.Problem } {
+    let text = host.files.read_text(path)?
+    toml.parse(text) catch { toml.Error { line, msg, .. } => fail core.Problem { why: "$path:$line: $msg" } }
+}
+
+priv fn told(place: live.place.Place, folder: str, args: [str], input: str) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let words: Vec<str> = [live.cxx.program(place, "host")]
+    for word in args { words.push(word.clone()) }
+    let done = place.ended(host.program.Call { words, folder: folder.clone(), input: input.clone() })?
+    if done.exit != 0 { fail core.Problem { why: "host ${args[0]} ended with ${done.exit}: ${done.stderr}" } }
+    done.stdout.lines()
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = place.new_folder("work")?
+    let path = "$folder/settings.toml"
+    let values: Vec<str> = ["Xbox Games", r"C:\Games", "Bustin' Out", "A \"quote\""]
+    told(place, folder, ["save", "disc", "path", "title", "label"], std.text.join(values, "\n"))?
+    let saved = host.files.read_text(path)?
+    c.that(saved.lines().len() == 4, "the saved file has ${saved.lines().len()} lines, not 4")
+    for line in saved.lines() {
+        let at = line.find("=") ?? 0
+        c.that(line[at + 1..].trim().starts_with("\""), "the value is no basic string: $line")
+    }
+    let load: [str; 5] = ["load", "disc", "path", "title", "label"]
+    c.equal("loaded", std.text.join(told(place, folder, load, "")?, "\n"), std.text.join(values, "\n"))
+
+    let rule = regex.Matcher.compile(KEY_LINE, regex.CompileOptions {}) catch { regex.Refused { .. } => fail core.Problem { why: "the rule of the launcher does not compile" } }
+    let lines: Vec<str> = []
+    for line in saved.lines() {
+        lines.push(if rule.captures(line) is .Some(found) { "${found.text(line, 1) ?? ""}\"New Folder\"${found.text(line, 3) ?? ""}" } else { line.clone() })
+    }
+    host.files.write(path, "${std.text.join(lines, "\n")}\n")?
+    values[0] = "New Folder"
+    c.equal("loaded after the launcher", std.text.join(told(place, folder, load, "")?, "\n"), std.text.join(values, "\n"))
+    speakers(place, folder, mut c)?
+}
+
+priv fn speakers(place: live.place.Place, folder: str, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let choices: Vec<(u64, str)> = if std.os.target() is .Windows { [(0, "Automatic"), (1, "Stereo"), (2, "5.1 surround"), (3, "Mono")] } else { [(0, "Stereo"), (3, "Mono")] }
+    let path = "$folder/settings.toml"
+    for saved in 0..4 {
+        let before = "join_ip = \"10.0.0.2\"\naudio_output = $saved\n"
+        host.files.write(path, before)?
+        let known = [value for (value, _) in choices].contains(saved)
+        let plays = if known { saved } else { 0 }
+        let want = [ "$value $label" for (value, label) in choices ]
+        for (value, label) in choices { if value == plays { want.push("shows $label, plays $plays") } }
+        c.equal("speakers with $saved", std.text.join(told(place, folder, ["speakers"], "")?, "\n"), std.text.join(want, "\n"))
+        if known {
+            c.equal("the file with $saved", host.files.read_text(path)?, before)
+        } else {
+            let after = read(path)?
+            c.that(after.get_int("audio_output") == .Some(0) && after.get_str("join_ip") == .Some("10.0.0.2"), "the file with $saved keeps it, or loses join_ip")
+        }
+    }
+}

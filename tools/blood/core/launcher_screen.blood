@@ -1,0 +1,77 @@
+namespace core.launcher_screen
+
+pub struct Control { pub id: str, pub label: str, pub item: std.json.Value }
+
+const SHOWN: [str; 7] = ["page", "front", "title", "heading", "headings", "messages", "text"]
+const LONGEST_LINE: u64 = 220
+const LONGEST: u64 = 4000
+
+priv fn items(snapshot: std.json.Value) -> Vec<std.json.Value> {
+    let elements = core.json.items(core.json.field(snapshot, "elements"))
+    if elements.is_empty() { core.json.items(core.json.field(snapshot, "items")) } else { elements }
+}
+
+priv fn text(item: std.json.Value, name: str) -> str { core.json.field(item, name).as_str() ?? "" }
+
+priv fn controls(snapshot: std.json.Value) -> Vec<Control> {
+    [
+        Control { id: text(item, "ref"), label: text(item, "label"), item: item.clone() }
+        for item in items(snapshot)
+        if core.json.is_empty(core.json.field(item, "disabled"))
+    ]
+}
+
+pub fn to_click(snapshot: std.json.Value, label: str) -> Control fails { core.Problem } {
+    let near = [control.clone() for control in controls(snapshot) if control.label.starts_with(label)]
+    if near.is_empty() { fail core.Problem { why: "no enabled control starts with ${std.text.fmt_quoted(label)}" } }
+    let same = [control.clone() for control in near if control.label == label]
+    let fits = if same.is_empty() { near } else { same }
+    if fits.len() > 1 {
+        let all = std.text.join([ "${std.text.fmt_quoted(control.label)} with ref ${control.id}" for control in fits ], ", ")
+        fail core.Problem { why: "${fits.len()} controls fit ${std.text.fmt_quoted(label)}: $all. Click the right one with `call ui_click` and its ref" }
+    }
+    fits[0].clone()
+}
+
+pub fn options(snapshot: std.json.Value) -> Vec<Control> { [control.clone() for control in controls(snapshot) if text(control.item, "role") == "option"] }
+
+pub fn option(open: Vec<Control>, choice: str) -> Option<Control> fails { core.Problem } {
+    let fits = [control.clone() for control in open if control.label == choice]
+    if fits.len() > 1 { fail core.Problem { why: "the list has the choice ${std.text.fmt_quoted(choice)} ${fits.len()} times" } }
+    if fits.is_empty() { .None } else { .Some(fits[0].clone()) }
+}
+
+pub fn seen(snapshot: std.json.Value, texts: Vec<str>) -> Option<str> {
+    let lines: Vec<str> = [text(snapshot, "text")]
+    for item in items(snapshot) { lines.push(text(item, "label")) }
+    for wanted in texts { for line in lines { if line.contains(wanted) { return .Some(wanted.clone()) } } }
+    .None
+}
+
+pub fn fingerprint(snapshot: std.json.Value) -> str {
+    let all = std.crypto.Sha256.new()
+    for (name, value) in core.json.members(snapshot) { if name != "elements" && name != "items" { all.update("$name ${value.encode()}\n") } }
+    for item in items(snapshot) { for (name, value) in core.json.members(item) { if name != "ref" { all.update("$name ${value.encode()}\n") } } }
+    std.enc.hex_str(all.finish())[..16].clone()
+}
+
+priv fn cut(line: str, longest: u64) -> str {
+    let count: u64 = 0
+    for i in 0..line.len() {
+        if !line.is_char_boundary(i) { continue }
+        if count == longest { return line[..i].clone() }
+        count += 1
+    }
+    line.clone()
+}
+
+pub fn short(snapshot: std.json.Value, with_text: bool) -> str {
+    if !snapshot.is_object() { return snapshot.as_str() ?? core.json.spaced(snapshot) }
+    let lines: Vec<str> = []
+    for name in SHOWN {
+        let value = core.json.field(snapshot, name)
+        if (name != "text" || with_text) && !core.json.is_empty(value) { lines.push("$name: ${core.json.spaced(value)}") }
+    }
+    for item in items(snapshot) { lines.push(cut(core.json.spaced(item), LONGEST_LINE)) }
+    if lines.is_empty() { cut(core.json.spaced(snapshot), LONGEST) } else { std.text.join(lines, "\n") }
+}

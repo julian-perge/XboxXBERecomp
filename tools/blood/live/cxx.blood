@@ -1,0 +1,120 @@
+namespace live.cxx
+
+pub struct Host {
+    pub build: Build
+    pub in_folder: bool = false
+    pub address_sanitizer: bool = false
+    pub env: Vec<(str, str)> = []
+    pub limit_s: u64 = 0
+}
+
+pub enum Build {
+    Clang { sources: Vec<str> }
+    Cmake
+}
+
+@derive(Copy)
+pub enum Toolchain { OnPath, VisualStudio }
+
+const FLAGS: [str; 7] = ["-std=c++20", "-O1", "-g", "-Wall", "-Wextra", "-I", "runtime"]
+
+pub fn program(place: live.place.Place, name: str) -> str { std.path.join(place.out, file_name(name)) }
+
+pub fn file_name(program: str) -> str { if std.os.target() is .Windows { "$program.exe" } else { program.clone() } }
+
+pub fn compile(mut place: live.place.Place, name: str, more: [str], sources: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    compile_with(mut place, name, more, sources, .OnPath)?
+}
+
+pub fn compile_with(mut place: live.place.Place, name: str, more: [str], sources: [str], toolchain: Toolchain) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.make_folder(place.out)?
+    let env: Option<Vec<(str, str)>> = .None
+    let tree = live.built.Tree.of(place)?
+    let clang: Vec<str> = ["clang++"]
+    for word in FLAGS { clang.push(word.clone()) }
+    for word in more { if !word.starts_with("-l") { clang.push(word.clone()) } }
+    let link = clang.clone()
+    link.push("-o")
+    link.push(program(place, name))
+    for source in sources {
+        let object = "$name-${source.replace("/", "-")}.o"
+        let compile = clang.clone()
+        compile.append_move(["-c", source.clone(), "-o", std.path.join(place.out, object)])
+        link.push(std.path.join(place.out, object))
+        let others = [other.clone() for other in sources if other != source]
+        made(mut place, tree, live.built.Product { command: compile, folder: place.out.clone(), names: [object], other_sources: others }, mut env, toolchain)?
+    }
+    for word in more { if word.starts_with("-l") { link.push(word.clone()) } }
+    made(mut place, tree, live.built.Product { command: link, folder: place.out.clone(), names: [file_name(name)] }, mut env, toolchain)?
+}
+
+priv fn visual_studio() -> Vec<(str, str)> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let programs = std.sys.Env.var("ProgramFiles(x86)") ?? ""
+    let tools = "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+    let found = host.program.must(["$programs\\Microsoft Visual Studio\\Installer\\vswhere.exe", "-latest", "-products", "*", "-requires", tools, "-property", "installationPath"], ".", [])?
+    let vcvars = "${found.trim()}\\VC\\Auxiliary\\Build\\vcvars64.bat"
+    let command = std.sys.Command.win_shell(std.sys.Env.var("ComSpec") ?? "cmd.exe", "\"$vcvars\" >nul && set")
+    let listed = std.sys.Process.run_status(command) catch { std.sys.IoError { .. } => fail core.Problem { why: "$vcvars does not start" } }
+    if listed.status != .Code(0) { fail core.Problem { why: "$vcvars failed: ${listed.stderr}" } }
+    let out: Vec<(str, str)> = []
+    for line in listed.stdout.replace("\r", "").lines() {
+        let at = line.find("=") ?? 0
+        if at > 0 { out.push((line[..at].clone(), line[at + 1..].clone())) }
+    }
+    out
+}
+
+priv fn made(mut place: live.place.Place, tree: live.built.Tree, product: live.built.Product, mut env: Option<Vec<(str, str)>>, toolchain: Toolchain) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if live.built.take(place, tree, product)? { return }
+    if env is .None { env = .Some(match toolchain { .OnPath => [], .VisualStudio => visual_studio()? }) }
+    let variables = if env is .Some(known) { known.clone() } else { Vec.new<(str, str)>() }
+    place.must(host.program.Call { words: product.command.clone(), folder: place.sdk.clone(), env: variables })?
+    live.built.keep(place, tree, product)?
+}
+
+pub fn cmake(mut place: live.place.Place, name: str, targets: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let configure: Vec<str> = ["cmake", "-S", "tests/$name", "-B", place.out.clone(), "-G", "Ninja", "-DCMAKE_CXX_COMPILER=clang++"]
+    let programs = if targets.is_empty() { Vec.filled(1, "host") } else { targets.to_vec() }
+    let tree = live.built.Tree.of(place)?
+    let product = live.built.Product { command: configure.clone(), folder: place.out.clone(), names: [file_name(program) for program in programs] }
+    if live.built.take(place, tree, product)? { return }
+    configure.append_cloned(live.built.downloads(place)?)
+    place.must(host.program.Call { words: configure, folder: place.sdk.clone() })?
+    let build: Vec<str> = ["cmake", "--build", place.out.clone()]
+    if !targets.is_empty() { build.push("--target") }
+    for target in targets { build.push(target.clone()) }
+    place.must(host.program.Call { words: build, folder: place.sdk.clone() })?
+    let install: Vec<str> = ["cmake", "--install", place.out.clone(), "--prefix", std.path.join(place.out, "installed")]
+    place.must(host.program.Call { words: install, folder: place.sdk.clone() })?
+    live.built.keep(place, tree, product)?
+}
+
+pub fn host_tool(mut place: live.place.Place, name: str, folder: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let tree = live.built.Tree.of(place)?
+    let product = live.built.Product { command: [name.clone()], folder: folder.clone(), names: [file_name(name)] }
+    if live.built.take(place, tree, product)? { return }
+    if !host.files.is_there(std.path.join(folder, "CMakeCache.txt"))? {
+        let configure: Vec<str> = ["cmake", "-S", "cmake/host-tools", "-B", folder.clone(), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++"]
+        configure.append_cloned(live.built.downloads(live.place.Place { out: folder.clone(), ..place.clone() })?)
+        place.must(host.program.Call { words: configure, folder: place.sdk.clone() })?
+    }
+    place.must(host.program.Call { words: ["cmake", "--build", folder.clone(), "--target", name.clone()], folder: place.sdk.clone() })?
+    live.built.keep(place, tree, product)?
+}
+
+pub fn build(host: Host, name: str, mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    match host.build {
+        .Clang(sources) => {
+            let flags: Vec<str> = []
+            if host.address_sanitizer && !(std.os.target() is .Windows) { flags.push("-fsanitize=address") }
+            compile(mut place, "host", flags, sources)?
+        }
+        .Cmake => cmake(mut place, name, ["host"])?,
+    }
+}
+
+pub fn run(host: Host, mut place: live.place.Place) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let words: Vec<str> = [program(place, "host")]
+    if host.in_folder { words.push(place.new_folder("work")?) }
+    place.start(host.program.Call { words, folder: place.out.clone(), env: host.env.clone(), limit_s: host.limit_s })?
+}

@@ -1,0 +1,203 @@
+namespace stand_ins.guest
+
+@derive(cli.Command)
+pub struct Options {
+    /// The folder for `home` and `share`
+    @cli.Command(positional: true)
+    folder: str
+    /// The disk image of the launcher is not in the shared folder
+    no_image: bool
+    /// The rehearsal was started before: `~/lab` is there, with a save of The Urbz
+    lab: bool
+    /// A launcher runs already and answers with a page
+    running: bool
+    /// The game that runs: SimsBustinOut or Urbz
+    game: Option<str>
+    /// The game does not quit
+    stuck: bool
+    /// The value of GUEST
+    guest: Option<str>
+    /// The exit code of limactl
+    @cli.Command(default: "0")
+    exit: str
+    /// A program of the tools, or the old lab.sh, with its words
+    @cli.Command(positional: true, trailing_var_arg: true)
+    command: Vec<str>
+}
+
+pub const TOOLS: [str; 3] = ["hdiutil", "limactl", "pgrep"]
+pub const GAMES: [str; 2] = ["SimsBustinOut", "Urbz"]
+const CALLS: str = "STAND_IN_CALLS"
+const EXIT: str = "STAND_IN_EXIT"
+const GAME: str = "STAND_IN_GAME"
+const STUCK: str = "STAND_IN_STUCK"
+const ANSWERS: str = "{\"launcher_status\": [{\"json\": {\"version\": \"1\"}}], \"ui_eval\": [{\"text\": \"home\"}], \"ui_snapshot\": [{\"json\": {\"page\": {\"view\": \"home\"}, \"text\": \"Ready to Play\", \"elements\": []}}]}"
+
+priv fn problem(why: str) -> core.Problem { core.Problem { why: why.clone() } }
+
+priv fn variable(name: str) -> str needs { std.sys.Env } { std.sys.Env.var_non_empty(name) ?? "" }
+
+priv fn number(text: str) -> u64 fails { core.Problem } { std.num.parse_u64(text) catch { std.Malformed { .. } => fail problem("$text is no number"), std.Overflow { .. } => fail problem("$text is too large") } }
+
+pub fn tool(name: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let words = std.os.args()
+    host.files.append(variable(CALLS), "$name ${std.text.join([std.json.encode(word) for word in words], " ")}\n")?
+    match name {
+        "limactl" => number(variable(EXIT))?.to_u8(),
+        "hdiutil" => disk(words)?,
+        _ => {
+            let there = host.program.must(["/usr/bin/pgrep", "-f", words[words.len() - 1].clone()], ".", []) catch { core.Problem { .. } => return 1 }
+            if there.lines().contains(variable(GAME)) { 0 } else { 1 }
+        }
+    }
+}
+
+priv fn disk(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let last = words[words.len() - 1]
+    if words[0] == "detach" { host.files.remove("$last/RecompLauncher.app")?; return 0 }
+    if !host.files.is_there(last)? { return 1 }
+    for i in 1..words.len() {
+        if words[i - 1] == "-mountpoint" { stand_ins.copy_as("${words[i]}/RecompLauncher.app/Contents/MacOS/${stand_ins.launcher.NAME}")? }
+    }
+    0
+}
+
+pub fn play() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let (last, buttons): (i64, str) = (0, "")
+    for _ in 0..12000 {
+        std.sys.Clock.sleep(std.time.millis(5))
+        if !host.files.is_there("pad.txt")? { continue }
+        let state = host.files.read_text("pad.txt")?.trim()
+        let two = std.text.split_once(state, " buttons=") catch { NotFound { .. } => fail problem("pad.txt has no buttons: $state") }
+        let now = number(two.before.replace("seq=", ""))?.to_i64()
+        if now == last { continue }
+        host.files.append("pads.txt", if now < last { "an older state\n" } else { "[${two.after}]\n" })?
+        if buttons == "a" && variable(STUCK).is_empty() { return 0 }
+        last = now
+        buttons = two.after.clone()
+    }
+    0
+}
+
+priv fn old_lab(script: str, share: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let python = host.program.must(["uv", "python", "find", "3.15"], ".", [])?.trim()
+    host.files.write("$share/python/bin/python3", "#!/bin/sh\nexec '$python' \"$$@\"\n")?
+    let _ = host.program.must(["chmod", "755", "$share/python/bin/python3"], ".", [])?
+    let tools = host.files.parent(host.files.parent(script))
+    for name in ["rlctl.py", "standin_site.py"] { host.files.copy("$tools/$name", "$share/tools/$name")? }
+    let text = host.files.read_text(script)?
+    if !text.contains("\nshare=/Users/Shared/share\n") { fail problem("$script names another shared folder") }
+    host.files.write("$share/tools/lab.sh", text.replace("\nshare=/Users/Shared/share\n", "\nshare='$share'\n"))?
+    ["/bin/bash", "$share/tools/lab.sh"]
+}
+
+priv fn words(options: Options, share: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let given = options.command.clone()
+    if given.is_empty() { fail problem("no command to run") }
+    let out: Vec<str> = []
+    let rest: u64 = 1
+    if given[0].ends_with("bash") && given.len() > 1 && given[1].ends_with("lab.sh") { out = old_lab(given[1], share)?; rest = 2 } else if given[0].ends_with("bash") { out = [given[0].clone()] } else {
+        host.files.copy(given[0], "$share/recomp")?
+        out = ["$share/recomp"]
+    }
+    for i in rest..given.len() { out.push(given[i].clone()) }
+    out
+}
+
+const CLEAN_PATH: str = "/usr/bin:/bin:/usr/sbin:/sbin"
+const RECOMPDATA: str = "home/lab/library/local-urbz-recomp/recompdata"
+const OTHER_DATA: str = "home/lab/library/local-bustinout-recomp/recompdata"
+
+priv fn lay_out(options: Options, folder: str) needs { std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    for name in TOOLS { stand_ins.copy_as("$folder/bin/$name")? }
+    host.files.make_folder("$folder/home")?
+    host.files.write("$folder/share/releases/julian-perge__urbz-recomp/v1/Urbz.zip", "a release")?
+    if !options.no_image { host.files.write("$folder/share/RecompLauncher_1.0.dmg", "a disk image")? }
+    if !options.lab { return }
+    host.files.write("$folder/$RECOMPDATA/hdd/E/TDATA/save.bin", "a save")?
+    host.files.write("$folder/$RECOMPDATA/hdd/E/UDATA/a b.bin", "another save")?
+    host.files.write("$folder/$RECOMPDATA/settings.toml", "vsync = true\n")?
+    host.files.make_folder("$folder/$OTHER_DATA")?
+}
+
+priv fn start_game(name: str, stuck: bool, folder: str) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let data = "$folder/${if name == "Urbz" { RECOMPDATA } else { OTHER_DATA }}"
+    let program = "$folder/games/$name.app/Contents/MacOS/$name"
+    stand_ins.copy_as(program)?
+    let env: Vec<(str, str)> = [(STUCK.clone(), if stuck { "yes" } else { "" })]
+    let child = host.program.in_background(host.program.Call { words: [program], folder: data, env }, "$folder/game.txt")?
+    let pid = child.pid().to_u64()
+    host.program.leave(move child)
+    pid
+}
+
+priv fn calls(text: str) -> str {
+    let out: Vec<str> = []
+    for line in text.lines() { if out.is_empty() || out[out.len() - 1] != line { out.push(line.clone()) } }
+    std.text.join([ "$line\n" for line in out ], "")
+}
+
+priv fn read(path: str) -> str needs { std.sys.Fs } fails { core.Problem } { if host.files.is_there(path)? { host.files.read_text(path)? } else { "" } }
+
+priv fn shown(title: str, text: str, folder: str) needs { std.sys.Stdio } fails { core.Problem } {
+    if !text.is_empty() { stand_ins.say("--- $title\n${stand_ins.visit.plain(text.replace(folder, "{folder}"), "{no site}")}")? }
+}
+
+priv fn followed(words: Vec<str>, folder: str, env: Vec<(str, str)>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let (out, err) = ("$folder/stdout.txt", "$folder/stderr.txt")
+    let command = host.program.command(host.program.Call { words: words.clone(), folder: folder.clone(), env: env.clone(), unset: ["GUEST"] })?
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: out.clone() }, stderr: .File { path: err.clone() }, own_group: true, reset_sigpipe: true, detached: true }
+    let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail problem("the command does not start") }
+    let pid = child.pid().to_u64()
+    let exit: Option<u64> = .None
+    for _ in 0..6000 {
+        exit = (try host.program.ended_with(mut child)).ok() ?? .None
+        if exit.is_some() { break }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    host.program.leave(move child)
+    host.program.stop_group(pid)?
+    let errors = std.text.join([line.clone() for line in host.files.read_text(err)?.replace(folder, "{folder}").split("\n") if !line.starts_with("curl: (7)") && !line.starts_with("Warning: ")], "\n")
+    std.sys.Stdio.write_err_bytes(errors) catch { std.sys.IoError { .. } => fail problem("stderr cannot be written") }
+    stand_ins.say(host.files.read_text(out)?.replace(folder, "{folder}"))?
+    match exit { .Some(code) => code.to_u8(), .None => fail problem("the command still ran after 60 s") }
+}
+
+const PORT_OF_THE_SITE: u64 = 47820
+
+pub fn run(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    if !options.command.contains("start") { return rehearsed(options)? }
+    let temporary = std.path.temp_base_of_in(std.path.host_flavor(), variable("TMPDIR"))
+    let lock_of_this_computer = std.sys.Fs.lock_path(std.path.join(temporary, "recomp-port-$PORT_OF_THE_SITE")) catch { std.sys.IoError { .. } => fail problem("no lock for the port $PORT_OF_THE_SITE") }
+    defer std.sys.Fs.Lock.release(move lock_of_this_computer)
+    let exit = rehearsed(options)?
+    stand_ins.launcher.until_nothing_serves(PORT_OF_THE_SITE)?
+    exit
+}
+
+priv fn rehearsed(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let folder =host.files.absolute(options.folder)?
+    let scene = "$folder/scene"
+    lay_out(options, folder)?
+    let words = words(options, "$folder/share")?
+    host.files.write("$scene/calls.txt", "")?
+    let env = stand_ins.launcher.environment(scene, ANSWERS)?
+    env.append_cloned([
+        ("PATH", "$folder/bin:$CLEAN_PATH"), ("HOME", "$folder/home"), (CALLS.clone(), "$scene/calls.txt"), (EXIT.clone(), options.exit.clone()),
+    ].to_vec())
+    if options.running { stand_ins.launcher.run_beside("$folder/home/lab", scene, env)? }
+    let playing: Option<u64> = .None
+    if options.game is .Some(name) { let pid = start_game(name, options.stuck, folder)?; playing = .Some(pid); env.push((GAME.clone(), "$pid")) }
+    if options.guest is .Some(name) { env.push(("GUEST", name.clone())) }
+    let exit = followed(words, folder, env)?
+
+    if playing is .Some(pid) { host.program.stop_group(pid)? }
+    shown("calls", calls(read("$scene/calls.txt")?), folder)?
+    shown("states of the controller", read("$folder/$RECOMPDATA/pads.txt")?, folder)?
+    shown("states of the controller", read("$folder/$OTHER_DATA/pads.txt")?, folder)?
+    shown("log of the site", read("$folder/home/lab/site.log")?, folder)?
+    stand_ins.launcher.show("$folder/home/lab", scene, folder)?
+    for name in host.files.names("$folder/home/lab")? { stand_ins.say("~/lab/$name\n")? }
+    for name in host.files.names(folder)? { host.files.remove("$folder/$name")? }
+    exit
+}

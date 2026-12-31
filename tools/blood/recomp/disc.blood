@@ -1,0 +1,136 @@
+namespace recomp.disc
+
+@derive(cli.Command)
+pub enum Command {
+    /// Print where the game partition is, and how many files it has
+    Info {
+        /// The disc image
+        @cli.Command(positional: true, value_name: "IMAGE")
+        image: str
+    }
+    /// Print the path and the size of every file
+    List {
+        /// The disc image
+        @cli.Command(positional: true, value_name: "IMAGE")
+        image: str
+    }
+    /// Write the files of the image into a folder
+    Extract {
+        /// The disc image
+        @cli.Command(positional: true, value_name: "IMAGE")
+        image: str
+        /// The folder for the files
+        @cli.Command(positional: true, value_name: "FOLDER")
+        folder: str
+        /// Write only this file, such as default.xbe
+        @cli.Command(value_name: "PATH")
+        only: Option<str>
+        /// Write also the files that are there with the right size
+        force: bool
+    }
+}
+
+pub fn run(command: Command) -> recomp.Done needs { std.sys.Fs, std.sys.Stdio } fails { cli.Usage, core.Problem } {
+    try {
+        match command {
+            .Info(image) => {
+                let disc = host.disc.Disc.open(image)?
+                defer host.disc.Disc.close(move disc)
+                info(image, disc)?
+            }
+            .List(image) => {
+                let disc = host.disc.Disc.open(image)?
+                defer host.disc.Disc.close(move disc)
+                list(disc)?
+            }
+            .Extract { image, folder, only, force } => {
+                let disc = host.disc.Disc.open(image)?
+                defer host.disc.Disc.close(move disc)
+                extract(disc, folder, only ?? "", force)?
+            }
+        }
+    } catch {
+        core.Problem { why } => fail core.Problem { why: "error: $why" },
+        usage => fail usage,
+    }
+    .Data
+}
+
+priv fn total(files: Vec<core.disc.Entry>) -> u64 { files.fold(0) { sum, file => sum + file.at.size } }
+
+priv fn hex(value: u64, width: u64) -> str { "0x${std.text.fmt_hex_u64_upper(value, width)}" }
+
+priv fn info(image: str, disc: host.disc.Disc) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let files = disc.files()?
+    let bytes = total(files)
+    let (base, root) = (disc.volume.base, disc.volume.root)
+    recomp.say("""
+        image            $image
+        image size       ${disc.size} bytes
+        partition base   ${hex(base, 8)}
+        root sector      ${root.sector} (offset ${hex(base + root.sector * core.disc.SECTOR, 1)})
+        root table size  ${root.size} bytes
+        volume filetime  ${hex(disc.volume.time, 16)}
+        files            ${files.len()}
+        file bytes       $bytes (${core.disc.human(bytes)})
+        """.trim_end())?
+}
+
+priv fn list(disc: host.disc.Disc) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let files = disc.files()?
+    let bytes = total(files)
+    let lines = [ "${file.path}\t${file.at.size}" for file in files ]
+    lines.push("# ${files.len()} files, $bytes bytes (${core.disc.human(bytes)}), partition base ${hex(disc.volume.base, 8)}")
+    recomp.say(std.text.join(lines, "\n"))?
+}
+
+priv fn place(folder: str, path: str) -> str fails { core.Problem } {
+    core.disc.place(std.path.host_flavor(), folder, path) ?? fail core.Problem { why: "entry '$path' escapes the output directory" }
+}
+
+priv fn extract(disc: host.disc.Disc, folder: str, only: str, force: bool) needs { std.sys.Fs, std.sys.Stdio } fails { cli.Usage, core.Problem } {
+    let files = disc.files()?
+    if !only.is_empty() {
+        let wanted = std.text.lower(only.replace("\\", "/"))
+        while wanted.starts_with("/") { wanted = wanted[1..].clone() }
+        files.retain { file => std.text.lower(file.path) == wanted }
+        if files.is_empty() { fail cli.refuse("no such file in image: $only") }
+    }
+    host.files.make_folder(folder)?
+    if core.disc.same_without_case(files) is .Some((a, b)) && !host.files.has_case(folder)? {
+        fail core.Problem { why: "$a and $b differ only in the case of letters, and the disk of $folder cannot hold both" }
+    }
+    let root = host.files.absolute(folder)?
+    let written: u64 = 0
+    for i in 0..files.len() {
+        let file = files[i].clone()
+        let to = place(root, file.path)?
+        host.files.make_folder(host.files.parent(to))?
+        if force || host.files.size_behind(to)? != .Some(file.at.size) { written += disc.copy_out(file, to)? }
+        if (i + 1) % 200 == 0 || i + 1 == files.len() { recomp.say("  ${i + 1}/${files.len()} files, ${core.disc.human(written)} written")? }
+    }
+    recomp.say("extracted ${files.len()} files, $written bytes (${core.disc.human(written)}) to $folder")?
+    let xbe = place(root, "default.xbe")?
+    if host.files.size_behind(xbe)? is .Some(_) {
+        let bytes = host.files.read(xbe)?
+        let magic = bytes.view_of()[..std.num.min(4, bytes.len())]
+        recomp.say("default.xbe      ${bytes.len()} bytes, magic ${quoted(magic)}, sha1 ${std.enc.hex_str(std.crypto.sha1(bytes))}")?
+    }
+}
+
+priv fn quoted(bytes: [u8]) -> str {
+    let quote = if bytes.to_vec().contains('\'') && !bytes.to_vec().contains('"') { "\"" } else { "'" }
+    let out = "b$quote"
+    for b in bytes {
+        match b {
+            '\\' => out.push("\\\\"),
+            '\n' => out.push("\\n"),
+            '\r' => out.push("\\r"),
+            '\t' => out.push("\\t"),
+            '\'' if quote == "'" => out.push("\\'"),
+            _ if b >= 0x20 && b < 0x7F => out.push_byte(b),
+            _ => out.push("\\x${std.enc.hex_str([b])}"),
+        }
+    }
+    "$out$quote"
+}

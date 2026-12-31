@@ -1,0 +1,71 @@
+namespace host.package_file
+
+const ZIP_LIMITS: zip.Options = zip.Options { max_archive_bytes: 4000000000, max_entry_bytes: 2000000000, max_inflated_bytes: 8000000000, max_inflate_bytes: 2000000000 }
+const INFO_PLIST: str = "Info.plist"
+const CHUNK: u64 = 1048576
+
+priv fn is_named(path: str, name: str) -> bool { path == name || path.ends_with("/$name") }
+
+pub fn read(path: str) -> core.launcher_file.Package needs { std.sys.Fs } fails { core.Problem } {
+    let entries = if path.ends_with(".zip") { read_zip(path)? } else { read_tar(path)? }
+    let folder = host.files.parent(host.files.absolute(path)?)
+    let release: Vec<str> = []
+    for name in host.files.names(folder)? { if !(host.files.stat(std.path.join(folder, name))?.kind is .Dir) { release.push(name.clone()) } }
+    let name = std.path.file_name_in(std.path.host_flavor(), path) catch { NotFound { .. } => fail core.Problem { why: "$path is no file" } }
+    core.launcher_file.Package { entries, name, release }
+}
+
+priv fn read_zip(path: str) -> Map<str, core.launcher_file.Entry> needs { std.sys.Fs } fails { core.Problem } {
+    let out: Map<str, core.launcher_file.Entry> = Map.new()
+    let data = host.files.read(path)?
+    try {
+        let archive = zip.Archive.from_bytes_with(data, ZIP_LIMITS)?
+        let i: u64 = 0
+        for entry in archive.entries() {
+            let name = core.launcher_file.plain_path(entry.path)
+            if entry.path.ends_with("/") { out.insert(name, .Folder); i += 1; continue }
+            let bytes: Vec<u8> = if is_named(name, core.launcher_file.MANIFEST) || is_named(name, INFO_PLIST) { archive.bytes_at(i, ZIP_LIMITS)? } else { [] }
+            out.insert(name, .File { bytes, mode: entry.external_attrs >> 16 })
+            i += 1
+        }
+    } catch { _ => fail core.Problem { why: "$path is no .zip that can be read" } }
+    out
+}
+
+priv fn read_tar(path: str) -> Map<str, core.launcher_file.Entry> needs { std.sys.Fs } fails { core.Problem } {
+    let file = std.sys.Fs.open(path, .Read) catch { _ => fail core.Problem { why: "$path cannot be opened" } }
+    defer std.sys.Fs.close_quiet(move file)
+    try { tar_entries(file)? } catch { _ => fail core.Problem { why: "$path is no .tar.zst that can be read" } }
+}
+
+priv fn tar_entries(file: std.os.Fd) -> Map<str, core.launcher_file.Entry> needs { std.sys.Fs } fails { std.compress.zstd.Error, std.sys.IoError, tar.Error } {
+    let out: Map<str, core.launcher_file.Entry> = Map.new()
+    let unpacked = std.compress.zstd.Decoder.with_options(std.compress.zstd.DecodeOptions { max_out: std.u64.MAX })
+    let reader = tar.Reader.with_options(tar.Options.standard())
+    let (at, ended): (u64, bool) = (0, false)
+    let (name, bytes, keep): (str, Vec<u8>, bool) = ("", [], false)
+    while !ended {
+        let part = std.bytes.Bytes.new()
+        let read = std.sys.Fs.read_at(file, at, CHUNK, mut part)?
+        at += read
+        let plain: Vec<u8> = []
+        if read > 0 { unpacked.push(part, mut plain)? } else { unpacked.finish_reuse(mut plain)?; ended = true }
+        reader.push(plain)
+        if ended { reader.finish() }
+        loop {
+            match reader.next()? {
+                .Entry(header) => {
+                    name = core.launcher_file.plain_path(header.path)
+                    bytes = []
+                    keep = header.kind == .Regular && is_named(name, core.launcher_file.MANIFEST)
+                    out.insert(name.clone(), if header.kind == .Directory { .Folder } else { .File { bytes: [], mode: 0 } })
+                }
+                .Data { at, len } => { if keep { bytes.push_bytes(reader.buffer()[at..at + len]) } }
+                .EntryEnd => { if keep { out.insert(name.clone(), .File { bytes: bytes.clone(), mode: 0 }) } }
+                .NeedMore | .End => break,
+            }
+        }
+    }
+    reader.expect_end()?
+    out
+}

@@ -1,0 +1,409 @@
+namespace recomp.launcher_setup
+
+@derive(cli.Command)
+pub struct Options {
+    /// The program or the .app in an unpacked test copy. On macOS its quarantine mark goes before each start
+    @cli.Command(positional: true)
+    game: str
+    /// Run only these: first, second, kill-translate, kill-compile, kill-link, kill-update, two-at-once, wrong-disc, empty-file, cut-image, only-xbe, read-only (not on Windows), full-drive
+    @cli.Command(positional: true, value_name: "CASE")
+    cases: Vec<str>
+    /// The disc image of the game
+    disc: str
+    /// The disc image of another Xbox game, for wrong-disc
+    other: Option<str>
+    /// Where each case gets its data folder (default: a new temporary folder)
+    work: Option<str>
+    /// An empty drive of 1.1 to 2 GB for full-drive. On macOS the tool makes one
+    small_drive: Option<str>
+}
+
+const CASES: [str; 13] = [
+    "first", "second", "kill-translate", "kill-compile", "kill-link", "kill-update", "two-at-once", "wrong-disc", "empty-file", "cut-image", "only-xbe", "read-only", "full-drive",
+]
+const WATCHER: str = "read line; kill -KILL 0"
+const DATA_VARIABLE: str = "RECOMPLAUNCHER_DATA"
+const LEFT_AFTER_MS: u64 = 2000
+const LIMIT_S: u64 = 600
+const ROOM_LIMIT_S: u64 = 10
+const SECOND: u64 = 1000000000
+const MIB: u64 = 1048576
+const LARGEST_CUT: u64 = 3221225472
+
+priv fn problem(why: str) -> core.Problem { core.Problem { why: why.clone() } }
+
+priv fn is_windows() -> bool { std.os.target() is .Windows }
+
+priv fn library_ending() -> str { match std.os.target() { .Windows => ".dll", .MacOs => ".dylib", _ => ".so" } }
+
+priv fn processes(folder: str) -> Map<u64, str> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let query = "Get-CimInstance Win32_Process | % { \"$$($$_.ProcessId) $$($$_.CommandLine)\" }"
+    let words: Vec<str> = if is_windows() { ["powershell", "-NoProfile", "-Command", query] } else { ["ps", "-axww", "-o", "pid=,command="] }
+    let out: Map<u64, str> = Map.new()
+    for line in host.program.must(words, ".", [])?.lines() {
+        let two = std.text.split_once(line.trim(), " ") catch { NotFound { .. } => continue }
+        let text = if is_windows() { two.after.replace("\\", "/") } else { two.after.clone() }
+        if !text.contains(folder) && !text.contains(WATCHER) { continue }
+        out.insert(std.num.parse_u64(two.before) catch { std.Malformed { .. } => continue, std.Overflow { .. } => continue }, two.after.clone())
+    }
+    out
+}
+
+priv enum Then { Kill { after_ms: u64 }, Fill { file: str } }
+
+priv struct Run {
+    game: str
+    disc: str
+    data: Option<str>
+    by_variable: bool = false
+    at: str = ""
+    then: Option<Then> = .None
+}
+
+priv struct Done { exit: i64, lines: Vec<str>, stderr: str, seconds: f64, build: str, program: str }
+
+priv fn Done.last(d: Done) -> str { if d.lines.is_empty() { "" } else { d.lines[d.lines.len() - 1].clone() } }
+
+priv fn fill(path: str) needs { std.sys.Fs } fails { core.Problem } {
+    let file = std.sys.Fs.open(path, .Truncate) catch { std.sys.IoError { .. } => fail problem("$path cannot be written") }
+    defer std.sys.Fs.close_quiet(move file)
+    for size in [16 * MIB, 4096, 1] {
+        let part: Vec<u8> = Vec.filled(size, 0)
+        while (try std.sys.Fs.write_all(file, part)) is .Ok(_) {}
+    }
+}
+
+priv fn program_of(game: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if !game.ends_with(".app") { return game.clone() }
+    let name = core.app.executable(host.files.read("$game/Contents/Info.plist")?)?
+    if std.os.target() is .MacOs { let _ = host.program.must(["/usr/bin/xattr", "-dr", "com.apple.quarantine", game.clone()], ".", [])? }
+    "$game/Contents/MacOS/$name"
+}
+
+priv fn stop(pid: u64) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let words: Vec<str> = if is_windows() { ["taskkill", "/F", "/PID", "$pid"] } else { ["kill", "-KILL", "--", "-$pid"] }
+    let _ = host.program.run(words, ".", [])?
+}
+
+priv fn follow(mut child: std.sys.IoChild, run: Run) -> (i64, Vec<str>, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let pid = child.pid().to_u64()
+    let began = std.sys.Clock.now()
+    let (out, err) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let (lines, waits): (Vec<str>, bool) = ([], run.then.is_some())
+    let ended: Option<(i64, u64)> = .None
+    let (out_ended, err_ended) = (false, false)
+    loop {
+        if !out_ended {
+            let got = child.read_stdout_within(mut out, 10000000) catch { std.sys.IoError { kind: .TimedOut, .. } => 1, std.sys.IoError { .. } => fail problem("the output of the game cannot be read") }
+            out_ended = got == 0
+        }
+        if !err_ended {
+            let got = child.read_stderr_within(mut err, 0) catch { std.sys.IoError { kind: .TimedOut, .. } => 1, std.sys.IoError { .. } => fail problem("the errors of the game cannot be read") }
+            err_ended = got == 0
+        }
+        if out_ended && ended.is_none() { std.sys.Clock.sleep(std.time.millis(2)) }
+        let all = std.text.from_utf8_lossy(out).split("\n")
+        for i in lines.len()..all.len() - 1 {
+            let line = std.text.strip_suffix(all[i], "\r") ?? all[i].clone()
+            lines.push(line.clone())
+            if !waits || !core.launcher_setup.fits(line, run.at)? { continue }
+            waits = false
+            match run.then {
+                .Some(.Kill { after_ms }) => { std.sys.Clock.sleep(std.time.millis(after_ms.to_i64())); stop(pid)? }
+                .Some(.Fill(file)) => fill(file)?,
+                .None => {}
+            }
+        }
+        if ended is .Some((code, since)) {
+            if (out_ended && err_ended) || std.sys.Clock.now() - since > LEFT_AFTER_MS * SECOND / 1000 {
+                let rest = all[all.len() - 1]
+                if !rest.is_empty() { lines.push(rest.clone()) }
+                return (code, lines, std.text.from_utf8_lossy(err))
+            }
+            continue
+        }
+        let exit = child.try_wait() catch { std.sys.IoError { .. } => fail problem("the game is lost") }
+        ended = match exit { .Some(.Code(code)) => .Some((code.to_i64(), std.sys.Clock.now())), .Some(.Signal(number)) => .Some((-number.to_i64(), std.sys.Clock.now())), .Some(.Unknown) => .Some((-1, std.sys.Clock.now())), .None => .None }
+        if ended.is_none() && std.sys.Clock.now() - began > LIMIT_S * SECOND { stop(pid)? }
+    }
+}
+
+priv fn setup(run: Run) -> Done needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let program = program_of(run.game)?
+    let folder = host.files.parent(program)
+    let words: Vec<str> = [program.clone(), "--prepare", "--game", run.disc.clone()]
+    let env: Vec<(str, str)> = []
+    if run.data is .Some(data) { if run.by_variable { env.push((DATA_VARIABLE.clone(), data.clone())) } else { words.append_cloned(["--data", data.clone()].to_vec()) } }
+    let command = host.program.command(host.program.Call { words, folder: folder.clone(), env, unset: [DATA_VARIABLE.clone()] })?
+    // Without `detached`, a job object of Windows ends what the game leaves behind: https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true, detached: true }
+    let start = std.sys.Clock.now()
+    let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail problem("$program does not start") }
+    let followed = try follow(mut child, run)
+    host.program.leave(move child)
+    let (exit, lines, stderr) = followed?
+    let build = match run.data { .Some(data) => "$data/build", .None => folder }
+    Done { exit, lines, stderr, seconds: (std.sys.Clock.now() - start).to_f64() / SECOND.to_f64(), build, program }
+}
+
+priv struct Bench {
+    game: str
+    disc: str
+    other: Option<str>
+    work: str
+    small_drive: Option<str>
+    before: Vec<u64> = []
+    at_the_end: Option<Vec<u64>> = .None
+    compared: u64 = 0
+    faults: Vec<str> = []
+    open: str = ""
+    set_up: Option<str> = .None
+}
+
+priv fn Bench.check(mut b: Bench, ok: bool, fault: str) {
+    b.compared += 1
+    if !ok { b.faults.push(fault.clone()) }
+}
+
+priv fn listed(lines: Vec<str>) -> str { "[${std.text.join([ std.text.fmt_quoted(line) for line in lines ], ", ")}]" }
+
+priv fn seconds(d: Done) -> str { "${std.text.fmt_f64_fixed(d.seconds, 2)} s" }
+
+priv fn endings(folder: str, ending: str) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } { [name.clone() for name in host.files.names(folder)? if name.ends_with(ending)] }
+
+priv fn Bench.report(mut b: Bench, name: str, d: Done, code: i64) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    recomp.say("     $name: exit ${d.exit}, ${seconds(d)}, ${d.last()}")?
+    b.check(d.exit == code, "$name: exit code ${d.exit}, not $code")
+    let rest: Vec<str> = []
+    for i in 1..d.lines.len() { if !core.launcher_setup.is_progress(d.lines[i - 1])? { rest.push(d.lines[i - 1].clone()) } }
+    b.check(rest.is_empty(), "$name: other lines on stdout: ${listed(rest)}")
+    b.check(d.stderr.is_empty(), "$name: stderr has ${std.text.fmt_quoted(d.stderr)}")
+    b.check(!std.text.join(d.lines, "").contains("start the game"), "$name: it tells the player to start the game")
+    if code == 0 {
+        b.check(d.last().starts_with("progress 1.000 "), "$name: it did not finish")
+        b.check(!endings(d.build, "_built.txt")?.is_empty(), "$name: no stamp in ${d.build}")
+    }
+    if code == 2 { b.check(d.last().starts_with("wrong-input game ") && d.lines.len() == 1, "$name: it printed ${listed(d.lines)}") }
+}
+
+priv fn Bench.run(mut b: Bench, name: str, disc: str, data: str, code: i64) -> Done needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let done = setup(Run { game: b.game.clone(), disc: disc.clone(), data: .Some(data.clone()) })?
+    b.report(name, done, code)?
+    done
+}
+
+priv fn Bench.data(b: Bench, name: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let folder = "${b.work}/$name"
+    if host.files.is_taken(folder)? { fail problem("$folder is there already, so the case $name ran before") }
+    host.files.make_folder(folder)?
+    folder
+}
+
+priv fn Bench.first(mut b: Bench) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    if b.set_up is .Some(folder) { return folder.clone() }
+    let folder = b.data("first")?
+    b.set_up = .Some(folder.clone())
+    let _ = b.run("first setup", b.disc, folder, 0)?
+    folder
+}
+
+priv fn Bench.left_behind(b: Bench, folder: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { core.Problem } { b.last_seen(folder)?.0 }
+
+priv fn Bench.last_seen(b: Bench, folder: str) -> (str, Vec<u64>) needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let start = std.sys.Clock.now()
+    loop {
+        let all = processes(folder)?
+        let left = [ "$pid ${all.lookup(pid) ?? ""}" for pid in all.keys() if !b.before.contains(pid) ]
+        if left.is_empty() || std.sys.Clock.now() - start > LEFT_AFTER_MS * SECOND / 1000 { return (std.text.join(left, ", "), all.keys()) }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+}
+
+priv fn Bench.killed(mut b: Bench, name: str, at: str, stage: str, after_ms: u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let data = b.data(name)?
+    let done = setup(Run { game: b.game.clone(), disc: b.disc.clone(), data: .Some(data.clone()), at: at.clone(), then: .Some(.Kill { after_ms }) })?
+    recomp.say("     killed: exit ${done.exit}, ${seconds(done)}, ${done.last()}")?
+    b.check(done.exit != 0, "killed: it had finished before the kill")
+    b.check(done.last().contains(stage), "killed: not in the step ${std.text.fmt_quoted(stage)}: ${done.last()}")
+    let left = b.left_behind(data)?
+    b.check(left.is_empty(), "killed: still running: $left")
+    let _ = b.run("run after the kill", b.disc, data, 0)?
+}
+
+priv fn Bench.updated(b: Bench, data: str, install: str) -> (str, Option<str>) needs { std.sys.Fs } fails { core.Problem } {
+    if b.game.ends_with(".app") {
+        for stamp in endings("$data/build", "_built.txt")? {
+            let text = host.files.read_text("$data/build/$stamp")?
+            host.files.write("$data/build/$stamp", "${std.text.trim_end(text)} old")?
+        }
+        host.files.copy_folder(data, install, "")?
+        return (b.game.clone(), .Some(install.clone()))
+    }
+    let folder = host.files.parent(b.game)
+    let name = std.path.file_name_in(std.path.host_flavor(), b.game) catch { NotFound { .. } => fail problem("${b.game} is no program") }
+    for file in host.files.names(folder)? {
+        if file == name || file.ends_with(".dll") || file.ends_with(".so") || file.ends_with(".dylib") { host.files.copy_with_time("$folder/$file", "$install/$file")? }
+    }
+    host.files.copy_folder("$folder/compiler", "$install/compiler", "work")?
+    host.files.copy_folder("$data/build", install, "")?
+    host.files.copy_folder("$data/cache/work", "$install/compiler/work", "")?
+    host.files.append("$install/compiler/config/game.toml", "\n# update\n")?
+    ("$install/$name", .None)
+}
+
+priv fn Bench.kill_update(mut b: Bench) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let first = b.first()?
+    let data = "${b.work}/update-data"
+    host.files.copy_folder(first, data, "")?
+    let install = b.data("kill-update")?
+    let (game, second) = b.updated(data, install)?
+    for (label, folder) in [("with --data", Option<str>.Some(data)), ("without --data", second)] {
+        let by_variable = folder == .Some(install.clone())
+        let run = Run { game: game.clone(), disc: b.disc.clone(), data: folder.clone(), by_variable, at: "Linking", then: .Some(.Kill { after_ms: 0 }) }
+        let done = setup(run)?
+        recomp.say("     $label: exit ${done.exit}, ${done.last()}")?
+        b.check(done.exit != 0 && done.last().contains("Linking"), "$label: did not kill the link")
+        let left = b.left_behind(b.work)?
+        b.check(left.is_empty(), "$label: process left after kill")
+        b.check(endings(done.build, "_built.txt")?.is_empty(), "$label: stamp survived")
+        let stem = std.path.file_name_in(std.path.host_flavor(), done.program) ?? ""
+        let library = "${done.build}/${std.text.strip_suffix(stem, ".exe") ?? stem}${library_ending()}"
+        b.check(!host.files.is_taken(library)?, "$label: library survived")
+        let again = setup(Run { at: "", then: .None, ..run })?
+        b.report("retry $label", again, 0)?
+        b.check(again.last() == "progress 1.000 Ready to play", "$label: no rebuild")
+    }
+}
+
+priv fn beside(run: Run, vars: std.sys.EnvMap) -> Result<Done, core.Problem> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } { provide { std.sys.Env.Fixed(vars.clone()) } { try setup(run) } }
+
+priv fn Bench.two_at_once(mut b: Bench) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { core.Problem } {
+    let run = Run { game: b.game.clone(), disc: b.disc.clone(), data: .Some(b.data("two-at-once")?) }
+    let vars = std.sys.Env.snapshot()
+    let both = std.tasks.for_n_bounded(2, 2) { _ => beside(run, vars) }
+    for i in 0..2 { match both[i] { .Ok(done) => b.report("setup ${i + 1} of 2", done, 0)?, .Err(wrong) => fail problem(wrong.why) } }
+}
+
+priv fn Bench.wrong(mut b: Bench, name: str, disc: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let _ = b.run(name, disc, b.data(name)?, 2)?
+}
+
+priv fn Bench.cut_image(mut b: Bench) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let image = "${b.work}/cut.iso"
+    host.files.copy_start(b.disc, image, LARGEST_CUT)?
+    b.wrong("cut-image", image)?
+    host.files.remove_file(image)?
+}
+
+priv fn Bench.only_xbe(mut b: Bench) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let folder = b.data("disc-only-xbe")?
+    let work = "${b.first()?}/cache/work"
+    for name in host.files.names(work)? { if host.files.is_there("$work/$name/default.xbe")? { host.files.copy("$work/$name/default.xbe", "$folder/default.xbe")? } }
+    host.files.write("$folder/.DS_Store", "")?
+    b.wrong("only-xbe", folder)?
+}
+
+priv fn Bench.read_only(mut b: Bench) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    for (name, last) in [(".", ""), ("build", "build"), ("cache/work", "work"), ("logs", "logs")] {
+        let data = "${b.work}/read-only-$last"
+        let folder = if name == "." { data.clone() } else { "$data/$name" }
+        host.files.make_folder(folder)?
+        let _ = host.program.must(["chmod", "500", folder.clone()], ".", [])?
+        let done = b.run("read-only $name", b.disc, data, 6)?
+        b.check(done.last().ends_with(": $folder"), "it does not name $folder")
+        let _ = host.program.must(["chmod", "700", folder.clone()], ".", [])?
+    }
+}
+
+priv fn Bench.on_drive(mut b: Bench, drive: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let (filler, data) = ("$drive/filler", "$drive/data")
+    let done = setup(Run { game: b.game.clone(), disc: b.disc.clone(), data: .Some(data.clone()), at: "Compiling", then: .Some(.Fill(filler.clone())) })?
+    b.report("full drive", done, 5)?
+    b.check(host.files.is_there(filler)?, "full drive: the setup ended before the drive was filled")
+    host.files.remove_file(filler)?
+    match why_no_room(drive)? {
+        .None => { let _ = b.run("run with room again", b.disc, data, 0)? }
+        .Some(why) => b.open = "the drive took no byte within $ROOM_LIMIT_S s after the file that filled it was deleted, so the run with room again did not start: $why",
+    }
+    host.files.remove(data)?
+}
+
+priv fn why_no_room(drive: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    let (one_byte, began) = ("$drive/room", std.sys.Clock.now())
+    loop {
+        let wrote = try host.files.write(one_byte, "a")
+        host.files.remove_file(one_byte)?
+        let .Err(core.Problem { why }) = wrote else { return .None }
+        if std.sys.Clock.now() - began > ROOM_LIMIT_S * SECOND { return .Some(why.clone()) }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+priv fn Bench.full_drive(mut b: Bench) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    if b.small_drive is .Some(drive) { return b.on_drive(drive)? }
+    if !(std.os.target() is .MacOs) { b.check(false, "it needs --small-drive"); return }
+    let (image, folder) = ("${b.work}/small.sparseimage", "${b.work}/small")
+    let _ = host.program.must(["hdiutil", "create", "-size", "1300m", "-fs", "HFS+", "-type", "SPARSE", "-volname", "setup-cases", "-quiet", image.clone()], ".", [])?
+    let _ = host.program.must(["hdiutil", "attach", image, "-nobrowse", "-quiet", "-mountpoint", folder.clone()], ".", [])?
+    let done = try b.on_drive(folder)
+    let _ = host.program.must(["hdiutil", "detach", folder, "-force", "-quiet"], ".", [])?
+    done?
+}
+
+priv fn Bench.case(mut b: Bench, name: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { core.Problem } {
+    match name {
+        "first" => { let _ = b.first()? }
+        "second" => {
+            let done = b.run("second setup", b.disc, b.first()?, 0)?
+            b.check(done.lines == ["progress 1.000 Already built"], "second setup: it printed ${listed(done.lines)}")
+        }
+        "kill-translate" => b.killed(name, "Translating", "Translating", 200)?,
+        "kill-compile" => b.killed(name, ", file [2-4][0-9] of ", "Compiling", 0)?,
+        "kill-link" => b.killed(name, "Linking", "Linking", 0)?,
+        "kill-update" => b.kill_update()?,
+        "two-at-once" => b.two_at_once()?,
+        "wrong-disc" => match b.other.clone() { .Some(other) => b.wrong(name, other)?, .None => b.check(false, "it needs --other") },
+        "empty-file" => { host.files.write("${b.work}/empty.iso", "")?; b.wrong(name, "${b.work}/empty.iso")? }
+        "cut-image" => b.cut_image()?,
+        "only-xbe" => b.only_xbe()?,
+        "read-only" => b.read_only()?,
+        "full-drive" => b.full_drive()?,
+        _ => fail problem("no case $name"),
+    }
+}
+
+priv fn Bench.verdict(mut b: Bench, name: str) -> core.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    b.compared = 0
+    b.faults = []
+    b.open = ""
+    try {
+        let at_the_end = std.mem.replace(mut b.at_the_end, .None)
+        b.before = match at_the_end { .Some(pids) => pids.clone(), .None => processes(b.work)?.keys() }
+        b.case(name)?
+        let (left, pids) = b.last_seen(b.work)?
+        b.at_the_end = .Some(pids)
+        b.check(left.is_empty(), "still running: $left")
+    } catch { core.Problem { why } => b.check(false, why) }
+    if !b.faults.is_empty() { .Fail(std.text.join(b.faults, "; ")) } else if !b.open.is_empty() { .CouldNotJudge(b.open.clone()) } else { .passed(b.compared) }
+}
+
+priv fn new_folder(work: Option<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { core.Problem } {
+    let base = work ?? std.path.temp_base_of_in(std.path.host_flavor(), std.sys.Env.var_non_empty(if is_windows() { "TEMP" } else { "TMPDIR" }) ?? "")
+    let mark = std.enc.hex_str(std.sys.Random.bytes(4) catch { std.os.Errno { .. } => fail problem("the system gives no random bytes") })
+    let folder = std.path.join(base, "setup-cases-$mark")
+    host.files.make_folder(folder)?
+    host.files.absolute(folder)?
+}
+
+pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
+    let known = [name.clone() for name in CASES if !(is_windows() && name == "read-only")]
+    for name in options.cases { if !known.contains(name) { fail cli.refuse("no case `$name`. The cases are ${std.text.join(known, ", ")}") } }
+    let chosen = if options.cases.is_empty() { known } else { options.cases.clone() }
+    let other: Option<str> = match options.other { .Some(path) => .Some(host.files.absolute(path)?), .None => .None }
+    let small_drive: Option<str> = match options.small_drive { .Some(path) => .Some(host.files.absolute(path)?), .None => .None }
+    let work = new_folder(options.work)?
+    let bench = Bench { game: host.files.absolute(options.game)?, disc: host.files.absolute(options.disc)?, other, work: work.clone(), small_drive }
+    let lines = [core.Line { criterion: name.clone(), verdict: bench.verdict(name) } for name in chosen]
+    host.files.remove(work)?
+    core.Report.of(game.GAME.program, [core.Criterion { id: name.clone() } for name in chosen], lines)
+}

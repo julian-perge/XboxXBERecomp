@@ -27,16 +27,16 @@ This tool was originally created for porting [Tom Clancy's Splinter Cell: Double
 
 ## Game Setup
 
-1. Copy `templates/game` to a new repository and add this SDK as the submodule `sdk`: `git submodule add https://github.com/julian-perge/XboxXBERecomp.git sdk`. Its workflow then builds each pull request on Windows and Linux with a stand-in for the XBE, so GitHub needs no file of the game. Set `GAME_TITLE`, `GAME_XBE` and `GAME_EXE` at the top of `build.bat` and `build.sh` (`GAME_EXE` in `release.bat` too), and the target and xbe in `add_xbe_image` in `CMakeLists.txt`.
+1. Copy `templates/game` to a new repository and add this SDK as the submodule `sdk`: `git submodule add https://github.com/julian-perge/XboxXBERecomp.git sdk`. Its workflow then builds each pull request on Windows and Linux with a stand-in for the XBE, so GitHub needs no file of the game. Set `GAME_TITLE` and `GAME_EXE` at the top of `build.bat` and `build.sh` (`GAME_EXE` in `release.bat` too), and the target in `add_xbe_image` in `CMakeLists.txt`. The two build scripts only call `build.bat` and `build.sh` of the SDK, which expect the XBE as `assets/default.xbe`. A game that commits its `config/game.toml` sets `CONFIG_RULE` in `build.sh` to `keep`, so that a build never writes that file again.
 2. Put the game's XBE and its data folders in the `assets` folder. No game files, keys or generated code belong in any repository.
 3. Run `xbe_symbols`, which `build.bat` does on the first build:
    ```
    xbe_symbols assets\default.xbe sdk\xdk --library MyGame.dll --out config\game.toml
    ```
-   This prints the XBE's library versions, picks `xdk/<build>/signatures.toml` and finds the XDK functions and data the host replaces, then writes the config: `[xbe]` with a partition count and the code sections, the `layout.toml` include, `[symbols]` and `[data]`. Misses and ambiguous names are listed and left at 0, which become trapping stubs. It stops when no `signatures.toml` exists for the XBE's build.
+   This prints the XBE's library versions, picks `xdk/<build>/signatures.toml` and finds the XDK functions and data the host replaces, then writes the config: `[xbe]` with a partition count and the code sections, the `layout.toml` include, `[symbols]` and `[data]`. Misses and ambiguous names are listed and left at 0, which become trapping stubs. When no `signatures.toml` exists for the XBE's build, it takes the one of the nearest build and says so. That fills in most names. The build of the game still needs its own `xdk/<build>/layout.toml`.
 4. Fill in `app::kGame` in `src/common/game_info.cpp`: title, window name, log and settings file names, splash, the xbe to exe table, game options, and the hooks for loading, the window, drawing and the pads.
-5. Game hooks go in `src/game`. Define `X86_FUNC(sub_XXXXXXXX)` to replace a recompiled function, and call `__imp__sub_XXXXXXXX` to reach the original. `python sdk/tools/symbols/xbe2pe.py config/game.toml game.exe` writes a flat PE with the recompiled functions as exports for Ghidra.
-6. Run `build.bat`. One game repo can build several images, one config and `add_xbe_image` each; `--name` sets the config's `generated/<name>`, which is the folder argument of `add_xbe_image`.
+5. Game hooks go in `src/game`. Define `X86_FUNC(sub_XXXXXXXX)` to replace a recompiled function, and call `__imp__sub_XXXXXXXX` to reach the original. `blood run recomp.main -- xbe to-pe config/game.toml game.exe` writes a flat PE with the recompiled functions as exports for Ghidra. A run that stops at an indirect call to code without a function writes `icall-misses.txt` beside its log, and `blood run recomp.main -- config add-misses config/game.toml <that file>` adds the functions to `[functions]` of the config.
+6. Run `build.bat`. It builds with the clang of Visual Studio. When Visual Studio has none, it takes the first `clang++` on PATH that builds for `x86_64-pc-windows-msvc`, and passes over the one of MSYS2. It names the compiler with its version and path, and stops when that is older than the C++ library of Visual Studio wants. `build.sh` takes the `clang++` on PATH and names it in the same way. Both note the compiler in `built_with.txt` of the build folder. When the compiler, its version or its path is another one, or when the folder has no such note, every object is built again. The downloaded libraries, the settings and the saves in the folder stay. One game repo can build several images, one config and `add_xbe_image` each; `--name` sets the config's `generated/<name>`, which is the folder argument of `add_xbe_image`.
 
 ### Windows release from Linux
 
@@ -78,9 +78,29 @@ The tools move from Python and shell to one [Blood](https://github.com/anomalyco
 ```
 blood run recomp.main -- --help
 blood run recomp.main -- xbe stand-in ..
+blood run recomp.main -- disc extract <image> assets
 ```
 
-The second line writes `assets/<xbe>` of the game folder `..` as a stand-in, so that the game builds without the game. It never replaces a file that it did not write. The executable that comes out plays no other XBE.
+The second line writes `assets/<xbe>` of the game folder `..` as a stand-in, so that the game builds without the game. It never replaces a file that it did not write. The executable that comes out plays no other XBE. The third line writes the files of an Xbox disc image into `assets`. `disc info` and `disc list` show what is in the image.
+
+Three commands read the XBE of a game. Start them in the game folder:
+
+```
+blood run recomp.main -- xbe info assets/default.xbe
+blood run recomp.main -- xbe kernel assets/default.xbe
+blood run recomp.main -- xbe verify assets/default.xbe
+```
+
+`info` prints the header, the certificate, the sections, the libraries and the kernel imports, and writes them with `--json` or `--markdown`. `kernel` prints which of the imports the runtime of the SDK implements. `verify` checks the digest of each section and the signature of the header by Microsoft, and ends with 1 when one is wrong. Each ends with 1 for a file that is no whole XBE, and with 2 for a wrong command line.
+
+Two more commands take the config of the image, and find the XBE and the recompiled code where it says:
+
+```
+blood run recomp.main -- xbe to-pe config/game.toml game.exe
+blood run recomp.main -- config add-misses config/game.toml out/build/release/logs/icall-misses.txt
+```
+
+`xbe to-pe` writes the image at its addresses as a flat PE, with the recompiled functions and the names of the config as exports. `config add-misses` adds each target of the list that is in a code section to `[functions]`, and keeps the comments of the config. A second run adds nothing and ends with 0. Rebuild after it. Both end with 1 for a file that they cannot use, and with 2 for a wrong command line.
 
 A command that judges ends with a `VERDICT` line and one of these exit codes: 0 passed, 1 failed, 2 wrong command line, 3 could not be judged, 4 nothing ran.
 

@@ -1,39 +1,101 @@
-/// Starts other programs.
 namespace host.program
 
-/// A program that ended by itself, also with another exit code than 0.
+pub const RECORD_TO: str = "RECOMP_RECORD_TO"
+
 pub struct Ended { pub exit: u64, pub stdout: str, pub stderr: str }
 
-pub enum Start { Ended { ended: Ended }, NotStarted { why: str } }
+pub enum Start { Ended { ended: Ended }, NoExitCode { why: str } }
 
-/// Runs a program in a folder until it ends. `env` replaces variables of this program. Texts have `\n` at line ends.
-pub fn run(words: [str], folder: str, env: [(str, str)]) -> Start needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
-    // std.sys.argv_command drops stdout.
-    let command = std.sys.command(words[0])
-    for word in words[1..] { std.sys.arg(mut command, word) }
-    std.sys.in_dir(mut command, folder)
-    let patch = std.sys.EnvPatch.new()
-    for (name, value) in env {
+pub struct Call {
+    pub words: Vec<str>
+    pub folder: str = "."
+    pub env: Vec<(str, str)> = []
+    pub unset: Vec<str> = []
+    pub input: str = ""
+    pub limit_s: u64 = 0
+    pub stderr_into_stdout: bool = false
+}
+
+pub fn command(call: Call) -> std.sys.Command needs { std.sys.Env } fails { core.Problem } {
+    let command = std.sys.command(call.words[0])
+    for word in call.words[1..] { std.sys.arg(mut command, word) }
+    std.sys.in_dir(mut command, call.folder)
+    if call.limit_s > 0 { std.sys.timeout(mut command, call.limit_s * 1000000000) }
+    let patch = std.sys.EnvPatch.new().unset(RECORD_TO)
+    for name in call.unset { patch = patch.unset(name) }
+    for (name, value) in call.env {
         patch = patch.set(name, value) catch { std.Malformed { .. } => fail core.Problem { why: "$name is no variable" } }
     }
     provide { std.sys.Env.Overlay(move patch) } {
         command.env = .Some([ "$name=$value" for (name, value) in std.sys.Env.vars() if !name.is_empty() ])
     }
-    let out = std.sys.Process.run_status(command) catch {
-        std.sys.IoError { kind: .NotFound, .. } => return .NotStarted("${words[0]} is not on PATH"),
-        std.sys.IoError { .. } => return .NotStarted("${words[0]} does not start"),
+    if call.stderr_into_stdout { command.stderr = .MergeStdout }
+    command
+}
+
+priv fn finish(command: std.sys.Command, input: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    if input.is_empty() { return std.sys.Process.run_status(command)? }
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: command.stdout.clone(), stderr: command.stderr.clone(), own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options)?
+    child.write_all(input) catch { e => { std.sys.IoChild.abort(move child); fail e } }
+    std.sys.IoChild.close(move child)?
+}
+
+pub fn start(call: Call) -> Start needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let program = call.words[0]
+    let command = command(call)?
+    let out = finish(command, call.input) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .NoExitCode("$program is not on PATH"),
+        std.sys.IoError { kind: .TimedOut, .. } => return .NoExitCode("$program still ran after ${call.limit_s} s"),
+        std.sys.IoError { .. } => return .NoExitCode("$program does not start"),
     }
-    let .Code(code) = out.status else { return .NotStarted("${words[0]} was stopped by a signal") }
+    let .Code(code) = out.status else { return .NoExitCode("$program was stopped by a signal") }
     let (stdout, stderr) = (out.stdout.replace("\r\n", "\n"), out.stderr.replace("\r\n", "\n"))
     .Ended(Ended { exit: code.to_u64(), stdout, stderr })
 }
 
-/// Runs a program that must end with 0.
+pub fn run(words: [str], folder: str, env: [(str, str)]) -> Start needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    start(Call { words: words.to_vec(), folder: folder.clone(), env: env.to_vec() })?
+}
+
 pub fn must(words: [str], folder: str, env: [(str, str)]) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     let line = std.text.join(words.to_vec(), " ")
     match run(words, folder, env)? {
-        .NotStarted(why) => fail core.Problem { why: "$line: $why" },
+        .NoExitCode(why) => fail core.Problem { why: "$line: $why" },
         .Ended(e) if e.exit != 0 => fail core.Problem { why: "$line ended with ${e.exit}: ${e.stderr.trim()}" },
         .Ended(e) => e.stdout.clone(),
     }
+}
+
+pub fn in_background(call: Call, output: str) -> std.sys.IoChild needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let to_file = std.sys.Stream.File { path: output.clone(), append: true }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: to_file.clone(), stderr: to_file, own_group: true, reset_sigpipe: true, detached: true }
+    let command = command(call)?
+    std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail core.Problem { why: "${call.words[0]} does not start" } }
+}
+
+pub fn ended_with(mut child: std.sys.IoChild) -> Option<u64> fails { core.Problem } {
+    let ended = child.try_wait() catch { std.sys.IoError { .. } => fail core.Problem { why: "a program of this one is lost" } }
+    match ended { .Some(.Code(code)) => .Some(code.to_u64()), .Some(.Signal(number)) => .Some(128 + number.to_u64()), .Some(.Unknown) => .Some(1), .None => .None }
+}
+
+pub fn leave(move child: std.sys.IoChild) needs { std.sys.Process } {
+    match move std.sys.IoChild.detach(move child) { .Ok { .. } => {}, .Err { error } => { let std.sys.IoDetachError { child: stuck, .. } = move error; std.sys.IoChild.abort(move stuck) } }
+}
+
+pub fn instead(words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Process } fails { core.Problem } { instead_in(words, ".")? }
+
+pub fn instead_in(words: Vec<str>, folder: str) -> u8 needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let command = command(Call { words: words.clone(), folder: folder.clone() })?
+    let ended = try { std.sys.IoChild.wait(std.sys.spawn_io(command, options)?)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail core.Problem { why: "${words[0]} is not on PATH" },
+        std.sys.IoError { .. } => fail core.Problem { why: "${words[0]} does not start" },
+    }
+    match ended { .Code(code) => code, .Signal(number) => 128 + number, .Unknown => 1 }
+}
+
+pub fn stop_group(pid: u64) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let words: Vec<str> = if std.os.target() is .Windows { ["taskkill", "/PID", "$pid", "/T", "/F"] } else { ["kill", "-TERM", "--", "-$pid"] }
+    if start(Call { words })? is .NoExitCode(why) { fail core.Problem { why: why.clone() } }
 }

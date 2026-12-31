@@ -1,0 +1,308 @@
+namespace recomp.cases
+
+const LAUNCHER_COMMIT: str = "46de75f896a7a01d09c06525273aaf6850de6a05"
+const RULE_LINES: str = "a line for each rule, and the verdict line of every command"
+const RULES: [str; 13] = [
+    "recomplauncher.json", "schema", "start.args", "start.program", "release_file", "prepare.args", "prepare.program",
+    "prepare.done", "saves", "config", "folders", "exit_codes", "settings",
+]
+const UNREAD: str = "the manifest cannot be read"
+const UNFIT: str = "the manifest does not fit the schema"
+const NO_START: str = "the package has no program for the step start"
+const NO_PREPARE: str = "the package has no program for the step prepare"
+const DISC_WORD: str = "--game={input:game} is not there as one word"
+
+const NOT_FOUND: str = "{traceback} FileNotFoundError: [Errno 2] No such file or directory: "
+const CHECK_USAGE: str = "usage: check_file.py [-h] [--settings SETTINGS] package\n"
+const CHECK_TRY: str = "Usage: recomp launcher check-file [OPTIONS] <PACKAGE>\n\nFor more information, try '--help'.\n"
+const OLD_CHECK_HELP: str = """
+
+    Checks the recomplauncher.json in a release package of a game, a .zip or a .tar.zst.
+
+      uv run tools/launcher/check_file.py <package> [--settings settings.toml]
+
+    RecompLauncher skips a file that it cannot read, and the game then loses its setup page. The rules
+    are in README.md beside this script. The folder of the package holds every file of the release,
+    because the launcher picks one of them by name. --settings is a file that the game saved, and
+    every key of the manifest must be in it. The exit code is 0 when no rule is broken.
+
+    positional arguments:
+      package
+
+    options:
+      -h, --help           show this help message and exit
+      --settings SETTINGS
+
+    """
+const NEW_CHECK_HELP: str = """
+    Check the recomplauncher.json in a release package, a .zip or a .tar.zst
+
+    Usage: recomp launcher check-file [OPTIONS] <PACKAGE>
+
+    Arguments:
+      <PACKAGE>  The package, in a folder that holds every file of its release and nothing else
+
+    Options:
+          --settings <SETTINGS>  A settings.toml that the game saved. Every key of the manifest must be
+                                 in it
+      -h, --help                 Print help
+
+    """
+
+priv struct Broken { rule: str, old: Vec<str>, new: str }
+
+priv fn broken(rule: str, old: Vec<str>, new: str) -> Broken { Broken { rule: rule.clone(), old: old.clone(), new: new.clone() } }
+
+priv struct Open { rules: Vec<str>, why: str }
+
+priv struct Checked {
+    name: str
+    draft: str
+    package: Option<str> = .None
+    scene: Vec<str> = []
+    broken: Vec<Broken> = []
+    open: Vec<Open> = []
+    keys: Option<u64> = .None
+    exit_codes: Option<u64> = .None
+}
+
+priv fn package_of(draft: str) -> str {
+    match draft {
+        "bustinout-windows" => "SimsBustinOut-v0.1.0-jp.4-windows-x64.zip",
+        "bustinout-linux" => "SimsBustinOut-v0.1.0-jp.4-linux-x64.tar.zst",
+        "bustinout-macos" => "SimsBustinOut-v0.1.0-jp.4-macos-arm64.zip",
+        "urbz-windows" => "Urbz-v0.6.0-jp.3-windows-x64.zip",
+        "urbz-linux" => "Urbz-v0.6.0-jp.3-linux-x64.tar.zst",
+        _ => "Urbz-v0.6.0-jp.3-macos-arm64.zip",
+    }
+}
+
+priv fn count_of(rule: str, c: Checked) -> u64 {
+    match rule {
+        "saves" | "prepare.done" => 2,
+        "folders" => if c.draft.ends_with("-windows") { 4 } else { 3 },
+        "exit_codes" => c.exit_codes ?? if c.draft.ends_with("-macos") { 4 } else { 2 },
+        "settings" => c.keys ?? 0,
+        _ => 1,
+    }
+}
+
+priv fn report_of(c: Checked) -> str {
+    let package = c.package ?? package_of(c.draft)
+    let (out, passed, failed, open, not_run): (str, u64, u64, u64, u64) = ("", 0, 0, 0, 0)
+    for rule in RULES {
+        let line = "PASS $package $rule: ${count_of(rule, c)} compared"
+        if rule == "settings" && c.keys.is_none() { line = "NOT RUN $package $rule: no --settings file was given" }
+        for group in c.open { if group.rules.contains(rule) { line = "COULD NOT JUDGE $package $rule: ${group.why}" } }
+        for b in c.broken { if b.rule == rule { line = "FAIL $package $rule: ${b.new}" } }
+        if line.starts_with("PASS") { passed += 1 } else if line.starts_with("FAIL") { failed += 1 } else if line.starts_with("NOT") { not_run += 1 } else { open += 1 }
+        out.push("$line\n")
+    }
+    "${out}VERDICT ${if failed == 0 { "pass" } else { "fail" }}: $passed passed, $failed failed, $open could not be judged, $not_run not run\n"
+}
+
+priv fn old_report_of(c: Checked) -> str {
+    let lines: Vec<str> = []
+    for b in c.broken { for line in b.old { lines.push("FAIL $line") } }
+    if lines.is_empty() { "PASS ${c.package ?? package_of(c.draft)}\n" } else { "${std.text.join(lines, "\n")}\n" }
+}
+
+priv fn checked(c: Checked) -> core.compare.Case {
+    let through: Vec<str> = ["{stand_ins}", "pack", "{game}", c.draft.clone()]
+    if c.package is .Some(name) { through.push("--name=$name") }
+    through.append_cloned(c.scene)
+    through.push("--")
+    let words: Vec<str> = ["{game}/release/${c.package ?? package_of(c.draft)}"]
+    if c.keys.is_some() { words.append_cloned(["--settings", "{game}/bustinout-settings.toml"].to_vec()) }
+    core.compare.Case {
+        name: c.name.clone(), input: .Sdk("tests/launcher_file/cases"), through, old: old_check_file(words), new: new_check_file(words),
+        wanted: [differs(.Stdout, old_report_of(c), report_of(c), RULE_LINES)],
+    }
+}
+
+priv fn old_check_file(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["uv", "run", "--quiet", "--python", "3.15", "{sdk}/tools/launcher/check_file.py"]
+    out.append_cloned(words)
+    out
+}
+
+priv fn new_check_file(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["launcher", "check-file"]
+    out.append_cloned(words)
+    out
+}
+
+priv fn all_but(rules: Vec<str>) -> Vec<str> { [rule.clone() for rule in RULES if !rules.contains(rule)] }
+
+priv fn unread(name: str, draft: str, scene: Vec<str>, old: str, new: str) -> core.compare.Case {
+    checked(Checked { name: name.clone(), draft: draft.clone(), scene: scene.clone(), broken: [broken(RULES[0], ["recomplauncher.json: $old"], new)], open: [Open { rules: all_but([RULES[0].clone()]), why: UNREAD }] })
+}
+
+priv fn unfit(name: str, draft: str, scene: Vec<str>, old: Vec<str>, new: str) -> core.compare.Case {
+    checked(Checked { name: name.clone(), draft: draft.clone(), scene: scene.clone(), broken: [broken("schema", [ "schema: $line" for line in old ], new)], open: [Open { rules: all_but([RULES[0].clone(), "schema"]), why: UNFIT }] })
+}
+
+priv fn bad_app(name: str, scene: Vec<str>, old: str, new: str) -> core.compare.Case {
+    checked(Checked {
+        name: name.clone(), draft: "urbz-macos", scene: scene.clone(),
+        broken: [broken("start.program", ["start.program: $old"], new), broken("prepare.program", ["prepare.program: $old"], new)],
+        open: [Open { rules: ["release_file"], why: "the app of the step start is broken" }, Open { rules: ["prepare.done"], why: "the app of the step prepare is broken" }],
+    })
+}
+
+priv fn passing(draft: str) -> core.compare.Case { checked(Checked { name: draft.replace("-", "_"), draft: draft.clone() }) }
+
+pub fn launcher_check_file() -> core.compare.Tool {
+    let cases: Vec<core.compare.Case> = [ passing(draft) for draft in ["bustinout-windows", "bustinout-linux", "bustinout-macos", "urbz-windows", "urbz-linux", "urbz-macos"] ]
+    cases.append_cloned([
+        checked(Checked { name: "the_others_of_the_release_beside_it", draft: "urbz-linux", scene: ["--beside=urbz-windows", "--beside=urbz-macos", "--empty=SHA256SUMS.txt"] }),
+        checked(Checked { name: "saved_settings", draft: "bustinout-windows", keys: .Some(SAVED_KEYS) }),
+        checked(Checked {
+            name: "keys_that_the_game_did_not_save", draft: "bustinout-windows", keys: .Some(SAVED_KEYS),
+            scene: ["--edit=config.0.new.in_new=\"1\"", "--edit=settings.0.choices.0.set.in_choice=\"1\"", "--edit=settings.11.slider.key=\"in_slider\""],
+            broken: [broken("settings", [ "settings: the game did not save the key $key" for key in NEW_KEYS ], std.text.join([ "the game did not save the key $key" for key in NEW_KEYS ], "; "))],
+        }),
+        every_rule("every_rule_of_a_zip", "bustinout-windows"),
+        every_rule("every_rule_of_a_tarball", "urbz-linux"),
+        checked(Checked {
+            name: "no_such_program", draft: "urbz-windows", scene: ["--edit=start.program=[\"Other.exe\"]", "--edit=prepare.program=[\"Other.exe\"]"],
+            broken: [
+                broken("start.program", ["start.program: none of ['Other.exe'] is beside recomplauncher.json"], "none of Other.exe is beside recomplauncher.json"),
+                broken("prepare.program", ["prepare.program: none of ['Other.exe'] is beside recomplauncher.json"], "none of Other.exe is beside recomplauncher.json"),
+            ],
+            open: [Open { rules: ["release_file"], why: NO_START }, Open { rules: ["prepare.done"], why: NO_PREPARE }],
+        }),
+        unfit("schema_wrong_values", "bustinout-macos", [
+            "--edit=start.program=\"Urbz.exe\"", "--edit=prepare.colour=\"red\"", "--edit=config.0.format=\"yaml\"", "--edit=inputs.0.dumps.0.crc32=\"23f7bceZ\"",
+            "--edit=inputs.0.destination=\"/abs/../x\"", "--edit=start.env={\"1BAD\": \"x\"}", "--edit=inputs.0.formats.0.extensions=[\"iso\", \"iso\"]", "--edit=format=2",
+        ], [
+            "inputs/0/destination: '/abs/../x' does not match '^(?!/)(?!.*(?:{b}{b}{b}{b}|:|[{}]))(?!.*(?:^|/){b}{b}.{1,2}(?:/|$$))(?!.*//).+[^/]$$'",
+            "inputs/0/formats/0/extensions: ['iso', 'iso'] has non-unique elements",
+            "inputs/0/dumps/0/crc32: '23f7bceZ' does not match '^[0-9a-fA-F]{8}$$'",
+            "format: 1 was expected",
+            "start/program: 'Urbz.exe' is not of type 'array'",
+            "start/env: '1BAD' does not match '^[A-Za-z_][A-Za-z0-9_]{0,63}$$'",
+            "prepare: Additional properties are not allowed ('colour' was unexpected)",
+            "config/0/format: 'yaml' is not one of ['toml', 'ini', 'json']",
+        ], "format: 1 was expected; inputs/0/formats/0/extensions: it has an item twice; inputs/0/dumps/0/crc32: \"23f7bceZ\" does not match ^[0-9a-fA-F]{8}$$; inputs/0/destination: \"/abs/../x\" does not match ^(?!/)(?!.*(?:{b}{b}|:|[{}]))(?!.*(?:^|/){b}.{1,2}(?:/|$$))(?!.*//).+[^/]$$; start/program: \"Urbz.exe\" is not of type \"array\"; start/env: \"1BAD\" does not match ^[A-Za-z_][A-Za-z0-9_]{0,63}$$; prepare: the property 'colour' is not allowed; config/0/format: \"yaml\" is not one of [\"toml\",\"ini\",\"json\"]"),
+        unfit("schema_missing_members", "bustinout-linux", ["--edit=start.program", "--edit=inputs.0.formats", "--edit=settings.0={\"id\": \"a\", \"label\": \"A\"}"], [
+            "inputs/0: 'formats' is a required property",
+            "start: 'program' is a required property",
+            "settings/0: {'id': 'a', 'label': 'A'} is not valid under any of the given schemas",
+        ], "inputs/0: 'formats' is a required property; start: 'program' is a required property; settings/0: it fits none of [{\"required\":[\"choices\"]},{\"required\":[\"slider\"]},{\"required\":[\"bindings\"]}]"),
+        unfit("schema_role_other", "urbz-windows", ["--edit=inputs.0.role=\"other\"", "--edit=start.saves=[\"{data}/saves\"]"], [
+            "inputs/0: {'id': 'game', 'role': 'other', 'label': 'Your Xbox disc image (.iso) or extracted folder of The Urbz: Sims in the City, USA release (EA-096)', 'help': 'A full or a trimmed (XISO) .iso, or the folder with every file of the disc. Another region will not run.', 'formats': [{'type': 'file', 'extensions': ['iso', 'xiso']}, {'type': 'folder'}], 'check': {'file': 'urbz.bin', 'xdvdfs': 'urbz.bin'}, 'dumps': [{'name': 'USA', 'size': 7825162240, 'crc32': 'c9a01055'}]} should not be valid under {'anyOf': [{'required': ['check']}, {'required': ['dumps']}, {'required': ['extract']}, {'required': ['sha256']}, {'required': ['contains']}]}",
+            "start: Additional properties are not allowed ('saves' was unexpected)",
+        ], "inputs/0: it must not fit {\"anyOf\":[{\"required\":[\"check\"]},{\"required\":[\"dumps\"]},{\"required\":[\"extract\"]},{\"required\":[\"sha256\"]},{\"required\":[\"contains\"]}]}; start: the property 'saves' is not allowed"),
+
+        unread("no_manifest", "urbz-linux", ["--file=Urbz-linux-x64/recomplauncher.json"], "is not in the package", "it is not in the package"),
+        unread("manifest_in_another_folder", "urbz-windows", ["--file=recomplauncher.json", "--file=docs/recomplauncher.json={manifest}"], "lies at docs/recomplauncher.json, not beside the program", "it lies at docs/recomplauncher.json, not beside the program"),
+        unread("manifest_in_an_app", "urbz-macos", ["--file=recomplauncher.json", "--file=Urbz.app/recomplauncher.json={manifest}"], "lies at Urbz.app/recomplauncher.json, not beside the program", "it lies at Urbz.app/recomplauncher.json, not beside the program"),
+        unread("manifest_is_cut", "bustinout-linux", ["--write=cut"], "is not JSON in UTF-8: Expecting ',' delimiter: line 670 column 1 (char 14628)", "it is not JSON in UTF-8: at byte 14628 it needs `,` or `}`"),
+        unread("manifest_in_utf_16", "bustinout-macos", ["--write=utf-16"], "is not JSON in UTF-8: 'utf-8' codec can't decode byte 0xff in position 0: invalid start byte", "it is not JSON in UTF-8: byte 0 is not UTF-8"),
+        checked(Checked { name: "manifest_with_a_byte_order_mark", draft: "urbz-windows", scene: ["--write=mark"] }),
+        checked(Checked { name: "manifest_whose_first_format_is_wrong", draft: "urbz-windows", scene: ["--write=wrong-format-first"] }),
+        unfit("manifest_whose_last_format_is_wrong", "urbz-windows", ["--write=wrong-format-last"], ["format: 1 was expected"], "format: 1 was expected"),
+        checked(Checked {
+            name: "manifest_beside_the_folder_of_a_tarball", draft: "urbz-linux", scene: ["--file=Urbz-linux-x64/recomplauncher.json", "--file=recomplauncher.json={manifest}"],
+            broken: [
+                broken("start.program", ["start.program: none of ['Urbz'] is beside recomplauncher.json, but at Urbz-linux-x64/Urbz"], "none of Urbz is beside recomplauncher.json, but at Urbz-linux-x64/Urbz"),
+                broken("prepare.program", ["prepare.program: none of ['Urbz'] is beside recomplauncher.json, but at Urbz-linux-x64/Urbz"], "none of Urbz is beside recomplauncher.json, but at Urbz-linux-x64/Urbz"),
+            ],
+            open: [Open { rules: ["release_file"], why: NO_START }, Open { rules: ["prepare.done"], why: NO_PREPARE }],
+        }),
+
+        checked(Checked {
+            name: "another_program_in_the_app", draft: "urbz-macos",
+            scene: ["--file=$PLIST=${plist("The Game")}", "--file=Urbz.app/Contents/MacOS/The Game=program", "--edit=prepare.done=[\"{data}/build/The Game_built.txt\"]"],
+        }),
+        bad_app("app_without_a_list", ["--file=$PLIST"], "missing $PLIST", "missing $PLIST"),
+        bad_app("app_with_a_broken_list", ["--file=$PLIST=<plist>"], "cannot read Info.plist", "cannot read Info.plist"),
+        bad_app("app_without_a_name", ["--file=$PLIST=<plist><dict/></plist>"], NEEDS_A_NAME, NEEDS_A_NAME),
+        bad_app("app_whose_last_name_is_a_number", ["--file=$PLIST=${plist_of("$NAMED<string>Urbz</string>$NAMED<integer>1</integer>")}"], NEEDS_A_NAME, NEEDS_A_NAME),
+        bad_app("app_whose_last_name_is_empty", ["--file=$PLIST=${plist_of("$NAMED<string>Urbz</string>$NAMED<string/>")}"], NEEDS_A_NAME, NEEDS_A_NAME),
+        checked(Checked { name: "app_whose_first_name_is_a_number", draft: "urbz-macos", scene: ["--file=$PLIST=${plist_of("$NAMED<integer>1</integer>$NAMED<string>Urbz</string>")}"] }),
+        bad_app("app_with_a_key_without_a_value", ["--file=$PLIST=${plist_of("$NAMED$NAMED<string>Urbz</string>")}"], "cannot read Info.plist", "cannot read Info.plist"),
+        bad_app("app_whose_last_dictionary_is_empty", ["--file=$PLIST=<plist><dict>$NAMED<string>Urbz</string></dict><dict/></plist>"], NEEDS_A_NAME, NEEDS_A_NAME),
+        bad_app("app_with_a_path_for_a_name", ["--file=$PLIST=${plist("../Urbz")}"], NEEDS_A_NAME, NEEDS_A_NAME),
+        bad_app("app_with_the_name_of_no_file", ["--file=$PLIST=${plist("Other")}"], "missing regular file Urbz.app/Contents/MacOS/Other", "missing regular file Urbz.app/Contents/MacOS/Other"),
+        bad_app("app_whose_program_may_not_run", ["--mode=100644"], "$IN_APP is not executable", "$IN_APP is not executable"),
+        bad_app("app_whose_program_is_a_link", ["--mode=120777"], "missing regular file $IN_APP", "missing regular file $IN_APP"),
+        bad_app("app_that_is_a_file", ["--file=$PLIST", "--file=$IN_APP", "--file=Urbz.app=file"], "Urbz.app is not a folder", "Urbz.app is not a folder"),
+
+        other_file("two_files_that_fit", "bustinout-windows", .None, ["--empty=SimsBustinOut-win64-mingw.zip", "--empty=SimsBustinOut-windows-x64.zip"], "for windows the launcher takes SimsBustinOut-v0.1.0-jp.4-windows-x64.zip or SimsBustinOut-win64-mingw.zip or SimsBustinOut-windows-x64.zip"),
+        other_file("another_file_that_fits_better", "bustinout-windows", .Some("SimsBustinOut-windows.zip"), ["--empty=SimsBustinOut-windows-x64.zip"], "for windows the launcher takes SimsBustinOut-windows-x64.zip"),
+        other_file("no_file_that_fits", "urbz-linux", .Some("Urbz-arm64.tar.zst"), [], "for linux the launcher takes no file"),
+        core.compare.Case { start_in: .Game, ..called_check_file("no_such_package", [], ["none.zip"], [differs(.Stderr, "$NOT_FOUND'none.zip'\n", "none.zip: no such file or folder\n", NO_TRACEBACK)]) },
+        core.compare.Case { start_in: .Game, ..called_check_file("no_such_settings", [], ["release/${package_of("urbz-windows")}", "--settings", "none.toml"], [differs(.Stderr, "$NOT_FOUND'none.toml'\n", "none.toml: no such file or folder\n", NO_TRACEBACK)]) },
+        called_check_file("settings_are_broken", [text_file("bad.toml", "[bad")], ["{game}/release/${package_of("urbz-windows")}", "--settings={game}/bad.toml"], [differs(.Stderr, "{traceback} tomllib.TOMLDecodeError: Expected ']' at the end of a table declaration (at end of document)\n", "{game}/bad.toml:1: expected ']' to close the table header\n", NO_TRACEBACK)]),
+        called_check_file("settings_with_a_key_twice", [text_file("bad.toml", "a = \"x\"\na = 1\n")], ["{game}/release/${package_of("urbz-windows")}", "--settings={game}/bad.toml"], [differs(.Stderr, "{traceback} tomllib.TOMLDecodeError: Cannot overwrite a value (at line 2, column 6)\n", "{game}/bad.toml:2: duplicate key\n", NO_TRACEBACK)]),
+        called_check_file("a_broken_zip", [text_file("bad.zip", "no zip")], ["{game}/bad.zip"], [differs(.Stderr, "{traceback} zipfile.BadZipFile: File is not a zip file\n", "{game}/bad.zip is no .zip that can be read\n", NO_TRACEBACK)]),
+        called_check_file("a_broken_tarball", [text_file("bad.tar.zst", "no tar")], ["{game}/bad.tar.zst"], [differs(.Stderr, "{traceback} - method tar: ReadError('truncated header')\n", "{game}/bad.tar.zst is no .tar.zst that can be read\n", NO_TRACEBACK)]),
+        called_check_file("no_package", [], [], [differs(.Stderr, "${CHECK_USAGE}check_file.py: error: the following arguments are required: package\n", "error: the following required arguments were not provided:\n  <PACKAGE>\n\n$CHECK_TRY", OTHER_PARSER)]),
+        called_check_file("unknown_option", [], ["{game}/none.zip", "--nope"], [differs(.Stderr, "${CHECK_USAGE}check_file.py: error: unrecognized arguments: --nope\n", "error: unexpected argument '--nope' found\n\n  tip: to pass '--nope' as a value, use '-- --nope'\n\n$CHECK_TRY", OTHER_PARSER)]),
+        called_check_file("help", [], ["--help"], [differs(.Stdout, "$CHECK_USAGE$OLD_CHECK_HELP", NEW_CHECK_HELP, OTHER_PARSER)]),
+    ].to_vec())
+    let kept: Vec<(str, str, str)> = [
+        ("bustinout_real_windows", "bustinout-recomp/v0.1.0-jp.4", "bustinout-windows"), ("bustinout_real_linux", "bustinout-recomp/v0.1.0-jp.4", "bustinout-linux"), ("bustinout_real_macos", "bustinout-recomp/v0.1.0-jp.4", "bustinout-macos"),
+        ("urbz_real_windows", "urbz-recomp/v0.6.0-jp.3", "urbz-windows"), ("urbz_real_linux", "urbz-recomp/v0.6.0-jp.3", "urbz-linux"), ("urbz_real_macos", "urbz-recomp/v0.6.0-jp.3", "urbz-macos"),
+    ]
+    for (name, folder, draft) in kept { cases.push(real(name, folder, draft)) }
+    core.compare.Tool { name: "launcher_check_file", commit: LAUNCHER_COMMIT, cases }
+}
+
+priv fn real(name: str, folder: str, draft: str) -> core.compare.Case {
+    let words: Vec<str> = ["{game}/release/${package_of(draft)}"]
+    let c = Checked { name: name.clone(), draft: draft.clone(), exit_codes: .Some(4) }
+    core.compare.Case {
+        name: name.clone(), input: .Empty, files: [core.compare.File { path: "release/${package_of(draft)}", content: .Kept("$folder/${package_of(draft)}") }],
+        old: old_check_file(words), new: new_check_file(words), wanted: [differs(.Stdout, old_report_of(c), report_of(c), RULE_LINES)], timed: draft.ends_with("-linux"),
+    }
+}
+
+const SAVED_KEYS: u64 = 19
+const NEW_KEYS: [str; 3] = ["in_choice", "in_new", "in_slider"]
+const PLIST: str = "Urbz.app/Contents/Info.plist"
+const IN_APP: str = "Urbz.app/Contents/MacOS/Urbz"
+const NEEDS_A_NAME: str = "Info.plist needs a file name in CFBundleExecutable"
+
+const NAMED: str = "<key>CFBundleExecutable</key>"
+
+priv fn plist_of(entries: str) -> str { "<plist><dict>$entries</dict></plist>" }
+
+priv fn plist(executable: str) -> str { plist_of("$NAMED<string>$executable</string>") }
+
+priv fn other_file(name: str, draft: str, package: Option<str>, scene: Vec<str>, why: str) -> core.compare.Case {
+    checked(Checked { name: name.clone(), draft: draft.clone(), package: package.clone(), scene: scene.clone(), broken: [broken("release_file", ["release file: $why"], why)] })
+}
+
+priv fn text_file(path: str, text: str) -> core.compare.File { core.compare.File { path: path.clone(), content: .Text(text.clone()) } }
+
+priv fn called_check_file(name: str, files: Vec<core.compare.File>, words: Vec<str>, wanted: Vec<core.compare.Difference>) -> core.compare.Case {
+    core.compare.Case {
+        name: name.clone(), input: .Sdk("tests/launcher_file/cases"), files: files.clone(), through: ["{stand_ins}", "pack", "{game}", "urbz-windows", "--"],
+        old: old_check_file(words), new: new_check_file(words), wanted: wanted.clone(),
+    }
+}
+
+priv fn every_rule(name: str, draft: str) -> core.compare.Case {
+    let codes: Vec<str> = ["3", "5", "9", "126", "139", "0", "01"]
+    let exe = if draft.starts_with("urbz") { "Urbz" } else { "SimsBustinOut" }
+    checked(Checked {
+        name: name.clone(), draft: draft.clone(),
+        scene: [
+            "--edit=start.args=[\"--game\", \"{input:game}\"]", "--edit=prepare.args=[\"--prepare\", \"--game\", \"{input:game}\"]", "--edit=prepare.done=[\"{data}/build/game.txt\"]",
+            "--edit=saves=[\"{install}/saves\", \"{data}/../saves\", \"{data}\"]", "--edit=folders.logs=[{\"path\": \"{install}/logs\"}]", "--edit=config.0.file=[{\"path\": \"{install}/settings.toml\"}]",
+            "--edit=exit_codes={${std.text.join([ "\"$code\": \"A reason.\"" for code in codes ], ", ")}}",
+        ],
+        broken: [
+            broken("start.args", ["start.args: $DISC_WORD"], DISC_WORD),
+            broken("prepare.args", ["prepare.args: $DISC_WORD"], DISC_WORD),
+            broken("prepare.done", ["prepare.done: does not name {data}/build/${exe}_built.txt"], "it does not name {data}/build/${exe}_built.txt"),
+            broken("saves", [ "saves: $path is not below {data}" for path in ["{install}/saves", "{data}/../saves", "{data}"] ], std.text.join([ "$path is not below {data}" for path in ["{install}/saves", "{data}/../saves", "{data}"] ], "; ")),
+            broken("config", ["config: {install}/settings.toml is not below {data}"], "{install}/settings.toml is not below {data}"),
+            broken("folders", ["folders.logs: {install}/logs is not below {data}"], "logs: {install}/logs is not below {data}"),
+            broken("exit_codes", [ "exit_codes: $code is not allowed, use 1 to 125 without 3, 5 and 9" for code in codes ], std.text.join([ "$code is not allowed, use 1 to 125 without 3, 5 and 9" for code in codes ], "; ")),
+        ],
+    })
+}

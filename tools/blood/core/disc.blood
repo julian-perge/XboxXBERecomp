@@ -1,0 +1,106 @@
+namespace core.disc
+
+// These numbers are the ones of XDVDFS, the format of an Xbox disc: https://xboxdevwiki.net/XDVDFS
+pub const SECTOR: u64 = 2048
+pub const MAGIC: str = "MICROSOFT*XBOX*MEDIA"
+pub const DESCRIPTOR: u64 = 32
+pub const SECOND_MAGIC: u64 = 0x7EC
+pub const FOLDER: u8 = 0x10
+pub const ENTRY_HEAD: u64 = 14
+pub const BASES: [u64; 5] = [0, 0xFD90000, 0x18300000, 0x2080000, 0x1FB20000]
+
+@derive(Copy, Eq)
+pub struct Volume { pub base: u64, pub root: Table, pub time: u64 }
+
+@derive(Copy, Eq)
+pub struct Table { pub sector: u64, pub size: u64 }
+
+@derive(Eq)
+pub struct Entry {
+    pub path: str
+    pub at: Table
+    pub is_folder: bool
+}
+
+pub fn is_descriptor(sector: [u8]) -> bool {
+    sector.len() == SECTOR && std.bytes.eq(sector[..MAGIC.len()], MAGIC) && std.bytes.eq(sector[SECOND_MAGIC..SECOND_MAGIC + MAGIC.len()], MAGIC)
+}
+
+priv fn u32_at(b: [u8], at: u64) -> u64 { std.bytes.load_u32_le(b, at).to_u64() }
+
+pub fn Volume.of(base: u64, sector: [u8]) -> Volume fails { core.Problem } {
+    let root = Table { sector: u32_at(sector, 20), size: u32_at(sector, 24) }
+    if root.size % 4 != 0 { fail core.Problem { why: "root directory size ${root.size} is not 4-byte aligned" } }
+    Volume { base, root, time: std.bytes.load_u64_le(sector, 28) }
+}
+
+priv fn name_of(bytes: [u8]) -> str {
+    let out = ""
+    for b in bytes { std.text.push_char(mut out, std.text.Char(b.to_u32())) }
+    out
+}
+
+pub fn entries(table: [u8], sector: u64, folder: str) -> Vec<Entry> fails { core.Problem } {
+    let out: Vec<Entry> = []
+    let seen: Set<u64> = Set.new()
+    let todo: Vec<u64> = [0]
+    while !todo.is_empty() {
+        let at = (todo.pop() ?? 0) * 4
+        if !seen.insert(at) { continue }
+        if at + ENTRY_HEAD > table.len() { fail core.Problem { why: "directory entry at +$at runs past the table (sector $sector)" } }
+        let end = at + ENTRY_HEAD + table[at + 13].to_u64()
+        if end > table.len() { fail core.Problem { why: "directory entry name at +$at runs past the table (sector $sector)" } }
+        let name = name_of(table[at + ENTRY_HEAD..end])
+        if name != "" && name != "." && name != ".." {
+            out.push(Entry { path: "$folder$name", at: Table { sector: u32_at(table, at + 4), size: u32_at(table, at + 8) }, is_folder: table[at + 12] & FOLDER != 0 })
+        }
+        for link in [std.bytes.load_u16_le(table, at), std.bytes.load_u16_le(table, at + 2)] {
+            if link != 0 && link != 0xFFFF { todo.push(link.to_u64()) }
+        }
+    }
+    std.sort.sort_by_key(mut out) { e => e.path.clone() }
+    out
+}
+
+pub fn sort_files(mut files: Vec<Entry>) { std.sort.sort_by_key(mut files) { e => std.text.lower(e.path) } }
+
+pub fn human(bytes: u64) -> str {
+    if bytes < 1024 { return "$bytes B" }
+    let unit: u64 = 1024
+    for name in ["KiB", "MiB", "GiB"] {
+        if bytes / unit < 1024 || name == "GiB" {
+            let (tenths, rest) = (bytes * 10 / unit, bytes * 10 % unit)
+            if rest * 2 > unit || (rest * 2 == unit && tenths % 2 == 1) { tenths += 1 }
+            return "${tenths / 10}.${tenths % 10} $name"
+        }
+        unit *= 1024
+    }
+    "$bytes B"
+}
+
+pub fn place(flavor: std.path.PathFlavor, root: str, path: str) -> Option<str> {
+    let top = std.path.normalize_in(flavor, root)
+    let out = top.clone()
+    for part in path.split("/") {
+        if !part.is_empty() { out = std.path.join_in(flavor, out, part) }
+    }
+    let to = std.path.normalize_in(flavor, out)
+    if to == top || std.path.is_under_in(flavor, to, top) { .Some(to) } else { .None }
+}
+
+pub fn same_without_case(files: Vec<Entry>) -> Option<(str, str)> {
+    let first: Map<str, str> = Map.new()
+    for file in files {
+        let path = ""
+        for part in file.path.split("/") {
+            if !path.is_empty() { path.push("/") }
+            path.push(part)
+            let key = std.text.lower(path)
+            match first.get_cloned(key) {
+                .None => first.insert(key, path.clone()),
+                .Some(other) => if other != path { return .Some((other, path)) },
+            }
+        }
+    }
+    .None
+}

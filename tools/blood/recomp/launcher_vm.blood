@@ -1,0 +1,98 @@
+namespace recomp.launcher_vm
+
+/// The guest is the clone that the variable GUEST names
+@derive(cli.Command)
+pub enum Command {
+    /// End Setup Assistant on the first start of the clone
+    Assistant
+    /// Save a picture of the display of the guest
+    Shot {
+        /// The PNG to write
+        @cli.Command(positional: true)
+        png: Option<str>
+    }
+    /// Run a command in the guest
+    Sh {
+        @cli.Command(positional: true)
+        command: Option<str>
+    }
+    /// Start the local site and the launcher in the guest
+    Start
+    /// Drive the launcher in the guest, with the words of `launcher ctl` without the state folder
+    Rl {
+        @cli.Command(positional: true, trailing_var_arg: true)
+        words: Vec<str>
+    }
+    /// Quit the running game with the virtual controller
+    Quit {
+        /// bustinout or urbz
+        @cli.Command(positional: true)
+        game: Option<str>
+    }
+    /// Print the SHA-256 of each save file and of settings.toml
+    Hashes {
+        /// bustinout or urbz
+        @cli.Command(positional: true)
+        game: Option<str>
+    }
+}
+
+const PROGRAM: str = "/Users/Shared/share/recomp"
+const TEMPLATE: str = "macbase"
+const END_ASSISTANT: str = """
+
+                if [[ $$(stat -f %Su /dev/console) == root ]]; then
+                    echo "No user is logged in at the guest console yet. Wait for the desktop." >&2
+                    exit 1
+                fi
+                pattern="[M]acOS/Setup Assistant"
+                if pgrep -f "$$pattern" >/dev/null; then
+                    pkill -f "$$pattern" || exit 1
+                    sleep 1
+                    if pgrep -f "$$pattern" >/dev/null; then
+                        echo "Setup Assistant is still running" >&2
+                        exit 1
+                    fi
+                fi
+    """
+
+priv fn problem(why: str) -> core.Problem { core.Problem { why: why.clone() } }
+
+priv fn guest() -> str needs { std.sys.Env } fails { core.Problem } {
+    let .Some(name) = std.sys.Env.var_non_empty("GUEST") else { fail problem("Set GUEST to a running clone of $TEMPLATE") }
+    if name == TEMPLATE { fail problem("Use a clone, leave $TEMPLATE clean.") }
+    name
+}
+
+priv fn in_guest(guest: str, words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["limactl", "shell", "--workdir", "/", guest.clone()]
+    out.append_cloned(words)
+    out
+}
+
+priv fn lab(guest: str, command: str, words: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = [PROGRAM, "launcher", "lab", command.clone()]
+    all.append_cloned(words)
+    in_guest(guest, all)
+}
+
+priv fn game_word(game: Option<str>) -> Vec<str> { match game { .Some(name) => [name.clone()], .None => [] } }
+
+pub fn run(command: Command) -> u8 needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let guest = guest()?
+    host.program.instead(match command {
+        .Assistant => in_guest(guest, ["/bin/bash", "-c", std.text.trim_end(END_ASSISTANT)]),
+        .Shot(png) => {
+            let .Some(path) = png else { fail problem("Give a PNG path") }
+            ["limactl", "screenshot", guest, "--output", path.clone()]
+        }
+        .Sh(given) => {
+            let .Some(text) = given else { fail problem("Give a guest command") }
+            in_guest(guest, ["/bin/bash", "-c", text.clone()])
+        }
+        .Start => lab(guest, "start", []),
+        .Rl(words) => lab(guest, "rl", words),
+        .Quit(game) => lab(guest, "quit", game_word(game)),
+        .Hashes(game) => lab(guest, "hashes", game_word(game)),
+    })?
+}

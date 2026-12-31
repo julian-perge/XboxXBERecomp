@@ -1,0 +1,23 @@
+namespace live.own.window
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    live.cxx.cmake(mut place, "window", [])?
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = place.new_folder("work")?
+    let path = "$folder/settings.toml"
+    for launch in ["desktop", "bigpicture"] {
+        for mode in ["windowed", "fullscreen", "borderless"] {
+            host.files.write(path, "display_mode = \"$mode\"\nwidth = 851\nheight = 479\n")?
+            let done = place.ended(host.program.Call { words: [live.cxx.program(place, "host")], folder: folder.clone(), env: [("RECOMPLAUNCHER_MODE", launch.clone())] })?
+            let effective = if launch == "bigpicture" { "borderless" } else { mode }
+            let size = if effective == "borderless" { "desktop" } else { "851x479" }
+            c.that(done.exit == 0, "$launch, $mode: exit code ${done.exit}")
+            c.equal("$launch, $mode", done.stdout.trim(), "$effective $size")
+            let saved = live.own.settings.read(path)?
+            c.that(saved.get_str("display_mode") == .Some(mode.clone()), "$launch, $mode: the saved display_mode is another")
+            c.that(saved.get("render_percent") is .Some(_), "$launch, $mode: render_percent is not saved")
+        }
+    }
+}

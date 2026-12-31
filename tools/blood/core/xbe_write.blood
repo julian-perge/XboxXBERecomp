@@ -1,0 +1,59 @@
+namespace core.xbe_write
+
+pub const BASE: u64 = 0x10000
+pub const HEADER: u64 = 0x1000
+const RETAIL_ENTRY_KEY: u32 = 0xA8FC57AB
+const RETAIL_THUNK_KEY: u32 = 0x5B6D40B6
+const CERTIFICATE: u64 = 0x200
+const SECTION: u64 = 0x400
+const SECTION_NAME: u64 = 0x600
+const LIBRARY: u64 = 0x700
+
+pub struct Section {
+    pub name: str
+    pub at: u64 = 0x11000
+    pub flags: u64 = 6
+    pub data: Vec<u8>
+}
+
+pub struct Image {
+    pub section: Option<Section>
+    pub entry: u64 = 0x10000
+    pub thunk: u64 = 0x10000
+    pub title_id: u64 = 0
+    pub title: str = ""
+    pub xdk: Option<u64> = .None
+}
+
+priv fn put(mut b: std.bytes.Bytes, at: u64, words: [u64]) {
+    for i in 0..words.len() { b.put_u32_le(at + 4 * i, words[i].to_u32()) }
+}
+
+priv fn put_bytes(mut b: std.bytes.Bytes, at: u64, bytes: [u8]) { b.copy_from_slice(at, bytes, 0, bytes.len()) }
+
+pub fn build(image: Image, header: Vec<(u64, Vec<u8>)>) -> Vec<u8> {
+    let b = std.bytes.Bytes.from_vec(Vec.filled(HEADER, 0))
+    let end = if image.section is .Some(s) { s.at + s.data.len() - BASE } else { HEADER }
+    put_bytes(mut b, 0, b"XBEH")
+    put(mut b, 0x104, [BASE, HEADER, end, 0x178])
+    put(mut b, 0x118, [BASE + CERTIFICATE])
+    b.put_u32_le(0x128, image.entry.to_u32() ^ RETAIL_ENTRY_KEY)
+    b.put_u32_le(0x158, image.thunk.to_u32() ^ RETAIL_THUNK_KEY)
+    put(mut b, CERTIFICATE, [0x1D0])
+    put(mut b, CERTIFICATE + 8, [image.title_id])
+    for i in 0..image.title.len() { b.put_u16_le(CERTIFICATE + 12 + 2 * i, image.title.byte(i).to_u16()) }
+    if image.section is .Some(s) {
+        put(mut b, 0x11C, [1, BASE + SECTION])
+        put(mut b, SECTION, [s.flags, s.at, s.data.len(), HEADER, s.data.len(), BASE + SECTION_NAME])
+        put_bytes(mut b, SECTION_NAME, s.name)
+    }
+    if image.xdk is .Some(build) {
+        put(mut b, 0x160, [1, BASE + LIBRARY])
+        put_bytes(mut b, LIBRARY, "XAPILIB")
+        b.put_u16_le(LIBRARY + 8, 1)
+        b.put_u16_le(LIBRARY + 12, build.to_u16())
+    }
+    for (at, bytes) in header { put_bytes(mut b, at, bytes) }
+    if image.section is .Some(s) { b.push_bytes(s.data) }
+    b.into_vec()
+}

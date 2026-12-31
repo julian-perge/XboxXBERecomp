@@ -1,0 +1,142 @@
+namespace recomp.launcher_site
+
+@derive(cli.Command)
+pub struct Options {
+    /// The releases, as <owner>__<name>/<tag>/<files>. A tag folder can have a release.json, a project an entry.json
+    @cli.Command(positional: true)
+    folder: str
+    /// The port. 0 takes a free one
+    @cli.Command(default: "47820")
+    port: u16
+    /// The list of games to start from: none, live for the one of recomplauncher.com, or a file
+    @cli.Command(default: "none")
+    catalog: str
+}
+
+const LIVE: str = "https://recomplauncher.com/pc-catalog.json"
+const DETAILS: str = "release.json"
+const ENTRY: str = "entry.json"
+
+priv fn json_of(path: str) -> std.json.Value needs { std.sys.Fs } fails { core.Problem } {
+    let text = host.files.read_text(path)?
+    core.json.parse(text) catch { std.json.Bad { at, .. } => fail core.Problem { why: "$path is no JSON at byte $at" } }
+}
+
+priv fn base_catalog(source: str) -> std.json.Value needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let text = match source {
+        "none" => "{\"catalogVersion\": 1, \"platform\": \"pc\", \"apps\": []}",
+        "live" => host.program.must(["curl", "--silent", "--show-error", "--fail", "--location", "--max-time", "60", LIVE], ".", [])?,
+        path => return json_of(path)?,
+    }
+    core.json.parse(text) catch { std.json.Bad { at, .. } => fail core.Problem { why: "$LIVE is no JSON at byte $at" } }
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } { host.files.is_there(path)? && host.files.stat(path)?.kind is .Dir }
+
+priv fn digest(path: str, stat: std.sys.Stat, known: std.sync.Mutex<Map<str, str>>) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let key = "$path ${stat.len} ${stat.modified.ns}"
+    let there = known.with { mut all => all.lookup(key) }
+    if there is .Some(sha256) { return sha256.clone() }
+    let sha256 = std.enc.hex_str(std.crypto.sha256(host.files.read(path)?))
+    known.with { mut all => all.insert(key.clone(), sha256.clone()) }
+    sha256
+}
+
+priv fn releases(folder: str, known: std.sync.Mutex<Map<str, str>>) -> Vec<core.launcher_site.Release> needs { std.sys.Fs } fails { core.Problem } {
+    let out: Vec<core.launcher_site.Release> = []
+    for tag in host.files.names(folder)? {
+        let at = std.path.join(folder, tag)
+        if !is_folder(at)? { continue }
+        let files: Vec<core.launcher_site.File> = []
+        for name in host.files.names(at)? {
+            let path = std.path.join(at, name)
+            if name == DETAILS || is_folder(path)? { continue }
+            let stat = host.files.stat(path)?
+            files.push(core.launcher_site.File { name: name.clone(), size: stat.len, sha256: digest(path, stat, known)? })
+        }
+        let details = std.path.join(at, DETAILS)
+        out.push(core.launcher_site.Release { tag: tag.clone(), modified: host.files.stat(at)?.modified, files, details: if host.files.is_there(details)? { json_of(details)? } else { core.json.object([]) } })
+    }
+    out
+}
+
+priv fn json(status: u16, value: std.json.Value) -> http.Response { http.Response.text(status, core.json.spaced(value)).with_content_type("application/json") }
+
+priv fn part(path: str, range: Option<str>) -> http.Response needs { std.sys.Fs } fails { core.Problem } {
+    let all = host.files.read(path)?
+    let first = core.launcher_site.first_byte(range)
+    let kind = core.launcher_site.content_type(path)
+    if first == 0 { return http.Response.bytes(200, all).with_content_type(kind) }
+    if first >= all.len() { return http.Response.empty(416).with_header("Content-Range", "bytes */${all.len()}") }
+    http.Response.bytes(206, all[first..].to_vec()).with_content_type(kind).with_header("Content-Range", "bytes $first-${all.len() - 1}/${all.len()}")
+}
+
+priv fn decoded(text: str) -> str { let out = ""; try { std.url.decode_segment(text, mut out)? } catch { std.Malformed { .. } => return text.clone() }; out }
+
+priv fn repo(query: str) -> str {
+    for pair in query.split("&") { if pair.starts_with("repo=") { return decoded(pair.replace("repo=", "").replace("+", " ")) } }
+    ""
+}
+
+layer Site(folder: str, address: str, base: std.json.Value, known: std.sync.Mutex<Map<str, str>>): http.App needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {}
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let answer = try { answered(req, folder, address, base, known)? } catch { core.Problem { why } => { std.sys.Stdio.eprintln(why); http.Response.empty(500) } }
+        let query = std.text.from_utf8_lossy(req.query())
+        let now = std.sys.Clock.wall()
+        let local = std.time.format_civil(std.time.local(now) ?? std.time.utc(now), "%H:%M:%S")
+        std.sys.Stdio.write_out("$local \"${req.method().name()} ${std.text.from_utf8_lossy(req.path())}${if query.is_empty() { "" } else { "?$query" }} HTTP/1.1\" ${answer.status} -\n") ?? ()
+        answer
+    }
+}
+
+priv fn answered(req: http.Request, folder: str, address: str, base: std.json.Value, known: std.sync.Mutex<Map<str, str>>) -> http.Response needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    let path = std.text.from_utf8_lossy(req.path())
+    let nothing = json(404, core.json.object([]))
+    if req.method() != .Get && req.method() != .Head { return nothing }
+    if path == "/pc-catalog.json" || path == "/pc-catalog-web.json" {
+        let entries: Vec<(std.json.Value, Vec<std.json.Value>)> = []
+        for project in host.files.names(folder)? {
+            let file = std.path.join(folder, "$project/$ENTRY")
+            if !host.files.is_there(file)? { continue }
+            let entry = json_of(file)?
+            let own = (core.json.field(entry, "repo").as_str() ?? "").replace("/", "__")
+            entries.push((entry, core.launcher_site.releases(releases(std.path.join(folder, own), known)?, address, own)?))
+        }
+        return json(200, core.launcher_site.catalog(base, entries, std.sys.Clock.wall())?)
+    }
+    if path == "/api/gh.php" {
+        let project = repo(std.text.from_utf8_lossy(req.query())).replace("/", "__")
+        return json(200, core.launcher_site.listing(core.launcher_site.releases(releases(std.path.join(folder, project), known)?, address, project)?)?)
+    }
+    if path.starts_with("/files/") {
+        let wanted = std.path.join(folder, decoded(path[7..].clone()))
+        if !host.files.is_there(wanted)? { return nothing }
+        let real = host.files.absolute(wanted)?
+        if real.starts_with("$folder/") && !is_folder(real)? { return part(real, req.header("range"))? }
+    }
+    nothing
+}
+
+pub fn run(options: Options) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let folder = host.files.absolute(options.folder)?
+    let base = base_catalog(options.catalog)?
+    let known = std.sync.Mutex.new<Map<str, str>>(Map.new())
+    let served = try serve(options.port, folder, base, known)
+    let _ = std.sync.Mutex.into_inner<Map<str, str>>(move known)
+    served?
+}
+
+priv fn serve(port: u16, folder: str, base: std.json.Value, known: std.sync.Mutex<Map<str, str>>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { core.Problem } {
+    try {
+        let listener = http.listen_on(http.LOOPBACK, port)?
+        defer std.sys.Net.close_quiet(move listener)
+        let address = "http://127.0.0.1:${std.sys.Net.local_port(listener)?}"
+        recomp.say(address)?
+        provide { Site(folder, address, base, known) } { http.serve_on(listener, http.ServeOptions {}) { _ => http.TickAction.Continue }? }
+    } catch {
+        core.Problem { why } => fail core.Problem { why: why.clone() },
+        _ => fail core.Problem { why: "no site on port $port: another program may have it" },
+    }
+}

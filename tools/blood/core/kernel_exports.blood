@@ -1,0 +1,80 @@
+namespace core.kernel_exports
+
+pub struct Export { kind: str, name: str }
+
+const NAMES: str = r"(?s)kNames\[\]\s*=\s*\{(.*?)\n\};"
+const NAME: str = "nullptr|\"([^\"]*)\""
+const REGISTRATION: str = r"\bKERNEL_(EXPORT|FASTCALL|DATA)\s*\(\s*(0x[0-9A-Fa-f]+|\d+)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)"
+const DIRECT: str = "\\bRegister(Export|Data)\\s*\\(\\s*(0x[0-9A-Fa-f]+|\\d+)\\s*,\\s*\"([^\"\\\\]+)\""
+
+priv fn pattern(text: str) -> regex.Matcher fails { core.Problem } {
+    regex.Matcher.compile(text, regex.CompileOptions {}) catch { regex.Refused { .. } => fail core.Problem { why: "the pattern $text does not compile" } }
+}
+
+pub fn names(source: str) -> Map<u64, str> fails { core.Problem } {
+    let out: Map<u64, str> = Map.new()
+    let .Some(table) = pattern(NAMES)?.captures(source) else { return out }
+    let body = table.text(source, 1) ?? ""
+    let entries = pattern(NAME)?.captures_all(body)
+    for i in 0..entries.len() { if entries[i].text(body, 1) is .Some(name) { out.insert(i, name) } }
+    out
+}
+
+priv fn ordinal(text: str) -> u64 fails { core.Problem } { core.xbe_config.number(.Int(core.xbe_config.address(text)?), text)? }
+
+pub fn add(mut found: Map<u64, Export>, source: str) fails { core.Problem } {
+    for (text, macros) in [(REGISTRATION, true), (DIRECT, false)] {
+        for call in pattern(text)?.captures_all(source) {
+            let part: Vec<str> = [call.text(source, i) ?? "" for i in 1..=3]
+            if macros && (part[2] == "ord" || part[2] == "name") { continue }
+            let at = ordinal(part[1])?
+            if macros || !found.contains(at) { found.insert(at, Export { kind: std.text.ascii_lower_str(part[0]), name: part[2].clone() }) }
+        }
+    }
+}
+
+priv struct Row { ordinal: u64, name: str, export: Option<Export> }
+
+pub struct Coverage { priv rows: Vec<Row>, priv registered: u64 }
+
+pub fn Coverage.of(x: core.xbe.Xbe, names: Map<u64, str>, exports: Map<u64, Export>) -> Coverage {
+    let rows = [Row { ordinal: i.ordinal, name: names.get(i.ordinal) ?? "?", export: exports.get_cloned(i.ordinal) } for i in x.imports]
+    std.sort.sort_by_key(mut rows) { row => row.ordinal }
+    Coverage { rows, registered: exports.len() }
+}
+
+priv fn missing(c: Coverage) -> Vec<Row> { [row.clone() for row in c.rows if row.export.is_none()] }
+
+pub fn Coverage.text(c: Coverage, xbe: str) -> str {
+    let missing = missing(c)
+    let out = """
+        $xbe: ${c.rows.len()} kernel imports
+          implemented by the SDK runtime: ${c.rows.len() - missing.len()}
+          not implemented (traps if called): ${missing.len()}
+
+        """
+    for row in missing { out.push("    ${core.xbe_info.right("${row.ordinal}", 4)}  ${row.name}\n") }
+    out.push("  SDK registers ${c.registered} exports in total\n")
+    out
+}
+
+pub fn Coverage.markdown(c: Coverage, xbe: str) -> str {
+    let missing = missing(c).len()
+    let out = """
+        # Kernel import coverage
+
+        `$xbe` imports ${c.rows.len()} xboxkrnl ordinals. The SDK runtime registers ${c.registered} exports; ${c.rows.len() - missing} of this game's imports are covered, $missing are not.
+
+        An uncovered import logs `boot: kernel import <n> (<name>) has no implementation` at boot
+        and traps the first time the game calls it.
+
+        | Ordinal | Export | SDK |
+        | --- | --- | --- |
+
+        """
+    for row in c.rows {
+        let cell = if row.export is .Some(e) { "`${e.kind}` ${e.name}" } else { "not implemented" }
+        out.push("| ${row.ordinal} | `${row.name}` | $cell |\n")
+    }
+    out
+}

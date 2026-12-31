@@ -1,0 +1,61 @@
+namespace recomp.facts
+
+@derive(cli.Command, Copy)
+pub struct Options {
+    /// Fail when a place says something else than tools/game. This is the default
+    check: bool
+    /// Write what tools/game says into each place first
+    write: bool
+}
+
+const NO_XBE: str = "needs the XBE of the game in assets"
+const NO_LIMITS: str = "this game has no limits"
+
+priv fn files(places: Vec<values.Place>) -> Vec<str> {
+    let out: Vec<str> = []
+    for place in places { if !out.contains(place.file) { out.push(place.file.clone()) } }
+    out
+}
+
+priv fn in_file(folder: str, file: str, write: bool) -> core.Verdict needs { std.sys.Fs } fails { core.Problem } {
+    let path = std.path.join(folder, file)
+    let places = [place.clone() for place in game.GAME.places if place.file == file]
+    let raw = host.files.read_text(path)?
+    let has_windows_lines = raw.contains("\r\n")
+    let content = raw.replace("\r\n", "\n")
+    if write {
+        let changed = core.facts.written(file, places, content)?
+        if changed != content {
+            host.files.write(path, if has_windows_lines { changed.replace("\n", "\r\n") } else { changed.clone() })?
+            content = changed
+        }
+    }
+    core.facts.check(file, places, content)?.verdict()
+}
+
+priv fn xbe(folder: str) -> core.Verdict needs { std.sys.Fs } fails { core.Problem } {
+    let path = std.path.join(folder, "assets/default.xbe")
+    if !host.files.is_taken(path)? { return .NotRun(NO_XBE) }
+    let file = host.files.read(path)?
+    if core.stand_in.is_stand_in(file) { return .NotRun(NO_XBE) }
+    core.facts.hashes(game.GAME.xbe, file).verdict()
+}
+
+pub fn run(options: Options) -> core.Report needs { std.sys.Fs } fails { cli.Usage, core.Problem } {
+    if options.check && options.write { fail cli.refuse("`--check` changes no file, so it cannot go with `--write`") }
+    let folder = host.sdk.game_folder()?
+    let criteria: Vec<core.Criterion> = []
+    let lines: Vec<core.Line> = []
+    let files = files(game.GAME.places)
+    if files.is_empty() { criteria.push(core.Criterion { id: "facts.places" }); lines.push(core.Line { criterion: "facts.places", verdict: core.Verdict.passed(0) }) }
+    for file in files {
+        criteria.push(core.Criterion { id: "facts.$file" })
+        lines.push(core.Line { criterion: "facts.$file", verdict: in_file(folder, file, options.write) catch { core.Problem { why } => .Fail(why.clone()) } })
+    }
+    criteria.push(core.Criterion { id: "facts.xbe", may_skip: .Some(NO_XBE) })
+    lines.push(core.Line { criterion: "facts.xbe", verdict: xbe(folder) catch { core.Problem { why } => .Fail(why.clone()) } })
+    let limits = game.GAME.limits
+    criteria.push(core.Criterion { id: "facts.limits", may_skip: if limits.is_empty() { .Some(NO_LIMITS) } else { .None } })
+    lines.push(core.Line { criterion: "facts.limits", verdict: if limits.is_empty() { .NotRun(NO_LIMITS) } else { core.facts.quotes(limits).verdict() } })
+    core.Report.of(game.GAME.program, criteria, lines)
+}

@@ -1,0 +1,86 @@
+namespace stand_ins
+
+/// Sets the scene for a tool of the tests
+@derive(cli.Command)
+pub enum Command {
+    /// Put the package of a release in a folder, then run a command
+    Pack(stand_ins.pack.Options)
+    /// Run a command beside a launcher that gives answers from a list
+    Launcher(stand_ins.launcher.Options)
+    /// Run a server, ask it for some addresses, and stop it
+    Visit(stand_ins.visit.Options)
+    /// Run a command beside a game that has only a setup step
+    Setup(stand_ins.setup.Options)
+    /// Open a file as soon as it is there, and close it some milliseconds after it is deleted
+    HoldOpen {
+        @cli.Command(positional: true)
+        file: str
+        @cli.Command(positional: true)
+        after_the_delete_ms: u64
+    }
+    /// Run a command as in a clean macOS guest, with stand-ins for limactl, hdiutil, pgrep and the launcher
+    Guest(stand_ins.guest.Options)
+}
+
+priv fn run(command: Command) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    match command {
+        .Pack(options) => stand_ins.pack.run(options)?,
+        .Launcher(options) => stand_ins.launcher.run(options)?,
+        .Visit(options) => stand_ins.visit.run(options)?,
+        .Setup(options) => stand_ins.setup.run(options)?,
+        .HoldOpen { file, after_the_delete_ms } => stand_ins.setup.hold_open(file, after_the_delete_ms)?,
+        .Guest(options) => stand_ins.guest.run(options)?,
+    }
+}
+
+pub fn say(text: str) needs { std.sys.Stdio } fails { core.Problem } {
+    std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => fail core.Problem { why: "the output cannot be written" } }
+}
+
+pub fn passed_on(call: host.program.Call, plain: (str) -> str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    if call.words.is_empty() { fail core.Problem { why: "no command to run" } }
+    match host.program.start(call)? {
+        .NoExitCode(why) => fail core.Problem { why: why.clone() },
+        .Ended(ended) => {
+            std.sys.Stdio.write_err_bytes(plain(ended.stderr)) catch { std.sys.IoError { .. } => fail core.Problem { why: "stderr cannot be written" } }
+            say(plain(ended.stdout))?
+            ended.exit.to_u8()
+        }
+    }
+}
+
+pub fn copy_as(path: str) needs { std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let own = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail core.Problem { why: "this program does not know its own path" } }
+    host.files.copy(own, path)?
+}
+
+pub fn start_again(words: Vec<str>) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let own = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail core.Problem { why: "this program does not know its own path" } }
+    let all: Vec<str> = [own]
+    all.append_cloned(words)
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let command = host.program.command(host.program.Call { words: all })?
+    host.program.leave(std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail core.Problem { why: "this program does not start again" } })
+}
+
+const BROKEN_SCENE: u8 = 99
+
+priv fn own_name() -> str needs { std.sys.Process } {
+    let path = std.sys.Process.self_path() catch { std.sys.IoError { .. } => return "" }
+    let name = std.path.file_name_in(std.path.host_flavor(), path) ?? ""
+    std.text.strip_suffix(name, ".exe") ?? name
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    try {
+        let name = own_name()
+        if name == stand_ins.launcher.NAME { return stand_ins.launcher.serve()? }
+        if stand_ins.guest.TOOLS.to_vec().contains(name) { return stand_ins.guest.tool(name)? }
+        if name == stand_ins.game.NAME && !std.os.args().is_empty() { return provide { std.os.Libc } { stand_ins.game.prepare()? } }
+        if stand_ins.guest.GAMES.to_vec().contains(name) { return stand_ins.guest.play()? }
+        run(cli.parse_versioned<Command>("stand_ins", "", std.os.args())?)?
+    } catch {
+        core.Problem { why } => { std.sys.Stdio.eprintln("the scene is broken: $why"); BROKEN_SCENE }
+        usage => { let _ = cli.report(usage); BROKEN_SCENE }
+    }
+}

@@ -1,0 +1,135 @@
+namespace stand_ins.game
+
+pub const NAME: str = "Urbz"
+pub const FAULT: str = "STAND_IN_FAULT"
+pub const LOCK_WHILE_IT_STAYS: str = "STAND_IN_LOCK"
+pub const FILLER: str = "filler"
+const KILLED: str = "killed-once"
+const LONG_S: i64 = 60
+
+priv fn progress(done: str, what: str) needs { std.sys.Stdio } fails { core.Problem } { stand_ins.say("progress $done $what\n")? }
+
+priv fn option(words: Vec<str>, name: str) -> Option<str> {
+    for i in 1..words.len() { if words[i - 1] == name { return .Some(words[i].clone()) } }
+    .None
+}
+
+priv fn why_no_disc(disc: str) -> Option<str> needs { std.sys.Fs } fails { core.Problem } {
+    if host.files.stat(disc)?.kind is .Dir { return .Some("This folder has only default.xbe. Choose the folder with all files of the disc.") }
+    if host.files.stat(disc)?.len == 0 { return .Some("This file is no Xbox disc image.") }
+    let name = std.path.file_name_in(std.path.host_flavor(), disc) ?? ""
+    match name { "cut.iso" => .Some("This disc image is cut short."), "other.iso" => .Some("This disc is \"Another Game\"."), _ => .None }
+}
+
+priv fn blocked(folders: Vec<str>) -> Option<str> needs { std.sys.Clock, std.sys.Fs } {
+    for folder in folders {
+        if (try host.files.write(std.path.join(folder, ".probe-${std.sys.Clock.now()}"), "a")) is .Err(_) { return .Some(folder.clone()) }
+    }
+    .None
+}
+
+const NO_SPACE_LEFT: i32 = 28
+
+priv fn wait_until_a_deleted_file_gives_its_space_back(folder: str) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    let probe = std.path.join(folder, ".space-${std.sys.Clock.now()}")
+    for _ in 0..LONG_S * 20 {
+        let wrote = try std.sys.write_text(probe, "a")
+        host.files.remove_file(probe)?
+        if !(wrote is .Err(std.sys.IoError { kind: .Other { code }, .. }) && code == NO_SPACE_LEFT) { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+priv struct Step { done: str, what: str, killed_in: str = "no case" }
+
+priv fn step(s: Step, data: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let mark = std.path.join(data, KILLED)
+    let stays = data.contains(s.killed_in) && !host.files.is_there(mark)?
+    if stays { host.files.write(mark, "")? }
+    progress(s.done, s.what)?
+    if stays { std.sys.Clock.sleep(std.time.seconds(LONG_S)) }
+}
+
+priv fn is_full(data: str) -> bool needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    let filler = std.path.join(host.files.parent(data), FILLER)
+    let part: Vec<u8> = Vec.filled(65536, 1)
+    let rounds: u64 = if data.replace("\\", "/").ends_with("/data") { 200 } else { 0 }
+    for _ in 0..rounds {
+        if host.files.is_there(filler)? { while (try host.files.append(std.path.join(data, "build/part"), part)) is .Ok(_) { std.sys.Clock.sleep(std.time.millis(5)) }; return true }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    false
+}
+
+priv fn stay_behind(data: str) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    for _ in 0..LONG_S * 20 {
+        if !host.files.is_there(data)? { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+priv fn stay_behind_with_a_lock_until_the_end(data: str) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let .Some(path) = std.sys.Env.var_non_empty(LOCK_WHILE_IT_STAYS) else { fail core.Problem { why: "no $LOCK_WHILE_IT_STAYS" } }
+    let lock = std.sys.Fs.lock_path(path) catch { std.sys.IoError { .. } => fail core.Problem { why: "no lock at $path" } }
+    defer std.sys.Fs.Lock.release(move lock)
+    stay_behind(data)?
+    std.os.exit(0)
+    0
+}
+
+pub fn prepare() -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let words = std.os.args()
+    let fault = std.sys.Env.var_non_empty(FAULT) ?? ""
+    if words[0] == "stay-behind" { return stay_behind_with_a_lock_until_the_end(words[1])? }
+    let .Some(disc) = option(words, "--game") else { stand_ins.say("wrong-input game No disc was chosen.\n")?; return 2 }
+    if why_no_disc(disc)? is .Some(why) { stand_ins.say("wrong-input game $why\n")?; return if fault == "wrong-code" { 7 } else { 2 } }
+
+    let program = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail core.Problem { why: "no path of its own" } }
+    let own = host.files.parent(program)
+    if host.files.absolute(".")? != host.files.absolute(own)? { stand_ins.say("The setup starts outside the folder of its program.\n")?; return 1 }
+    let given = option(words, "--data")
+    if given.is_none() { given = std.sys.Env.var_non_empty("RECOMPLAUNCHER_DATA") }
+    let at = match given {
+        .Some(folder) => Place { data: folder.clone(), build: "$folder/build", work: "$folder/cache/work" },
+        .None => Place { data: own.clone(), build: own.clone(), work: "$own/compiler/work" },
+    }
+    if given.is_some() {
+        if fault != "needs-room-at-once" { wait_until_a_deleted_file_gives_its_space_back(at.data)? }
+        if blocked([at.data.clone(), at.build.clone(), at.work.clone(), "${at.data}/logs"]) is .Some(folder) { stand_ins.say("The game cannot write to its folder: $folder\n")?; return 6 }
+    }
+    try { std.sys.Fs.with_lock("${at.data}/lock", .Exclusive) { built(fault, program, at)? }? } catch {
+        core.Problem { why } => fail core.Problem { why: why.clone() },
+        std.sys.IoError { .. } => fail core.Problem { why: "no lock in ${at.data}" },
+    }
+}
+
+priv struct Place { data: str, build: str, work: str }
+
+priv fn built(fault: str, program: str, at: Place) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let Place { data, build, work } = at
+    let config = std.path.join(host.files.parent(program), "compiler/config/game.toml")
+    let key = if host.files.is_there(config)? { host.files.read_text(config)? } else { "key" }
+    let stamp = "$build/${NAME}_built.txt"
+    let library = "$build/$NAME${match std.os.target() { .Windows => ".dll", .MacOs => ".dylib", _ => ".so" }}"
+    let again = host.files.is_there(stamp)?
+    if again && host.files.read_text(stamp)? == key { progress("1.000", if data.contains("two-at-once") { "Ready to play" } else { "Already built" })?; return 0 }
+    host.files.remove_file(stamp)?
+    host.files.remove_file(library)?
+    if fault == "noisy" { stand_ins.say("a line of the log\n")? }
+    if fault == "stderr" { std.sys.Stdio.write_err_bytes("a warning") catch { std.sys.IoError { .. } => fail core.Problem { why: "stderr cannot be written" } } }
+    step(Step { done: "0.000", what: "Translating the game", killed_in: "kill-translate" }, data)?
+    host.files.write("$work/abc/default.xbe", "the XBE")?
+    for i in 1..=5 {
+        let compiling = Step { done: "0.${i}00", what: "Compiling, file ${i * 10 - 5} of 45" }
+        step(if i == 3 { Step { killed_in: "kill-compile", ..compiling } } else { compiling }, data)?
+    }
+    if is_full(data)? { stand_ins.say("The drive of the game is full. Free 1 GB, then set the game up again.\n")?; return 5 }
+    step(Step { done: "0.900", what: "Linking", killed_in: "kill-link" }, data)?
+    if again { std.sys.Clock.sleep(std.time.seconds(LONG_S)) }
+    if fault == "leaves-a-process" { stand_ins.start_again(["stay-behind", data.clone()])? }
+    host.files.write(library, "the game")?
+    if fault != "no-stamp" { host.files.write(stamp, key)? }
+    if fault == "to-the-player" { stand_ins.say("Now start the game.\n")?; return 0 }
+    progress(if fault == "unfinished" { "0.990" } else { "1.000" }, "Ready to play")?
+    0
+}

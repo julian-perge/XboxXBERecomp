@@ -1,0 +1,46 @@
+namespace live.place
+
+pub const BUILT: str = "RECOMP_BUILT"
+
+pub struct Place {
+    pub sdk: str
+    pub out: str
+    pub log: str = ""
+}
+
+pub fn Place.of(sdk: str, name: str) -> Place { Place { sdk: sdk.clone(), out: std.path.join(sdk, "out/$name") } }
+
+pub fn Place.start(mut p: Place, call: host.program.Call) -> u64 needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    match host.program.start(host.program.Call { stderr_into_stdout: true, ..call.clone() })? {
+        .NoExitCode(why) => fail core.Problem { why: why.clone() },
+        .Ended(ended) => {
+            p.log.push(ended.stdout)
+            ended.exit
+        }
+    }
+}
+
+pub fn Place.must(mut p: Place, call: host.program.Call) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let exit = p.start(call)?
+    if exit != 0 { fail core.Problem { why: "${std.text.join(call.words, " ")} ended with $exit" } }
+}
+
+pub fn Place.new_folder(p: Place, name: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let folder = std.path.join(p.out, name)
+    host.files.remove(folder)?
+    host.files.make_folder(folder)?
+    folder
+}
+
+pub fn Place.ended(p: Place, call: host.program.Call) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    match host.program.start(call)? {
+        .NoExitCode(why) => fail core.Problem { why: why.clone() },
+        .Ended(ended) => ended.clone(),
+    }
+}
+
+pub fn recomp() -> str needs { std.sys.Process } fails { core.Problem } {
+    std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail core.Problem { why: "this program does not know its own path" } }
+}
+
+pub fn native(path: str) -> str { if std.os.target() is .Windows { path.replace("/", "\\") } else { path.clone() } }

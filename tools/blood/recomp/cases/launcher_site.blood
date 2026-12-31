@@ -1,0 +1,71 @@
+namespace recomp.cases
+
+const PROJECT: str = "julian-perge__urbz-recomp"
+
+priv fn releases() -> Vec<core.compare.File> {
+    [
+        text_file("site/$PROJECT/v0.6.0-jp.9/Urbz-v0.6.0-jp.9-macos-arm64.zip", "nine"),
+        text_file("site/$PROJECT/v0.6.0-jp.10/Urbz-v0.6.0-jp.10-macos-arm64.zip", "ten and more"),
+        text_file("site/$PROJECT/v0.6.0-jp.10/SHA256SUMS.txt", "sums"),
+        text_file("site/$PROJECT/v0.5.0/a b+c.tar.zst", "old"),
+        text_file("site/$PROJECT/v0.5.0/release.json", "{\"prerelease\": true, \"published_at\": \"2020-02-02T02:02:02Z\", \"body\": \"Notes\", \"more\": [1]}"),
+        text_file("site/$PROJECT/entry.json", "{\"id\": \"urbz\", \"name\": \"Urbz\", \"repo\": \"julian-perge/urbz-recomp\", \"version\": \"own\"}"),
+        text_file("site/another__game/v1/game.json", "{}"),
+        text_file("secret.txt", "not for the launcher"),
+        text_file("catalog.json", "{\"catalogVersion\": 7, \"apps\": [{\"id\": \"a\"}, {\"id\": \"urbz\", \"name\": \"Old\"}], \"updated\": \"never\", \"platform\": \"pc\"}"),
+    ]
+}
+
+priv fn times() -> Vec<str> {
+    ["--time=site/$PROJECT/v0.6.0-jp.9=1700000000300", "--time=site/$PROJECT/v0.6.0-jp.10=1700000000400", "--time=site/$PROJECT/v0.5.0=1800000000000", "--time=site/another__game/v1=1600000000999"]
+}
+
+priv fn old_site(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["uv", "run", "--quiet", "--python", "3.15", "{sdk}/tools/launcher/standin_site.py"]
+    out.append_cloned(words)
+    out
+}
+
+priv fn new_site(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["launcher", "site"]
+    out.append_cloned(words)
+    out
+}
+
+priv fn site(name: str, asked: Vec<str>, words: Vec<str>) -> core.compare.Case {
+    let through: Vec<str> = ["{stand_ins}", "visit", "{game}"]
+    through.append_cloned(times())
+    for question in asked { through.push("--ask=$question") }
+    if name == "a_new_release_while_it_runs" { through.push("--later=site/$PROJECT/v0.7.0/Urbz.zip=new") }
+    through.push("--")
+    core.compare.Case { name: name.clone(), input: .Empty, files: releases(), through, old: old_site(words), new: new_site(words) }
+}
+
+priv fn typed(name: str, options: Vec<str>, systems: Vec<std.os.Os>, files: Vec<str>) -> core.compare.Case {
+    let through: Vec<str> = ["{stand_ins}", "visit", "{game}"]
+    through.append_cloned(options)
+    for file in files { through.push("--ask=--head {site}/files/another__game/v1/$file") }
+    through.push("--")
+    core.compare.Case { files: [text_file("site/another__game/v1/$file", "a file") for file in files], through, systems: systems.clone(), ..site(name, [], ["{game}/site", "--port", "0"]) }
+}
+
+pub fn launcher_site() -> core.compare.Tool {
+    let files = "{site}/files/$PROJECT"
+    let zip = "$files/v0.6.0-jp.10/Urbz-v0.6.0-jp.10-macos-arm64.zip"
+    let own: Vec<str> = ["{game}/site", "--port", "0"]
+    let cases: Vec<core.compare.Case> = [
+        site("releases", ["{site}/api/gh.php?repo=julian-perge/urbz-recomp", "{site}/api/gh.php?repo=another%2Fgame", "{site}/api/gh.php?repo=no/such"], own),
+        site("catalog", ["{site}/pc-catalog.json", "{site}/pc-catalog-web.json"], own),
+        site("catalog_from_a_file", ["{site}/pc-catalog.json"], ["{game}/site", "--port=0", "--catalog={game}/catalog.json"]),
+        site("files", [zip.clone(), "$files/v0.6.0-jp.10/SHA256SUMS.txt", "$files/v0.5.0/a%20b+c.tar.zst", "{site}/files/another__game/v1/game.json", "--head $zip"], own),
+        typed("pictures_and_notes", [], [], ["cover.png", "COVER.JPG", "cover.jpeg", "cover.webp", "cover.gif", "cover.svg", "NOTES.md", "SHA256SUMS.txt", "game.json"]),
+        typed("packages_by_their_type", ["--package-types"], [.MacOs], ["Urbz.zip", "Urbz.tar.zst", "Urbz.exe", "Urbz.dmg", "Urbz.AppImage", "Urbz.tar.gz", "Urbz.tar.xz", "Urbz.gz", "Urbz.7z", "Urbz.apk", "Urbz"]),
+        site("a_download_that_goes_on", ["--range 4- $zip", "--range 0- $zip", "--range 2-5 $zip", "--range 11- $zip", "--head --range 4- $zip"], own),
+        site("what_is_not_there", [
+            "$files/v0.6.0-jp.10/none.zip", "$files/v0.6.0-jp.10", "--path-as-is {site}/files/../secret.txt", "--path-as-is {site}/files/%2E%2E/secret.txt", "{site}/", "--data a=1 {site}/api/gh.php", "--head {site}/none",
+        ], own),
+        core.compare.Case { files: [text_file("site/other__game/entry.json", "{\"id\": \"other\", \"repo\": \"other/none\"}")], through: ["{stand_ins}", "visit", "{game}", "--ask={site}/pc-catalog.json", "--"], ..site("catalog_with_a_game_without_a_release", [], own) },
+        site("a_new_release_while_it_runs", ["{site}/pc-catalog.json", "{site}/pc-catalog.json"], own),
+    ]
+    core.compare.Tool { name: "launcher_site", commit: LAUNCHER_COMMIT, cases }
+}

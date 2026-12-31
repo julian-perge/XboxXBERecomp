@@ -1,0 +1,95 @@
+namespace recomp.rules
+
+@derive(cli.Command)
+pub struct Options {
+    /// Check another checkout
+    root: Option<str>
+    /// The commit that the branch started from, by default its last one in common with origin/main
+    base: Option<str>
+}
+
+const NO_COMMITS: str = "the branch has no commit of its own"
+const OF_THE_SDK: str = "a rule of the SDK, and this repository is a game"
+const OF_A_GAME: str = "a rule of the games, and this repository is none"
+const NO_RUNTIME: str = "this repository has no runtime"
+const NO_LIMITS: str = "this repository has no limit and no judge of one"
+const TABLE: str = "tools/blood/live/table.blood"
+const NO_TABLE: str = "this repository has no table of tests"
+
+priv fn sources(root: str) -> Vec<core.rules.Source> needs { std.sys.Fs } fails { core.Problem } {
+    let folder = std.path.join(root, "runtime")
+    [
+        core.rules.Source { path: "runtime/$path", text: host.files.read_text(std.path.join(folder, path))? }
+        for path in host.files.below(folder)?
+        if path.ends_with(".cpp") || path.ends_with(".h")
+    ]
+}
+
+priv fn fixtures(root: str) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
+    let tracked = [path.clone() for path in host.history.tracked(root)? if host.files.is_taken(std.path.join(root, path))?]
+    let files = [path.clone() for path in tracked if host.files.stat(std.path.join(root, path))?.kind is .File]
+    let of_a_game = [path.clone() for path in files if core.rules.is_of_a_game(host.files.read(std.path.join(root, path))?)]
+    let named = if files.contains(core.rules.FIXTURES) { core.rules.fixtures_in(host.files.read_text(std.path.join(root, core.rules.FIXTURES))?)? } else { [] }
+    core.rules.fixtures(files, of_a_game, named)
+}
+
+priv fn limits(root: str, branch: core.rules.Branch) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
+    let sources = [
+        core.rules.Source { path: path.clone(), text: host.files.read_text(std.path.join(root, path))? }
+        for path in host.history.tracked(root)?
+        if path.ends_with(".blood") && host.files.is_taken(std.path.join(root, path))?
+    ]
+    let holders = [source.clone() for source in sources if core.limits.holds_values(source.path)]
+    let judges = [source.clone() for source in sources if core.limits.judges_a_limit(source)?]
+    let wrong = core.limits.changed(branch)?
+    wrong.append_cloned(core.limits.hidden(holders)?)
+    wrong.append_cloned(core.limits.bare_numbers(judges)?)
+    let count = judges.len()
+    for source in holders { count += core.limits.count(source.text)? }
+    core.rules.Found { wrong, count }
+}
+
+priv fn callers(root: str) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
+    let template = std.path.join(root, "sdk/templates/game")
+    core.rules.callers([
+        core.rules.Caller {
+            name: name.clone(),
+            of_the_game: host.files.read_text(std.path.join(root, name))?,
+            of_the_template: host.files.read_text(std.path.join(template, name))?,
+        }
+        for name in core.rules.BUILD_SCRIPTS
+    ])
+}
+
+pub fn run(options: Options) -> core.Report needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let root = host.files.absolute(options.root ?? ".")?
+    let branch = host.history.branch(root, options.base)?
+    let sources = sources(root)?
+    let is_game = host.sdk.has_values(root)?
+    let no_commits: Option<str> = if is_game { .Some(OF_THE_SDK) } else if branch.commits_without_merges.is_empty() { .Some(NO_COMMITS) } else { .None }
+    let no_runtime: Option<str> = if host.files.is_taken(std.path.join(root, "runtime"))? { .None } else { .Some(NO_RUNTIME) }
+    let is_sdk = host.files.is_taken(std.path.join(root, TABLE))?
+    let no_table: Option<str> = if is_sdk { .None } else { .Some(NO_TABLE) }
+    let rows = if is_sdk { [row.name.clone() for row in live.table() if !(row.how is .Script)] } else { Vec.new<str>() }
+    let limits = limits(root, branch)?
+    let nothing = core.rules.Found { wrong: [], count: 0 }
+    let rules: Vec<(str, Option<str>, core.rules.Found)> = [
+        ("calls", no_runtime, core.rules.calls(sources)?),
+        ("fixes", no_commits.clone(), if is_game { nothing.clone() } else { core.rules.fixes(branch)? }),
+        ("scripts", no_commits, if is_game { nothing.clone() } else { core.rules.scripts(branch) }),
+        ("faults", no_table, core.rules.faults(rows, recomp.mutations.read_all(root)?)),
+        ("callers", if is_game { .None } else { .Some(OF_A_GAME) }, if is_game { callers(root)? } else { nothing.clone() }),
+        ("fixtures", .None, fixtures(root)?),
+        ("limits", if limits.count == 0 { .Some(NO_LIMITS) } else { .None }, limits.clone()),
+    ]
+    let criteria: Vec<core.Criterion> = []
+    let lines: Vec<core.Line> = []
+    for (rule, no_input, found) in rules {
+        let id = "rules.$rule"
+        for what in found.wrong { recomp.say(what)? }
+        let verdict = if no_input is .Some(why) && found.wrong.is_empty() { core.Verdict.NotRun { why: why.clone() } } else { found.verdict() }
+        criteria.push(core.Criterion { id: id.clone(), may_skip: no_input.clone() })
+        lines.push(core.Line { criterion: id.clone(), verdict })
+    }
+    core.Report.of(game.GAME.program, criteria, lines)
+}

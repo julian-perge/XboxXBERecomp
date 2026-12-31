@@ -1,11 +1,9 @@
-/// tools/stand_in_xbe.py and `recomp xbe stand-in`.
 namespace recomp.cases
 
 const COMMIT: str = "46de75f896a7a01d09c06525273aaf6850de6a05"
 const BUSTINOUT: str = "fc276862fa595e21b26fb2fbf60e5c4d8b5b99fe"
 const URBZ: str = "c9c00ad45f930f6b4667f8bbfde45de7016f4e12"
 
-/// It uses each part of a config that names an address.
 const EVERY_PART: str = """
     includes = ["more.toml"]
     [xbe]
@@ -88,9 +86,7 @@ const NO_FOLDER: str = """
 
     """
 
-/// The old tool took the start folder. The new one starts in the SDK, where that is never the game.
 const FUNCTIONS: str = "[xbe]\npath = \"assets/default.xbe\"\n[functions]\n"
-/// Each form of a number that Python takes in a key.
 const ADDRESS_FORMS: str = """
     "0x21000" = ""
     "0X21010" = ""
@@ -109,11 +105,14 @@ const FOLDER_IS_REQUIRED: str = "the game folder is a required argument, because
 const NO_TRACEBACK: str = "a sentence with the file or the value, and not a traceback"
 const OTHER_PARSER: str = "the usage text is the one of cli.Command and not of argparse"
 
+const BACK_TO_THE_CONFIG: str = "includes = [\"game.toml\"]\n"
+const TOO_DEEP: str = "{traceback} RecursionError: maximum recursion depth exceeded\n"
+const CIRCLE_OF_TWO: str = "these configs include each other in a circle: {game}/config/game.toml, {game}/config/more.toml, {game}/config/game.toml"
+
 priv fn differs(part: core.compare.Part, old: str, new: str, why: str) -> core.compare.Difference {
     core.compare.Difference { part, old: old.clone(), new: new.clone(), why: why.clone() }
 }
 
-/// Another usage text for a word that the command line has no place for.
 priv fn unknown(word: str, tip: str) -> core.compare.Difference {
     differs(
         .Stderr,
@@ -127,7 +126,6 @@ priv fn case(name: str, input: core.compare.Input, files: Vec<core.compare.File>
     called(name, input, files, .Sdk, ["{game}"], ["{game}"])
 }
 
-/// `old` and `new` are the words after each tool's own name.
 priv fn called(name: str, input: core.compare.Input, files: Vec<core.compare.File>, start_in: core.compare.Folder, old: Vec<str>, new: Vec<str>) -> core.compare.Case {
     let old_line: Vec<str> = ["uv", "run", "--quiet", "--python", "3.15", "{sdk}/tools/stand_in_xbe.py"]
     old_line.append_cloned(old)
@@ -145,7 +143,7 @@ priv fn small() -> core.compare.File { file("config/game.toml", SMALL) }
 pub fn stand_in_xbe() -> core.compare.Tool {
     let cases: Vec<core.compare.Case> = [
         case("template", .Sdk("templates/game"), []),
-        case("bustinout", .Repo { name: "bustinout-recomp", commit: BUSTINOUT }, []),
+        core.compare.Case { timed: true, ..case("bustinout", .Repo { name: "bustinout-recomp", commit: BUSTINOUT }, []) },
         case("urbz", .Repo { name: "urbz-recomp", commit: URBZ }, []),
         case("every_part", .Empty, [
             file("config/game.toml", EVERY_PART),
@@ -158,6 +156,19 @@ pub fn stand_in_xbe() -> core.compare.Tool {
             small(),
             file("config/another.toml", "[xbe]\npath = \"assets/other/second.xbe\"\nxdk = 4831\n[functions]\n\"0x50000\" = \"\"\n"),
         ]),
+        core.compare.Case {
+            systems: [.MacOs, .Linux],
+            ..case("a_link_to_the_config_of_another_game", .Empty, [
+                symbolic_link("config/game.toml", "../real/config/game.toml"),
+                file("real/config/game.toml", "includes = [\"more.toml\"]\n$SMALL"),
+                file("config/more.toml", "[functions]\n\"0x31000\" = \"\"\n"),
+                file("real/config/more.toml", "[functions]\n\"0x32000\" = \"\"\n"),
+            ]),
+        },
+        core.compare.Case {
+            wanted: [differs(.Stderr, TOO_DEEP, "$CIRCLE_OF_TWO\n", NO_TRACEBACK)],
+            ..case("a_circle_of_two_configs", .Empty, [file("config/game.toml", "includes = [\"more.toml\"]\n$SMALL"), file("config/more.toml", BACK_TO_THE_CONFIG)]),
+        },
         case("no_xbe_path", .Empty, [file("config/game.toml", "[functions]\n\"0x30000\" = \"\"\n")]),
         case("no_config_folder", .Empty, []),
         case("below_the_first_section", .Empty, [file("config/game.toml", "[xbe]\npath = \"a.xbe\"\n[functions]\n\"0x10FFF\" = \"\"\n")]),
@@ -172,6 +183,10 @@ pub fn stand_in_xbe() -> core.compare.Tool {
         core.compare.Case {
             wanted: [differs(.Stderr, "{traceback} struct.error: 'I' format requires 0 <= number <= 4294967295\n", "0xfffffef0 is too high: the code that follows it does not fit in 32 bits.\n", NO_TRACEBACK)],
             ..case("an_address_that_is_too_high", .Empty, [file("config/game.toml", "$FUNCTIONS\"0xFFFFFEF0\" = \"\"")])
+        },
+        core.compare.Case {
+            wanted: [differs(.Stderr, "{traceback} struct.error: 'i' format requires -2147483648 <= number <= 2147483647\n", "The entry point 0x2000b and the last function are more than 2 GB apart, which is too far for a jump.\n", NO_TRACEBACK)],
+            ..case("functions_2_gb_apart", .Empty, [file("config/game.toml", "$FUNCTIONS\"0x2000B\" = \"\"\n\"0x8001FFF0\" = \"\"")])
         },
         case("a_later_xbe_below_the_first_section", .Empty, [small(), file("config/z.toml", "[xbe]\npath = \"z.xbe\"\n[functions]\n\"0x5\" = \"\"\n")]),
         core.compare.Case {

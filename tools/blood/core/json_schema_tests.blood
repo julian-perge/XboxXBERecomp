@@ -1,0 +1,23 @@
+namespace core.json_schema
+
+priv fn parsed(text: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse(text)? }
+
+test "a keyword that the check does not know stops it" {
+    let failed = try check(parsed("{\"dependentRequired\": {}}")?, parsed("{}")?)
+    assert failed is .Err(core.Problem { why }) && why.contains("`dependentRequired`")
+}
+
+test "a rule behind a reference and in a branch counts" {
+    let schema = parsed("{\"definitions\": {\"id\": {\"type\": \"string\"}}, \"if\": {\"required\": [\"a\"]}, \"then\": {\"properties\": {\"a\": {\"$$ref\": \"#/definitions/id\"}}}, \"else\": {\"required\": [\"b\"]}}")?
+    let wrong = check(schema, parsed("{\"a\": 1}")?)?.failures
+    assert wrong.len() == 1 && wrong[0].path == "a"
+    assert check(schema, parsed("{\"a\": \"x\"}")?)?.failures.is_empty()
+    assert check(schema, parsed("{}")?)?.failures.len() == 1
+}
+
+test "a number is the same however it is written" {
+    let schema = parsed("{\"enum\": [1, {\"a\": 1, \"b\": 2}], \"minimum\": 0}")?
+    for text in ["1", "1.0", "{\"b\": 2, \"a\": 1.0}"] { assert check(schema, parsed(text)?)?.failures.is_empty() }
+    assert check(parsed("{\"type\": \"integer\"}")?, parsed("2.5")?)?.failures.len() == 1
+    assert check(parsed("{\"type\": \"integer\"}")?, parsed("2.0")?)?.failures.is_empty()
+}

@@ -1,0 +1,202 @@
+namespace recomp.cases
+
+const PYTHON_USAGE: str = "usage: xiso_extract.py [-h] {info,list,extract} ...\nxiso_extract.py: error: "
+const EXTRACT_USAGE: str = "Usage: recomp disc extract [OPTIONS] <IMAGE> <FOLDER>"
+const MORE: str = "\n\nFor more information, try '--help'.\n"
+const SENTENCE: str = "a sentence with the file, and not a traceback"
+const NO_LOSS: str = "on this disk the old tool writes the second file over the first and says nothing"
+const REAL_DISC: str = "{records}/disc/bustinout.iso"
+const OLD_DISC_HELP: str = """
+    usage: xiso_extract.py [-h] {info,list,extract} ...
+
+    XDVDFS (Xbox disc image) reader
+
+    positional arguments:
+      {info,list,extract}
+        info               print volume geometry and totals
+        list               print every file as path<TAB>size
+        extract            extract the image into a directory
+
+    options:
+      -h, --help           show this help message and exit
+
+    """
+const NEW_DISC_HELP: str = """
+    The disc image of a game
+
+    Usage: recomp disc <COMMAND>
+
+    Commands:
+      info     Print where the game partition is, and how many files it has
+      list     Print the path and the size of every file
+      extract  Write the files of the image into a folder
+
+    Options:
+      -h, --help  Print help
+
+    """
+const OLD_EXTRACT_HELP: str = """
+    usage: xiso_extract.py extract [-h] [--only ONLY] [--force] iso outdir
+
+    positional arguments:
+      iso
+      outdir
+
+    options:
+      -h, --help   show this help message and exit
+      --only ONLY  extract a single file, e.g. default.xbe
+      --force      rewrite files that already match in size
+
+    """
+const NEW_EXTRACT_HELP: str = """
+    Write the files of the image into a folder
+
+    Usage: recomp disc extract [OPTIONS] <IMAGE> <FOLDER>
+
+    Arguments:
+      <IMAGE>   The disc image
+      <FOLDER>  The folder for the files
+
+    Options:
+          --only <PATH>  Write only this file, such as default.xbe
+          --force        Write also the files that are there with the right size
+      -h, --help         Print help
+
+    """
+
+priv fn image_help(command: str, about: str) -> core.compare.Case {
+    let old = "usage: xiso_extract.py $command [-h] iso\n\npositional arguments:\n  iso\n\noptions:\n  -h, --help  show this help message and exit\n"
+    let new = "$about\n\nUsage: recomp disc $command <IMAGE>\n\nArguments:\n  <IMAGE>  The disc image\n\nOptions:\n  -h, --help  Print help\n"
+    core.compare.Case { wanted: [differs(.Stdout, old, new, OTHER_PARSER)], ..disc_case("${command}_help", core.disc_write.build(small_disc(), 0), [command.clone(), "--help"]) }
+}
+
+priv fn disc_file(name: str, text: str) -> core.disc_write.Item { .File { name: name.clone(), bytes: std.bytes.of_str(text) } }
+
+priv fn disc_folder(name: str, items: Vec<core.disc_write.Item>) -> core.disc_write.Item { .Folder { name: name.clone(), items: items.clone() } }
+
+priv fn numbers(size: u64) -> Vec<u8> { [(i / 251 + i).to_u8() for i in 0..size] }
+
+priv fn small_disc() -> Vec<core.disc_write.Item> {
+    [
+        core.disc_write.Item.File { name: "default.xbe", bytes: std.bytes.of_str("XBEH, and no game") },
+        disc_file("Zebra.txt", "last"),
+        disc_file("empty.bin", ""),
+        disc_folder("nothing", []),
+        disc_folder("Data", [
+            disc_file("readme.txt", "in a folder"),
+            disc_folder("deep", [disc_folder("er", [core.disc_write.Item.File { name: "sound.bin", bytes: numbers(1100000) }])]),
+        ]),
+    ]
+}
+
+priv fn large_folder() -> Vec<core.disc_write.Item> { [disc_folder("many", [disc_file("file_${i * 7919 % 1000}.txt", "text $i") for i in 0..230])] }
+
+priv fn pair() -> Vec<core.disc_write.Item> {
+    [disc_folder("data", [disc_file("README.txt", "the first of two"), disc_file("readme.txt", "the second")]), disc_file("z.txt", "z")]
+}
+
+priv fn changed(image: Vec<u8>, at: u64, bytes: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.from_vec(image.clone())
+    out.copy_from_slice(at, bytes, 0, bytes.len())
+    out.into_vec()
+}
+
+priv fn disc_case(name: str, image: Vec<u8>, words: Vec<str>) -> core.compare.Case {
+    disc_words(name, [core.compare.File { path: "game.iso", content: .Bytes(image.clone()) }], words)
+}
+
+priv fn disc_words(name: str, files: Vec<core.compare.File>, words: Vec<str>) -> core.compare.Case {
+    let old_line: Vec<str> = ["uv", "run", "--quiet", "--python", "3.15", "{repo}/tools/xiso_extract.py"]
+    old_line.append_cloned(words)
+    let new_line: Vec<str> = ["disc"]
+    new_line.append_cloned(words)
+    core.compare.Case { name: name.clone(), input: .Empty, files: files.clone(), start_in: .Game, old: old_line, new: new_line }
+}
+
+priv fn disc_refused(name: str, words: Vec<str>, old: str, new: str) -> core.compare.Case {
+    core.compare.Case { wanted: [differs(.Stderr, old, new, OTHER_PARSER)], ..disc_case(name, core.disc_write.build(small_disc(), 0), words) }
+}
+
+pub fn disc() -> core.compare.Tool {
+    let small = core.disc_write.build(small_disc(), 0)
+    let large = core.disc_write.build(large_folder(), 0)
+    let two = core.disc_write.build(pair(), 0)
+    let descriptor: u64 = 0x10000
+    let root: u64 = 0x10800
+    let one_file = core.disc_write.build([disc_file("only.txt", "one file")], 0)
+    let empty_table: Vec<u8> = Vec.filled(2048, 0xFF)
+    let extract: Vec<str> = ["extract", "game.iso", "out"]
+    let cases: Vec<core.compare.Case> = [
+        disc_case("info", small, ["info", "game.iso"]),
+        disc_case("list", small, ["list", "game.iso"]),
+        disc_case("extract", small, extract),
+        disc_case("partition_in_another_place", core.disc_write.build(small_disc(), 0x3000), ["info", "game.iso"]),
+        disc_case("partition_in_another_place_extract", core.disc_write.build(small_disc(), 0x3000), extract),
+        disc_case("no_files", core.disc_write.build([], 0), extract),
+        disc_case("half_of_a_tenth", core.disc_write.build([core.disc_write.Item.File { name: "a", bytes: numbers(1280) }], 0), ["list", "game.iso"]),
+        core.compare.Case { timed: true, ..disc_case("large_folder_list", large, ["list", "game.iso"]) },
+        core.compare.Case { timed: true, ..disc_case("large_folder_extract", large, extract) },
+        disc_case("name_with_an_accent", changed(one_file, root + 14, b"\xe9"), extract),
+        core.compare.Case {
+            wanted: [differs(.Stderr, "{traceback} ValueError: embedded null byte\n", "error: {game}/out/nul\0tail.txt: cannot be read or written\n", SENTENCE)],
+            ..disc_case("name_with_a_nul", core.disc_write.build([disc_file("nul\0tail.txt", "x")], 0), extract)
+        },
+        disc_case("odd_magic", core.disc_write.build([disc_file("default.xbe", "'XB")], 0), extract),
+        disc_case("only", small, ["extract", "game.iso", "out", "--only", "default.xbe"]),
+        disc_case("only_in_a_folder", small, ["extract", "--only=\\DATA/Deep\\er/SOUND.bin", "game.iso", "out"]),
+        disc_case("only_what_is_not_there", small, ["extract", "game.iso", "out", "--only", "default.xb"]),
+        disc_case("only_a_folder", small, ["extract", "game.iso", "out", "--only", "data"]),
+        disc_case("only_nothing", small, ["extract", "game.iso", "out", "--only", ""]),
+        core.compare.Case { runs: 2, ..disc_case("second_run", small, extract) },
+        core.compare.Case { runs: 2, ..disc_case("second_run_with_force", small, ["extract", "game.iso", "out", "--force"]) },
+        disc_words("files_that_are_there", [
+            core.compare.File { path: "game.iso", content: .Bytes(small.clone()) },
+            file("out/Zebra.txt", "same"),
+            file("out/empty.bin", "longer"),
+            file("out/default.xbe", "XBEH of another disc"),
+            file("out/mine.txt", "not of the disc"),
+        ], extract),
+        disc_case("name_that_leaves_the_folder", core.disc_write.build([disc_file("../evil.txt", "x"), disc_file("-a.txt", "a")], 0), extract),
+        disc_case("name_that_leaves_and_comes_back", core.disc_write.build([disc_file("a/../../out/b.txt", "b")], 0), extract),
+        disc_case("name_that_leaves_to_a_neighbour", core.disc_write.build([disc_file("../out2/b.txt", "b")], 0), extract),
+        disc_case("name_with_a_root", core.disc_write.build([disc_file("/etc/b.txt", "b")], 0), extract),
+        core.compare.Case {
+            disk: .WithoutCase,
+            wanted: [
+                differs(.Exit, "0", "1", NO_LOSS),
+                differs(.Stdout, "  3/3 files, 27 B written\nextracted 3 files, 27 bytes (27 B) to out\n", "", NO_LOSS),
+                differs(.Stderr, "", "error: data/README.txt and data/readme.txt differ only in the case of letters, and the disk of out cannot hold both\n", NO_LOSS),
+                differs(.Written, "out/data/README.txt 10 066085a464c84cc7b1517dd07b6004b4808b91236491eebf645e6a6b95436d38\nout/z.txt 1 594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06", "", NO_LOSS),
+            ],
+            ..disc_case("two_names_on_a_disk_without_case", two, extract)
+        },
+        core.compare.Case { disk: .WithCase, ..disc_case("two_names_on_a_disk_with_case", two, extract) },
+        disc_case("two_names_list", two, ["list", "game.iso"]),
+        disc_case("only_beside_two_names", two, ["extract", "game.iso", "out", "--only", "z.txt"]),
+        disc_case("no_image", numbers(100000), ["info", "game.iso"]),
+        disc_case("short_file", numbers(100), ["list", "game.iso"]),
+        disc_case("one_magic", changed(small, descriptor + 0x7EC, b"x"), ["info", "game.iso"]),
+        disc_case("root_not_aligned", changed(small, descriptor + 24, b"\x01"), ["info", "game.iso"]),
+        disc_case("root_past_the_end", changed(small, descriptor + 22, b"\xff"), ["info", "game.iso"]),
+        disc_case("entry_past_the_table", changed(one_file, root, b"\x00\x02"), ["list", "game.iso"]),
+        disc_case("name_past_the_table", changed(changed(one_file, root, b"\xfd\x01"), root + 0x7F4, b"\x00\x00"), ["list", "game.iso"]),
+        disc_case("empty_folder_with_a_table", changed(one_file, root, empty_table), ["list", "game.iso"]),
+        disc_case("file_past_the_end", changed(one_file, root + 6, b"\x01"), extract),
+        core.compare.Case {
+            wanted: [differs(.Stderr, "{traceback} FileNotFoundError: [Errno 2] No such file or directory: 'nope.iso'\n", "error: nope.iso: no such file or folder\n", SENTENCE)],
+            ..disc_case("no_file", small, ["info", "nope.iso"])
+        },
+        core.compare.Case { wanted: [differs(.Stdout, OLD_DISC_HELP, NEW_DISC_HELP, OTHER_PARSER)], ..disc_case("help", small, ["--help"]) },
+        core.compare.Case { wanted: [differs(.Stdout, OLD_EXTRACT_HELP, NEW_EXTRACT_HELP, OTHER_PARSER)], ..disc_case("extract_help", small, ["extract", "--help"]) },
+        image_help("info", "Print where the game partition is, and how many files it has"),
+        image_help("list", "Print the path and the size of every file"),
+        disc_refused("no_command", [], "${PYTHON_USAGE}the following arguments are required: cmd\n", "error: 'recomp disc' requires a subcommand but one was not provided\n\nUsage: recomp disc <COMMAND>$MORE"),
+        disc_refused("unknown_command", ["unpack"], "${PYTHON_USAGE}argument cmd: invalid choice: 'unpack' (choose from 'info', 'list', 'extract')\n", "error: unrecognized subcommand 'unpack'\n\nUsage: recomp disc <COMMAND>$MORE"),
+        disc_refused("no_output_folder", ["extract", "game.iso"], "usage: xiso_extract.py extract [-h] [--only ONLY] [--force] iso outdir\nxiso_extract.py extract: error: the following arguments are required: outdir\n", "error: the following required arguments were not provided:\n  <FOLDER>\n\n$EXTRACT_USAGE$MORE"),
+        disc_refused("unknown_option", ["list", "game.iso", "--nope"], "${PYTHON_USAGE}unrecognized arguments: --nope\n", "error: unexpected argument '--nope' found\n\n  tip: to pass '--nope' as a value, use '-- --nope'\n\nUsage: recomp disc list <IMAGE>$MORE"),
+        disc_words("bustinout_info", [], ["info", REAL_DISC]),
+        disc_words("bustinout_list", [], ["list", REAL_DISC]),
+        disc_words("bustinout_only", [], ["extract", REAL_DISC, "out", "--only", "default.xbe"]),
+    ]
+    core.compare.Tool { name: "disc", game: .Some("bustinout-recomp"), commit: BUSTINOUT, cases }
+}

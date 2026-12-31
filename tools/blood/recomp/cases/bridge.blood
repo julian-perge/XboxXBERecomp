@@ -1,0 +1,366 @@
+namespace recomp.cases
+
+const BRIDGE_COMMIT: str = "46de75f896a7a01d09c06525273aaf6850de6a05"
+const STATES: str = """
+    [flag_set]
+    type = "u8"
+    address = 0x00012000
+    value = 1
+
+    [flag_clear]
+    type = "u8"
+    address = 0x12000
+    op = "!="
+    value = 1
+
+    [chain]
+    type = "u32"
+    address = 0x14000
+    offsets = [0x4, 0x8]
+    value = 42
+
+    [half]
+    type = "f32"
+    address = 0x13000
+    op = ">="
+    value = 1.5
+
+    [broken]
+    type = "u64"
+    address = 0x12000
+    value = 1
+
+    [bad_offsets]
+    type = "u32"
+    address = 0x14000
+    offsets = 4
+    value = 42
+
+    [bad_address]
+    type = "u8"
+    address = 0x100000000
+    value = 1
+
+    [bad_op]
+    type = "u8"
+    address = 0x12000
+    op = "="
+    value = 1
+
+    [bad_value]
+    type = "u8"
+    address = 0x12000
+    value = true
+    """
+const NUMBERS: str = "poke 13000 0000c03ffbffffff"
+const TEXTS: Vec<str> = ["text 71756f7465202220736c617368202f", "text 746162096e756c001f7f", "text c3a920e697a520f09f9880", "text ff206261642c20637574e282"]
+const OTHER_READER: str = "the text is the one of the TOML reader of Blood"
+const OTHER_SYSTEM_TEXT: str = "the reason without the error number of Python and without the path a second time"
+
+priv fn hosted(game: str, lines: Vec<str>) -> core.compare.Hosted { core.compare.Hosted { game: game.clone(), lines: lines.clone() } }
+
+priv fn asked(name: str, hosts: Vec<core.compare.Hosted>, words: Vec<str>) -> core.compare.Case {
+    let old: Vec<str> = ["{python}", "{sdk}/tools/xbe-drive.py"]
+    let new: Vec<str> = ["bridge"]
+    old.append_cloned(words)
+    new.append_cloned(words)
+    core.compare.Case { name: name.clone(), input: .Empty, files: [file("tools/states.toml", STATES)], start_in: .Game, old, new, bridge: .Some(hosts.clone()) }
+}
+
+priv fn alpha(name: str, lines: Vec<str>, words: Vec<str>) -> core.compare.Case { asked(name, [hosted("alpha", lines)], words) }
+
+priv fn error(old: str, new: str, why: str) -> Vec<core.compare.Difference> {
+    [differs(.Stderr, "{\"error\": \"$old\"}\n", "{\"error\": \"$new\"}\n", why)]
+}
+
+priv fn refused(name: str, words: Vec<str>, old: str, new: str) -> core.compare.Case {
+    core.compare.Case { wanted: error(old, new, OTHER_PARSER), ..asked(name, [], words) }
+}
+
+priv fn session(name: str, text: str) -> core.compare.File { file("{sessions}/$name.json", text) }
+
+priv fn gone(game: str, number: u64) -> core.compare.File {
+    session("$game-$number", "{\"game\":\"$game\",\"pid\":${1999999000 + number},\"port\":$number,\"token\":\"0\",\"started\":1}")
+}
+
+priv fn conditions() -> Vec<core.compare.Case> {
+    let rows: Vec<(str, str)> = [
+        ("i32", "i32@0x13004==-5"),
+        ("u32_without_0x", "u32@13004 > 4294967290"),
+        ("u16", "u16@0x13004 != 65531"),
+        ("f32", "f32@0x13000 <= 1.5"),
+        ("f32_below", "f32@0x13000<1.5"),
+        ("named_value", "value:a_frames==0"),
+        ("unknown_value", "value:nosuch==0"),
+        ("unreadable", "u8@0x0==0"),
+        ("chain", "u32@[[0x14000]+0x4]+0x8==42"),
+        ("chain_with_a_zero", "u32@[0x14010]+0x8==42"),
+        ("bad_type", "u64@0x10==1"),
+        ("bad_chain", "u8@[0x10==1"),
+        ("no_number", "u8@0x10==nan"),
+    ]
+    [alpha("condition_$name", [NUMBERS], ["wait", "--frames", "2", "--until", text.clone()]) for (name, text) in rows]
+}
+
+priv fn games() -> Vec<core.compare.Case> {
+    let two: Vec<core.compare.Hosted> = [hosted("alpha", []), hosted("beta", [])]
+    let stale: Vec<core.compare.File> = [gone("omega", 3), session("not-json", "{"), session("no-token", "{\"game\":\"x\",\"pid\":1,\"port\":3}"), session("text-port", "{\"game\":\"x\",\"pid\":1,\"port\":\"3\",\"token\":\"0\"}"), session("list", "[]"), file("{sessions}/note.txt", "no session")]
+    let with_stale: Vec<core.compare.File> = [file("tools/states.toml", STATES)]
+    with_stale.append_cloned(stale)
+    let many = [gone("omega", i + 1) for i in 0..15]
+    [
+        core.compare.Case { timed: true, ..alpha("status", [], ["status"]) },
+        asked("no_game", [], ["status"]),
+        asked("two_games", two, ["status"]),
+        asked("two_games_by_name", two, ["status", "--game", "beta"]),
+        asked("two_games_by_pid", two, ["status", "--pid", "{pid.alpha}"]),
+        asked("two_games_by_both", two, ["status", "--game=beta", "--pid={pid.alpha}"]),
+        asked("two_games_of_one_name", [hosted("alpha", []), hosted("alpha", [])], ["status", "--game", "alpha"]),
+        alpha("another_name", [], ["status", "--game", "nosuch"]),
+        alpha("another_pid", [], ["status", "--pid", "1"]),
+        core.compare.Case { files: with_stale.clone(), ..alpha("stale_beside_a_game", [], ["status"]) },
+        core.compare.Case { files: with_stale.clone(), ..asked("stale_alone", [], ["status"]) },
+        core.compare.Case { files: with_stale.clone(), ..alpha("stale_and_a_name", [], ["log", "--game", "alpha"]) },
+        core.compare.Case { files: with_stale.clone(), ..alpha("stale_and_an_error", [], ["read", "0", "4"]) },
+        core.compare.Case { files: many.clone(), timed: true, ..asked("fifteen_stale", [], ["status"]) },
+        alpha("stop_before_the_answer_of_a_frame", ["stop on frame"], ["frame", "one.png"]),
+        alpha("stop_before_the_answer_of_a_press", ["stop on press"], ["press", "a", "--frames", "600"]),
+    ]
+}
+
+priv fn logs_and_memory() -> Vec<core.compare.Case> {
+    let native: Vec<core.compare.Hosted> = [core.compare.Hosted { game: "alpha", mode: "native" }]
+    [
+        alpha("log_empty", [], ["log"]),
+        alpha("log", ["add 5"], ["log"]),
+        alpha("log_since", ["add 5"], ["log", "--since", "3"]),
+        alpha("log_since_the_last", ["add 5"], ["log", "--since", "99"]),
+        alpha("log_since_below_zero", ["add 5"], ["log", "--since", "-3"]),
+        alpha("log_since_over_63_bits", ["add 5"], ["log", "--since", "9223372036854775808"]),
+        alpha("log_since_the_largest_number", ["add 5"], ["log", "--since", "9999999999999999999"]),
+        alpha("log_since_one_digit_more", ["add 5"], ["log", "--since", "10000000000000000000"]),
+        alpha("log_since_the_end_of_64_bits", ["add 5"], ["log", "--since", "18446744073709551615"]),
+        alpha("log_since_over_64_bits", ["add 5"], ["log", "--since", "18446744073709551616"]),
+        alpha("log_across_the_ring", ["add 5000"], ["log", "--since", "4950"]),
+        alpha("log_texts", TEXTS, ["log"]),
+        alpha("read", [], ["read", "0x10010", "8"]),
+        alpha("read_without_0x", [], ["read", "10000", "64"]),
+        alpha("read_unreadable", [], ["read", "1fffc", "8"]),
+        alpha("read_no_address", [], ["read", "xyz", "4"]),
+        alpha("read_nothing", [], ["read", "10000", "0"]),
+        alpha("read_below_zero", [], ["read", "10000", "-1"]),
+        asked("read_without_memory", native, ["read", "0x10000", "4"]),
+        asked("wait_without_memory", native, ["wait", "--until", "u8@0x12000==1"]),
+    ]
+}
+
+priv fn presses() -> Vec<core.compare.Case> {
+    [
+        core.compare.Case { timed: true, ..alpha("press", [], ["press", "a"]) },
+        alpha("press_frames", [], ["press", "a,up", "--frames", "10"]),
+        alpha("press_none", [], ["press", "none", "--frames=2"]),
+        alpha("press_until", [], ["press", "a", "--frames", "100", "--until", "u8@0x12000 == 1"]),
+        alpha("press_until_true_before", ["poke 12000 01"], ["press", "b", "--frames", "50", "--until", "u8@0x12000==1"]),
+        alpha("press_unknown_button", [], ["press", "q"]),
+        alpha("press_no_frames", [], ["press", "a", "--frames", "0"]),
+        alpha("press_frames_below_zero", [], ["press", "a", "--frames", "-601"]),
+        alpha("press_too_many_frames", [], ["press", "a", "--frames", "1000000000000"]),
+        core.compare.Case { timed: true, ..alpha("press_without_frames", ["frames off"], ["press", "a"]) },
+        alpha("wait_default_frames", [], ["wait", "--until", "value:a_frames==0"]),
+        alpha("wait_never", [], ["wait", "--frames", "3", "--until", "u8@0x12000==2"]),
+        alpha("state", [], ["press", "a", "--frames", "100", "--until", "flag_set"]),
+        alpha("state_with_an_operator", [], ["wait", "--frames", "2", "--until", "flag_clear"]),
+        alpha("state_with_offsets", [], ["wait", "--frames", "2", "--until", "chain"]),
+        alpha("state_with_a_float", [NUMBERS], ["wait", "--frames", "2", "--until", "half"]),
+        alpha("state_from_a_file", [], ["wait", "--frames", "2", "--until", "flag_clear", "--states", "tools/states.toml"]),
+        alpha("state_unknown", [], ["wait", "--until", "nosuch"]),
+        alpha("state_with_a_bad_type", [], ["wait", "--until", "broken"]),
+        alpha("state_with_bad_offsets", [], ["wait", "--until", "bad_offsets"]),
+        alpha("state_with_a_bad_address", [], ["wait", "--until", "bad_address"]),
+        alpha("state_with_a_bad_operator", [], ["wait", "--until", "bad_op"]),
+        alpha("state_with_a_bad_value", [], ["wait", "--until", "bad_value"]),
+        core.compare.Case { files: [], ..alpha("state_without_a_file", [], ["wait", "--until", "flag_set"]) },
+        core.compare.Case { files: [file("tools/states.toml/one.txt", "a folder with the name")], ..alpha("state_beside_a_folder_states_toml", [], ["wait", "--until", "flag_set"]) },
+        core.compare.Case { systems: [.MacOs, .Linux], files: [symbolic_link("tools/states.toml", "gone.toml")], ..alpha("state_beside_a_link_to_nothing", [], ["wait", "--until", "flag_set"]) },
+        core.compare.Case {
+            wanted: error("cannot read nosuch.toml: [Errno 2] No such file or directory: 'nosuch.toml'", "cannot read nosuch.toml: no such file or folder", OTHER_SYSTEM_TEXT),
+            ..alpha("state_from_a_missing_file", [], ["wait", "--until", "flag_set", "--states", "nosuch.toml"])
+        },
+        core.compare.Case {
+            files: [file("bad.toml", "[flag_set\n")],
+            wanted: error("cannot read bad.toml: Expected ']' at the end of a table declaration (at line 1, column 10)", "cannot read bad.toml: line 1: expected ']' to close the table header", OTHER_READER),
+            ..alpha("state_from_a_broken_file", [], ["wait", "--until", "flag_set", "--states", "bad.toml"])
+        },
+    ]
+}
+
+priv fn pictures() -> Vec<core.compare.Case> {
+    [
+        core.compare.Case { timed: true, ..alpha("frame", [], ["frame", "one.png"]) },
+        alpha("frame_with_another_path", [], ["frame", "a picture é 日本.png"]),
+        core.compare.Case {
+            wanted: error("cannot write {game}/gone/one.png: [Errno 2] No such file or directory: '{game}/gone/one.png'", "cannot write {game}/gone/one.png: no such file or folder", OTHER_SYSTEM_TEXT),
+            ..alpha("frame_into_a_missing_folder", [], ["frame", "gone/one.png"])
+        },
+    ]
+}
+
+priv fn no_longer(name: str, words: Vec<str>, frames: u64, new: str) -> core.compare.Case {
+    let line: Vec<str> = ["press", "a"]
+    line.append_cloned(words)
+    core.compare.Case {
+        wanted: [
+            differs(.Exit, "0", "1", OTHER_PARSER),
+            differs(.Stdout, "{\"frames\": $frames, \"matched\": true, \"value\": null}\n", "", OTHER_PARSER),
+            differs(.Stderr, "", "{\"error\": \"$new (Usage: recomp bridge press [OPTIONS] <BUTTONS>)\"}\n", OTHER_PARSER),
+        ],
+        ..alpha(name, [], line)
+    }
+}
+
+priv fn command_lines() -> Vec<core.compare.Case> {
+    [
+        refused("no_command", [], "the following arguments are required: command", "'recomp bridge' requires a subcommand but one was not provided (Usage: recomp bridge <COMMAND>)"),
+        refused("unknown_command", ["nosuch"], "argument command: invalid choice: 'nosuch' (choose from 'status', 'log', 'read', 'press', 'wait', 'frame')", "unrecognized subcommand 'nosuch' (Usage: recomp bridge <COMMAND>)"),
+        refused("unknown_option", ["status", "--nope"], "unrecognized arguments: --nope", "unexpected argument '--nope' found (Usage: recomp bridge status [OPTIONS])"),
+        refused("frame_without_a_file", ["frame"], "the following arguments are required: out", "the following required arguments were not provided: <out.png> (Usage: recomp bridge frame [OPTIONS] <out.png>)"),
+        refused("read_without_a_size", ["read", "10000"], "the following arguments are required: size", "the following required arguments were not provided: <SIZE> (Usage: recomp bridge read [OPTIONS] <ADDRESS> <SIZE>)"),
+        refused("wait_without_a_condition", ["wait"], "the following arguments are required: --until", "the following required arguments were not provided: --until <UNTIL> (Usage: recomp bridge wait [OPTIONS] --until <UNTIL>)"),
+        refused("frames_that_are_no_number", ["press", "a", "--frames", "ten"], "argument --frames: invalid int value: 'ten'", "invalid value 'ten' for '--frames <FRAMES>': expected a whole number (Usage: recomp bridge press [OPTIONS] <BUTTONS>)"),
+        refused("pid_that_is_no_number", ["status", "--pid", "x"], "argument --pid: invalid int value: 'x'", "invalid value 'x' for '--pid <PID>': expected a whole number (Usage: recomp bridge status [OPTIONS])"),
+        alpha("frames_over_64_bits", [], ["press", "a", "--frames", "99999999999999999999"]),
+        alpha("wait_frames_over_64_bits", [], ["wait", "--until", "value:a_frames==0", "--frames", "18446744073709551616"]),
+        alpha("size_over_64_bits", [], ["read", "10000", "18446744073709551617"]),
+        alpha("size_below_64_bits", [], ["read", "10000", "-18446744073709551615"]),
+        alpha("pid_over_64_bits", [], ["status", "--pid", "18446744073709551616"]),
+        alpha("numbers_with_a_sign_and_zeros", ["add 5"], ["log", "--since", "+003"]),
+        alpha("the_last_option_counts", [], ["wait", "--until", "nosuch", "--until", "value:a_frames==0", "--frames", "9", "--frames", "2"]),
+        no_longer("a_short_option", ["--fra", "2"], 2, "unexpected argument '--fra' found"),
+        no_longer("a_number_with_an_underscore", ["--frames", "1_0"], 10, "invalid value '1_0' for '--frames <FRAMES>': expected a whole number"),
+        core.compare.Case { wanted: [differs(.Stdout, OLD_BRIDGE_HELP, NEW_BRIDGE_HELP, OTHER_PARSER)], ..asked("bridge_help", [], ["--help"]) },
+        core.compare.Case { wanted: [differs(.Stdout, OLD_PRESS_HELP, NEW_PRESS_HELP, OTHER_PARSER)], ..asked("press_help", [], ["press", "--help"]) },
+    ]
+}
+
+pub fn bridge() -> core.compare.Tool {
+    let cases = games()
+    cases.append_move(logs_and_memory())
+    cases.append_move(presses())
+    cases.append_move(conditions())
+    cases.append_move(pictures())
+    cases.append_move(command_lines())
+    core.compare.Tool { name: "bridge", commit: BRIDGE_COMMIT, cases }
+}
+
+const OLD_BRIDGE_HELP: str = """
+    usage: xbe-drive.py [-h] {status,log,read,press,wait,frame} ...
+
+    Asks a running recomp game (started with XBE_BRIDGE=1) for its state and holds its pad.
+
+      uv run tools/xbe-drive.py status [--game NAME] [--pid N]
+      uv run tools/xbe-drive.py log [--since N] [--game NAME] [--pid N]
+      uv run tools/xbe-drive.py read ADDRESS SIZE
+      uv run tools/xbe-drive.py press BUTTONS [--frames N] [--until COND] [--states PATH]
+      uv run tools/xbe-drive.py wait --until COND [--frames N] [--states PATH]
+      uv run tools/xbe-drive.py frame OUT
+
+    status gives cursor as true while SDL shows the mouse cursor and as false while SDL hides it. It is
+    null before SDL's video starts. On Windows it is always null, because the game's window is not SDL's
+    there: GetCursorInfo gives that state.
+
+    BUTTONS is none or a comma list of a, b, x, y, black, white, lt, rt, up, down, left, right, start,
+    back, ls and rs. press holds them for N guest frames (default 1), or until COND holds at the end of
+    a frame; wait holds no button (default 1800 frames). The reply gives the frames held, whether COND
+    matched and its last value. COND is TYPE@ADDRESS OP NUMBER (TYPE u8, u16, u32, i32 or f32, OP
+    == != < <= > >=), value:NAME OP NUMBER, or the name of a state in tools/states.toml: the file
+    --states names, or else the first one found from the current folder up. A condition true before
+    the first frame still holds the buttons for one frame and reports frames 1.
+
+    frame writes the next frame the game presents to OUT as a PNG and prints its path, width and
+    height. The frame holds the pixels of final.bmp of an F3 capture: the guest's front buffer at the
+    console's height, as wide as the console's frame plus the side columns of a widened picture. The
+    gamma ramp, the window's crop and its scaling are not applied. A game that presents no frame for
+    10 seconds gets the error "no frames", and no file is written.
+
+    ADDRESS is hex or a pointer chain of at most 8 reads: [X] is the u32 at X and +HEX adds an offset
+    after the read, as in u32@[[0x321ca4]+0x4]+0x4570==9. A read that gives 0 or reads outside guest
+    memory gives no value and no match on that frame, and the press goes on.
+
+    A state has type, address and value, and optionally op (default ==) and offsets, a list of hex
+    offsets. Each offset follows a read of the address so far: address 0x321ca4 with offsets = [0x4,
+    0x4570] is [[0x321ca4]+0x4]+0x4570.
+
+    The game's JSON goes to stdout. A failure writes {"error": ...} to stderr and exits with 1. Each
+    running game has a session file in ~/.xbe-drive/sessions (%LOCALAPPDATA%/xbe-drive/sessions on
+    Windows). A file whose port refuses a connection is stale: it is left in place and listed in the
+    field "stale".
+
+    positional arguments:
+      {status,log,read,press,wait,frame}
+        status              game, pid, uptime, frames, renderer, cursor, log
+        log                 the log lines after sequence --since
+        read                SIZE bytes of guest memory
+        press               hold BUTTONS for frames
+        wait                wait frames until a condition
+        frame               the next frame as a PNG
+
+    options:
+      -h, --help            show this help message and exit
+
+    """
+const NEW_BRIDGE_HELP: str = """
+    A running game that was started with XBE_BRIDGE=1
+
+    Usage: recomp bridge <COMMAND>
+
+    Commands:
+      status  The game, its process, uptime, frames, renderer, mouse cursor and log file
+      log     The log lines after a sequence number
+      read    Bytes of the memory of the game
+      press   Hold buttons for frames of the game, or until a condition holds
+      wait    Hold no button until a condition holds, or for frames of the game
+      frame   The next picture that the game presents, as a PNG file
+
+    Options:
+      -h, --help  Print help
+
+    """
+const OLD_PRESS_HELP: str = """
+    usage: xbe-drive.py press [-h] [--game GAME] [--pid PID] [--frames FRAMES]
+                              [--until UNTIL] [--states STATES]
+                              buttons
+
+    positional arguments:
+      buttons          none or a comma list such as a,up
+
+    options:
+      -h, --help       show this help message and exit
+      --game GAME      only the sessions of this game (the log prefix)
+      --pid PID        only the session of this process
+      --frames FRAMES  1 to 36000 (default 1)
+      --until UNTIL    stop at the first frame this condition holds
+      --states STATES  the states.toml that names conditions
+
+    """
+const NEW_PRESS_HELP: str = """
+    Hold buttons for frames of the game, or until a condition holds
+
+    Usage: recomp bridge press [OPTIONS] <BUTTONS>
+
+    Arguments:
+      <BUTTONS>  none, or a comma list of a, b, x, y, black, white, lt, rt, up, down, left, right,
+                 start, back, ls and rs
+
+    Options:
+          --frames <FRAMES>  1 to 36000 [default: 1]
+          --until <UNTIL>    Stop at the first frame at which this holds: TYPE@ADDRESS OP NUMBER,
+                             value:NAME OP NUMBER or the name of a state. TYPE is u8, u16, u32, i32 or
+                             f32, OP is == != < <= > or >=, and ADDRESS is hex or a chain of at most 8
+                             reads, such as u32@[[0x321ca4]+0x4]+0x4570==9
+          --states <STATES>  The file that names the states. Without it, tools/states.toml of the start
+                             folder or of a folder above it
+          --game <GAME>      Only a game with this name, which is the start of its log lines
+          --pid <PID>        Only the game with this process number
+      -h, --help             Print help
+
+    """

@@ -1,0 +1,65 @@
+namespace live.start
+
+const LIMIT_S: u64 = 60
+
+priv struct Start {
+    name: str
+    only_on: Option<std.os.Os> = .None
+    disc: str
+    env: Vec<(str, str)> = []
+    unset: Vec<str> = []
+    exit: u64
+    logged: str
+}
+
+pub fn exit_codes(program: str, assets: str, mut place: live.place.Place) -> (Vec<core.Criterion>, Vec<core.Line>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = place.new_folder("start")?
+    let copy = "$folder/program/${std.path.file_name(program) ?? "program"}"
+    let beside = host.files.parent(program)
+    host.files.copy(program, copy)?
+    for name in host.files.names(beside)? {
+        if name.ends_with(".dll") || name.contains(".so") { host.files.copy(std.path.join(beside, name), "$folder/program/$name")? }
+    }
+    let discs = [name.clone() for name in host.files.names(assets)? if name.ends_with(".xbe")]
+    if discs.is_empty() { fail core.Problem { why: "$assets has no XBE" } }
+    for name in discs { host.files.copy(std.path.join(assets, name), "$folder/disc/$name")? }
+    host.files.write("$folder/disc/readme.txt", "a made-up disc")?
+
+    let dummy: Vec<(str, str)> = if std.os.target() is .Windows { [] } else { [("SDL_VIDEODRIVER", "dummy")] }
+    let gone = live.place.native("$folder/gone.iso")
+    let starts: Vec<Start> = [
+        Start { name: "no_disc", disc: gone.clone(), env: dummy.clone(), exit: 20, logged: "Game: the given disc $gone: " },
+        Start {
+            name: "no_graphics",
+            only_on: .Some(.Linux),
+            disc: gone,
+            unset: ["DISPLAY", "SDL_VIDEODRIVER", "SDL_VIDEO_DRIVER", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR"],
+            exit: 23,
+            logged: "sdl: video failed to start: ",
+        },
+        Start { name: "no_game_code", disc: live.place.native("$folder/disc"), env: dummy, exit: 22, logged: "Game code: " },
+    ]
+    let criteria: Vec<core.Criterion> = []
+    let lines: Vec<core.Line> = []
+    for start in starts {
+        let id = "exit_codes.${start.name}"
+        let other: Option<str> = if start.only_on is .Some(only) && only != std.os.target() { .Some("needs ${live.name_of(only)}") } else { .None }
+        criteria.push(core.Criterion { id: id.clone(), may_skip: other.clone() })
+        let verdict = if other is .Some(why) { core.Verdict.NotRun { why: why.clone() } } else { ended(start, copy, folder, mut place) catch { core.Problem { why } => .Fail(why.clone()) } }
+        lines.push(core.Line { criterion: id, verdict })
+    }
+    (criteria, lines)
+}
+
+priv fn ended(start: Start, program: str, folder: str, mut place: live.place.Place) -> core.Verdict needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let data = "$folder/data-${start.name}"
+    let words: Vec<str> = [program.clone(), "--game=${start.disc}", "--data=${live.place.native(data)}"]
+    let exit = place.start(host.program.Call { words, folder: folder.clone(), env: start.env.clone(), unset: start.unset.clone(), limit_s: LIMIT_S })?
+    let log = ""
+    for name in host.files.below("$data/logs")? { if name.ends_with(".log") { log.push(host.files.read_text("$data/logs/$name")?) } }
+    place.log.push("-- ${start.name} ended with $exit\n")
+    let c = live.checks.Checks.new()
+    c.that(exit == start.exit, "it ended with $exit, not ${start.exit}")
+    c.that(log.contains(start.logged), "its log has no `${start.logged}`")
+    c.verdict(mut place)
+}

@@ -1,0 +1,149 @@
+namespace recomp.launcher_lab
+
+@derive(cli.Command)
+pub enum Command {
+    /// Start the local site and a copy of the launcher. Once for each guest
+    Start
+    /// Drive the launcher, with the words of `launcher ctl` without the state folder
+    Rl {
+        @cli.Command(positional: true, trailing_var_arg: true)
+        words: Vec<str>
+    }
+    /// Quit the running game with the virtual controller
+    Quit {
+        /// bustinout or urbz
+        @cli.Command(positional: true)
+        game: Option<str>
+    }
+    /// Print the SHA-256 of each save file and of settings.toml
+    Hashes {
+        /// bustinout or urbz
+        @cli.Command(positional: true)
+        game: Option<str>
+    }
+}
+
+const SITE: str = "http://127.0.0.1:47820"
+const APP: str = "RecompLauncher.app"
+const QUIT_ROUNDS: u64 = 20
+
+priv fn problem(why: str) -> core.Problem { core.Problem { why: why.clone() } }
+
+priv struct Lab { program: str, share: str, home: str, folder: str }
+
+priv fn lab() -> Lab needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let program = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail problem("this program does not know its own path") }
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { fail problem("no HOME") }
+    Lab { share: host.files.parent(program), folder: "$home/lab", program, home }
+}
+
+priv fn must(l: Lab, words: Vec<str>) needs { std.sys.Env, std.sys.Process } fails { core.Problem } { let _ = host.program.must(words, l.folder, [])? }
+
+priv fn copy_launcher(l: Lab) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let images = [name.clone() for name in host.files.names(l.share)? if name.starts_with("RecompLauncher") && name.ends_with(".dmg")]
+    if images.len() != 1 { fail problem("${l.share} has ${images.len()} disk images of RecompLauncher, not one") }
+    let disk = "${l.folder}/disk"
+    host.files.make_folder(disk)?
+    must(l, ["hdiutil", "attach", "-nobrowse", "-quiet", "-mountpoint", disk.clone(), "${l.share}/${images[0]}"])?
+    let copied = try must(l, ["cp", "-R", "$disk/$APP", "${l.folder}/$APP"])
+    must(l, ["hdiutil", "detach", "-quiet", disk])?
+    copied?
+}
+
+priv fn start_site(l: Lab) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let command = host.program.command(host.program.Call { words: ["nohup", l.program.clone(), "launcher", "site", "${l.share}/releases"], folder: l.folder.clone() })?
+    let to_log = std.sys.Stream.File { path: "${l.folder}/site.log" }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: to_log.clone(), stderr: to_log, own_group: false, reset_sigpipe: true }
+    let site = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail problem("the site does not start") }
+    let answers = try must(l, ["curl", "-fsS", "--retry", "4", "--retry-connrefused", "--output", "/dev/null", "$SITE/pc-catalog.json"])
+    let ended = try host.program.ended_with(mut site)
+    host.program.leave(move site)
+    answers?
+    if ended? is .Some(code) { fail problem("the site ended with $code, so another program answers at $SITE. See ${l.folder}/site.log") }
+}
+
+priv fn start(l: Lab) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if host.files.is_taken(l.folder)? { fail problem("${l.folder} is there already. Make a new clone") }
+    host.files.make_folder(l.folder)?
+    copy_launcher(l)?
+    start_site(l)?
+    must(l, ["/usr/bin/xattr", "-dr", "com.apple.quarantine", "${l.folder}/$APP"])?
+    ctl(l, [
+        "start", "state", "${l.folder}/$APP/Contents/MacOS/recomplauncher", "--api", SITE, "--library", "${l.folder}/library", "--home", l.home.clone(),
+        "--env", "XBE_MUTE=1", "--env", "XBE_VIRTUAL_PAD=pad.txt",
+    ])?
+}
+
+priv fn ctl(l: Lab, words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let all: Vec<str> = [l.program.clone(), "launcher", "ctl"]
+    all.append_cloned(words)
+    host.program.instead_in(all, l.folder)?
+}
+
+priv fn game(l: Lab, given: Option<str>) -> (str, str) needs { std.sys.Fs } fails { cli.Usage, core.Problem } {
+    let name = match given { .Some(word) => word.clone(), .None => "" }
+    let program = match name { "bustinout" => "SimsBustinOut", "urbz" => "Urbz", _ => fail cli.refuse("Give bustinout or urbz.") }
+    let folder = "${l.folder}/library/local-$name-recomp/recompdata"
+    if !host.files.is_there(folder)? { fail problem("$folder is not there") }
+    (program.clone(), folder)
+}
+
+priv fn sha256(path: str) -> str needs { std.sys.Fs } fails { core.Problem } { std.enc.hex_str(std.crypto.sha256(host.files.read(path)?)) }
+
+priv fn hashes(folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let lines = [ "${sha256("$folder/hdd/E/$path")?}  hdd/E/$path" for path in host.files.below("$folder/hdd/E")? ]
+    if lines.is_empty() { fail problem("No save files") }
+    lines.sort()
+    for line in lines { recomp.say(line)? }
+    recomp.say("${sha256("$folder/settings.toml")?}  settings.toml")?
+}
+
+priv struct Pad { folder: str, number: i64 }
+
+priv fn Pad.hold(mut p: Pad, buttons: str, ms: i64) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    p.number += 1
+    host.files.write("${p.folder}/pad.new", "seq=${p.number} buttons=$buttons\n")?
+    host.files.rename("${p.folder}/pad.new", "${p.folder}/pad.txt")?
+    std.sys.Clock.sleep(std.time.millis(ms))
+}
+
+priv fn Pad.tap(mut p: Pad, buttons: str, ms: i64) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    p.hold(buttons, ms)?
+    p.hold("", 350)?
+}
+
+priv fn runs(program: str) -> bool needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    match host.program.run(["pgrep", "-f", "/Contents/MacOS/$program([[:space:]]|$$)"], ".", [])? {
+        .Ended(ended) if ended.exit <= 1 => ended.exit == 0,
+        .Ended(ended) => fail problem("pgrep ended with ${ended.exit}: ${ended.stderr.trim()}"),
+        .NoExitCode(why) => fail problem(why),
+    }
+}
+
+priv fn quit(program: str, folder: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if !runs(program)? { fail problem("$program is not running") }
+    let pad = Pad { folder: folder.clone(), number: std.sys.Clock.wall().ns / 1000000000 }
+    pad.tap("leftstick,rightstick", 1400)?
+    pad.tap("dpright", 150)?
+    pad.tap("a", 150)?
+    for _ in 0..QUIT_ROUNDS {
+        if !runs(program)? { return }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    fail problem("$program is still running after the quit prompt")
+}
+
+pub fn run(command: Command) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { cli.Usage, core.Problem } {
+    let l = lab()?
+    match command {
+        .Start => start(l)?,
+        .Rl(words) => {
+            if words.is_empty() { fail problem("Give a command of launcher ctl") }
+            let all: Vec<str> = [words[0].clone(), "state"]
+            for i in 1..words.len() { all.push(words[i].clone()) }
+            ctl(l, all)?
+        }
+        .Quit(given) => { let (program, folder) = game(l, given)?; quit(program, folder)?; 0 }
+        .Hashes(given) => { let (_, folder) = game(l, given)?; hashes(folder)?; 0 }
+    }
+}

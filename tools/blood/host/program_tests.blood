@@ -1,7 +1,5 @@
 namespace host.program
 
-// The tests start git, which each computer that builds this repository has.
-
 test "a program that ends gives its exit code and both texts" {
     provide { std.sys.Host } {
         let .Ended(good) = run(["git", "--version"], ".", [])? else { assert false; return }
@@ -23,12 +21,53 @@ test "a variable of the call reaches the program, beside the ones of this progra
 }
 
 test "a program that is not there does not start" {
-    provide { std.sys.Host } { assert run(["no-such-program"], ".", [])? is .NotStarted("no-such-program is not on PATH") }
+    provide { std.sys.Host } { assert run(["no-such-program"], ".", [])? is .NoExitCode("no-such-program is not on PATH") }
 }
 
 test "must gives a problem with the command and its error" {
     provide { std.sys.Host } {
         let failed = try must(["git", "no-such-command"], ".", [])
         assert failed is .Err(core.Problem { why }) && why.starts_with("git no-such-command ended with 1: git: 'no-such-command'")
+    }
+}
+
+test "a variable can be taken away, and stderr can go into stdout" {
+    provide { std.sys.Host } {
+        let set: Vec<(str, str)> = [("GIT_AUTHOR_NAME", "someone")]
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("GIT_AUTHOR_DATE", "not a date")?) } {
+            let words: Vec<str> = ["git", "var", "GIT_AUTHOR_IDENT"]
+            let .Ended(bad) = start(Call { words: words.clone(), env: [("GIT_AUTHOR_EMAIL", "a@example.com"), set[0].clone()], stderr_into_stdout: true })? else { assert false; return }
+            assert bad.exit == 128 && bad.stderr == ""
+            assert bad.stdout.contains("invalid date format: not a date")
+            let .Ended(good) = start(Call { words, env: [("GIT_AUTHOR_EMAIL", "a@example.com"), set[0].clone()], unset: ["GIT_AUTHOR_DATE"] })? else { assert false; return }
+            assert good.exit == 0 && good.stdout.starts_with("someone <a@example.com>")
+        }
+    }
+}
+
+test "a program of this one is not told where the record of this one goes, unless the call says so" {
+    provide { std.sys.Host } {
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set(RECORD_TO, "of this one")?) } {
+            let words: Vec<str> = ["git", "-c", "alias.tell=!echo \"[$$$RECORD_TO]\"", "tell"]
+            let .Ended(inherits) = start(Call { words: words.clone() })? else { assert false; return }
+            assert inherits.stdout == "[]\n"
+            let .Ended(told) = start(Call { words, env: [(RECORD_TO, "of that one")] })? else { assert false; return }
+            assert told.stdout == "[of that one]\n"
+        }
+    }
+}
+
+test "a program that runs past its limit has no exit code" {
+    provide { std.sys.Host } {
+        let words: Vec<str> = ["git", "-c", "alias.wait=!sleep 30", "wait"]
+        assert start(Call { words, limit_s: 1 })? is .NoExitCode("git still ran after 1 s")
+    }
+}
+
+test "a program reads its standard input to the end" {
+    provide { std.sys.Host } {
+        let words: Vec<str> = ["git", "stripspace"]
+        let .Ended(out) = start(Call { words, input: "one\n\n\n\ntwo\n\n" })? else { assert false; return }
+        assert out.stdout == "one\n\ntwo\n"
     }
 }

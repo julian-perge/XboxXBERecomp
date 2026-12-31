@@ -1,11 +1,12 @@
-/// What config/*.toml of a game says about its XBE, with the files that it includes.
 namespace core.xbe_config
 
-/// Tables of the same name are one table, in which a later value replaces an earlier one. Lists of the same name are
-/// one list.
 pub struct Config {
     priv tables: Map<str, Map<str, toml.Value>>
     priv lists: Map<str, Vec<toml.Value>>
+}
+
+pub fn parse(path: str, text: str) -> toml.Value fails { core.Problem } {
+    toml.parse(text) catch { toml.Error { line, msg, .. } => fail core.Problem { why: "$path:$line: $msg" } }
 }
 
 pub fn Config.new() -> Config { Config { tables: Map.new(), lists: Map.new() } }
@@ -30,50 +31,42 @@ pub fn Config.add(mut c: Config, file: toml.Value) {
     }
 }
 
-/// The names in a table.
 pub fn Config.keys(c: Config, table: str) -> Vec<str> {
     if c.tables.get_view(table) is .Some(t) { t.keys() } else { [] }
 }
 
-/// The values in a table.
 pub fn Config.values(c: Config, table: str) -> Vec<toml.Value> {
     if c.tables.get_view(table) is .Some(t) { t.values() } else { [] }
 }
 
-/// The items of a list of tables, such as [[hook]].
 pub fn Config.items(c: Config, list: str) -> Vec<toml.Value> { c.lists.get_cloned(list) ?? [] }
 
-/// A value of [xbe].
-pub fn Config.xbe(c: Config, key: str) -> Option<toml.Value> {
-    if c.tables.get_view("xbe") is .Some(t) { t.get_cloned(key) } else { .None }
+pub fn Config.value(c: Config, table: str, key: str) -> Option<toml.Value> {
+    if c.tables.get_view(table) is .Some(t) { t.get_cloned(key) } else { .None }
 }
 
-/// The path of the XBE below the game folder. A config without one describes no XBE.
+pub fn Config.xbe(c: Config, key: str) -> Option<toml.Value> { c.value("xbe", key) }
+
 pub fn Config.path(c: Config) -> Option<str> {
     if c.xbe("path") is .Some(.Str(v)) { .Some(v.clone()) } else { .None }
 }
 
-/// A number of 32 bits. `what` names it in the problem.
 pub fn number(v: toml.Value, what: str) -> u64 fails { core.Problem } {
     let n = place(v, what)?
     if n < 0 { fail core.Problem { why: "$what is below 0" } }
     n.to_u64()
 }
 
-/// An address as the config gives it. One below the first section, also below 0, is refused when the XBE is built.
 pub fn place(v: toml.Value, what: str) -> i64 fails { core.Problem } {
     if v is .Int(n) && n >= -0xFFFFFFFF && n <= 0xFFFFFFFF { return n }
     fail core.Problem { why: "$what is not a number of 32 bits" }
 }
 
-/// `key` of one item of a list, which must be there.
 pub fn field(item: toml.Value, key: str) -> i64 fails { core.Problem } {
     let .Some(v) = item.get(key) else { fail core.Problem { why: "an entry with an address has no `$key`" } }
     place(v, key)?
 }
 
-/// The digits of a number without the `_` between them. An `_` must stand between two digits, or after the 0x, 0o or
-/// 0b that `prefixed` says was there.
 priv fn digits(text: str, prefixed: bool) -> Option<str> {
     let after_digit = prefixed
     for i in 0..text.len() {
@@ -84,8 +77,6 @@ priv fn digits(text: str, prefixed: bool) -> Option<str> {
     if after_digit && !text.is_empty() { .Some(text.replace("_", "")) } else { .None }
 }
 
-/// The address in a key, as in "0x0012ABCD" = "". It takes what `int(text, 0)` of Python takes in ASCII, as the configs
-/// of the games were written for it: a sign, 0x, 0o and 0b, `_` between digits, and no decimal with a leading zero.
 pub fn address(text: str) -> i64 fails { core.Problem } {
     let wrong = core.Problem { why: "`$text` is not an address" }
     let number = std.text.trim_bytes(text) { b => b == ' ' || (b >= '\t' && b <= '\r') }

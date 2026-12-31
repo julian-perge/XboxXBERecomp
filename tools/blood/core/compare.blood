@@ -1,38 +1,58 @@
-/// Judges an old tool beside its Blood port, from what each did for a case and from the stored record of the old one.
 namespace core.compare
 
 pub struct Tool {
-    /// The folder of the records, tests/compare/<name>.
     pub name: str
-    /// The last commit of the SDK that holds the old tool.
+    pub game: Option<str> = .None
     pub commit: str
     pub cases: Vec<Case>
 }
 
-/// One call of the old tool with the call of the new one that must do the same. In each word, `{game}` is the game
-/// folder and `{sdk}` is the SDK at `Tool.commit`.
 pub struct Case {
     pub name: str
-    /// What the game folder holds before the first run. Each side has a copy.
     pub input: Input
-    /// More files of the game folder. One that is there already is replaced.
     pub files: Vec<File> = []
+    pub history: Vec<Step> = []
+    pub prepare: Vec<str> = []
+    pub site: Vec<Page> = []
     pub start_in: Folder = .Sdk
+    pub through: Vec<str> = []
+    pub systems: Vec<std.os.Os> = []
     pub old: Vec<str>
-    /// The words after `recomp`.
     pub new: Vec<str>
-    /// How often each side runs in its folder. The last run counts.
     pub runs: u64 = 1
     pub wanted: Vec<Difference> = []
+    pub texts: Vec<str> = []
+    pub bridge: Option<Vec<Hosted>> = .None
+    pub timed: bool = false
+    pub disk: Disk = .Any
+}
+
+@derive(Copy, Eq)
+pub enum Disk { Any, WithoutCase, WithCase }
+
+pub struct Hosted {
+    pub game: str
+    pub mode: str = "on"
+    pub lines: Vec<str> = []
 }
 
 pub enum Input {
     Empty
-    /// A folder of the SDK at `Tool.commit`.
     Sdk { folder: str }
-    /// Another repository at a commit.
     Repo { name: str, commit: str }
 }
+
+pub struct Page { pub url: str, pub answer: Answer }
+
+pub enum Answer {
+    Status { code: u64 }
+    Redirect { to: str }
+    Closes
+    Silent
+}
+
+@derive(std.Json)
+pub enum Step { Write { path: str, text: str }, Git { words: Vec<str> } }
 
 @derive(Copy)
 pub enum Folder { Sdk, Game }
@@ -41,62 +61,95 @@ pub struct File { pub path: str, pub content: Content }
 
 pub enum Content {
     Text { text: str }
-    /// For a file that is no text.
     Bytes { bytes: Vec<u8> }
-    /// A file below the folder that RECOMP_RECORDS names. It stays outside the repository, because it comes from a game.
+    Old { path: str }
     Kept { path: str }
+    SymbolicLink { to: str }
 }
 
 @derive(Copy, Eq)
 pub enum Part { Exit, Stdout, Stderr, Written }
 
-/// A difference that the port wants. `old` is the whole part of the record and `new` the whole part of the new tool.
-pub struct Difference { pub part: Part, pub old: str, pub new: str, pub why: str }
+pub struct Difference {
+    pub part: Part
+    pub old: str
+    pub new: str
+    pub why: str
+    pub one_line: bool = false
+}
 
-/// What a tool did in its last run. Paths have `/`, lines end with `\n`, and the two folders are `{game}` and `{sdk}`.
 @derive(Eq, std.Json)
 pub struct Ran {
     pub exit: u64
     pub stdout: str
     pub stderr: str
-    /// The files of the game folder that this run made, wrote again or removed.
     pub written: Vec<Written>
 }
 
 @derive(Eq, std.Json)
-pub struct Written { pub path: str, pub size: u64, pub sha256: str }
+pub struct Written {
+    pub path: str
+    pub size: u64
+    pub sha256: str
+    @std.Json(omit_empty)
+    pub text: str = ""
+}
 
 pub enum Side { Ran { ran: Ran }, NotStarted { why: str } }
 
-/// The output of the old tool, as tests/compare/<tool>/<case>.json holds it.
 @derive(std.Json)
 pub struct Record {
     pub commit: str
     pub command: str
-    /// The SHA-256 of the paths and contents of the game folder before the first run.
     pub input_sha256: str
     pub system: str
     pub ran: Ran
 }
 
-/// The record that the old side gives now.
 pub fn Record.of(tool: Tool, case: Case, input_sha256: str, ran: Ran) -> Record {
     let system = match std.os.target() { .MacOs => "macos", .Linux => "linux", .Windows => "windows", .Wasm => "wasm" }
-    let command = std.text.join(case.old, " ")
+    let words = case.through.clone()
+    words.append_cloned(case.old)
+    let command = std.text.join(words, " ")
     Record { commit: tool.commit.clone(), command, input_sha256: input_sha256.clone(), system, ran: ran.clone() }
 }
 
-/// Whether the case has a file that comes from a game.
-pub fn Case.needs_game(c: Case) -> bool {
-    for file in c.files { if file.content is .Kept(_) { return true } }
+pub fn Tool.needs_stand_ins(t: Tool) -> bool {
+    for case in t.cases { if case.needs_stand_ins() { return true } }
     false
 }
 
-/// A case with a file from a game does not run where RECOMP_RECORDS is not set.
+pub fn Case.needs_game(c: Case) -> bool {
+    for file in c.files { if file.content is .Kept(_) { return true } }
+    !c.kept_in_place().is_empty()
+}
+
+const KEPT: str = "{records}/"
+
+pub fn Case.kept_in_place(c: Case) -> Vec<str> { [word[KEPT.len()..].clone() for word in c.old if word.starts_with(KEPT)] }
+
+pub fn Case.other_system(c: Case, system: std.os.Os) -> Option<str> {
+    if c.systems.is_empty() || c.systems.contains(system) { .None } else { .Some("it does not run on this system") }
+}
+
+pub fn Case.needs_stand_ins(c: Case) -> bool { c.through.contains(STAND_INS) }
+
+pub const STAND_INS: str = "{stand_ins}"
+
 pub const NO_GAME: str = "needs the game, and RECOMP_RECORDS is not set"
 
+pub fn Disk.reason(d: Disk) -> Option<str> {
+    match d {
+        .Any => .None,
+        .WithoutCase => .Some("needs a disk on which `a` and `A` are one name"),
+        .WithCase => .Some("needs a disk on which `a` and `A` are two names"),
+    }
+}
+
 pub fn criterion(tool: Tool, case: Case) -> core.Criterion {
-    core.Criterion { id: "${tool.name}.${case.name}", may_skip: if case.needs_game() { .Some(NO_GAME) } else { .None } }
+    let other = case.other_system(std.os.target())
+    let may_skip = if other.is_some() { other } else if case.needs_game() { Option.Some(NO_GAME) } else { case.disk.reason() }
+    core.Criterion { id: "${tool.name}.${case.name}", may_skip }
 }
 
 priv fn text_of(ran: Ran, part: Part) -> str {
@@ -104,7 +157,7 @@ priv fn text_of(ran: Ran, part: Part) -> str {
         .Exit => "${ran.exit}",
         .Stdout => ran.stdout.clone(),
         .Stderr => ran.stderr.clone(),
-        .Written => std.text.join([ "${w.path} ${w.size} ${w.sha256}" for w in ran.written ], "\n"),
+        .Written => std.text.join([ if w.text.is_empty() { "${w.path} ${w.size} ${w.sha256}" } else { "${w.path}\n${w.text}" } for w in ran.written ], "\n"),
     }
 }
 
@@ -112,7 +165,6 @@ priv fn name_of(part: Part) -> str {
     match part { .Exit => "the exit code", .Stdout => "stdout", .Stderr => "stderr", .Written => "the written files" }
 }
 
-/// The first line in which two texts differ.
 priv fn first_difference(want: str, got: str) -> str {
     let (a, b) = (want.lines(), got.lines())
     for i in 0..std.num.max(a.len(), b.len()) {
@@ -124,7 +176,6 @@ priv fn first_difference(want: str, got: str) -> str {
 
 const PARTS: [Part; 4] = [.Exit, .Stdout, .Stderr, .Written]
 
-/// The parts in which `got` is not `want`.
 priv fn differences(want: Ran, got: Ran) -> Vec<str> {
     let out: Vec<str> = []
     for part in PARTS {
@@ -134,16 +185,26 @@ priv fn differences(want: Ran, got: Ran) -> Vec<str> {
     out
 }
 
-/// The record with the wanted differences in it, as parts in the order of PARTS.
+priv fn with_line(text: str, d: Difference) -> str fails { core.Problem } {
+    let lines = text.split("\n")
+    let count = [line.clone() for line in lines if line == d.old].len()
+    if count != 1 { fail core.Problem { why: "the old line of a wanted difference stands $count times in ${name_of(d.part)}: `${d.old}`" } }
+    std.text.join([if line == d.old { d.new.clone() } else { line.clone() } for line in lines], "\n")
+}
+
 priv fn wanted(case: Case, record: Ran) -> Vec<str> fails { core.Problem } {
     let out = [text_of(record, part) for part in PARTS]
     for d in case.wanted {
         for i in 0..PARTS.len() {
             if PARTS[i] == d.part {
+                if d.old == d.new { fail core.Problem { why: "a wanted difference of ${name_of(d.part)} has the same text twice" } }
+                if d.one_line {
+                    out[i] = with_line(out[i], d)?
+                    continue
+                }
                 if out[i] != d.old {
                     fail core.Problem { why: "the old text of a wanted difference is not the record: ${name_of(d.part)}: ${first_difference(out[i], d.old)}" }
                 }
-                if d.old == d.new { fail core.Problem { why: "a wanted difference of ${name_of(d.part)} has the same text twice" } }
                 out[i] = d.new.clone()
             }
         }
@@ -151,7 +212,6 @@ priv fn wanted(case: Case, record: Ran) -> Vec<str> fails { core.Problem } {
     out
 }
 
-/// The old side must give the record, and the new side must give the record with the wanted differences.
 pub fn judge(tool: Tool, case: Case, input_sha256: str, stored: Option<Record>, old: Side, new: Side) -> core.Verdict {
     if old is .NotStarted(a) && new is .NotStarted(b) { return .Fail("neither side started, so nothing was compared. Old: $a. New: $b") }
     let .Some(record) = stored else { return .Fail("it has no record. `compare ${tool.name} --record` writes it") }
@@ -177,4 +237,39 @@ pub fn judge(tool: Tool, case: Case, input_sha256: str, stored: Option<Record>, 
         if want[i] != got[i] { wrong.push("${name_of(PARTS[i])}: ${first_difference(want[i], got[i])}") }
     }
     if wrong.is_empty() { .passed([part.clone() for part in want if !part.is_empty()].len()) } else { .Fail("the new tool differs: ${std.text.join(wrong, "; ")}") }
+}
+
+pub const TIMED_RUNS: u64 = 5
+
+pub enum Time { Ended { exit: u64, ns: u64 }, NotStarted { why: str } }
+
+pub fn Time.text(t: Time) -> str {
+    match t { .Ended { ns, .. } => "${std.text.fmt_f64_fixed(ns.to_f64() / 1000000.0, 1)} ms", .NotStarted { .. } => "did not start" }
+}
+
+priv fn median(times: Vec<u64>) -> f64 {
+    let sorted = times.clone()
+    sorted.sort()
+    let half = sorted.len() / 2
+    let ns = if sorted.len() % 2 == 1 { sorted[half].to_f64() } else { (sorted[half - 1] + sorted[half]).to_f64() / 2.0 }
+    ns / 1000000.0
+}
+
+pub fn judge_times(pairs: Vec<(Time, Time)>) -> core.Verdict {
+    if pairs.is_empty() { return .passed(0) }
+    let old: Vec<u64> = []
+    let new: Vec<u64> = []
+    for (a, b) in pairs {
+        match (a, b) {
+            (.NotStarted(why), _) => return .Fail("the old tool did not start: $why"),
+            (_, .NotStarted(why)) => return .Fail("the new tool did not start: $why"),
+            (.Ended { exit: x, ns: s }, .Ended { exit: y, ns: t }) => {
+                if x != y { return .Fail("the old tool ended with $x and the new one with $y, so they did not do the same work") }
+                old.push(s)
+                new.push(t)
+            }
+        }
+    }
+    let (before, after) = (median(old), median(new))
+    if after > before { .Fail("the new median is ${std.text.fmt_f64_fixed(after, 1)} ms, above the old one of ${std.text.fmt_f64_fixed(before, 1)} ms") } else { .passed(pairs.len()) }
 }

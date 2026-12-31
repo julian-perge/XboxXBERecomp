@@ -1,0 +1,174 @@
+namespace recomp.cases
+
+const SETUP_LINES: str = "a report with a line for each case, and the verdict line of every command"
+
+priv struct Rehearsed {
+    name: str
+    runs: Vec<str>
+    compared: u64
+    old_faults: Vec<str> = []
+    new_faults: str = ""
+}
+
+const READY: str = "progress 1.000 Ready to play"
+const BUILT: str = "progress 1.000 Already built"
+
+priv fn ended(name: str, exit: u64, last: str) -> str { "$name: exit $exit, {time} s, $last" }
+
+priv fn first() -> Rehearsed { Rehearsed { name: "first", runs: [ended("first setup", 0, READY)], compared: 7 } }
+
+priv fn killed(name: str, step: str) -> Rehearsed {
+    Rehearsed { name: name.clone(), runs: ["killed: exit {killed}, {time} s, $step", ended("run after the kill", 0, READY)], compared: 10 }
+}
+
+priv fn wrong_input(name: str, why: str) -> Rehearsed { Rehearsed { name: name.clone(), runs: [ended(name, 2, "wrong-input game $why")], compared: 6 } }
+
+priv fn everywhere() -> Vec<Rehearsed> {
+    [
+        first(),
+        Rehearsed { name: "second", runs: [ended("second setup", 0, BUILT)], compared: 8 },
+        killed("kill-translate", "progress 0.000 Translating the game"),
+        killed("kill-compile", "progress 0.300 Compiling, file 25 of 45"),
+        killed("kill-link", "progress 0.900 Linking"),
+        Rehearsed {
+            name: "kill-update", compared: 23,
+            runs: [
+                "with --data: exit {killed}, progress 0.900 Linking", ended("retry with --data", 0, READY),
+                "without --data: exit {killed}, progress 0.900 Linking", ended("retry without --data", 0, READY),
+            ],
+        },
+        Rehearsed { name: "two-at-once", runs: [ended("setup 1 of 2", 0, READY), ended("setup 2 of 2", 0, READY)], compared: 13 },
+        wrong_input("wrong-disc", "This disc is \"Another Game\"."),
+        wrong_input("empty-file", "This file is no Xbox disc image."),
+        wrong_input("cut-image", "This disc image is cut short."),
+        wrong_input("only-xbe", "This folder has only default.xbe. Choose the folder with all files of the disc."),
+    ]
+}
+
+priv fn read_only() -> Rehearsed {
+    let folder = "The game cannot write to its folder: {work}/read-only-"
+    Rehearsed {
+        name: "read-only", compared: 21,
+        runs: [ended("read-only .", 6, folder), ended("read-only build", 6, "${folder}build/build"), ended("read-only cache/work", 6, "${folder}work/cache/work"), ended("read-only logs", 6, "${folder}logs/logs")],
+    }
+}
+
+priv fn full_drive() -> Rehearsed {
+    Rehearsed { name: "full-drive", runs: [ended("full drive", 5, "The drive of the game is full. Free 1 GB, then set the game up again."), ended("run with room again", 0, READY)], compared: 12 }
+}
+
+priv fn old_text(cases: Vec<Rehearsed>) -> str {
+    let (out, passed): (str, u64) = ("", 0)
+    for c in cases {
+        for run in c.runs { out.push("     $run\n") }
+        if c.old_faults.is_empty() { out.push("PASS ${c.name}\n"); passed += 1; continue }
+        out.push("FAIL ${c.name}\n")
+        for fault in c.old_faults { out.push("     $fault\n") }
+    }
+    "$out${if passed == cases.len() { "PASS" } else { "FAIL" }}: $passed of ${cases.len()} cases passed\n"
+}
+
+priv fn new_text(cases: Vec<Rehearsed>) -> str {
+    let (out, lines, passed): (str, str, u64) = ("", "", 0)
+    for c in cases {
+        for run in c.runs { out.push("     $run\n") }
+        if c.old_faults.is_empty() { passed += 1; lines.push("PASS Game ${c.name}: ${c.compared} compared\n") } else { lines.push("FAIL Game ${c.name}: ${c.new_faults}\n") }
+    }
+    "$out${lines}VERDICT ${if passed == cases.len() { "pass" } else { "fail" }}: $passed passed, ${cases.len() - passed} failed, 0 could not be judged, 0 not run\n"
+}
+
+priv struct Rehearsal {
+    name: str
+    scene: Vec<str> = []
+    game: str = "game/Urbz.exe"
+    words: Vec<str>
+    systems: Vec<std.os.Os> = []
+    out: Vec<Rehearsed>
+}
+
+priv fn rehearsal(r: Rehearsal) -> core.compare.Case {
+    let through: Vec<str> = ["{stand_ins}", "setup", "{game}"]
+    through.append_cloned(r.scene)
+    through.push("--")
+    let words: Vec<str> = [r.game.clone(), "--disc", "disc.iso", "--other=other.iso", "--work=work"]
+    words.append_cloned(r.words)
+    core.compare.Case {
+        name: r.name.clone(), input: .Empty, through, old: old_setup(words), new: new_setup(words), systems: r.systems.clone(),
+        wanted: [differs(.Stdout, old_text(r.out), new_text(r.out), SETUP_LINES)],
+    }
+}
+
+priv fn old_setup(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["uv", "run", "--quiet", "--python", "3.15", "{sdk}/tools/launcher/setup_cases.py"]
+    out.append_cloned(words)
+    out
+}
+
+priv fn new_setup(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["launcher", "setup-cases"]
+    out.append_cloned(words)
+    out
+}
+
+priv fn faulty(fault: str, out: Vec<Rehearsed>) -> core.compare.Case {
+    rehearsal(Rehearsal { name: "a_game_with_the_fault_$fault".replace("-", "_"), scene: ["--fault=$fault"], words: [c.name.clone() for c in out], out: out.clone() })
+}
+
+const FULL: str = "     full drive: exit 5, {time} s, The drive of the game is full. Free 1 GB, then set the game up again.\n"
+const OLD_STARTS_TOO_EARLY: str = "the old tool starts the game before the drive has the space of the deleted file back, and calls that a fault of the game"
+
+priv fn filler_held(name: str, held_ms: u64, exit: str, out: str) -> core.compare.Case {
+    let data = "{folder}/drive/data"
+    let old = "$FULL     run with room again: exit 6, {time} s, The game cannot write to its folder: $data\nFAIL full-drive\n     run with room again: exit code 6, not 0\n     run with room again: it did not finish\n     run with room again: no stamp in $data/build\nFAIL: 0 of 1 cases passed\n"
+    let wanted: Vec<core.compare.Difference> = [differs(.Exit, "1", exit, OLD_STARTS_TOO_EARLY), differs(.Stdout, old, "$FULL$out", OLD_STARTS_TOO_EARLY)]
+    core.compare.Case { wanted, ..rehearsal(Rehearsal {
+        name: name.clone(), scene: ["--drive", "--fault=needs-room-at-once", "--held-ms=$held_ms"], words: ["--small-drive", "{folder}/drive", "full-drive"], systems: [.MacOs], out: [],
+    }) }
+}
+
+priv fn first_with(last: str, old: Vec<str>, new: str) -> Vec<Rehearsed> { [Rehearsed { name: "first", runs: [ended("first setup", 0, last)], compared: 0, old_faults: old.clone(), new_faults: new.clone() }] }
+
+priv fn wrong_code(r: Rehearsed) -> Rehearsed {
+    let fault = "${r.name}: exit code 7, not 2"
+    Rehearsed { runs: [r.runs[0].replace("exit 2", "exit 7")], old_faults: [fault.clone()], new_faults: fault, ..r.clone() }
+}
+
+pub fn launcher_setup() -> core.compare.Tool {
+    let all = everywhere()
+    let on_mac = all.clone()
+    on_mac.push(read_only())
+    on_mac.push(full_drive())
+    let no_stamp = "no stamp in {work}/first/build"
+    let whole: Vec<str> = ["progress 0.000 Translating the game"]
+    for i in 1..=5 { whole.push("progress 0.${i}00 Compiling, file ${i * 10 - 5} of 45") }
+    whole.append_cloned(["progress 0.900 Linking", READY].to_vec())
+    let left = "{folder}/game/Urbz.exe stay-behind {work}/first"
+    let cases: Vec<core.compare.Case> = [
+        core.compare.Case { timed: true, ..rehearsal(Rehearsal { name: "a_program", words: [c.name.clone() for c in all], out: all.clone() }) },
+        rehearsal(Rehearsal { name: "an_app_in_every_case", scene: ["--app"], game: "Urbz.app", words: [], systems: [.MacOs], out: on_mac }),
+        rehearsal(Rehearsal { name: "read_only", words: ["read-only"], systems: [.MacOs, .Linux], out: [read_only()] }),
+        rehearsal(Rehearsal { name: "full_drive_of_the_caller", scene: ["--drive"], words: ["--small-drive", "{folder}/drive", "full-drive"], systems: [.MacOs], out: [full_drive()] }),
+        filler_held("full_drive_whose_filler_is_open_for_a_moment", 500, "0", "     run with room again: exit 0, {time} s, progress 1.000 Ready to play\nPASS Game full-drive: 12 compared\nVERDICT pass: 1 passed, 0 failed, 0 could not be judged, 0 not run\n"),
+        filler_held("full_drive_whose_filler_stays_open", 30000, "3", "COULD NOT JUDGE Game full-drive: the drive took no byte within 10 s after the file that filled it was deleted, so the run with room again did not start: {folder}/drive/room: error 28 of the system\nVERDICT could not judge: 0 passed, 0 failed, 1 could not be judged, 0 not run\n"),
+        rehearsal(Rehearsal {
+            name: "full_drive_without_a_drive", words: ["full-drive"], systems: [.Linux, .Windows],
+            out: [Rehearsed { name: "full-drive", runs: [], compared: 0, old_faults: ["it needs --small-drive"], new_faults: "it needs --small-drive" }],
+        }),
+        rehearsal(Rehearsal { name: "second_alone", words: ["second"], out: [Rehearsed { name: "second", runs: [ended("first setup", 0, READY), ended("second setup", 0, BUILT)], compared: 14 }] }),
+        faulty("wrong-code", [wrong_code(all[7]), wrong_code(all[8])]),
+        faulty("noisy", first_with(READY, ["first setup: other lines on stdout: ['a line of the log']"], "first setup: other lines on stdout: [\"a line of the log\"]")),
+        faulty("stderr", first_with(READY, ["first setup: stderr has b'a warning'"], "first setup: stderr has \"a warning\"")),
+        faulty("leaves-a-process", first_with(READY, ["still running: {{pid}: '$left'}"], "still running: {pid} $left")),
+        faulty("no-stamp", [
+            Rehearsed { old_faults: ["first setup: $no_stamp"], new_faults: "first setup: $no_stamp", ..first() },
+            Rehearsed {
+                name: "second", runs: [ended("second setup", 0, READY)], compared: 0,
+                old_faults: ["second setup: $no_stamp", "second setup: it printed ['${std.text.join(whole, "', '")}']"],
+                new_faults: "second setup: $no_stamp; second setup: it printed [\"${std.text.join(whole, "\", \"")}\"]",
+            },
+        ]),
+        faulty("to-the-player", first_with("Now start the game.", ["first setup: it tells the player to start the game", "first setup: it did not finish"], "first setup: it tells the player to start the game; first setup: it did not finish")),
+        faulty("unfinished", first_with("progress 0.990 Ready to play", ["first setup: it did not finish"], "first setup: it did not finish")),
+    ]
+    core.compare.Tool { name: "launcher_setup", commit: LAUNCHER_COMMIT, cases }
+}

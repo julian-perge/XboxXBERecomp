@@ -1,5 +1,7 @@
 namespace recomp.compare
 
+priv fn in_sdk() -> Places { Places { records: "", kept: .None, commits: "", game_folders: RUN, root: "/sdk", sdk: "/sdk" } }
+
 test "a traceback becomes its last line, and a text without one stays" {
     let text = "a warning\nTraceback (most recent call last):\n  File \"/somewhere/tool.py\", line 1\nValueError: wrong\n"
     assert without_frames(text) == "a warning\n{traceback} ValueError: wrong\n"
@@ -9,17 +11,43 @@ test "a traceback becomes its last line, and a text without one stays" {
 test "a text is shortened only on stderr, and only from a line that starts with the word of Python" {
     let start = "Traceback (most recent call last):"
     for text in ["the log has $start\nfirst\nend\n", "the log has $start\nsecond\nend\n", " $start\nfirst\nend\n"] {
-        let seen = ran(host.program.Ended { exit: 0, stdout: text.clone(), stderr: text.clone() }, "/sdk", "game", [])
+        let seen = ran(host.program.Ended { exit: 0, stdout: text.clone(), stderr: text.clone() }, in_sdk(), "game", [])
         assert seen.stdout == text
         assert seen.stderr == text
     }
     let trace = "$start\n  File \"/somewhere/tool.py\"\nValueError: wrong\n"
-    let seen = ran(host.program.Ended { exit: 1, stdout: trace.clone(), stderr: trace.clone() }, "/sdk", "game", [])
+    let seen = ran(host.program.Ended { exit: 1, stdout: trace.clone(), stderr: trace.clone() }, in_sdk(), "game", [])
     assert seen.stdout == trace
     assert seen.stderr == "{traceback} ValueError: wrong\n"
 }
 
-/// A git without a network.
+test "a record of another system reads as the output of Windows, with a backslash that is no part of a path" {
+    let file = core.compare.Written { path: "i.json", size: 0, sha256: "", text: r"a\\b\u00e9" }
+    let record = core.compare.Ran { exit: 0, stdout: r"debug name a\b.exe", stderr: "", written: [file] }
+    let there = ran_on(.Windows, record)
+    assert there.stdout == slashes_on(.Windows, r"debug name a\b.exe")
+    assert there.stdout == "debug name a/b.exe"
+    assert there.written[0].text == "a/b/u00e9"
+    assert slashes_on(.Windows, r"'out\\compare\\old\\nope.xbe'") == "'out/compare/old/nope.xbe'"
+    assert ran_on(.MacOs, record) == record
+}
+
+layer HostThatStops: std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        if path.ends_with("alpha-1.json") { fail std.sys.io(.NotFound, path) }
+        std.sys.Fs.read(path)?
+    }
+    ..
+}
+
+test "a host that stops during the look at the files is no failure of the case" {
+    provide { std.sys.MemFs, HostThatStops } {
+        host.files.write("game/home/alpha-1.json", "{}")?
+        host.files.write("game/one.txt", "1")?
+        assert states("game", ["home/alpha-1.json"])?.keys() == ["one.txt"]
+    }
+}
+
 layer NoFetch: std.sys.Process needs { std.sys.Process } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
         if cmd.args.contains("fetch") {
@@ -30,10 +58,16 @@ layer NoFetch: std.sys.Process needs { std.sys.Process } {
     ..
 }
 
+test "the line ends of a written text count, but for the ones that Python writes on Windows" {
+    assert as_written_elsewhere(.OldPython, .Windows, "a\r\nb\n") == "a\nb\n"
+    assert as_written_elsewhere(.OldPython, .Linux, "a\r\nb\n") == "a\r\nb\n"
+    assert as_written_elsewhere(.NewBlood, .Windows, "a\r\nb\n") == "a\r\nb\n"
+}
+
 test "a commit that cannot be fetched fails each case of its tool, and the report ends with the verdict" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test, NoFetch } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test, NoFetch, std.sys.Net.Live, std.tasks.Tasks.Deterministic } {
         host.files.write("xdk/5849/signatures.toml", "")?
-        let report = run(Options { tool: .Some("stand_in_xbe"), record: false })?
+        let report = run(Options { tool: .Some("stand_in_xbe"), case: .None, record: false, time: false })?
         let text = report.text()
         assert report.exit_code() == 1
         let cases = recomp.cases.stand_in_xbe().cases
@@ -45,4 +79,15 @@ test "a commit that cannot be fetched fails each case of its tool, and the repor
         }
         assert text.contains("VERDICT fail: 0 passed, ")
     }
+}
+
+test "a name with a NUL has the same error on each system" {
+    for word in ["byte", "character"] { assert without_frames("Traceback (most recent call last):\nValueError: embedded null $word\n") == "{traceback} ValueError: embedded null byte\n" }
+}
+
+test "a file that is not there has the same error on each system" {
+    let head = "Traceback (most recent call last):\n  File \"/somewhere/tool.py\", line 1\nFileNotFoundError: "
+    let want = "{traceback} FileNotFoundError: [Errno 2] No such file or directory: 'a'\n"
+    assert without_frames("$head[WinError 2] The system cannot find the file specified: 'a'\n") == want
+    assert without_frames("$head[Errno 2] No such file or directory: 'a'\n") == want
 }

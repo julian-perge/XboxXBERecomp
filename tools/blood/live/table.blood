@@ -1,0 +1,158 @@
+namespace live
+
+pub struct Test {
+    pub name: str
+    pub how: How
+    pub only_on: Option<std.os.Os> = .None
+    pub turn: Turn = .Beside
+}
+
+pub enum How {
+    Host { host: live.cxx.Host }
+    Blood { own: Own }
+    Script
+}
+
+@derive(Copy)
+pub enum Own { Bridge, BuildAgain, BuildAgainBat, BuildBat, BuildSh, ExitCodes, GameCodeStamp, Launcher, Log, Settings, Setup, StandInXbe, TitleImage, Window, WindowsPaths, XbeSymbols }
+
+pub enum Turn {
+    Beside
+    After { name: str }
+    Alone { why: str }
+}
+
+pub fn table() -> Vec<Test> {
+    [
+        Test {
+            name: "pad",
+            how: .Host(live.cxx.Host { build: .Cmake, env: [("XBE_VIRTUAL_PAD", "first.txt"), ("XBE_VIRTUAL_PAD2", "second.txt")] }),
+        },
+        Test { name: "x86_oracle", how: .Script },
+        Test { name: "bridge", how: .Blood(.Bridge), turn: .Alone("a reply must come within 2 seconds, and a stopped game must end a wait within 5") },
+        Test { name: "build_again", how: .Blood(.BuildAgain) },
+        Test { name: "build_again_bat", how: .Blood(.BuildAgainBat), only_on: .Some(.Windows) },
+        Test { name: "build_bat", how: .Blood(.BuildBat), only_on: .Some(.Windows) },
+        Test { name: "build_sh", how: .Blood(.BuildSh) },
+        Test { name: "exit_codes", how: .Blood(.ExitCodes) },
+        Test {
+            name: "files",
+            how: .Host(live.cxx.Host {
+                build: .Clang(["tests/files/host.cpp", "runtime/kernel/files.cpp", "runtime/kernel/disc.cpp"]),
+                in_folder: true,
+            }),
+        },
+        Test { name: "game_code_stamp", how: .Blood(.GameCodeStamp) },
+        Test {
+            name: "gpu",
+            how: .Host(live.cxx.Host {
+                build: .Clang(["tests/gpu/host.cpp", "runtime/gpu/pipeline_list.cpp", "runtime/gpu/shader_files.cpp", "runtime/gpu/shaders.cpp"]),
+                in_folder: true,
+                limit_s: 10,
+            }),
+            turn: .Alone("its threads must finish all rounds in one second"),
+        },
+        Test { name: "launcher", how: .Blood(.Launcher) },
+        Test { name: "log", how: .Blood(.Log), turn: .Alone("a thread must go on within 5 seconds while its output is blocked") },
+        Test { name: "mac_app", how: .Script, only_on: .Some(.MacOs) },
+        Test { name: "mac_package", how: .Script, only_on: .Some(.MacOs) },
+        Test {
+            name: "memory",
+            how: .Host(live.cxx.Host { build: .Clang(["tests/memory/host.cpp", "runtime/kernel/memory.cpp"]), address_sanitizer: true }),
+        },
+        Test { name: "settings", how: .Blood(.Settings) },
+        Test { name: "setup", how: .Blood(.Setup) },
+        Test { name: "shader_oracle", how: .Script, only_on: .Some(.Windows) },
+        Test { name: "stand_in", how: .Script, only_on: .Some(.MacOs) },
+        Test { name: "stand_in_xbe", how: .Blood(.StandInXbe), turn: .After("x86_oracle") },
+        Test { name: "texcoords", how: .Host(live.cxx.Host { build: .Clang(["tests/texcoords/host.cpp"]) }) },
+        Test { name: "title_image", how: .Blood(.TitleImage) },
+        Test { name: "window", how: .Blood(.Window) },
+        Test { name: "windows_paths", how: .Blood(.WindowsPaths), only_on: .Some(.Windows) },
+        Test { name: "windows_round", how: .Script },
+        Test { name: "xbe_symbols", how: .Blood(.XbeSymbols) },
+    ]
+}
+
+pub fn Test.runs_here(t: Test) -> bool { if t.only_on is .Some(system) { system == std.os.target() } else { true } }
+
+pub fn Test.files(t: Test) -> Vec<str> {
+    match t.how {
+        .Script => ["tests/${t.name}/run.py"],
+        .Blood(_) => ["tools/blood/live/own/${t.name}.blood"],
+        .Host(host) => match host.build {
+            .Clang(sources) => sources.clone(),
+            .Cmake => ["tests/${t.name}/CMakeLists.txt", "tests/${t.name}/host.cpp"],
+        },
+    }
+}
+
+pub fn Test.build(t: Test, mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    match t.how {
+        .Script => {}
+        .Host(host) => live.cxx.build(host, t.name, mut place)?,
+        .Blood(own) => match own {
+            .Bridge => live.bridge_host.build(mut place)?,
+            .BuildAgain => live.own.build_again.build(mut place)?,
+            .BuildAgainBat => live.own.build_again_bat.build(mut place)?,
+            .BuildBat => live.own.build_bat.build(mut place)?,
+            .BuildSh => live.own.build_sh.build(mut place)?,
+            .ExitCodes => live.own.exit_codes.build(mut place)?,
+            .GameCodeStamp => live.own.game_code_stamp.build(mut place)?,
+            .Launcher => {}
+            .Log => live.own.log.build(mut place)?,
+            .Settings => live.own.settings.build(mut place)?,
+            .Setup => live.own.setup.build(mut place)?,
+            .StandInXbe => live.own.stand_in_xbe.build(mut place)?,
+            .TitleImage => live.own.title_image.build(mut place)?,
+            .Window => live.own.window.build(mut place)?,
+            .WindowsPaths => live.own.windows_paths.build(mut place)?,
+            .XbeSymbols => live.own.xbe_symbols.build(mut place)?,
+        },
+    }
+}
+
+pub fn Test.run(t: Test, mut place: live.place.Place) -> core.Verdict needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+    match t.how {
+        .Script => judge(place.start(host.program.Call { words: ["uv", "run", "tests/${t.name}/run.py"], folder: place.sdk.clone() })?),
+        .Host(host) => {
+            let exit = live.cxx.run(host, mut place)?
+            let failures = [line.clone() for line in place.log.lines() if line.starts_with("FAIL")]
+            if exit != 0 && !failures.is_empty() { .Fail("it ended with $exit: ${failures[0]}") } else { judge(exit) }
+        }
+        .Blood(own) => {
+            let c = live.checks.Checks.new()
+            run_own(own, mut place, mut c) catch { core.Problem { why } => c.that(false, why) }
+            c.verdict(mut place)
+        }
+    }
+}
+
+priv fn run_own(own: Own, mut place: live.place.Place, mut c: live.checks.Checks) needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+    match own {
+        .Bridge => live.own.bridge.run(mut place, mut c)?,
+        .BuildAgain => live.own.build_again.run(mut place, mut c)?,
+        .BuildAgainBat => live.own.build_again_bat.run(mut place, mut c)?,
+        .BuildBat => live.own.build_bat.run(mut place, mut c)?,
+        .BuildSh => live.own.build_sh.run(mut place, mut c)?,
+        .ExitCodes => live.own.exit_codes.run(mut place, mut c)?,
+        .GameCodeStamp => live.own.game_code_stamp.run(mut place, mut c)?,
+        .Launcher => live.own.launcher.run(mut place, mut c)?,
+        .Log => live.own.log.run(mut place, mut c),
+        .Settings => live.own.settings.run(mut place, mut c)?,
+        .Setup => live.own.setup.run(mut place, mut c)?,
+        .StandInXbe => live.own.stand_in_xbe.run(mut place, mut c)?,
+        .TitleImage => live.own.title_image.run(mut place, mut c)?,
+        .Window => live.own.window.run(mut place, mut c)?,
+        .WindowsPaths => live.own.windows_paths.run(mut place, mut c)?,
+        .XbeSymbols => live.own.xbe_symbols.run(mut place, mut c)?,
+    }
+}
+
+pub fn judge(exit: u64) -> core.Verdict {
+    if exit == 0 { .passed(1) } else { .Fail("it ended with $exit") }
+}
+
+pub fn name_of(system: std.os.Os) -> str {
+    match system { .MacOs => "macOS", .Windows => "Windows", .Linux => "Linux", .Wasm => "WebAssembly" }
+}

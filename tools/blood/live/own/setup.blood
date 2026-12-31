@@ -1,0 +1,195 @@
+namespace live.own.setup
+
+const READY: str = "progress 1.000 Ready to play"
+const CHOOSE: str = "Choose the Xbox disc of Test Game."
+
+priv fn xbe(title: str) -> Vec<u8> { core.xbe_write.build(core.xbe_write.Image { section: .None, title: title.clone() }, []) }
+
+priv fn game() -> Vec<u8> { xbe("Test Game") }
+
+priv fn other_release() -> Vec<u8> { xbe("Test Game, another release") }
+
+priv fn disc_image(files: Vec<(str, Vec<u8>)>) -> Vec<u8> {
+    core.disc_write.build([core.disc_write.Item.File { name: name.clone(), bytes: bytes.clone() } for (name, bytes) in files], 0)
+}
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.write("${place.out}/image_symbols.h", "#define IMAGE_XBE \"default.xbe\"\n")?
+    let sources: Vec<str> = [
+        "tests/setup/host.cpp", "runtime/app/prepare.cpp", "runtime/app/game_files.cpp", "runtime/kernel/disc.cpp",
+        "runtime/kernel/crypto.cpp", "runtime/core/log.cpp", "runtime/core/host.cpp",
+    ]
+    let flags: Vec<str> = [
+        "-DNDEBUG", "-I", place.out.clone(), "-DGAME_SHA1=\"${std.enc.hex_str(std.crypto.sha1(game()))}\"",
+        "-DRELEASE_SHA1=\"${std.enc.hex_str(std.crypto.sha1(other_release()))}\"",
+    ]
+    live.cxx.compile(mut place, "host", flags, sources)?
+    flags.push("-DXBE_STAND_IN")
+    live.cxx.compile(mut place, "stand_in_host", flags, sources)?
+}
+
+priv struct Setup {
+    program: str
+    root: str
+    data: str
+    progress: regex.Matcher
+}
+
+priv fn setup(place: live.place.Place, group: str) -> Setup needs { std.sys.Fs } fails { core.Problem } {
+    let root = place.new_folder("work-$group")?
+    let sound = std.bytes.of_str("s")
+    let files: Vec<(str, Vec<u8>)> = [("default.xbe", game()), ("sound.bin", Vec.filled(5000, 's'))]
+    let whole = disc_image(files)
+    let discs: Vec<(str, Vec<u8>)> = [
+        ("game.iso", whole.clone()),
+        ("cut.iso", whole.slice(0, whole.len() - core.disc.SECTOR)),
+        ("empty.iso", []),
+        ("release.iso", disc_image([("default.xbe", other_release()), ("sound.bin", sound.clone())])),
+        ("other.iso", disc_image([("default.xbe", xbe("Another Game")), ("sound.bin", sound.clone())])),
+        ("untitled.iso", disc_image([("default.xbe", std.bytes.of_str("no title")), ("sound.bin", sound.clone())])),
+        ("no_xbe.iso", disc_image([("sound.bin", sound)])),
+    ]
+    for (name, content) in discs { host.files.write("$root/$name", content)? }
+    for (name, content) in files { host.files.write("$root/files/$name", content)? }
+    host.files.write("$root/only_xbe/default.xbe", game())?
+    host.files.make_folder("$root/nothing")?
+    let progress = regex.Matcher.compile(r"^progress [01]\.[0-9]{3} \S.*$", regex.CompileOptions {}) catch {
+        regex.Refused { .. } => fail core.Problem { why: "the pattern of a progress line does not compile" },
+    }
+    let root = live.place.native(root)
+    Setup { program: live.cxx.program(place, "host"), data: path(root, "data"), root, progress }
+}
+
+priv fn path(folder: str, name: str) -> str { live.place.native("$folder/$name") }
+
+priv fn outside(s: Setup, folder: str) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
+    let out: Vec<str> = []
+    for name in host.files.names(folder)? {
+        let at = path(folder, name)
+        if at == s.data { continue }
+        out.push(at.clone())
+        if host.files.stat(at)?.kind is .Dir { out.append_cloned(outside(s, at)?) }
+    }
+    out
+}
+
+priv struct Step {
+    name: str
+    exit: u64
+    last: str
+    args: Vec<str>
+    log: u64 = 0
+    env: Vec<(str, str)> = []
+}
+
+priv fn step(s: Setup, mut c: live.checks.Checks, w: Step) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let before = outside(s, s.root)?
+    let words: Vec<str> = [s.program.clone(), "--prepare"]
+    words.append_cloned(w.args)
+    let done = match host.program.start(host.program.Call { words, folder: s.root.clone(), env: w.env.clone(), unset: ["RECOMPLAUNCHER_DATA"], limit_s: 30 })? {
+        .NoExitCode(why) => fail core.Problem { why: "${w.name}: $why" },
+        .Ended(ended) => ended.clone(),
+    }
+    let lines = done.stdout.lines()
+    c.that(done.exit == w.exit, "${w.name}: exit code ${done.exit}, not ${w.exit}")
+    let last = if lines.is_empty() { "no line" } else { lines[lines.len() - 1].clone() }
+    c.equal("${w.name}: the last line", last, w.last)
+    let rest: Vec<str> = []
+    for i in 1..lines.len() { if s.progress.captures(lines[i - 1]) is .None { rest.push(lines[i - 1].clone()) } }
+    c.that(rest.len() == w.log, "${w.name}: ${rest.len()} lines of a log, not ${w.log}: ${std.text.join(rest, " | ")}")
+    c.that(done.stderr.is_empty(), "${w.name}: stderr has ${done.stderr}")
+    let new = [at.clone() for at in outside(s, s.root)? if !before.contains(at)]
+    c.that(new.is_empty(), "${w.name}: new files outside the data folder: ${std.text.join(new, ", ")}")
+    lines
+}
+
+priv fn forget_code(s: Setup) needs { std.sys.Fs } fails { core.Problem } { host.files.remove(path(s.data, "build/game_code"))? }
+
+priv fn disc(s: Setup, name: str) -> Vec<str> { ["--game", path(s.root, name), "--data", s.data.clone()] }
+
+priv fn ends(s: Setup, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let args = disc(s, "game.iso")
+    let lines = step(s, mut c, Step { name: "first setup", exit: 0, last: READY, args: args.clone() })?
+    c.that(lines.contains("progress 0.490 Compiling. A while"), "first setup: no progress in ${std.text.join(lines, " | ")}")
+    let lines = step(s, mut c, Step { name: "second setup", exit: 0, last: "progress 1.000 Already built", args: args.clone() })?
+    c.that(lines.len() == 1, "second setup: ${lines.len()} lines, not one")
+    host.files.write(path(s.data, "build/game_code"), "broken")?
+    let _ = step(s, mut c, Step { name: "damaged library", exit: 0, last: READY, args: args.clone() })?
+    let log = path(s.data, "logs/test-setup.log")
+    c.that(host.files.is_there(log)?, "the log is not in the data folder")
+
+    let full = "The drive of the game is full. Free 1 GB, then set the game up again."
+    let failures: Vec<(str, u64, str, u64)> = [
+        ("no_compiler", 3, "No compiler.", 0), ("release", 4, "Run this: xattr", 0), ("no_space", 5, "It needs 1 GB.", 0),
+        ("full", 5, full, 0), ("folder", 6, "No folder.", 0), ("failed", 7, "Compiling a.cpp failed.", 5),
+    ]
+    for (name, exit, last, log) in failures {
+        forget_code(s)?
+        let _ = step(s, mut c, Step { name: name.clone(), exit, last: last.clone(), args: args.clone(), log, env: [("SETUP_BUILD", name.clone())] })?
+    }
+    let last = "The game's code was built but does not load. The log is $log"
+    let _ = step(s, mut c, Step { name: "does not load", exit: 8, last, args, env: [("SETUP_BUILD", "damaged")] })?
+
+    for (data, below) in [("blocked0", ""), ("blocked1", "/build"), ("blocked2", "/cache/work"), ("blocked3", "/logs")] {
+        let own = Setup { data: path(s.root, data), ..s.clone() }
+        let blocked = path(s.root, "$data$below")
+        host.files.write(blocked, "a file where the folder should be")?
+        let _ = step(own, mut c, Step { name: "blocked $data$below", exit: 6, last: "The game cannot write to its folder: $blocked", args: disc(own, "game.iso") })?
+    }
+}
+
+priv fn wrong_discs(s: Setup, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    for name in [".DS_Store", "desktop.ini", "Thumbs.db"] { host.files.write("${s.root}/only_xbe/$name", "made by the file manager")? }
+    let release = "not the release that this game was made from. Choose the disc of Test Game for the original Xbox."
+    let discs: Vec<(str, str)> = [
+        ("other.iso", "This disc is \"Another Game\", $release"),
+        ("untitled.iso", "This is another Xbox disc, $release"),
+        ("empty.iso", "This file is no Xbox disc image. Choose the disc image (.iso) of Test Game."),
+        ("cut.iso", "This disc image is cut short. Copy it again, or choose another copy."),
+        ("no_xbe.iso", "This disc image has no default.xbe. $CHOOSE"),
+        ("only_xbe", "This folder has only default.xbe. Choose the folder with all files of the disc."),
+        ("nothing", "This folder has no default.xbe. $CHOOSE"),
+        ("gone.iso", "The disc is not there any more: ${path(s.root, "gone.iso")}"),
+    ]
+    for (name, why) in discs {
+        let lines = step(s, mut c, Step { name: name.clone(), exit: 2, last: "wrong-input game $why", args: disc(s, name) })?
+        c.that(lines.len() == 1, "$name: ${lines.len()} lines, not one")
+    }
+    let last = "wrong-input game No disc was chosen. $CHOOSE"
+    let _ = step(s, mut c, Step { name: "no --game", exit: 2, last: last.clone(), args: ["--data", s.data.clone()] })?
+    let _ = step(s, mut c, Step { name: "empty --game", exit: 2, last, args: ["--game=", "--data", s.data.clone()] })?
+    c.that(!host.files.is_taken(path(s.data, "build"))?, "a wrong disc started a build")
+}
+
+priv fn arguments(s: Setup, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let game = path(s.root, "game.iso")
+    let apart = step(s, mut c, Step { name: "apart", exit: 0, last: READY, args: disc(s, "game.iso") })?
+    forget_code(s)?
+    let joined = step(s, mut c, Step { name: "joined", exit: 0, last: READY, args: ["--game=$game", "--data=${s.data}"] })?
+    c.equal("--game=X beside --game X", std.text.join(joined, "\n"), std.text.join(apart, "\n"))
+    forget_code(s)?
+    let _ = step(s, mut c, Step { name: "folder of files", exit: 0, last: READY, args: disc(s, "files") })?
+    forget_code(s)?
+    let variable = path(s.root, "variable")
+    let env: Vec<(str, str)> = [("RECOMPLAUNCHER_DATA", variable.clone())]
+    let _ = step(s, mut c, Step { name: "--data wins", exit: 0, last: READY, args: disc(s, "game.iso"), env: env.clone() })?
+    let by_variable = Setup { data: variable.clone(), ..s.clone() }
+    let _ = step(by_variable, mut c, Step { name: "variable", exit: 0, last: READY, args: ["--game", game], env })?
+    c.that(host.files.is_there(path(by_variable.data, "build/game_code"))?, "the variable alone does not name the folder")
+}
+
+priv fn releases(s: Setup, mut c: live.checks.Checks, stand_in: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let _ = step(s, mut c, Step { name: "another release", exit: 0, last: READY, args: disc(s, "release.iso") })?
+    let own = Setup { program: stand_in.clone(), data: path(s.root, "stand_in"), ..s.clone() }
+    let _ = step(own, mut c, Step { name: "its own XBE", exit: 0, last: READY, args: disc(own, "game.iso") })?
+    let release = Setup { data: path(s.root, "stand_in_release"), ..own.clone() }
+    let last = "wrong-input game This build was made from a stand-in and plays no game. $CHOOSE"
+    let _ = step(release, mut c, Step { name: "another release in a stand-in", exit: 2, last, args: disc(release, "release.iso") })?
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    ends(setup(place, "ends")?, mut c)?
+    wrong_discs(setup(place, "wrong_discs")?, mut c)?
+    arguments(setup(place, "arguments")?, mut c)?
+    releases(setup(place, "releases")?, mut c, live.cxx.program(place, "stand_in_host"))?
+}

@@ -1,0 +1,157 @@
+namespace recomp.cases
+
+const PE_CONFIG: str = "[xbe]\npath = \"assets/default.xbe\"\nout = \"generated/game\"\n"
+const PE_NAMES: str = """
+    includes = ["deep/more.toml", "last.toml"]
+    [xbe]
+    path = "assets/default.xbe"
+    out = "generated/game"
+    xdk = 5558
+    [functions]
+    "0x11001" = "Class::Method::Inner"
+    "69634" = ""
+    "0x11003" = "Lost"
+    "0x15000" = "AfterTheImage"
+    [symbols]
+    Zebra = 0x11003
+    None_ = 0
+    apple = 0x12000
+    Twice = 0x11010
+    "wíth_umlaut" = 0x12001
+    """
+const PE_MORE: str = "[functions]\n\"0x11020\" = \"FromMore\"\n\"0x11001\" = \"Replaced\"\n[symbols]\nTwice = 0x11011\nSame = 0x11021\n"
+const PE_LAST: str = "[functions]\n\"0x11030\" = \"Same\"\n\"0x11020\" = \"FromLast\"\n"
+const PE_MAPPING: str = """
+    const X86FuncMapping X86FuncMappings[] = {
+    \t{0x11000u, sub_00011000},
+    \t{0x11001u, sub_00011001},
+    \t{0x11040u, sub_00011040},
+    \t{0x11050u, other_00011050},
+    \t{0x0u, 0},
+    };
+    """
+const PE: str = "{game}/out.exe"
+const THE_CONFIG: str = "{game}/config/game.toml"
+
+const PE_OF_THE_RETAIL_BUILD: str = "66d7dc08f2b29762bc28a9c5353081d87853c9b2eaa4f92fb94f0c24bff884b7"
+
+const NO_BROKEN_PE: str = "the old tool wrote a PE with bytes at wrong places, because a part of the XBE is not where its header says"
+const MAKES_THE_FOLDER: str = "every command makes the folder of the file that it writes"
+const HELP_WANTED: str = "the old tool had no help"
+
+const NEW_PE_USAGE: str = "\nUsage: recomp xbe to-pe <CONFIG> <PE>\n\nFor more information, try '--help'.\n"
+const NEW_PE_HELP: str = """
+    Write a flat PE of an XBE for Ghidra, with the names of its functions as exports
+
+    Usage: recomp xbe to-pe <CONFIG> <PE>
+
+    Arguments:
+      <CONFIG>  The config of the image, such as config/game.toml
+      <PE>      The PE to write
+
+    Options:
+      -h, --help  Print help
+
+    """
+
+priv fn mapped(more: Vec<(u64, Vec<u8>)>) -> Vec<u8> {
+    let header: Vec<(u64, Vec<u8>)> = [(0x10C, u32s([0x5000]))]
+    header.append_cloned(more)
+    whole(header)
+}
+
+priv fn pe_files(xbe: Vec<u8>, config: str) -> Vec<core.compare.File> {
+    [core.compare.File { path: "assets/default.xbe", content: .Bytes(xbe.clone()) }, file("config/game.toml", config)]
+}
+
+priv fn pe_case(name: str, files: Vec<core.compare.File>, words: Vec<str>) -> core.compare.Case {
+    let old: Vec<str> = ["uv", "run", "--quiet", "--python", "3.15", "{sdk}/tools/symbols/xbe2pe.py"]
+    old.append_cloned(words)
+    let new: Vec<str> = ["xbe", "to-pe"]
+    new.append_cloned(words)
+    core.compare.Case { name: name.clone(), input: .Empty, files: files.clone(), old, new }
+}
+
+priv fn pe_of(name: str, xbe: Vec<u8>, wanted: Vec<core.compare.Difference>) -> core.compare.Case {
+    core.compare.Case { wanted: wanted.clone(), ..pe_case(name, pe_files(xbe, PE_CONFIG), [THE_CONFIG, PE]) }
+}
+
+priv fn no_pe_any_more(written: str, new: str, why: str) -> Vec<core.compare.Difference> {
+    [
+        differs(.Exit, "0", "1", why),
+        differs(.Stdout, "$PE 0 exports\n", "", why),
+        differs(.Stderr, "", "error: $new\n", why),
+        differs(.Written, written, "", why),
+    ]
+}
+
+priv fn wrong_line(old: str, new: str) -> Vec<core.compare.Difference> {
+    [differs(.Exit, "1", "2", OTHER_PARSER), differs(.Stderr, old, "error: $new$NEW_PE_USAGE", OTHER_PARSER)]
+}
+
+pub fn xbe_to_pe() -> core.compare.Tool {
+    let stand_ins: Vec<(str, core.compare.Input)> = [
+        ("the_template", .Sdk("templates/game")),
+        ("bustinout", .Repo { name: "bustinout-recomp", commit: BUSTINOUT }),
+        ("urbz", .Repo { name: "urbz-recomp", commit: URBZ }),
+    ]
+    let cases: Vec<core.compare.Case> = []
+    for (game, input) in stand_ins {
+        cases.push(core.compare.Case { input: input.clone(), prepare: ["xbe", "stand-in", "{game}"], ..pe_case("stand_in_of_$game", [], [THE_CONFIG, PE]) })
+    }
+    let named = pe_files(mapped([]), PE_NAMES)
+    named.append_cloned([file("config/deep/more.toml", PE_MORE), file("config/last.toml", PE_LAST), file("generated/game/x86_func_mapping.cpp", PE_MAPPING)])
+    let linked = pe_files(mapped([]), "")
+    linked[1] = symbolic_link("config/game.toml", "../real/config/game.toml")
+    linked.append_cloned([
+        file("real/config/game.toml", "includes = [\"names.toml\"]\n$PE_CONFIG"),
+        file("config/names.toml", "[functions]\n\"0x11001\" = \"BesideTheLink\"\n"),
+        file("real/config/names.toml", "[functions]\n\"0x11001\" = \"BesideTheConfig\"\n"),
+        core.compare.File { path: "real/assets/default.xbe", content: .Bytes(mapped([(SECTIONS + 4, u32s([0x15000]))])) },
+    ])
+    let circle = pe_files(mapped([]), "includes = [\"more.toml\"]\n$PE_CONFIG")
+    circle.push(file("config/more.toml", BACK_TO_THE_CONFIG))
+    cases.append_cloned([
+        core.compare.Case { systems: [.MacOs, .Linux], ..pe_case("a_link_to_the_config_of_another_game", linked, [THE_CONFIG, PE]) },
+        core.compare.Case { wanted: says(TOO_DEEP, CIRCLE_OF_TWO, NO_NAME_OF_PYTHON), ..pe_case("a_circle_of_two_configs", circle, [THE_CONFIG, PE]) },
+        core.compare.Case { timed: true, start_in: .Game, ..pe_case("every_name", named, ["config/game.toml", "out.exe"]) },
+        pe_of("no_name", mapped([]), []),
+        pe_of("debug_build", mapped([(0x128, u32s([0x10000 ^ 0x94859D4B]))]), []),
+        pe_of("chihiro_build", mapped([(0x128, u32s([0x10000 ^ 0x40B5C16E]))]), [differs(.Written, "out.exe 24576 a4aed31852c1906e6f0cc9c98f8076b123157a4fc54a470385b81c20db1972a1", "out.exe 24576 $PE_OF_THE_RETAIL_BUILD", "the old tool did not know the key of a Chihiro build and wrote a wrong entry point")]),
+        pe_of("entry_outside", mapped([(0x128, u32s([0]))]), no_pe_any_more("out.exe 24576 7b5b47a6cfc735919dd7559c53ef357ee30deae63d23752b1439ecc99b19739c", "no known key gives the XBE an entry point in its image", "the old tool wrote an entry point outside the image")),
+        pe_of("raw_size_above_the_size", mapped([(SECTIONS + 8, u32s([2]))]), []),
+        pe_of("image_ends_inside_a_page", mapped([(0x10C, u32s([0x4321]))]), []),
+        pe_of("cut_in_a_section", mapped([])[..core.xbe_write.HEADER + 6].to_vec(), no_pe_any_more("out.exe 24570 439c70104fab8fd81b0e28932f04bd0525e0dc499d3ac4a04010536f2e166069", "the file ends inside section .data", NO_BROKEN_PE)),
+        pe_of("section_outside_the_image", mapped([(0x10C, u32s([0x2000]))]), no_pe_any_more("out.exe 12296 fc5e297a532fc45918797bc569ff852b54640e42cc292e0bb570339862f91504", "section .data is outside the image", NO_BROKEN_PE)),
+        pe_of("section_below_the_image", mapped([(SECTIONS + 4, u32s([0x8000]))]), no_pe_any_more("out.exe 24580 d9a99e80b664fac1b6472e85495b4cc9c831a75ac10a44a645b021a88d854f54", "section .text is outside the image", NO_BROKEN_PE)),
+        pe_of("header_above_the_image", mapped([(0x10C, u32s([0x800]))]), says("{traceback} struct.error: 'I' format requires 0 <= number <= 4294967295\n", "the header of the XBE does not fit in its image", NO_NAME_OF_PYTHON)),
+        pe_of("not_an_xbe", b"MZ", says("{traceback} struct.error: unpack_from requires a buffer of at least 264 bytes for unpacking 4 bytes at offset 260 (actual buffer size is 2)\n", "{game}/assets/default.xbe: not an XBE (magic b'MZ')", NO_NAME_OF_PYTHON)),
+        core.compare.Case { wanted: says("{traceback} struct.error: 'I' format requires 0 <= number <= 4294967295\n", "0xF000 is below the image", NO_NAME_OF_PYTHON), ..pe_case("function_below_the_image", pe_files(mapped([]), "$PE_CONFIG[functions]\n\"0xF000\" = \"\"\n"), [THE_CONFIG, PE]) },
+        core.compare.Case { wanted: says("{traceback} ValueError: invalid literal for int() with base 0: 'main'\n", "`main` is not an address", NO_NAME_OF_PYTHON), ..pe_case("function_without_an_address", pe_files(mapped([]), "$PE_CONFIG[functions]\nmain = \"\"\n"), [THE_CONFIG, PE]) },
+        core.compare.Case { wanted: says("{traceback} KeyError: 'path'\n", "$THE_CONFIG: [xbe] has no path", NO_NAME_OF_PYTHON), ..pe_case("no_path", pe_files(mapped([]), "[xbe]\nout = \"generated/game\"\n"), [THE_CONFIG, PE]) },
+        core.compare.Case { wanted: says("{traceback} KeyError: 'out'\n", "$THE_CONFIG: [xbe] has no out, the folder of the recompiled code", NO_NAME_OF_PYTHON), ..pe_case("no_out", pe_files(mapped([]), "[xbe]\npath = \"assets/default.xbe\"\n"), [THE_CONFIG, PE]) },
+        core.compare.Case { wanted: says("{traceback} FileNotFoundError: [Errno 2] No such file or directory: '{game}/config/game.toml'\n", "$THE_CONFIG: no such file or folder", FILE_SENTENCE), ..pe_case("no_config", [], [THE_CONFIG, PE]) },
+        core.compare.Case {
+            wanted: [differs(.Exit, "1", "0", MAKES_THE_FOLDER), differs(.Stdout, "", "{game}/new/out.exe 0 exports\n", MAKES_THE_FOLDER), differs(.Stderr, "{traceback} FileNotFoundError: [Errno 2] No such file or directory: '{game}/new/out.exe'\n", "", MAKES_THE_FOLDER), differs(.Written, "", "new/out.exe 24576 $PE_OF_THE_RETAIL_BUILD", MAKES_THE_FOLDER)],
+            ..pe_case("a_new_folder", pe_files(mapped([]), PE_CONFIG), [THE_CONFIG, "{game}/new/out.exe"]),
+        },
+        core.compare.Case { wanted: wrong_line("{traceback} IndexError: list index out of range\n", "the following required arguments were not provided:\n  <CONFIG>\n  <PE>\n"), ..pe_case("no_argument", named, []) },
+        core.compare.Case { wanted: wrong_line("{traceback} IndexError: list index out of range\n", "the following required arguments were not provided:\n  <PE>\n"), ..pe_case("one_argument", named, [THE_CONFIG]) },
+        core.compare.Case {
+            wanted: [
+                differs(.Exit, "0", "2", OTHER_PARSER),
+                differs(.Stdout, "$PE 0 exports\n", "", OTHER_PARSER),
+                differs(.Stderr, "", "error: unexpected argument 'more' found\n$NEW_PE_USAGE", OTHER_PARSER),
+                differs(.Written, "out.exe 24576 $PE_OF_THE_RETAIL_BUILD", "", OTHER_PARSER),
+            ],
+            ..pe_case("three_arguments", pe_files(mapped([]), PE_CONFIG), [THE_CONFIG, PE, "more"]),
+        },
+        core.compare.Case { wanted: [differs(.Exit, "1", "0", HELP_WANTED), differs(.Stdout, "", NEW_PE_HELP, HELP_WANTED), differs(.Stderr, "{traceback} IndexError: list index out of range\n", "", HELP_WANTED)], ..pe_case("help", named, ["--help"]) },
+    ])
+    for (game, commit) in [("bustinout-recomp", BUSTINOUT), ("urbz-recomp", URBZ)] {
+        let files = kept_xbe(game)
+        files.push(core.compare.File { path: "generated/game/x86_func_mapping.cpp", content: .Kept("$game/x86_func_mapping.cpp") })
+        cases.push(core.compare.Case { timed: true, input: .Repo { name: game.clone(), commit: commit.clone() }, ..pe_case("real_xbe_of_${game.replace("-recomp", "")}", files, [THE_CONFIG, PE]) })
+    }
+    core.compare.Tool { name: "xbe_to_pe", commit: COMMIT, cases }
+}

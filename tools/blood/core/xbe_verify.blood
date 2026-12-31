@@ -1,0 +1,120 @@
+namespace core.xbe_verify
+
+// It is xboxPublicKeyData, from its lowest byte: https://github.com/XboxDev/xbedump/blob/master/xboxlib.c
+const RETAIL_MODULUS: str = """
+    d3d74ee5663dd7e6c2d4a3a1f21736d42e52f6d20210f5649c347bffef7fc2ee
+    bd058bde79b4778e5b8c1499e3aec6737273b5fb015b58466dfc8ad695daed1b
+    2e2fa229e13ff1b95b64512ea2c0f7bab33e8a75ff06925c07267579105d47be
+    d16a52900bae6a0b3344935ef99dfb15d9a41ccf6fe47194be1300a852ca07bd
+    279801a19e4fa3ed9fa0aa73c471f3e94e72429cf039cebe0376fa2b89149a81
+    16c1808c3e6baa05ec675acfa570bd600ce8379debf452ea4e609fe469cf52db
+    68f511cb578f9da1380a0c471bb46c5a536e2698f188ae7c96bcf6bfb0479a8d
+    e4b3e2988561b1ca5ff798512d8381760c88bad4c2d53c14c772da7ebd1b4ba4
+    """
+const BLOCK: u64 = 256
+const SIGNATURE: u64 = 4
+const SIGNED: u64 = SIGNATURE + BLOCK
+
+const DIGEST_INFOS: [Vec<u8>; 2] = [
+    b"\x14\x04\x00\x05\x1a\x02\x03\x0e\x2b\x05\x06\x09\x30\x21\x30",
+    b"\x14\x04\x1a\x02\x03\x0e\x2b\x05\x06\x07\x30\x1f\x30",
+]
+
+priv fn sha1(bytes: [u8]) -> Vec<u8> {
+    let sum = std.crypto.Sha1.new()
+    let length = std.bytes.Bytes.new()
+    length.push_u32_le(bytes.len().to_u32())
+    sum.update(length)
+    sum.update(bytes)
+    sum.finish().to_vec()
+}
+
+priv fn reversed(bytes: [u8]) -> Vec<u8> { [bytes[bytes.len() - 1 - i] for i in 0..bytes.len()] }
+
+priv fn number(bytes: [u8]) -> std.bigint.BigInt fails { std.Malformed } { std.bigint.BigInt.parse_radix(std.enc.hex_str(reversed(bytes)), 16)? }
+
+priv fn opened(signature: [u8]) -> Vec<u8> fails { core.Problem } {
+    try {
+        let modulus = number(std.text.from_hex(RETAIL_MODULUS.replace("\n", ""))?)?
+        let base = number(signature)?
+        let power = base.clone()
+        for _ in 0..16 { power = power.mul(power).rem(modulus)? }
+        let hex = power.mul(base).rem(modulus)?.to_str_radix(16)
+        let whole = ""
+        std.text.push_pad_start(mut whole, hex, 2 * BLOCK, std.text.Char('0'))
+        reversed(std.text.from_hex(whole)?)
+    } catch { std.Malformed { .. } | std.DivByZero => fail core.Problem { why: "the key in this program is no number" } }
+}
+
+priv fn padding_is_valid(block: [u8]) -> bool {
+    let at: u64 = 20
+    for info in DIGEST_INFOS { if at == 20 && block[20..].starts_with(info) { at += info.len() } }
+    for i in at + 1..254 { if block[i] != 0xFF { return false } }
+    block[at] == 0 && block[254] == 1 && block[255] == 0
+}
+
+priv fn section_result(x: core.xbe.Xbe, s: core.xbe.Section) -> str {
+    let bytes = x.bytes(s.raw_at, s.raw_size)
+    let computed = sha1(bytes)
+    if computed == s.digest && bytes.len() == s.raw_size { return "match" }
+    if std.crypto.sha1(bytes).to_vec() == s.digest { "MISMATCH (matches the plain SHA-1 only)" } else { "MISMATCH (computed ${std.enc.hex_str(computed)})" }
+}
+
+priv fn uncovered(x: core.xbe.Xbe) -> Vec<(u64, u64)> {
+    let covered = [(s.raw_at, s.raw_at + s.raw_size) for s in x.sections if s.raw_size > 0]
+    covered.push((0, x.headers_size))
+    std.sort.sort_by_key(mut covered) { part => part.0 }
+    let gaps: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    for (start, end) in covered {
+        if start > at { gaps.push((at, start)) }
+        at = std.num.max(at, end)
+    }
+    if at < x.data.len() { gaps.push((at, x.data.len())) }
+    gaps
+}
+
+pub struct Result { pub text: str, pub is_signed: bool }
+
+pub fn verify(x: core.xbe.Xbe, path: str) -> Result fails { core.Problem } {
+    let out = """
+        file      $path
+        size      ${x.data.len()} bytes
+        sha1      ${std.enc.hex_str(std.crypto.sha1(x.data))}
+
+        section digests (rule: SHA-1 of the 32-bit raw size, then the raw bytes)
+          name              raw   rawsize  digest in the section header              result
+
+        """
+    let sections_match = true
+    for s in x.sections {
+        let result = section_result(x, s)
+        if result != "match" { sections_match = false }
+        out.push("  ${core.xbe_info.left(s.name, 10)} ${core.xbe.hex(s.raw_at)} ${core.xbe_info.right("${s.raw_size}", 9)}  ${std.enc.hex_str(s.digest)}  $result\n")
+    }
+    let digest = sha1(x.bytes(SIGNED, std.num.max(x.headers_size, SIGNED) - SIGNED))
+    let block = opened(x.bytes(SIGNATURE, BLOCK))?
+    let opened_digest = reversed(block[..20])
+    let padding = padding_is_valid(block)
+    let is_signed = padding && digest == opened_digest
+    let hex = std.enc.hex_str(block)
+    out.push("""
+
+        header signature (RSA-2048, file bytes 0x4..0x104, over 0x104..0x${std.text.fmt_hex_u64_upper(x.headers_size, 0)})
+          computed digest   ${std.enc.hex_str(digest)}
+          decrypted digest  ${std.enc.hex_str(opened_digest)}
+          padding           ${if padding { "valid" } else { "INVALID" }}
+          decrypted block   ${hex[..80]}...${hex[hex.len() - 8..]}
+          result            ${if is_signed { "VERIFIED with the Microsoft retail key" } else { "NOT VERIFIED" }}
+
+        file ranges outside the headers and every section (not covered by any digest)
+
+        """)
+    for (start, end) in uncovered(x) {
+        let filled = [b for b in x.bytes(start, end - start) if b != 0].len()
+        out.push("  ${core.xbe.hex(start)}..${core.xbe.hex(end)}  ${core.xbe_info.right("${end - start}", 7)} bytes, $filled non-zero\n")
+    }
+    let is_right = sections_match && is_signed
+    out.push("\nverdict   ${if is_right { "sections and header are what Microsoft signed" } else { "FAILED" }}\n")
+    Result { text: out, is_signed: is_right }
+}
