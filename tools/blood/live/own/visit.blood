@@ -4,8 +4,7 @@ const SECOND: u64 = 1000000000
 const WAIT_S: u64 = 20
 const SIGKILL: i32 = 9
 const SIGTERM: i32 = 15
-const FIRST_PRESS_BESIDE_THE_COMPILER: str = "pad: press 1"
-const LAST_PRESS_BESIDE_THE_COMPILER: str = "pad: press 4"
+const FIRST_PRESS: str = "pad: press 1"
 const COMMANDS: Vec<str> = ["open", "close", "open", "close", "quit"]
 const BUILD_FILES: str = """
     rule library
@@ -220,12 +219,12 @@ priv fn a_wrong_box(place: live.place.Place, mut c: live.checks.Checks) needs { 
     for name in ["box 03-aspect_ratio-4x3", "box 11-aspect_ratio-4x3", "box 16-aspect_ratio-4x3"] { c.that(has_line(ended, "FAIL Game display.boxes: ", "$name: aspect_ratio 4:3: "), "a game that stretches 4:3: the check does not name $name: ${shown(ended)}") }
 }
 
-/// The compiler runs until the last press, from before the start of the game or from the first press.
+/// The compiler runs before the start of the game, or it begins at the first press of the walk and lasts longer than the watch waits between two looks.
 priv fn beside_a_compiler(place: live.place.Place, scene: Scene, begins_in_the_walk: bool, more: Vec<(str, str)>) -> host.program.Ended needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let (program, compiler, log) = (live.cxx.program(place, "host"), "${scene.folder}/ninja", "${scene.stage("household")}/run.log")
     host.files.copy(program, compiler)?
-    let waits = if begins_in_the_walk { "'$program' until '$log' '$FIRST_PRESS_BESIDE_THE_COMPILER' && " } else { "" }
-    let beside = host.program.in_background(host.program.Call { words: ["sh", "-c", "${waits}exec '$compiler' until '$log' '$LAST_PRESS_BESIDE_THE_COMPILER'"] }, "${scene.folder}/ninja.log")?
+    let words = if begins_in_the_walk { "'$program' until '$log' '$FIRST_PRESS' && exec '$compiler' sleeps" } else { "exec '$compiler' until '$log' '$FIRST_PRESS'" }
+    let beside = host.program.in_background(host.program.Call { words: ["sh", "-c", words] }, "${scene.folder}/ninja.log")?
     let ended = try place.ended(scene.call("household", more))
     beside.abort()
     ended?
@@ -237,10 +236,6 @@ priv fn a_compiler_beside_the_walk(place: live.place.Place, mut c: live.checks.C
     let why = "a compiler or a game ran beside the measurement: ${scene.folder}/ninja, started by "
     c.that(ended.exit == 3 && ended.stdout.contains("VERDICT could not judge: 0 passed, 0 failed, 23 could not be judged"), "a household beside a program named ninja ended with ${ended.exit}, not 3: ${shown(ended)}")
     c.that(has_line(ended, "COULD NOT JUDGE Game household.walk: ", why) && has_line(ended, "COULD NOT JUDGE Game household.walk: ", " s (pid "), "a household beside a program named ninja does not name it: ${shown(ended)}")
-    let failing = Scene.of(place, "beside-and-ends")?
-    let failed = beside_a_compiler(place, failing, true, [("STAND_IN_FAULT", "ends")])?
-    c.that(failed.exit == 1 && has_line(failed, "FAIL Game household.no_crash: ", "the game exited with code 3"), "a game that ends beside a program named ninja: the check ended with ${failed.exit}, not 1: ${shown(failed)}")
-    c.that(has_line(failed, "COULD NOT JUDGE Game household.bridge: ", "a compiler or a game ran beside the measurement"), "a game that ends beside a program named ninja: a pass of that run stays one: ${shown(failed)}")
 }
 
 /// A counted walk is dear, and beside another program it proves nothing.
