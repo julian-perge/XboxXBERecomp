@@ -7,7 +7,9 @@
 #include <vector>
 
 #ifdef _WIN32
+#define NOMINMAX
 #include <process.h>
+#include <windows.h>
 #else
 #include <unistd.h>
 #endif
@@ -30,6 +32,16 @@ constexpr int kFailsAsAsked = 7;
 std::string Var(const char* name) {
     const char* value = std::getenv(name);
     return value ? value : "";
+}
+
+// CMake starts a compiler in a folder with a space by its 8.3 name, such as CLANG_~1.EXE, on a disk that has them.
+fs::path WithLongName(const fs::path& program) {
+#ifdef _WIN32
+    std::wstring name(32768, L'\0');
+    const DWORD length = GetLongPathNameW(program.c_str(), name.data(), static_cast<DWORD>(name.size()));
+    if (length > 0 && length < name.size()) return name.substr(0, length);
+#endif
+    return program;
 }
 
 fs::path FirstFolderOnPathWithClang() {
@@ -115,7 +127,7 @@ void LogCall(const std::string& name, const std::string& line) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string name = fs::path(argv[0]).filename().string();
+    std::string name = WithLongName(argv[0]).filename().string();
     if (!kProgramSuffix.empty() && name.ends_with(kProgramSuffix)) name.resize(name.size() - kProgramSuffix.size());
     const std::vector<std::string> args(argv + 1, argv + argc);
 
