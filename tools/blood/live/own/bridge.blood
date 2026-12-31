@@ -188,8 +188,11 @@ priv fn games(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.
     let blocked = host.program.start(host.program.Call { words: [at.host.clone(), "blocked", "on"], env: [live.bridge_host.home("${at.home}/file")], limit_s: 10 })?
     c.that(blocked is .Ended(e) && e.exit == 1, "a game without a session folder must not start its bridge")
 
+    let last_port: u16 = 0
     beside(at, "alpha", "on", mut c) { mut a, mut c => try {
         session_file(at, "alpha", a.pid, mut c)?
+        last_port = session(at, "alpha", a.pid)?.port
+        c.that(is_open(last_port), "the port of a game that runs refuses a connection")
         c.equal("one game: its files", session_files(at)?, "alpha-${a.pid}.json")
         gives(mut c, "status", ask(at, ["status"])?, "{\"host\":\"bridge test\",\"pid\":${a.pid}}")
         beside(at, "alpha", "on", mut c) { mut b, mut c => try {
@@ -203,7 +206,7 @@ priv fn games(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.
             }
             refuses(mut c, "a name that no game has", ask(at, ["status", "--game", "nosuch"])?, "no running game")
             b.tell("stop")?
-            c.that(!host.files.is_there(session_path(at, "alpha", b.pid))?, "a stopped bridge left its session file")
+            c.that(!host.files.is_taken(session_path(at, "alpha", b.pid))?, "a stopped bridge left its session file")
             c.that(!is_open(port), "a stopped bridge left its port open")
             gives(mut c, "the game that is left", ask(at, ["status"])?, "{\"host\":\"bridge test\",\"pid\":${a.pid}}")
         } }?
@@ -221,6 +224,7 @@ priv fn games(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.
         c.that(host.files.is_there(left)?, "the client removed the file of a killed game")
         host.files.remove(left)?
     } }?
+    c.that(!is_open(last_port), "the port of the last game takes a connection after its end")
     c.equal("the session files after the last game", session_files(at)?, "")
 }
 
@@ -337,7 +341,8 @@ priv fn slow_client(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, st
                 slow.join_ok()
                 (reply, took)
             }
-            c.that(reply.contains("\"pid\":${a.pid}") && took < 3.0, "slow $name: the next client got $reply after $took s, not within 3 s")
+            let answered = Reply { exit: 0, json: std.json.Value.parse(reply) ?? .Null, text: reply.clone() }
+            c.that(answered.number("pid") == a.pid.to_u64() && took < 3.0, "slow $name: the next client got $reply after $took s, not within 3 s")
             let (stopped, took) = scope {
                 let slow = fork { drip(s.port, first) }
                 std.sys.Clock.sleep(std.time.millis(300))
@@ -527,7 +532,7 @@ priv fn game_ends_during_a_frame(at: At, mut c: live.checks.Checks) needs { std.
         host.files.remove(path)?
         let is_lost = reply.error().contains("closed the connection without an answer") || reply.error().contains("did not answer")
         c.that(reply.exit == 1 && is_lost && took < 5.0, "a game that ends by $how during a frame wait: ${reply.text} after $took s")
-        c.that(!host.files.is_there(out)?, "a game that ends by $how during a frame wait left a picture")
+        c.that(!host.files.is_taken(out)?, "a game that ends by $how during a frame wait left a picture")
     }
 }
 
@@ -589,7 +594,7 @@ priv fn frame_without_frames(at: At, mut c: live.checks.Checks) needs { std.sys.
         during?
         refuses(mut c, "a frame without frames", reply, ": no frames")
         c.that(took >= 10.0 && took < 15.0, "a frame without frames ended after $took s, not 10 to 15")
-        c.that(!host.files.is_there(out)?, "a frame without frames left a file")
+        c.that(!host.files.is_taken(out)?, "a frame without frames left a file")
         a.tell("frames on")?
         let reply = ask(at, ["frame", out.clone()])?
         c.that(reply.exit == 0 && is_picture(out)?, "a frame once frames come back: ${reply.text}")
@@ -637,7 +642,7 @@ priv fn answers(at: At, mut c: live.checks.Checks) needs { std.sys.Clock, std.sy
             if done is .Err(e) && wait_s == 0 { fail no_answer(e) }
             refuses(mut c, "the answer ${std.json.encode(parts)} to $word", reply, want)
         }
-        c.that(!host.files.is_there("${at.home}/one.png")?, "a wrong picture left a file")
+        c.that(!host.files.is_taken("${at.home}/one.png")?, "a wrong picture left a file")
         let client = begin(at, at.home, ["status"])?
         let done = try serve(listener, ["{\"one\": 1", ", \"two\": \"", "é\"}"], 0)
         let reply = finish(move client)?

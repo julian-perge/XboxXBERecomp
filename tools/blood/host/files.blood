@@ -23,8 +23,40 @@ pub fn parent(path: str) -> str {
     if folder.is_empty() { "." } else { folder }
 }
 
-pub fn is_there(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+/// Whether a file or folder can be opened at the path. A link to nothing is not there.
+pub fn is_there(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } { followed(path)?.is_some() }
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } { followed(path)? is .Some(stat) && stat.kind is .File }
+
+/// Whether the path has an entry, which can be a link to nothing. A check that skips what is not there asks this, so that
+/// a link to nothing stops it with an error.
+pub fn is_taken(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
     std.sys.Fs.exists(path) catch { e => fail problem(e) }
+}
+
+priv fn followed(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { core.Problem } {
+    try { .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?) } catch {
+        std.sys.IoError { kind: .NotFound | .NotDir, .. } => .None,
+        std.sys.IoError { kind: .Other(code), .. } if code == std.os.ELOOP => .None,
+        e => fail problem(e),
+    }
+}
+
+/// Where a path below `root` leads when each link in it is followed, or `.None` when nothing is there. A `..` goes up from
+/// the target of a link, as the system does it, and a folder that is not there does not matter before a `..`.
+pub fn real_path(root: str, path: str) -> Option<str> needs { std.sys.Fs } fails { core.Problem } {
+    let at = if path.starts_with("/") { "/" } else { root.clone() }
+    for part in path.split("/") {
+        at = match part {
+            "" | "." => at,
+            ".." => std.path.parent(at) ?? at,
+            _ => {
+                let next = std.path.join(at, part)
+                absolute(next) catch { core.Problem { .. } => next }
+            }
+        }
+    }
+    if is_there(at)? { .Some(at) } else { .None }
 }
 
 pub fn read(path: str) -> Vec<u8> needs { std.sys.Fs } fails { core.Problem } {
@@ -46,6 +78,13 @@ pub fn write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { core.Problem }
         defer std.sys.Fs.close_quiet(move file)
         std.sys.Fs.write_all(file, bytes)?
     } catch { e => fail problem(e) }
+}
+
+pub fn link_target(path: str) -> Option<str> needs { std.sys.Fs } { (try std.sys.Fs.read_link(path)).ok() }
+
+pub fn link(path: str, to: str) needs { std.sys.Fs } fails { core.Problem } {
+    make_folder(parent(path))?
+    std.sys.Fs.symlink(to, path) catch { e => fail problem(e) }
 }
 
 pub fn make_folder(path: str) needs { std.sys.Fs } fails { core.Problem } {
@@ -77,17 +116,26 @@ pub fn stat(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { core.Problem
 }
 
 /// The size of the file that is there when a link is followed. `.None` when there is no such file or folder.
-pub fn size_behind(path: str) -> Option<u64> needs { std.sys.Fs } fails { core.Problem } {
-    try { .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.len) } catch { std.sys.IoError { kind: .NotFound, .. } => .None, e => fail problem(e) }
-}
+pub fn size_behind(path: str) -> Option<u64> needs { std.sys.Fs } fails { core.Problem } { followed(path)?.map { move stat => stat.len } }
 
-/// Whether the disk of a folder takes `a` and `A` for two names. It asks the disk with a folder that it removes again.
+const PROBE_NAMES: u64 = 64
+
+/// Whether the disk of a folder takes `a` and `A` for two names. It asks the disk with a new folder that it removes again,
+/// and leaves a folder that has the name already alone.
 pub fn has_case(folder: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
-    let probe = std.path.join(folder, ".Case-of-the-disk")
-    make_folder(probe)?
-    let same = is_there(std.path.join(folder, ".case-of-the-disk"))?
-    std.sys.Fs.remove(probe) catch { e => fail problem(e) }
-    !same
+    make_folder(folder)?
+    let (pid, seed) = std.sys.Fs.temp_seed("Case")
+    for n in 0..PROBE_NAMES {
+        let nonce = std.u64.wrapping_add(seed, n)
+        let probe = std.path.join(folder, std.os.temp_name("", "Case", pid, nonce))
+        let other_case = std.path.join(folder, std.os.temp_name("", "case", pid, nonce))
+        if is_taken(other_case)? { continue }
+        std.sys.Fs.create_dir(probe) catch { std.sys.IoError { kind: .Exists, .. } => continue, e => fail problem(e) }
+        let same = try is_taken(other_case)
+        std.sys.Fs.remove(probe) catch { e => fail problem(e) }
+        return !same?
+    }
+    fail core.Problem { why: "$folder: no free name for a new folder in it" }
 }
 
 /// A piece of an open file, read in parts of 1 MiB: `while parts.next(file)? { ... parts.bytes ... }`.
@@ -165,7 +213,7 @@ pub fn append(path: str, bytes: [u8]) needs { std.sys.Fs } fails { core.Problem 
 
 /// Removes a file. One that is not there is no failure.
 pub fn remove_file(path: str) needs { std.sys.Fs } fails { core.Problem } {
-    if is_there(path)? { std.sys.Fs.remove(path) catch { e => fail problem(e) } }
+    if is_taken(path)? { std.sys.Fs.remove(path) catch { e => fail problem(e) } }
 }
 
 /// Copies a file with its time.

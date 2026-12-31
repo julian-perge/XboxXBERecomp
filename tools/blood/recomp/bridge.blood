@@ -1,6 +1,28 @@
 /// The client of a running game, for a person and for the scripts of a game.
 namespace recomp.bridge
 
+/// A whole number of any size without leading zeros, because the game says which numbers it takes.
+@derive(Eq, Show)
+pub struct Whole { text: str }
+
+impl cli.Value for Whole {
+    fn kind() -> cli.Kind { .One }
+    fn choices() -> Vec<str> { [] }
+    fn read(move texts: Vec<str>) -> Whole fails { cli.ValueError } {
+        let written = texts[texts.len() - 1].clone()
+        let is_negative = written.starts_with("-")
+        let digits = if is_negative || written.starts_with("+") { written[1..].clone() } else { written.clone() }
+        let others = [b for b in std.bytes.of_str(digits) if b < '0' || b > '9']
+        if digits.is_empty() || !others.is_empty() { fail cli.ValueError { text: written, expected: "a whole number" } }
+        while digits.len() > 1 && digits.starts_with("0") { digits = digits[1..].clone() }
+        Whole { text: if is_negative && digits != "0" { "-$digits" } else { digits } }
+    }
+}
+
+const NO_PROCESS: i64 = -1
+
+priv fn process(pid: Option<Whole>) -> Option<i64> { if pid is .Some(number) { .Some(std.num.parse_i64(number.text) ?? NO_PROCESS) } else { .None } }
+
 @derive(cli.Command)
 pub enum Command {
     /// The game, its process, uptime, frames, renderer, mouse cursor and log file
@@ -13,19 +35,19 @@ pub enum Command {
         game: Option<str>
         /// Only the game with this process number
         @cli.Command(last_wins: true)
-        pid: Option<i64>
+        pid: Option<Whole>
     }
     /// The log lines after a sequence number
     Log {
         /// The field `next` of the previous reply
-        @cli.Command(last_wins: true)
-        since: i64 = 0
+        @cli.Command(last_wins: true, default: "0")
+        since: Whole
         /// Only a game with this name, which is the start of its log lines
         @cli.Command(last_wins: true)
         game: Option<str>
         /// Only the game with this process number
         @cli.Command(last_wins: true)
-        pid: Option<i64>
+        pid: Option<Whole>
     }
     /// Bytes of the memory of the game
     Read {
@@ -34,13 +56,13 @@ pub enum Command {
         address: str
         /// 1 to 4096
         @cli.Command(positional: true, allow_hyphen_values: true)
-        size: i64
+        size: Whole
         /// Only a game with this name, which is the start of its log lines
         @cli.Command(last_wins: true)
         game: Option<str>
         /// Only the game with this process number
         @cli.Command(last_wins: true)
-        pid: Option<i64>
+        pid: Option<Whole>
     }
     /// Hold buttons for frames of the game, or until a condition holds
     ///
@@ -51,8 +73,8 @@ pub enum Command {
         @cli.Command(positional: true)
         buttons: str
         /// 1 to 36000
-        @cli.Command(allow_hyphen_values: true, last_wins: true)
-        frames: i64 = 1
+        @cli.Command(allow_hyphen_values: true, last_wins: true, default: "1")
+        frames: Whole
         /// Stop at the first frame at which this holds: TYPE@ADDRESS OP NUMBER, value:NAME OP NUMBER or the name of a state. TYPE is u8, u16, u32, i32 or f32, OP is == != < <= > or >=, and ADDRESS is hex or a chain of at most 8 reads, such as u32@[[0x321ca4]+0x4]+0x4570==9
         ///
         /// [X] is the u32 at X, and +HEX adds an offset after the read. A read that gives 0 or is outside the memory matches
@@ -68,7 +90,7 @@ pub enum Command {
         game: Option<str>
         /// Only the game with this process number
         @cli.Command(last_wins: true)
-        pid: Option<i64>
+        pid: Option<Whole>
     }
     /// Hold no button until a condition holds, or for frames of the game
     Wait {
@@ -76,8 +98,8 @@ pub enum Command {
         @cli.Command(last_wins: true)
         until: str
         /// 1 to 36000
-        @cli.Command(allow_hyphen_values: true, last_wins: true)
-        frames: i64 = 1800
+        @cli.Command(allow_hyphen_values: true, last_wins: true, default: "1800")
+        frames: Whole
         /// The file that names the states. Without it, tools/states.toml of the start folder or of a folder above it
         @cli.Command(last_wins: true)
         states: Option<str>
@@ -86,7 +108,7 @@ pub enum Command {
         game: Option<str>
         /// Only the game with this process number
         @cli.Command(last_wins: true)
-        pid: Option<i64>
+        pid: Option<Whole>
     }
     /// The next picture that the game presents, as a PNG file
     ///
@@ -101,7 +123,7 @@ pub enum Command {
         game: Option<str>
         /// Only the game with this process number
         @cli.Command(last_wins: true)
-        pid: Option<i64>
+        pid: Option<Whole>
     }
 }
 
@@ -177,16 +199,16 @@ priv struct Request { words: Vec<str>, out: Option<str> = .None, game: Option<st
 
 priv fn request(command: Command) -> Request needs { std.sys.Fs } fails { host.bridge.Refusal } {
     match command {
-        .Status { game, pid } => Request { words: ["status"], game: game.clone(), pid },
-        .Log { since, game, pid } => Request { words: ["log", "$since"], game: game.clone(), pid },
-        .Read { address, size, game, pid } => Request { words: ["read", address.clone(), "$size"], game: game.clone(), pid },
+        .Status { game, pid } => Request { words: ["status"], game: game.clone(), pid: process(pid) },
+        .Log { since, game, pid } => Request { words: ["log", since.text.clone()], game: game.clone(), pid: process(pid) },
+        .Read { address, size, game, pid } => Request { words: ["read", address.clone(), size.text.clone()], game: game.clone(), pid: process(pid) },
         .Press { buttons, frames, until, states, game, pid } => {
-            let words: Vec<str> = ["press", buttons.clone(), "$frames"]
+            let words: Vec<str> = ["press", buttons.clone(), frames.text.clone()]
             if until is .Some(c) { words.append_move(["until", condition(c, states)?]) }
-            Request { words, game: game.clone(), pid }
+            Request { words, game: game.clone(), pid: process(pid) }
         }
-        .Wait { until, frames, states, game, pid } => Request { words: ["wait", "$frames", "until", condition(until, states)?], game: game.clone(), pid },
-        .Frame { out, game, pid } => Request { words: ["frame"], out: .Some(out.clone()), game: game.clone(), pid },
+        .Wait { until, frames, states, game, pid } => Request { words: ["wait", frames.text.clone(), "until", condition(until, states)?], game: game.clone(), pid: process(pid) },
+        .Frame { out, game, pid } => Request { words: ["frame"], out: .Some(out.clone()), game: game.clone(), pid: process(pid) },
     }
 }
 

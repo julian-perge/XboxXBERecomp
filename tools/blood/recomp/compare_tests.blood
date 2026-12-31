@@ -32,6 +32,23 @@ test "a record of another system reads as the output of Windows, with a backslas
     assert ran_on(.MacOs, record) == record
 }
 
+/// A host that removes its session file after the look at the folder and before the look at the file.
+layer HostThatStops: std.sys.Fs needs { std.sys.Fs } {
+    fn read(path: str) -> Vec<u8> fails { std.sys.IoError } {
+        if path.ends_with("alpha-1.json") { fail std.sys.io(.NotFound, path) }
+        std.sys.Fs.read(path)?
+    }
+    ..
+}
+
+test "a host that stops during the look at the files is no failure of the case" {
+    provide { std.sys.MemFs, HostThatStops } {
+        host.files.write("game/home/alpha-1.json", "{}")?
+        host.files.write("game/one.txt", "1")?
+        assert states("game", ["home/alpha-1.json"])?.keys() == ["one.txt"]
+    }
+}
+
 /// A git without a network.
 layer NoFetch: std.sys.Process needs { std.sys.Process } {
     fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
@@ -64,6 +81,10 @@ test "a commit that cannot be fetched fails each case of its tool, and the repor
         }
         assert text.contains("VERDICT fail: 0 passed, ")
     }
+}
+
+test "a name with a NUL has the same error on each system" {
+    for word in ["byte", "character"] { assert without_frames("Traceback (most recent call last):\nValueError: embedded null $word\n") == "{traceback} ValueError: embedded null byte\n" }
 }
 
 test "a file that is not there has the same error on each system" {

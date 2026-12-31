@@ -120,7 +120,8 @@ pub enum Target {
     Outside
     /// A README that goes into a package has no files beside it.
     RelativeInReadme
-    /// `path` is from the root of the repository, and `written` is how the link names it.
+    /// `path` is from the root of the repository and keeps each `..`, because one behind a symbolic link goes up from the
+    /// target of that link. `written` is how the link names the file.
     File { path: str, written: str, anchor: str }
 }
 
@@ -131,25 +132,26 @@ pub fn target_of(source: str, target: str, repo: str) -> Target {
     let files_on_github = "https://github.com/$repo/blob/master/"
     if written.starts_with(files_on_github) {
         let path = written[files_on_github.len()..].clone()
-        return .File { path: std.path.normalize(path), written: path, anchor }
+        return .File { path: path.clone(), written: path, anchor }
     }
     for scheme in ["http://", "https://", "mailto:"] { if target.starts_with(scheme) { return .Outside } }
     if source == README { return .RelativeInReadme }
-    let path = if written.is_empty() { source.clone() } else { std.path.normalize(std.path.join(std.path.parent(source) ?? "", written)) }
+    let path = if written.is_empty() { source.clone() } else { std.path.join(std.path.parent(source) ?? "", written) }
     .File { path, written, anchor }
 }
 
-/// The files that the documents link to, each one once.
+/// The paths that the documents link to, each one once. A link inside a document is none.
 pub fn linked_files(docs: Vec<Doc>, repo: str) -> Vec<str> {
     let seen: Set<str> = Set.new()
     for doc in docs {
-        for link in doc.links { if target_of(doc.path, link.target, repo) is .File { path, .. } { let _ = seen.insert(path.clone()) } }
+        for link in doc.links { if target_of(doc.path, link.target, repo) is .File { path, written, .. } && !written.is_empty() { let _ = seen.insert(path.clone()) } }
     }
     seen.items_view().to_vec()
 }
 
-/// `missing` are the linked files that are not there. `others` are the linked Markdown files that are not in `docs`.
-pub fn links(docs: Vec<Doc>, others: Vec<Doc>, missing: Vec<str>, repo: str) -> core.rules.Found {
+/// `real` has the file behind each linked path, and no entry for a path that leads to nothing. `others` are the linked
+/// Markdown files that are not in `docs`.
+pub fn links(docs: Vec<Doc>, others: Vec<Doc>, real: Map<str, str>, repo: str) -> core.rules.Found {
     let anchors: Map<str, Vec<str>> = Map.new()
     for doc in docs { anchors.insert(doc.path.clone(), doc.anchors.clone()) }
     for doc in others { anchors.insert(doc.path.clone(), doc.anchors.clone()) }
@@ -163,9 +165,9 @@ pub fn links(docs: Vec<Doc>, others: Vec<Doc>, missing: Vec<str>, repo: str) -> 
                 .Outside => {}
                 .RelativeInReadme => wrong.push("$place: relative link in the packaged README: ${link.target}"),
                 .File { path, written, anchor } => {
-                    if missing.contains(path) { wrong.push("$place: $written does not exist"); continue }
-                    if anchor.is_empty() || !path.ends_with(".md") { continue }
-                    if !(anchors.lookup(path) ?? []).contains(anchor) { wrong.push("$place: $path has no heading #$anchor") }
+                    let .Some(file) = (if written.is_empty() { Option.Some(path.clone()) } else { real.lookup(path) }) else { wrong.push("$place: $written does not exist"); continue }
+                    if anchor.is_empty() || !file.ends_with(".md") { continue }
+                    if !(anchors.lookup(file) ?? []).contains(anchor) { wrong.push("$place: $file has no heading #$anchor") }
                 }
             }
         }
