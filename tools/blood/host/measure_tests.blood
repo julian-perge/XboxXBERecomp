@@ -10,30 +10,45 @@ test "each limit is set with the vsync off, and saved or applied as the game doe
 test "the HUD clock counts over the end of an hour" {
     let count = HudCount { turn: MINUTES_OF_AN_HOUR }
     count.begin(10.0)
-    count.see(10.0, 58.0)
-    count.see(11.0, 59.0)
-    count.see(12.0, 1.0)
+    count.see(10.0, 58.0)?
+    count.see(11.0, 59.0)?
+    count.see(12.0, 1.0)?
     assert (count.advanced, count.seconds) == (3.0, 2.0)
 }
 
 test "the time of a message is no time of the HUD clock" {
     let count = HudCount { turn: MINUTES_OF_AN_HOUR }
-    count.see(0.0, 5.0)
-    count.see(1.0, 6.0)
+    count.see(0.0, 5.0)?
+    count.see(1.0, 6.0)?
     count.begin(21.0)
-    count.see(21.0, 6.0)
-    count.see(22.0, 7.0)
+    count.see(21.0, 6.0)?
+    count.see(22.0, 7.0)?
     assert (count.advanced, count.seconds) == (2.0, 2.0)
 }
 
 test "a HUD clock that shows the same time for longer than its limit stands still" {
     let count = HudCount { turn: SECONDS_OF_A_DAY }
-    count.see(0.0, 5.0)
-    count.see(1.0, 6.0)
-    count.see(3.0, 6.0)
+    count.see(0.0, 5.0)?
+    count.see(1.0, 6.0)?
+    count.see(3.0, 6.0)?
     assert !count.stands_still(3.0, s(2.0))
-    count.see(3.1, 6.0)
+    count.see(3.1, 6.0)?
     assert count.stands_still(3.1, s(2.0))
+}
+
+test "a HUD clock that goes back is a fault with both values, and adds no time" {
+    let clocks: Vec<(f64, f64, f64, str)> = [
+        (MINUTES_OF_AN_HOUR, 20.0, 19.0, "the HUD clock went back from 20 to 19, and it counts to 60"),
+        (MINUTES_OF_AN_HOUR, 0.0, 59.0, "the HUD clock went back from 0 to 59, and it counts to 60"),
+        (SECONDS_OF_A_DAY, 72000.0, 71940.0, "the HUD clock went back from 72000 to 71940, and it counts to 86400"),
+    ]
+    for (turn, before, after, told) in clocks {
+        let count = HudCount { turn }
+        count.see(0.0, before)?
+        let went = try count.see(0.1, after)
+        assert went is .Err(.Fault(why)) && why == told
+        assert (count.advanced, count.seconds) == (0.0, 0.0)
+    }
 }
 
 test "a HUD clock is an hour, eight other bytes, a minute and a second" {

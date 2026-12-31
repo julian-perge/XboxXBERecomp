@@ -114,6 +114,22 @@ priv fn with_cap(i: u64, cap: core.record.AtCap) -> core.record.Start {
     with_caps(caps)
 }
 
+priv fn read_as_it_reads(speed: values.Speed, start: core.record.Start) -> core.record.Start {
+    let .Some(seen) = start.speed else { return start.clone() }
+    if speed.averages is .Medians { return start.clone() }
+    let first_and_last: Vec<core.record.AtCap> = []
+    for cap in seen.caps {
+        let sound = cap.sound.clone() ?? []
+        first_and_last.push(core.record.AtCap { sound: .Some([sound[0], sound[sound.len() - 1]]), ..cap.clone() })
+    }
+    core.record.Start { speed: .Some(core.record.Speed { caps: first_and_last, ..seen.clone() }), ..start.clone() }
+}
+
+priv fn sound_told(speed: values.Speed, i: u64, sound: Vec<core.record.Counted>) -> str {
+    let start = with_cap(i, core.record.AtCap { sound: .Some(sound.clone()), ..good_caps()[i].clone() })
+    told_with(.SoundRate(within(0.05)), speed, read_as_it_reads(speed, start), good_log())
+}
+
 priv fn every_part() -> Vec<values.SpeedPart> {
     [
         .CapSet, .HudClockRuns, .IntervalLogged, .CapRate(within(0.01)), .HudRate(within(0.05)), .GameSpeed(within(0.01)), .SoundRate(within(0.05)), .TripShots, .TripCamera(within(0.05)), .TripArrives,
@@ -122,7 +138,7 @@ priv fn every_part() -> Vec<values.SpeedPart> {
 }
 
 test "a good run of either game passes each rule, also at the border of its limit" {
-    for speed in [bustin_out(), urbz()] { for part in every_part() { assert told_with(part, speed, good_start(), good_log()) == "pass" } }
+    for speed in [bustin_out(), urbz()] { for part in every_part() { assert told_with(part, speed, read_as_it_reads(speed, good_start()), good_log()) == "pass" } }
 }
 
 test "the row 144 | 119.8 fails" {
@@ -181,22 +197,37 @@ test "a limit without a whole interval fails, and so does a log without any" {
 }
 
 test "the sound clock follows the frames, up to those of the console" {
-    let fast = core.record.AtCap { sound: .Some(ticks(75.0)), ..good_caps()[5].clone() }
-    let slow = core.record.AtCap { sound: .Some(ticks(28.0)), ..good_caps()[1].clone() }
-    let none = core.record.AtCap { sound: .Some([ticks(60.0)[0]]), ..good_caps()[0].clone() }
+    let at_one_time = [core.record.Counted { at: 1.0, value: one.value } for one in ticks(60.0)]
     for speed in [bustin_out(), urbz()] {
-        assert told_with(.SoundRate(within(0.05)), speed, with_cap(5, fast), good_log()) == "display: 75.0 steps of the sound scripts per second, and the console has 60.0"
-        assert told_with(.SoundRate(within(0.05)), speed, with_cap(1, slow), good_log()) == "30: 28.0 steps of the sound scripts per second, and the console has 30.0"
-        assert told_with(.SoundRate(within(0.05)), speed, with_cap(0, none), good_log()) == "60: no rate of the sound clock"
+        assert sound_told(speed, 5, ticks(75.0)) == "display: 75.0 steps of the sound scripts per second, and the console has 60.0"
+        assert sound_told(speed, 1, ticks(28.0)) == "30: 28.0 steps of the sound scripts per second, and the console has 30.0"
+        assert sound_told(speed, 0, at_one_time) == "60: no rate of the sound clock"
     }
 }
 
 test "one late second of the sound clock counts in a mean and not in a median" {
     let late = ticks(60.0)
     late[5] = core.record.Counted { at: 5.0, value: late[4].value }
-    let start = with_cap(0, core.record.AtCap { sound: .Some(late), ..good_caps()[0].clone() })
-    assert told_with(.SoundRate(within(0.05)), bustin_out(), start, good_log()) == "pass"
-    assert told_with(.SoundRate(within(0.05)), urbz(), start, good_log()) == "60: 48.0 steps of the sound scripts per second, and the console has 60.0"
+    assert sound_told(bustin_out(), 0, late) == "pass"
+    assert sound_told(urbz(), 0, late) == "60: 48.0 steps of the sound scripts per second, and the console has 60.0"
+}
+
+test "a reading of the sound clock without a value leaves its limit without a rate, at each limit" {
+    for i in 0..CAPS.len() {
+        let caps = good_caps()
+        let five = ticks(std.f64.min(CAPS[i].2, 60.0))[1..].to_vec()
+        caps[i] = core.record.AtCap { sound: .Some(five), ..caps[i].clone() }
+        assert told_with(.SoundRate(within(0.05)), bustin_out(), with_caps(caps), good_log()) == "no whole measurement of the sound clock at ${CAPS[i].1}: 5 readings with a value, not 6"
+        let one = (read_as_it_reads(urbz(), good_start()).speed ?? core.record.Speed { caps: [], trip: .None, camera: .None }).caps
+        one[i] = core.record.AtCap { sound: .Some([ticks(60.0)[0]]), ..one[i].clone() }
+        assert told_with(.SoundRate(within(0.05)), urbz(), with_caps(one), good_log()) == "no whole measurement of the sound clock at ${CAPS[i].1}: 1 readings with a value, not 2"
+    }
+}
+
+test "a camera without a frame rate is compared with nothing" {
+    let base = camera_at(60, 0.0, 9.0, 60.0, 7.0)
+    let far = core.record.Camera { measured: [base, camera_at(144, 144.0, 1.0, 1.0, 7.0), camera_at(240, 240.0, 1.0, 1.0, 7.0)], ..good_camera() }
+    for part in [values.SpeedPart.CameraZoom(within(1.0)), .CameraTurn(within(1.0))] { assert told_with(part, urbz(), with_camera(far), "").contains("at 0 fps, one step is ") }
 }
 
 test "a limit that the panel did not set fails" {

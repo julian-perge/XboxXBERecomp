@@ -14,6 +14,12 @@ pub fn limit_set(setting: u64) -> str { "limit $setting" }
 
 pub fn limit_set_on_the_trip(setting: u64) -> str { "limit $setting on the trip" }
 
+pub fn step_of_the_hud_clock(before: f64, now: f64, turn: f64) -> f64 fails { core.Problem } {
+    let step = std.f64.rem_euclid(now - before, turn)
+    if step > turn / 2.0 { fail core.Problem { why: "the HUD clock went back from ${values.number_text(before)} to ${values.number_text(now)}, and it counts to ${values.number_text(turn)}" } }
+    step
+}
+
 pub fn undisturbed(start: core.record.Start, verdict: core.Verdict) -> core.Verdict {
     let beside: Vec<str> = []
     for one in start.disturbed ?? [] {
@@ -195,7 +201,7 @@ priv fn game_speed(all: Vec<Measured>, log: [core.log.Line], limit: values.Limit
 
 priv fn sound_steps(ticks: Vec<core.record.Counted>, averages: values.Averages) -> Option<f64> {
     let between = [(ticks[i].value - ticks[i - 1].value) / (ticks[i].at - ticks[i - 1].at) for i in 1..ticks.len() if ticks[i].at > ticks[i - 1].at]
-    if between.is_empty() { return .None }
+    if between.is_empty() || between.len() + 1 != ticks.len() { return .None }
     let last = ticks[ticks.len() - 1]
     match averages { .Medians => .Some(median(between)), .Means => .Some((last.value - ticks[0].value) / (last.at - ticks[0].at)) }
 }
@@ -204,6 +210,8 @@ priv fn sound_rate(speed: values.Speed, all: Vec<Measured>, log: [core.log.Line]
     let c = Compared {}
     for one in all {
         let ticks = core.record.needed(one.at.sound, "the sound clock at ${one.label}")?
+        let wanted_readings = speed.averages.readings()
+        if ticks.len() != wanted_readings { fail core.evidence.Absent { field: "whole measurement of the sound clock at ${one.label}: ${ticks.len()} readings with a value, not $wanted_readings" } }
         let fps = [interval.fps for interval in one.whole_intervals(log)]
         let console = match speed.averages {
             .Medians => average(.Medians, fps).map { move middle => std.f64.min(middle, CONSOLE_FPS) },
@@ -319,6 +327,6 @@ pub fn camera_change(part: values.SpeedPart, camera: values.Camera, now: core.re
         .CameraMenu(moves) => ("menu moves", moves.clone(), now.menu_moves, base.menu_moves, one_move),
         _ => return .None,
     }
-    let is_right = here > ZERO && there > ZERO && step > ZERO && limit.allows(without_error_of_the_last_digit(std.f64.abs(here - there) / step))
+    let is_right = here > ZERO && there > ZERO && step > ZERO && std.f64.is_finite(step) && limit.allows(without_error_of_the_last_digit(std.f64.abs(here - there) / step))
     .Some((is_right, "$name: ${fixed(here, 2)} at ${fixed(now.fps, 0)} fps, ${fixed(there, 2)} at ${fixed(base.fps, 0)} fps, one step is ${fixed(step, 2)}"))
 }

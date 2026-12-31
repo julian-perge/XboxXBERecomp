@@ -124,8 +124,10 @@ pub fn Turn.release(move t: Turn) needs { std.sys.Fs } {
     lock.release()
 }
 
-const COMPILERS: [str; 20] = ["ar", "c++", "cc", "cc1", "cc1plus", "cl", "clang", "clang++", "clang-cl", "cmake", "g++", "gcc", "ld", "ld.lld", "link", "lld-link", "make", "ninja", "rustc", "xbe_recomp"]
+const COMPILERS_OF_A_TARGET: [str; 10] = ["ar", "c++", "cc", "clang", "clang++", "g++", "gcc", "ld", "ld.bfd", "ld.lld"]
+const OTHER_BUILD_PROGRAMS: [str; 11] = ["cc1", "cc1plus", "cl", "clang-cl", "cmake", "link", "lld-link", "make", "ninja", "rustc", "xbe_recomp"]
 const GAMES: [str; 2] = ["SimsBustinOut", "Urbz"]
+const HYPHEN: u8 = 45
 
 pub linear struct Watch { priv game: str, priv from_ns: u64, priv next_ns: u64, priv seen: Vec<core.record.Disturbance> }
 
@@ -138,10 +140,18 @@ priv fn disturbs(program: str, game: str) -> bool {
     let name = host.files.name(program)
     if name.ends_with(".exe") { name = name[..name.len() - 4].clone() }
     if name == game { return true }
-    let version = name.find("-")catch { NotFound { .. } => name.len() }
-    let is_versioned = version + 1 < name.len() && std.text.is_ascii_digit(name.byte(version + 1))
-    if is_versioned { name = name[..version].clone() }
-    COMPILERS.to_vec().contains(name) || GAMES.to_vec().contains(name)
+    if is_one_of(name, OTHER_BUILD_PROGRAMS) || is_one_of(name, GAMES) || is_one_of(name, COMPILERS_OF_A_TARGET) { return true }
+    for i in 1..name.len() { if name.byte(i - 1) == HYPHEN && is_one_of(name[i..], COMPILERS_OF_A_TARGET) { return true } }
+    false
+}
+
+priv fn is_one_of(name: str, programs: [str]) -> bool {
+    for program in programs {
+        let Ok(rest) = try std.text.strip_prefix(name, program) else { continue }
+        let has_a_version = rest.len() > 1 && rest.byte(0) == HYPHEN && std.text.is_ascii_digit(rest.byte(1))
+        if rest.is_empty() || has_a_version { return true }
+    }
+    false
 }
 
 pub fn Watch.look(mut w: Watch, own: Vec<u64>) needs { host.system.System, std.sys.Clock } fails { core.Problem } {
