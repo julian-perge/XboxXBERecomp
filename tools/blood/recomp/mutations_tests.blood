@@ -122,3 +122,18 @@ test "a test that ended in the VM of Blood keeps that outcome when another one i
     assert ["${one.criterion} ${one.word} ${one.text}" for one in all] == ["a.Complete PASS of the VM", "a.Failure FAIL of the VM", "a.Timeout PASS ", "a.foreign PASS "]
     assert with_native(json, refused, .NoReport("it does not link"))? is .NoReport(_)
 }
+
+test "a failed assertion has the words of the VM also from a native run, and a trap and an error have not" {
+    let native: Vec<(str, str)> = [
+        ("blood failure: assert failed in a:a.one (a.blood:3) 2 != 1", "assertion_failed: blood failure: assert failed in a:a.one (a.blood:3) 2 != 1"),
+        ("blood trap: bounds_check in a:a.one at a.blood:7: index 3 out of bounds for len 0", ""),
+        ("blood failure: test a.one returned error std.Malformed (tag 1), propagated by '?' or 'fail'", ""),
+        ("blood crash: exception 0xc00000fd (stack overflow) pc=0x7ff74ce6b95e", ""),
+        ("assertion_failed: 2 != 1", ""),
+    ]
+    for (detail, changed) in native {
+        let json = r#"{"refusals": [], "choices": [{"name": "a.one", "refusal": "", "observation": {"stop": "Failed", "detail": "DETAIL"}}]}"#.replace("DETAIL", detail)
+        let text = if unit_outcomes(json, 1)? is .Ended(outcomes) { outcomes[0].text.clone() } else { "no outcome" }
+        assert text == (if changed.is_empty() { detail.clone() } else { changed.clone() })
+    }
+}
