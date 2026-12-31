@@ -1,0 +1,34 @@
+/// `blood` for a round over made-up checkouts. A checkout has `modes.txt`, and `<mode>.txt` where a mode does not pass:
+/// its exit code in the first line, and behind it what it prints.
+namespace stand_ins.blood_of_a_round
+
+pub const NAME: str = "blood"
+const CALLS: str = "calls.txt"
+const WALKS: Vec<str> = ["SIMSBO_WALKS", "URBZ_WALKS"]
+const GOOD: str = "0\nVERDICT pass: 1 passed, 0 failed, 0 could not be judged, 0 not run"
+const MEDIANS: str = "{\"program\": \"Game\", \"exit\": 0, \"outcomes\": [{\"criterion\": \"ab.scaled_medians\", \"word\": \"PASS\", \"text\": \"state 1.00 -> 0.50 ms\"}]}"
+
+pub const NINJA: str = "ninja"
+
+pub fn clean() -> u8 needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let words = std.os.args()
+    if words.len() != 4 || words[0] != "-C" || words.slice(2, 4) != ["-t", "clean"] { fail core.Problem { why: "the round calls ninja with ${std.text.join(words, " ")}" } }
+    host.files.append(std.path.join(words[1], "cleaned.txt"), "cleaned\n")?
+    0
+}
+
+pub fn play() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let words = std.os.args()
+    if words.len() < 6 || words.slice(0, 5) != ["--frozen", "run", "recomp.main", "--", "check"] { fail core.Problem { why: "the round calls blood with ${std.text.join(words, " ")}" } }
+    if words[5] == "--list" { stand_ins.say(host.files.read_text("modes.txt")?)?; return 0 }
+    let has_a_turn = std.sys.Env.var_non_empty(host.turn.OWNER).is_some()
+    let walks = [name.clone() for name in WALKS if std.sys.Env.var_non_empty(name).is_some()]
+    let until_the_evidence = [word.clone() for word in words.slice(5, words.len() - 2)]
+    host.files.append(CALLS, "${std.text.join(until_the_evidence, " ")} | turn $has_a_turn, ${std.text.join(walks, " ")}\n")?
+    if words[5] == "ab" && std.sys.Env.var_non_empty(host.program.RECORD_TO) is .Some(file) { host.files.write(file, MEDIANS)? }
+    let file = "${words[5]}.txt"
+    let lines = (if host.files.is_file(file)? { host.files.read_text(file)? } else { GOOD.clone() }).lines()
+    stand_ins.say("${std.text.join(lines[1..].to_vec(), "\n")}\n")?
+    let exit = std.num.parse_u64(lines[0].trim()) catch { _ => fail core.Problem { why: "$file does not begin with an exit code" } }
+    exit.to_u8()
+}

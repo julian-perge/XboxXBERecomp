@@ -1,0 +1,91 @@
+/// `recomp round` over two made-up checkouts, with a stand-in for `blood` first on PATH. No game and no build runs.
+namespace live.own.round
+
+const BUILDS: str = "@echo off\r\necho built>>built.txt\r\nexit /b 0\r\n"
+const BUILD_FAILS: str = "@echo off\r\necho built>>built.txt\r\nexit /b 7\r\n"
+const COLD: str = "1\nFAIL Game household.frames_play: late\nVERDICT fail: 1 passed, 1 failed, 0 could not be judged, 0 not run (77 shaders compiled; the second start, after this cold failure: VERDICT pass: 2 passed, 0 failed, 0 could not be judged, 0 not run, no shader compiled)\n"
+
+priv struct Scene { folder: str, bustinout: str, urbz: str }
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { live.stand_ins.build(place.sdk)? }
+
+priv fn Scene.of(place: live.place.Place, name: str) -> Scene needs { std.sys.Fs } fails { core.Problem } {
+    let folder = place.new_folder(name)?
+    host.files.copy(live.stand_ins.path(place.sdk), "$folder/bin/${live.cxx.file_name("blood")}")?
+    let s = Scene { folder: folder.clone(), bustinout: "$folder/bustinout", urbz: "$folder/urbz" }
+    for (checkout, modes) in [(s.bustinout.clone(), "build\nhousehold\nlauncher\nperf\nab\n"), (s.urbz.clone(), "build\ncity\ndisplay\nlauncher\nab\n")] {
+        host.files.write("$checkout/build.bat", BUILDS)?
+        host.files.write("$checkout/modes.txt", modes)?
+    }
+    s
+}
+
+priv fn Scene.round(s: Scene, place: live.place.Place, more: Vec<str>) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let words: Vec<str> = [live.place.recomp()?, "round", "--bustinout", s.bustinout.clone(), "--urbz", s.urbz.clone(), "--out", "${s.folder}/out"]
+    words.append_cloned(more)
+    let path = "${live.place.native("${s.folder}/bin")};${std.sys.Env.var("PATH") ?? ""}"
+    let env: Vec<(str, str)> = [("PATH", path), ("LOCALAPPDATA", live.place.native(s.folder)), (host.turn.OWNER, "")]
+    place.ended(host.program.Call { words, env, limit_s: 60 })?
+}
+
+priv fn text(file: str) -> str needs { std.sys.Fs } { host.files.read_text(file) ?? "" }
+
+priv fn shown(ended: host.program.Ended) -> str { std.text.fmt_quoted("${ended.stdout}${ended.stderr}") }
+
+priv fn a_whole_round(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let s = Scene.of(place, "whole")?
+    let ended = s.round(place, [])?
+    c.that(ended.exit == 0 && ended.stdout.contains("VERDICT pass: 13 passed, 0 failed, 0 could not be judged, 0 not run"), "a whole round ended with ${ended.exit}: ${shown(ended)}")
+    for checkout in [s.bustinout.clone(), s.urbz.clone()] { c.equal("the builds of $checkout", text("$checkout/built.txt").trim(), "built") }
+    let calls = text("${s.bustinout}/calls.txt").lines()
+    c.that(calls.len() == 7 && calls[1] == "household | turn true, SIMSBO_WALKS" && calls[4].contains("ab --renderer vulkan --label round-vulkan-uncapped ") && calls[4].contains(" --uncapped | turn true"), "Bustin' Out got other calls: ${std.text.join(calls, "; ")}")
+    c.that(text("${s.urbz}/calls.txt").lines().len() == 5, "The Urbz got other calls: ${text("${s.urbz}/calls.txt")}")
+    c.that(text("${s.folder}/out/round.md").contains("| urbz ab d3d12 | state 1.00 -> 0.50 ms | state 0.60 -> 0.39 ms, draw 1.57 -> 1.53 ms |"), "round.md has no medians: ${text("${s.folder}/out/round.md")}")
+}
+
+priv fn a_cold_failure(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let s = Scene.of(place, "cold")?
+    host.files.write("${s.bustinout}/household.txt", COLD)?
+    let ended = s.round(place, [])?
+    c.that(ended.exit == 1 && ended.stdout.contains("VERDICT fail: 8 passed, 1 failed, 4 could not be judged, 0 not run (cold failure: bustinout household)"), "a round with a cold failure ended with ${ended.exit}: ${shown(ended)}")
+    c.that(text("${s.bustinout}/calls.txt").lines().len() == 3, "the measurements of Bustin' Out ran without their saved game: ${text("${s.bustinout}/calls.txt")}")
+}
+
+priv fn a_failed_build(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let s = Scene.of(place, "failed-build")?
+    host.files.write("${s.urbz}/build.bat", BUILD_FAILS)?
+    let ended = s.round(place, [])?
+    c.that(ended.exit == 1 && ended.stdout.contains("FAIL round round.build: it ended with 7 ") && ended.stdout.contains("VERDICT fail: 0 passed, 1 failed, 12 could not be judged"), "a round whose build fails ended with ${ended.exit}: ${shown(ended)}")
+    c.that(text("${s.bustinout}/calls.txt").is_empty() && text("${s.urbz}/calls.txt").is_empty(), "a check ran after a failed build")
+}
+
+priv fn a_clean_build(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let s = Scene.of(place, "clean")?
+    let ninja = live.place.native("${s.folder}/bin/${live.cxx.file_name("ninja")}")
+    host.files.copy(live.stand_ins.path(place.sdk), ninja)?
+    let build = "${s.urbz}/out/build/release"
+    host.files.write("$build/CMakeCache.txt", "CMAKE_BUILD_TYPE:STRING=Release\nCMAKE_MAKE_PROGRAM:FILEPATH=$ninja\n")?
+    let kept = s.round(place, ["--only", "build"])?
+    c.that(kept.exit == 0 && text("$build/cleaned.txt").trim() == "cleaned", "a round over an old build ended with ${kept.exit}: ${shown(kept)}")
+    let full = s.round(place, ["--only", "build", "--full-clean"])?
+    c.that(full.exit == 0 && !host.files.is_there(build)?, "a round with --full-clean ended with ${full.exit}, or it left $build: ${shown(full)}")
+}
+
+/// Each of these must stop before a build.
+priv fn a_round_that_cannot_run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let removed = Scene.of(place, "a-removed-mode")?
+    host.files.write("${removed.bustinout}/modes.txt", "build\nlauncher\nab\n")?
+    let missing = removed.round(place, [])?
+    c.that(missing.exit == 2 && missing.stderr.contains("Bustin' Out has no mode household, it has build, launcher, ab"), "a round that calls a removed mode ended with ${missing.exit}: ${shown(missing)}")
+    let nothing = removed.round(place, ["--only", "bustinout display"])?
+    c.that(nothing.exit == 2 && nothing.stderr.contains("--only \"bustinout display\" names no step"), "a round without a step ended with ${nothing.exit}: ${shown(nothing)}")
+    c.that(text("${removed.bustinout}/built.txt").is_empty() && text("${removed.urbz}/built.txt").is_empty(), "a round that cannot run built a game first")
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if c.starts("a whole round") { a_whole_round(place, mut c)? }
+    if c.starts("a cold failure") { a_cold_failure(place, mut c)? }
+    if c.starts("a failed build") { a_failed_build(place, mut c)? }
+    if c.starts("a clean build") { a_clean_build(place, mut c)? }
+    if c.starts("a round that cannot run") { a_round_that_cannot_run(place, mut c)? }
+}

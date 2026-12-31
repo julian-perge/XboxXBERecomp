@@ -113,7 +113,19 @@ The checks of the games keep these things in one folder for each user of a compu
 
 ### Windows measurement round
 
-`tools/windows_round.py` runs one measurement round of the two game repositories on a Windows PC with one command, and writes the time of each step:
+`recomp round` runs one measurement round of the two game repositories on a Windows PC, and prints the time and the verdict of each step:
+
+```
+blood run recomp.main -- round --bustinout ../bustinout-recomp --urbz ../urbz-recomp
+```
+
+It asks each game for its modes with `recomp check --list`. When a step names a mode that the game lacks, or an `--only` names no step, it ends with 2 before it builds. Then it takes the turn of the computer for the whole round and builds both games at the same time with `build.bat`, after `ninja -t clean`. `--full-clean` deletes `out/build/release` first, as a release check needs. Each step is `recomp check <mode>` in the checkout of its game, so it uses the values and the pinned SDK of that game. `--urbz-city` adds the two steps of the city, which the measurements of The Urbz walk to anyway. `--plan` prints the steps and starts nothing.
+
+A step passes only when it ends with 0 and prints a verdict that passes. After a failed build no step starts, and without the saved game of `household` no measurement of Bustin' Out does. The round starts no step twice. A step whose failed start compiled shaders starts once more by itself, and the round then names it as a cold failure and fails. The out folder (`out/round/<time>`, or `--out`) holds the output and the record of each step, and `round.md` with the times and with the medians beside the round at `f6f205a`.
+
+`--replay <folder>` judges the kept output of a round that `tools/windows_round.py` ran. A step that passed only at its second try is a failure there.
+
+`tools/windows_round.py` is the old command for the same round:
 
 ```
 uv run tools/windows_round.py --bustinout ../bustinout-recomp --urbz ../urbz-recomp
