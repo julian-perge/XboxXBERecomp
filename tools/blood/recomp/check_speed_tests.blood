@@ -71,3 +71,22 @@ test "the numbers of --out come back with --base" {
         assert (try numbers_in(file)).is_err()
     }
 }
+
+test "a base with a number that is not above 0 is refused with its file and its field" {
+    let good = Numbers { fps: 60.0, zoom: 5.0, turn: 59.5, menu_moves: 6.0 }
+    let wrong: Vec<(str, Numbers, str)> = [
+        ("fps", Numbers { fps: 0.0, ..good }, "0"), ("fps", Numbers { fps: -60.0, ..good }, "-60"), ("zoom", Numbers { zoom: 0.0, ..good }, "0"),
+        ("turn", Numbers { turn: -1.0, ..good }, "-1"), ("menu_moves", Numbers { menu_moves: 0.0, ..good }, "0"),
+    ]
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let file = "${dir.path()}/60.json"
+        defer std.r#test.TempDir.close_quiet(move dir)
+        for (field, numbers, shown) in wrong {
+            host.files.write(file, std.json.encode(numbers))?
+            assert (try numbers_in(file)) == .Err(core.Problem { why: "$file is no base for a camera: its $field is $shown, and not a number above 0" })
+        }
+        host.files.write(file, "{\"fps\": 1e999, \"zoom\": 5.0, \"turn\": 59.5, \"menu_moves\": 6.0}")?
+        assert (try numbers_in(file)) is .Err(problem) && problem.why.starts_with("$file ")
+    }
+}

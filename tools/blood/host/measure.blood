@@ -4,7 +4,6 @@ const LOOKS_AT_THE_LOG_EVERY_NS: u64 = 500000000
 const A_MINUTE_CHANGES_WITHIN: values.Frames = values.Frames { count: 60 }
 const ONE_FRAME: values.Frames = values.Frames { count: 1 }
 const ONE_SECOND: values.Seconds = values.Seconds { count: 1.0 }
-const SECONDS_OF_SOUND: u64 = 5
 const HALF_A_SECOND_OF_A_SHOT: values.Seconds = values.Seconds { count: 0.5 }
 const MESSAGES_BEFORE_THE_TRIP: u64 = 10
 const BEFORE_THE_TRIP: u64 = 60
@@ -71,9 +70,9 @@ pub fn HudCount.begin(mut h: HudCount, now: f64) {
     h.moved_at = now
 }
 
-pub fn HudCount.see(mut h: HudCount, now: f64, current: f64) {
+pub fn HudCount.see(mut h: HudCount, now: f64, current: f64) fails { host.meter.Halt } {
     if h.previous is .Some(previous) {
-        let more = std.f64.rem_euclid(current - previous, h.turn)
+        let more = core.rates.step_of_the_hud_clock(previous, current, h.turn) catch { core.Problem { why } => fail .Fault(why) }
         h.advanced += more
         h.seconds += now - h.read_at
         if more > 0.0 { h.moved_at = now }
@@ -113,7 +112,7 @@ priv fn wait_for_minutes(speed: values.Speed, minute: values.GuestNumber, pace: 
         let changed = m.wait("${core.walk.address(minute)}!=${values.number_text(shown ?? 0.0)}", A_MINUTE_CHANGES_WITHIN, rest)?
         let now = m.now()
         if changed.matched && changed.value is .Some(current) {
-            h.see(now, current)
+            h.see(now, current)?
             shown = .Some(current)
         } else if h.stands_still(now, speed.hud_stands_still) && !m.sees(speed.message, rest)? {
             fail .Fault("the HUD clock stood still")
@@ -134,7 +133,7 @@ priv fn read_the_clock(speed: values.Speed, at: values.GuestNumber, each: values
             let .Some(address) = m.address_of(at, rest)? else { fail .Fault("the HUD has no clock") }
             let .Some(current) = second_of_the_day(m.read(address, BYTES_OF_A_HUD_CLOCK, rest)?) else { fail .Fault("the HUD clock shows no time of a day") }
             let now = m.now()
-            h.see(now, current)
+            h.see(now, current)?
             if h.stands_still(now, speed.hud_stands_still) { fail .Fault("the HUD clock stood still") }
         }
         m.sleep(each, rest)?
@@ -169,7 +168,7 @@ priv fn run_at_a_limit(speed: values.Speed, pace: values.Pace, mut m: host.meter
     let hud = hud_run(speed, pace, mut m, rest)?
     count_into(mut sound, speed.sound, mut m, rest)?
     if speed.averages is .Medians {
-        for _ in 0..SECONDS_OF_SOUND {
+        for _ in 1..speed.averages.readings() {
             m.sleep(ONE_SECOND, rest)?
             count_into(mut sound, speed.sound, mut m, rest)?
         }

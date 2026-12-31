@@ -210,6 +210,15 @@ test "the clock of the game counts over the hour, and not over a message" {
     assert got.caps[1].hud is .Some(run) && run.fault == .Some("the HUD clock ran for 0.0 s, and not for 4 s") && got.caps[1].sound.is_none()
 }
 
+test "a clock that went back in an old run is a fault with both values" {
+    let walk_log = [
+        STATUS, entry("11.00", "wait --until u16@0x2<60 --frames 1", value(19)), entry("12.00", "wait --until u16@0x2!=19 --frames 60", value(20)), entry("18.00", "wait --until u16@0x2!=20 --frames 60", value(21)),
+        entry("18.10", "wait --until u16@0x2!=21 --frames 60", value(20)),
+    ]
+    let .Some(got) = measured(panel_at("10.0", "60"), std.text.join(walk_log.to_vec(), ""), speed_at([60])) else { assert false; return }
+    assert got.caps[0].hud is .Some(run) && run.minutes == 1.0 && run.fault == .Some("the HUD clock went back from 21 to 20, and it counts to 60")
+}
+
 test "limits in another order than the one of the game are not measured" {
     assert measured("${panel_at("10.0", "60")}${panel_at("20.0", "120")}", STATUS, speed_at([60, 30, 120])) is .Some(got) && got.caps.len() == 1
     assert measured(panel_at("10.0", "30"), STATUS, speed_at([60, 30])).is_none() && measured("", STATUS, speed_at([60])).is_none()
