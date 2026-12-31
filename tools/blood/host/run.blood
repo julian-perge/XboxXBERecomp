@@ -8,6 +8,7 @@ pub struct Start {
     /// The game opens its sound only behind that build, so the start does not wait for the line about it.
     pub may_build_its_code: bool = false
     pub kind: host.turn.Kind = .Timed
+    pub builds_the_code: bool = false
 }
 
 pub struct Ended { pub stopped: core.run.Stopped, pub disturbed: Option<Vec<core.record.Disturbance>> }
@@ -15,6 +16,7 @@ pub struct Ended { pub stopped: core.run.Stopped, pub disturbed: Option<Vec<core
 pub linear struct Running {
     priv kind: host.turn.Kind
     priv watch: host.turn.Watch
+    priv began: u64
     priv child: std.sys.IoChild
     priv signals: std.sys.SignalWatcher
     priv stage: host.stage.Stage
@@ -140,7 +142,7 @@ pub fn start(game: values.Game, stage: host.stage.Stage, start: Start) -> Runnin
             fail core.Problem { why: "${stage.program()} does not start" }
         }
     }
-    let r = Running { kind: start.kind, watch: host.turn.Watch.begin(game.program), child, signals, stage: stage.clone(), run: run.clone(), ended: .None, ended_at: .None, signal: .None }
+    let r = Running { kind: start.kind, watch: host.turn.Watch.begin(game.program, start.builds_the_code), began: std.sys.Clock.now(), child, signals, stage: stage.clone(), run: run.clone(), ended: .None, ended_at: .None, signal: .None }
     try {
         stage.note_pid(host.stage.Left { pid: r.pid(), program: stage.program() })?
         r.look_around()?
@@ -166,6 +168,9 @@ priv fn Running.wait_until_the_sound_is_off(mut r: Running) needs { host.system.
 }
 
 pub fn Running.pid(r: Running) -> u64 { r.child.pid().to_u64() }
+
+/// The seconds since the start of the game, and the length of its log.
+pub fn Running.moment(r: Running) -> core.record.Look needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } { core.record.Look { at: (std.sys.Clock.now() - r.began).to_f64() / SECOND, log_line: r.log()?.len() } }
 
 pub fn Running.stage(r: Running) -> host.stage.Stage { r.stage.clone() }
 
@@ -278,7 +283,7 @@ priv fn Running.end(mut r: Running) -> core.run.Stopped needs { host.system.Syst
 
 pub fn Running.stop(move r: Running) -> Ended needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } {
     let stopped = r.end()
-    let Running { kind, watch, child, signals, stage, run: _, ended: _, ended_at: _, signal: _ } = move r
+    let Running { kind, watch, began: _, child, signals, stage, run: _, ended: _, ended_at: _, signal: _ } = move r
     child.abort()
     stage.forget_pid() ?? ()
     close(move signals)

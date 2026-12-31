@@ -4,6 +4,8 @@ const SOON_S: values.Limit = limit(20.0, .AtMost, "seconds until a line of the l
 const TITLE_DRAWS: values.Limit = limit(30.0, .AtMost, "draws of the title")
 const MOVIE_DRAWS: values.Limit = limit(6.0, .AtMost, "draws of a movie")
 const MENU_DRAWS: values.Limit = limit(50.0, .AtLeast, "draws of the menu")
+const NO_MENU_DRAWS: values.Limit = limit(40.0, .Below, "draws of a frame without the menu")
+const PAD_TAKEN_S: values.Limit = limit(5.0, .AtMost, "seconds until the game takes a state of the pad")
 const PAD_PRESSES: values.Limit = limit(20.0, .AtMost, "presses of START")
 const SIGNAL_S: values.Limit = limit(5.0, .AtMost, "seconds from the signal to the end of the game")
 const COMPILERS_S: values.Limit = limit(3.0, .AtMost, "seconds from the end of the game to the end of its compilers")
@@ -41,7 +43,9 @@ const PAD: values.Check = values.Check {
         row("pad.states", .Pad(.States { states: PAD_STATES, rule: PAD_RULE })),
         row("pad.title", .All([.Draws { picture: "title", limits: [TITLE_DRAWS] }, .DrawsOutside { picture: "title", limit: MOVIE_DRAWS }])),
         row("pad.title_in_time", .PictureInTime { picture: "title", within: SOON_S }),
-        row("pad.menu_absent", .DrawsOutside { picture: "title later", limit: MENU_DRAWS }),
+        row("pad.taken", .Pad(.Taken(PAD_TAKEN_S))),
+        row("pad.menu_absent", .All([.Draws { picture: "title later", limits: [NO_MENU_DRAWS] }, .Pad(.LookedAfter { picture: "title later", from: "title", time: limit(0.3, .AtLeast, "seconds without a button") })])),
+        row("pad.start_taken", .Pad(.PressedAfter { button: "start", pictures: ["title later"], within: PAD_TAKEN_S })),
         row("pad.no_other_pad", .Pad(.NoOtherPad)),
         row("pad.menu", .Draws { picture: "menu", limits: [MENU_DRAWS] }),
         row("pad.menu_in_time", .PictureInTime { picture: "menu", within: SOON_S }),
@@ -95,6 +99,7 @@ const FIRST_START: values.Check = values.Check {
             .KeepPicture { picture: "firststart-compiling", file: "game_code_compiling_half.bmp" },
             .KeepPicture { picture: "firststart-ready", file: "game_code_ready.bmp" },
             .Build(.LookAtFiles("after the build")),
+            .MustHold(["firststart.pictures", "firststart.library", "firststart.waits_for_a"]),
             .Pad(.Press { button: "a", time: values.Seconds { count: 0.3 } }),
             .WaitForLine(RENDERER_AFTER_A),
             .Walk(values.Walk { name: "title", steps: [.Wait { until: "title", limit: values.Seconds { count: 20.0 } }] }),
@@ -123,7 +128,10 @@ const INTERRUPT: values.Check = values.Check {
     ]
     visit: .Some(values.Visit {
         settings: "fps_cap = 60\n", switches: [], start: "quit", code: .Compiler
-        acts: [.WaitForLine(COMPILING), .WaitForLine(FIRST_COMPILED), .Build(.AskToEnd), .Build(.LookAtFiles("after the quit")), .Build(.LookAtCompilers("after the quit"))]
+        acts: [
+            .WaitForLine(COMPILING), .WaitForLine(FIRST_COMPILED), .Build(.AskToEnd), .Build(.LookAtFiles("after the quit")), .Build(.LookAtCompilers("after the quit")),
+            .MustHold(["interrupt.quit_ends", "interrupt.quit_no_compiler"]),
+        ]
     })
     later: [
         values.Visit { settings: "", switches: [], start: "kill", code: .OfTheStartBefore, acts: [.WaitForLine(COMPILING), .WaitForLine(FIRST_COMPILED), .Build(.Kill), .Build(.LookAtCompilers("after the kill"))] },
@@ -186,11 +194,12 @@ const UPDATE: values.Check = values.Check {
         row("update.prerequisites", .StageWithoutLibrary),
         row("update.first_build", .All([.Logged(COMPILING), .Logged(BUILT)])),
         in_start("host", row("update.host_one_file", .All([.Logged(COMPILING), .Compiles(.Exactly(1)), .Logged(BUILT)]))),
-        in_start("header", row("update.header_all_files", .All([.Logged(COMPILING), .Compiles(.AsManyAs("first"))]))),
+        in_start("header", row("update.header_all_files", .All([.Logged(COMPILING), .Compiles(.AsManyAs("first")), .Logged(BUILT)]))),
+        values.Row { starts: ["first", "host", "header"], ..row("update.no_crash", .NoCrash) },
     ]
     visit: .Some(values.Visit { settings: "fps_cap = 60\n", switches: [], code: .Compiler, acts: [.WaitForLine(COMPILING), .WaitForLine(BUILT)] })
     later: [
         values.Visit { settings: "", switches: [], start: "host", code: .OfTheStartBefore, changed: ["Game_host.cpp"], acts: [.WaitForLine(COMPILING), .WaitForLine(BUILT)] },
-        values.Visit { settings: "", switches: [], start: "header", code: .OfTheStartBefore, changed: ["Game_host.cpp", "include/cpu/x86_ops.h"], acts: [.WaitForLine(COMPILING)] },
+        values.Visit { settings: "", switches: [], start: "header", code: .OfTheStartBefore, changed: ["Game_host.cpp", "include/cpu/x86_ops.h"], acts: [.WaitForLine(COMPILING), .WaitForLine(BUILT)] },
     ]
 }

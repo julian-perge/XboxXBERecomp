@@ -85,7 +85,7 @@ test "a stage holds the program, its library, the settings, the hard disk and th
         stage.fill(Contents { settings: .Some("fps_cap = 60\n"), hard_disk: .Some("$root/save"), launcher_script: .Some("wait 1000\n"), ..contents.clone() }, .Cold)?
         let names = host.files.names(stage.folder())?
         names.sort()
-        let wanted: Vec<str> = [name_of_program(), library(), "assets", "cap", "hdd", "launcher.txt", "settings.toml"]
+        let wanted: Vec<str> = [name_of_program(), library(), "assets", "cap", "hdd", "launcher.txt", "settings.toml", "unfinished.txt"]
         wanted.sort()
         assert names == wanted
         assert stage.program() == "${stage.folder()}/${name_of_program()}" && stage.library() == "${stage.folder()}/${library()}"
@@ -97,6 +97,30 @@ test "a stage holds the program, its library, the settings, the hard disk and th
         assert stage.launcher_script() == .Some("${stage.folder()}/launcher.txt")
         assert host.files.read_text("${stage.game_files()}/default.xbe")? == "a made-up XBE"
         assert !stage.is_app() && !stage.builds_code_first()
+        assert stage.is_unfinished()?
+        stage.finish()?
+        assert !stage.is_unfinished()? && !host.files.names(stage.folder())?.contains("unfinished.txt")
+    }
+}
+
+test "a game that writes in its stage changes no save and no compiler behind a link" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let translator = if std.os.target() is .Windows { "xbe_recomp.exe" } else { "xbe_recomp" }
+        let contents = Contents { code: .Compiler, hard_disk: .Some("$root/save"), ..built(root)? }
+        host.files.write("$root/built/compiler/$translator", "a translator")?
+        for (name, text) in [("family/UDATA/house", "a house"), ("headers/cpu.h", "int a;\n")] { host.files.write("$root/$name", text)? }
+        host.system.System.link_folder("$root/save/E", "$root/family")?
+        host.system.System.link_folder("$root/built/compiler/include", "$root/headers")?
+        let stage = Stage.of("$root/checkout", "ab")?
+        stage.fill(contents, .Cold)?
+        host.files.write("${stage.hard_disk()}/E/UDATA/house", "another house")?
+        stage.go_on(NextStart { changed: ["include/cpu.h"] })?
+        assert host.files.read_text("$root/family/UDATA/house")? == "a house" && host.files.read_text("$root/headers/cpu.h")? == "int a;\n"
+        assert host.files.read_text("${stage.folder()}/compiler/include/cpu.h")? == "int a;\n\n// changed by the update check\n"
     }
 }
 

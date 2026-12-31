@@ -139,6 +139,8 @@ priv fn judge_states(log: [core.log.Line], states: Vec<values.PadState>, rule: v
         from = i + 1
         let was_neutral = i > 0 && s.sent[i - 1].state == neutral && held(s.reports, s.sent[i].line) is .Some(before) && matches(before, neutral, rule)
         if !was_neutral { wrong.push("before ${text(wanted)} the pad was not neutral"); continue }
+        let was_at_rest = held(s.reports, s.sent[i - 1].line) is .Some(earlier) && matches(earlier, neutral, rule)
+        if !was_at_rest && s.arrived_after(i - 1)? is .Ok(after) { slowest = std.f64.max(slowest, after) }
         match s.arrived_after(i)? { .Ok(after) => { slowest = std.f64.max(slowest, after) }, .Err(why) => wrong.push(why.clone()) }
     }
     let time = core.measured.one(slowest, .Seconds, [rule.within.clone()])
@@ -151,7 +153,7 @@ priv fn judge_port(log: [core.log.Line], within: values.Limit) -> core.Verdict f
     let (plugged, port) = port_of_the_virtual_pad(log)?
     for report in reports(log)? {
         if report.port != port || report.line < plugged { continue }
-        let after = core.clock.between("the open virtual pad", core.logged.time_of(log[plugged])?, "the first report of port $port", core.record.needed(report.at, "the time of a report of the pad")?)?
+        let after = core.clock.between("the virtual pad", core.logged.time_of(log[plugged])?, "the first report of port $port", core.record.needed(report.at, "the time of a report of the pad")?)?
         let time = core.measured.one(after, .Seconds, [within.clone()])
         return time.or("the game read port $port only after ${time.text}")
     }
@@ -198,12 +200,65 @@ priv fn judge_other_pads(log: [core.log.Line]) -> core.Verdict fails { core.Prob
     core.Verdict.passed(count).saw("the virtual pad is the only controller")
 }
 
-pub fn judge(part: values.PadPart, start: core.record.Start, log: [core.log.Line]) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+priv fn sent_by_the_check(start: core.record.Start) -> Vec<core.record.PadSent> fails { core.evidence.Absent } { core.record.needed(start.sent, "the states that the check wrote for the virtual pad")? }
+
+priv fn judge_taken(start: core.record.Start, within: values.Limit) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let all = sent_by_the_check(start)?
+    if all.is_empty() { return .Fail("the check sent no state") }
+    let slowest = 0.0
+    for one in all {
+        let .Some(after) = time_until_taken(one)? else { return .Fail("the game did not take the state ${one.seq} (${name_of(one)})") }
+        slowest = std.f64.max(slowest, after)
+    }
+    let time = core.measured.one(slowest, .Seconds, [within.clone()])
+    if !time.holds() { return .Fail("the game took a state only after ${time.text}") }
+    core.Verdict.passed(all.len()).saw("${all.len()} states taken, the slowest after ${time.text}")
+}
+
+priv fn name_of(one: core.record.PadSent) -> str { if one.buttons.is_empty() { "no button" } else { std.text.join(one.buttons, "+") } }
+
+priv fn time_until_taken(one: core.record.PadSent) -> Option<f64> fails { core.Problem } {
+    let .Some(after) = one.taken_after else { return .None }
+    .Some(core.clock.not_negative("the state ${one.seq} (${name_of(one)})", one.at, "its acknowledgement", after)?)
+}
+
+priv fn look_at(start: core.record.Start, picture: str) -> core.record.Look fails { core.evidence.Absent } { core.record.needed(start.picture(picture)?.looked, "the time of the look at the picture `$picture`")? }
+
+priv fn judge_looked_after(start: core.record.Start, picture: str, from: str, time: values.Limit) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let apart = core.clock.between("the look at `$from`", look_at(start, from)?.at, "the look at `$picture`", look_at(start, picture)?.at)?
+    let after = core.measured.one(apart, .Seconds, [time.clone()])
+    after.or("the look at `$picture` came ${after.text} after `$from`")
+}
+
+priv fn judge_pressed_after(start: core.record.Start, log: [core.log.Line], button: str, pictures: Vec<str>, within: values.Limit) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    if pictures.is_empty() { return .Fail("no look stands before the press of $button") }
+    let last = core.record.Look { at: 0.0, log_line: 0 }
+    for picture in pictures {
+        let look = look_at(start, picture)?
+        last = core.record.Look { at: std.f64.max(last.at, look.at), log_line: std.num.max(last.log_line, look.log_line) }
+    }
+    let taken = [one.clone() for one in sent(log)? if one.state == (values.PadState { buttons: [button.clone()] })]
+    for one in taken { if one.line < last.log_line { return .Fail("the game took $button before the check had looked at ${std.text.join(pictures, " and ")}") } }
+    let presses = [one.clone() for one in sent_by_the_check(start)? if one.buttons.len() == 1 && one.buttons[0] == button]
+    for one in presses { if one.at < last.at || one.log_line < last.log_line { return .Fail("the check pressed $button before it had looked at ${std.text.join(pictures, " and ")}") } }
+    for i in 0..presses.len() {
+        let .Some(after) = time_until_taken(presses[i])? else { continue }
+        let time = core.measured.one(after, .Seconds, [within.clone()])
+        if !time.holds() || taken.is_empty() { continue }
+        return core.Verdict.passed(1).saw("$button taken after ${time.text}${if i == 0 { "" } else { ", at try ${i + 1}: the game did not take the ones before" }}")
+    }
+    .Fail("the game took none of ${presses.len()} presses of $button (${core.measured.wanted(within, .Seconds)})")
+}
+
+pub fn judge(part: values.PadPart,start: core.record.Start, log: [core.log.Line]) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
     match part {
         .PortRead(within) => judge_port(log, within)?,
         .States { states, rule } => judge_states(log, states, rule)?,
         .Opens { button, state, from, presses } => judge_opens(start, log, button, state, from, presses)?,
         .NoOtherButton(from) => judge_other_buttons(start, log, from)?,
         .NoOtherPad => judge_other_pads(log)?,
+        .Taken(within) => judge_taken(start, within)?,
+        .LookedAfter { picture, from, time } => judge_looked_after(start, picture, from, time)?,
+        .PressedAfter { button, pictures, within } => judge_pressed_after(start, log, button, pictures, within)?,
     }
 }

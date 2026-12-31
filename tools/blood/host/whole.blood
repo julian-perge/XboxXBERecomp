@@ -1,0 +1,51 @@
+namespace host.whole
+
+/// A copy that no link leads out of, so nothing that writes into it reaches the source or a folder beside it.
+pub fn copy(from_path: str, to_path: str) needs { host.system.System, std.sys.Fs } fails { core.Problem } { copy_below(host.files.absolute(from_path)?, to_path, [])? }
+
+priv fn is_in(path: str, folder: str) -> bool { path == folder || path.starts_with("$folder/") }
+
+priv fn copy_below(source: str, to: str, above: Vec<str>) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    for one in above { if is_in(one, source) { fail core.Problem { why: "a link in $one leads back to $source, so a copy of it has no end" } } }
+    let sources = above.clone()
+    sources.push(source.clone())
+    if std.os.target() is .MacOs {
+        host.system.System.clone(source, to)?
+        bring_home(source, source, to, sources)?
+    } else {
+        copy_each(source, to, sources)?
+    }
+}
+
+priv fn behind(link: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    if !host.files.is_there(link)? { fail core.Problem { why: "$link is a link that leads to nothing" } }
+    host.files.absolute(link)?
+}
+
+priv fn copy_each(source: str, to: str, above: Vec<str>) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    if !host.files.is_folder(source)? { host.files.copy_with_time(source, to)?; return }
+    host.files.make_folder(to)?
+    for name in host.files.names(source)? {
+        let (inner, target) = (std.path.join(source, name), std.path.join(to, name))
+        if host.system.System.is_link(inner)? { copy_below(behind(inner)?, target, above)? } else { copy_each(inner, target, above)? }
+    }
+}
+
+/// The signature of an app holds its links, so a link that stays inside the copy is kept.
+priv fn stays_inside(link: str, root: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    let .Some(target) = host.files.link_target(link) else { return false }
+    let flavor = std.path.host_flavor()
+    if std.path.is_abs_in(flavor, target) { return false }
+    is_in(std.path.normalize_in(flavor, std.path.join(host.files.parent(link), target)), root) && is_in(behind(link)?, root)
+}
+
+priv fn bring_home(root: str, source: str, to: str, above: Vec<str>) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    if !host.files.is_folder(source)? { return }
+    for name in host.files.names(source)? {
+        let (inner, target) = (std.path.join(source, name), std.path.join(to, name))
+        if !host.system.System.is_link(inner)? { bring_home(root, inner, target, above)?; continue }
+        if stays_inside(inner, root)? { continue }
+        host.system.System.remove_link(target)?
+        copy_below(behind(inner)?, target, above)?
+    }
+}

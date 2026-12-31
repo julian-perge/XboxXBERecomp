@@ -74,6 +74,7 @@ priv fn faults_in(game: values.Game, check: values.Check, mode: str, mut seen: S
     }
     for limit in limits(check) { if !holds(game.limits, limit) { out.push("$mode: the limit of ${limit.text()} ${limit.limits} is not in the list of limits of the game") } }
     for what in without_a_deadline(check) { out.push("$mode: no row limits the time of $what") }
+    for what in stops_by_no_row(check) { out.push("$mode: $what") }
     if (try core.rates.speed_of(check)) is .Ok(speed) && speed.camera is .Some(camera) && camera.menu_is_open.is_empty() { out.push("$mode: the camera does not say when the pause menu is open") }
     if game.run is .Some(run) {
         for row in check.rows { for judge in row.leaves() { if judge is .BridgeAnswers(within) && within.value != run.pace.connect.count { out.push("$mode: ${row.id} allows ${within.text()} s, and a start waits ${values.number_text(run.pace.connect.count)} s") } } }
@@ -138,8 +139,20 @@ priv fn timed_by(act: values.Act) -> Vec<Timed> {
         .HdrRows(_) => [.Panel, .HdrLine],
         .TurnUncapped | .UncappedTurns(_) => [.Uncapped],
         .KeepOnTop(_) | .MoveToHdrDisplay | .LookAtIcons | .KeepSettings(_) | .MeasureSeconds { .. } => [],
-        .Walk(_) | .Frame(_) | .AskState { .. } | .PauseCaptures(_) | .Capture(_) | .WaitForLine(_) | .Stay(_) | .NewestCapture(_) | .KeepPicture { .. } | .Pad(_) | .Build(_) | .Turns(_) | .OpenPauseMenu { .. } => [],
+        .Walk(_) | .Frame(_) | .AskState { .. } | .PauseCaptures(_) | .Capture(_) | .WaitForLine(_) | .Stay(_) | .MustHold { .. } | .NewestCapture(_) | .KeepPicture { .. } | .Pad(_) | .Build(_) | .Turns(_) | .OpenPauseMenu { .. } => [],
     }
+}
+
+priv fn stops_by_no_row(check: values.Check) -> Vec<str> {
+    let out: Vec<str> = []
+    for visit in check.visits() {
+        for act in visit.acts {
+            let .MustHold(rows) = act else { continue }
+            if rows.is_empty() { out.push("the start ${visit.start} stops by no row") }
+            for id in rows { if ![row.id == id && row.starts.contains(visit.start) for row in check.rows].contains(true) { out.push("the start ${visit.start} stops by $id, which is no row of that start") } }
+        }
+    }
+    out
 }
 
 pub fn without_a_deadline(check: values.Check) -> Vec<str> {
@@ -172,6 +185,12 @@ priv fn wants(check: values.Check) -> Vec<Want> {
 
 priv fn others_in(judge: values.Judge, id: str) -> Vec<Want> {
     match judge { .Compiles(.FewerThan(start)) => [Want { id: id.clone(), start: start.clone(), what: .None }], .Compiles(.AsManyAs(start)) => [Want { id: id.clone(), start: start.clone(), what: .None }], _ => [] }
+}
+
+priv fn after_the_looks(pictures: Vec<str>) -> Vec<str> {
+    let out = [picture_named(picture) for picture in pictures]
+    out.push(THE_VIRTUAL_PAD.clone())
+    out
 }
 
 priv fn walk_named(name: str) -> str { "the walk `$name`" }
@@ -240,7 +259,7 @@ priv fn needs_of(judge: values.Judge) -> Vec<str> {
         .DrawsOutside { picture, .. } => [picture_named(picture)],
         .HoldsStill { first, then, .. } => [picture_named(first), picture_named(then)],
         .Stayed(_) => [A_STAY],
-        .Pad(part) => match part { .Opens { from, .. } => [THE_VIRTUAL_PAD, mark_named(from)], .NoOtherButton(from) => [mark_named(from)], .States { .. } => [THE_VIRTUAL_PAD], .PortRead(_) | .NoOtherPad => [] },
+        .Pad(part) => match part { .Opens { from, .. } => [THE_VIRTUAL_PAD, mark_named(from)], .NoOtherButton(from) => [mark_named(from)], .States { .. } | .Taken(_) => [THE_VIRTUAL_PAD], .LookedAfter { picture, from, .. } => [picture_named(picture), picture_named(from)], .PressedAfter { pictures, .. } => after_the_looks(pictures), .PortRead(_) | .NoOtherPad => [] },
         .Ab(_) => [THE_TURNS],
         .AbUncapped(_) => [THE_UNCAPPED_TURNS],
         .Perf(part) => if part is .EndFrame { picture, .. } { [THE_SECONDS, picture_named(picture)] } else { [THE_SECONDS] },
@@ -321,7 +340,7 @@ priv fn given_by_acts(acts: Vec<values.Act>) -> Vec<str> {
                 out.append_move([THE_DISPLAY_ROWS.clone(), AN_OPEN_PANEL.clone(), picture_named(display.panel_picture), settings_named(display.saved_as)])
                 if (try core.display.steps(display)) is .Ok(steps) { for step in steps { out.push(picture_named(step.picture)) } }
             }
-            .PauseCaptures(_) => {}
+            .PauseCaptures(_) | .MustHold(_) => {}
         }
     }
     out
@@ -400,6 +419,9 @@ priv fn limits_of(judge: values.Judge) -> Vec<values.Limit> {
                 out
             }
             .Opens { presses, .. } => [presses.clone()],
+            .Taken(within) => [within.clone()],
+            .LookedAfter { time, .. } => [time.clone()],
+            .PressedAfter { within, .. } => [within.clone()],
             .NoOtherButton(_) | .NoOtherPad => [],
         },
         .Ab(part) => limits_of_ab(part),

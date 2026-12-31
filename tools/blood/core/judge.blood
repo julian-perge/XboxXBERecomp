@@ -97,8 +97,41 @@ priv fn part_in_start(judge: values.Judge, one: Seen) -> core.Verdict needs { co
 }
 
 priv fn in_start(row: values.Row, one: Seen) -> core.Verdict needs { core.evidence.Evidence } {
-    core.rates.undisturbed(one.input.start, all_in_start([row.judge.clone()], one))
+    let verdict = all_in_start([row.judge.clone()], one)
+    if ended_before(one) is .Some(id) {
+        if row.id == id { verdict = so_far(id, one.input) } else if is_not_reached(row, verdict) { verdict = .CouldNotJudge("not reached: the visit ended when $id did not hold") }
+    }
+    core.rates.undisturbed(one.input.start, verdict)
 }
+
+/// The row that ended the visit in this start or, for a start that never came, in one before it.
+priv fn ended_before(one: Seen) -> Option<str> {
+    if one.has_start { return one.input.start.ended_at.clone() }
+    for start in one.input.record.starts { if start.ended_at is .Some(id) { return .Some(id.clone()) } }
+    .None
+}
+
+/// A row that found what it looks for keeps its verdict. One that only misses a line or a press waits for an act that did not come.
+priv fn is_not_reached(row: values.Row, verdict: core.Verdict) -> bool {
+    let waits = [leaf is .Logged(_) || leaf is .Pad(_) || leaf is .BridgeAnswers(_) for leaf in row.leaves()]
+    verdict is .CouldNotJudge(_) || verdict is .Fail(_) && !waits.contains(false)
+}
+
+/// What a row says while the game still runs. A line before which it wants to see nothing may still come.
+pub fn so_far(id: str, input: Input) -> core.Verdict needs { core.evidence.Evidence } {
+    for row in input.check.rows {
+        if row.id != id { continue }
+        let judges: Vec<values.Judge> = []
+        for leaf in row.leaves() {
+            let waits = if leaf is .NotLogged { before: .Some(line), .. } { !has_line(input, line) } else { false }
+            judges.push(if waits && leaf is .NotLogged { pattern, .. } { values.Judge.NotLogged { pattern: pattern.clone(), before: .None } } else { leaf.clone() })
+        }
+        return all_in_start(judges, Seen { name: input.start.name.clone(), input: input.clone(), has_start: true })
+    }
+    .CouldNotJudge("the table has no row $id")
+}
+
+priv fn has_line(input: Input, pattern: str) -> bool { if input.log is .Some(log) { ((try core.run.line_with(log, 0, pattern)).ok() ?? .None).is_some() } else { false } }
 
 priv fn together(all: Vec<core.Verdict>) -> core.Verdict {
     if all.len() == 1 { return all[0].clone() }

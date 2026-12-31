@@ -84,6 +84,7 @@ priv fn saved(setting: u64, when: str) -> core.record.SavedSettings { core.recor
 
 priv fn good_start() -> core.record.Start {
     let settings = [saved(setting, limit_set(setting)) for (setting, _, _) in CAPS]
+    settings.push(saved(60, limit_set_before_the_trip()))
     for setting in [60u64, 240] { settings.push(saved(setting, limit_set_on_the_trip(setting))) }
     core.record.Start {
         panel: .Some(panel_calls()), saved_settings: .Some(settings)
@@ -288,6 +289,8 @@ test "a limit that the panel did not set fails" {
     assert told_with(.CapSet, bustin_out(), core.record.Start { saved_settings: .Some(settings.clone()), ..start.clone() }, "") == "limit 30: settings.toml has not fps_cap = 30 and vsync = false"
     settings[1] = core.record.SavedSettings { when: limit_set(30), text: "fps_cap = 30\nvsync = true\n" }
     assert told_with(.CapSet, bustin_out(), core.record.Start { saved_settings: .Some(settings.clone()), ..start.clone() }, "") == "limit 30: settings.toml has not fps_cap = 30 and vsync = false"
+    let missed_reset = [if one.when == limit_set_before_the_trip() { saved(0, one.when) } else { one.clone() } for one in start.saved_settings ?? []]
+    assert told_with(.CapSet, bustin_out(), core.record.Start { saved_settings: .Some(missed_reset), ..start.clone() }, "") == "limit 60 before the trip: settings.toml has not fps_cap = 60 and vsync = false"
     let without_the_trip = [one.clone() for one in start.saved_settings ?? [] if one.when != limit_set_on_the_trip(240)]
     assert told_with(.CapSet, bustin_out(), core.record.Start { saved_settings: .Some(without_the_trip), ..start.clone() }, "") == "limit 240 on the trip: the settings were saved 0 times, not once"
 

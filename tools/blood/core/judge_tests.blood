@@ -241,6 +241,31 @@ test "the seconds in the scene, the saved game and the files of another start" {
     assert outcomes(judged([criterion("household.fewer", .Compiles(.FewerThan("other")))], [start("first")])?) == ["COULD NOT JUDGE household.fewer: the record has no start `other`"]
 }
 
+test "a row behind the end of a visit is not reached, and one that found a fault still fails" {
+    let ended = core.record.Start { ended_at: .Some("household.waits"), ..start("first") }
+    let rows: Vec<values.Row> = [
+        criterion("household.waits", .NotLogged { pattern: "late frame", before: .Some("a press") }), criterion("household.press", .Logged(values.LogLine { pattern: "a press" })), criterion("household.save", .SavedGame),
+        criterion("household.play", play(66.7)), criterion("household.marks", .StateMarks), values.Row { starts: ["second"], ..criterion("household.second", .StateMarks) },
+    ]
+    let not_reached = "not reached: the visit ended when household.waits did not hold"
+    let got = outcomes(judged(rows, [ended])?)
+    assert got[0].starts_with("FAIL household.waits: the log has the line `perf: late frame 3")
+    assert got[1] == "COULD NOT JUDGE household.press: $not_reached" && got[2] == "COULD NOT JUDGE household.save: $not_reached" && got[5] == "COULD NOT JUDGE household.second: $not_reached"
+    assert got[3].starts_with("FAIL household.play: ") && got[4].starts_with("PASS household.marks: ")
+}
+
+test "a row judges what the check has seen so far, before the line comes that it waits for" {
+    let input: fn(str) -> Input = { log =>
+        let rows: Vec<values.Row> = [criterion("household.waits", .NotLogged { pattern: "Vulkan", before: .Some("a press") })]
+        let game = game_with(rows)
+        Input { check: game.checks.linux[0].clone(), game: game.clone(), run: run(), record: record_of([start("first")]), start: start("first"), log: .Some(core.log.lines(log)) }
+    }
+    provide { Files([]) } {
+        assert so_far("household.waits", input("ready\n")) is .Pass(_) && so_far("household.waits", input("ready\nVulkan\n")) is .Fail(_)
+        assert so_far("household.waits", input("ready\na press\nVulkan\n")) is .Pass(_) && so_far("household.other", input("ready\n")) is .CouldNotJudge(_)
+    }
+}
+
 test "a pass of a disturbed run is not judged, and a failure stays one" {
     let disturbed = core.record.Start { disturbed: .Some([core.record.Disturbance { at: 7.0, load: .None, programs: ["clang"] }]), ..start("first") }
     let got = outcomes(judged([criterion("household.marks", .StateMarks), criterion("household.play", play(66.7))], [disturbed])?)

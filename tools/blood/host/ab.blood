@@ -64,11 +64,20 @@ priv fn limit_of_the_switches(check: values.Check) -> values.Limit fails { core.
     fail core.Problem { why: "no row of the mode ${check.mode.name()} limits the time until the log names the switches" }
 }
 
-/// `frames` is the start of the name of each picture.
+/// `frames` is the start of the name of each picture. The files that turn the old code on go away also when a turn fails or a signal ends the check.
 pub fn turns(of_the_table: values.Turns, frames: str, setting: host.acts.Setting, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let turns = core.ab.with_options(of_the_table, setting.options)
-    let within = limit_of_the_switches(setting.check)?
     let folder = running.stage().captures()
+    let done: Result<(), core.run.Broken> = try { .Ok(each_turn(turns, frames, setting, folder, mut running, mut start)?) } catch {
+        core.Problem { why } => .Err(.Problem(why)),
+        core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
+    }
+    turn_the_code(turns, false, folder)?
+    if done is .Err(broken) { broken.raise<()>()? }
+}
+
+priv fn each_turn(turns: values.Turns, frames: str, setting: host.acts.Setting, folder: str, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let within = limit_of_the_switches(setting.check)?
     refuse_another_scene(setting, start)?
     if start.turns.is_none() { start.turns = .Some([]) }
     for number in 1..=core.ab.TURNS_OF_A_WINDOW * turns.windows {
@@ -82,9 +91,8 @@ pub fn turns(of_the_table: values.Turns, frames: str, setting: host.acts.Setting
         start.turns = .Some(all)
         wait_for_the_seconds(turns.seconds, line, mut running)?
         let .Some(capture) = host.captures.take_now(mut running, A_CAPTURE_WITHIN)? else { fail core.Problem { why: "the game wrote no capture after turn $number" } }
-        host.acts.keep(capture, "$frames$number",.None, setting.folder, mut start)?
+        host.acts.keep(capture, "$frames$number", .None, setting.folder, running, mut start)?
     }
-    turn_the_code(turns, false, folder)?
 }
 
 priv struct Menu { draws: values.Limit, pixels: values.Limit, bars: values.Bars }
@@ -121,7 +129,7 @@ pub fn open_pause_menu(names: (str, str), setting: host.acts.Setting, mut runnin
             let .Some(capture) = host.captures.next(mut running, seen, A_NEW_FRAME_WITHIN)? else {
                 fail core.Problem { why: running.why_it_stopped()? ?? "the game wrote no new capture of its pause menu" }
             }
-            host.acts.keep(capture, name, .None, setting.folder, mut tried)?
+            host.acts.keep(capture, name, .None, setting.folder, running, mut tried)?
         }
         last = tried.pictures.clone()
         if holds_still(tried, names, menu, setting.folder)? {

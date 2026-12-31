@@ -1,0 +1,67 @@
+namespace host.whole
+
+const OF_THE_OWNER: str = "a save of the owner"
+
+priv fn write_into_each(folder: str) needs { std.sys.Fs } fails { core.Problem } {
+    for name in host.files.names(folder)? {
+        let path = std.path.join(folder, name)
+        if host.files.is_folder(path)? { write_into_each(path)? } else { host.files.write(path, "written by the game")? }
+    }
+    host.files.write("$folder/a new file", "of the game")?
+}
+
+priv fn is_untouched(folder: str, name: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    let names = host.files.names(folder)?
+    names.len() == 1 && names[0] == name && host.files.read_text("$folder/$name")? == OF_THE_OWNER
+}
+
+test "a write into the copy leaves the source as it was, also behind a linked folder, a linked file and a link inside a linked folder" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        for name in ["disk/E/dashboard", "saves/family/house", "deeper/family/yard", "files/settings"] { host.files.write("$root/$name", OF_THE_OWNER)? }
+        host.system.System.link_folder("$root/disk/E/UDATA", "$root/saves")?
+        host.system.System.link_folder("$root/saves/second", "$root/deeper")?
+        let has_links_to_files = !(std.os.target() is .Windows)
+        if has_links_to_files { host.files.link("$root/disk/E/settings", "$root/files/settings")? }
+        copy("$root/disk", "$root/stage/hdd")?
+        for name in ["E/dashboard", "E/UDATA/family/house", "E/UDATA/second/family/yard"] { assert host.files.read_text("$root/stage/hdd/$name")? == OF_THE_OWNER }
+        if has_links_to_files { assert host.files.read_text("$root/stage/hdd/E/settings")? == OF_THE_OWNER }
+        write_into_each("$root/stage/hdd")?
+        assert host.files.read_text("$root/stage/hdd/E/UDATA/second/family/yard")? == "written by the game"
+        assert is_untouched("$root/saves/family", "house")? && is_untouched("$root/deeper/family", "yard")? && is_untouched("$root/files", "settings")?
+        assert host.files.names("$root/saves")?.len() == 2 && host.files.names("$root/deeper")?.len() == 1 && host.files.read_text("$root/disk/E/dashboard")? == OF_THE_OWNER
+    }
+}
+
+test "a link that leads to nothing or back to its own folder is refused" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        for name in ["gone/a", "round/a", "behind/a"] { host.files.write("$root/$name", "a")? }
+        host.system.System.link_folder("$root/gone/link", "$root/behind")?
+        host.files.remove("$root/behind")?
+        assert (try copy("$root/gone", "$root/first")) is .Err(core.Problem { why }) && why.starts_with("$root/gone/link is a link that leads to nothing")
+        host.system.System.link_folder("$root/round/link", root)?
+        assert (try copy("$root/round", "$root/second")) is .Err(core.Problem { why }) && why.contains("leads back to $root")
+    }
+}
+
+@target(os: "macos")
+test "a link inside an app stays a link, because the signature holds it" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        host.files.write("$root/Game.app/Frameworks/A/lib", "a library")?
+        host.files.link("$root/Game.app/Frameworks/Current", "A")?
+        copy("$root/Game.app", "$root/stage/Game.app")?
+        assert host.files.link_target("$root/stage/Game.app/Frameworks/Current") == .Some("A")
+        assert host.files.read_text("$root/stage/Game.app/Frameworks/Current/lib")? == "a library"
+    }
+}
