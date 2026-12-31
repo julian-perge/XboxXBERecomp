@@ -3,33 +3,37 @@ on:
   pull_request:
 permissions:
   contents: read
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  windows:
-    name: windows
-    uses: ./.github/workflows/system.yml
-    with:
-      runner: windows-2025
-      parts: "[1, 2, 3, 4, 5, 6]"
-  linux:
-    name: linux
-    uses: ./.github/workflows/system.yml
-    with:
-      runner: ubuntu-24.04
-      parts: "[1, 2, 3]"
-  windows-status:
-    name: recomp-build/windows
-    needs: windows
-    if: always()
-    runs-on: ubuntu-24.04
+  left:
+    strategy:
+      fail-fast: false
+      matrix:
+        wait: [before, after]
+    name: ${{ matrix.wait }}
+    runs-on: windows-2025
+    timeout-minutes: 30
     steps:
-      - run: test '${{ needs.windows.result }}' = success
-  linux-status:
-    name: recomp-build/linux
-    needs: linux
-    if: always()
-    runs-on: ubuntu-24.04
-    steps:
-      - run: test '${{ needs.linux.result }}' = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: matrix.wait == 'before'
+        shell: bash
+        run: |
+          git fetch --quiet --depth 2 origin HEAD
+          git checkout HEAD~1 -- tools/blood/stand_ins
+          git diff --cached --stat
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - uses: ./.github/actions/blood
+      - run: blood --frozen build recomp.main -o out/recomp.exe
+      - shell: bash
+        run: |
+          case="launcher_setup a_game_with_the_fault_leaves_a_process"
+          out/recomp.exe compare $case | tail -2
+          export RECOMP_BUILT="$(cygpath -m "$PWD")"
+          mkdir -p runs
+          end=$((SECONDS + 720))
+          worker() { local i=0; while [ $SECONDS -lt $end ]; do i=$((i + 1)); out/recomp.exe compare $case > "runs/$1-$i" 2>&1 || true; done; }
+          for w in 1 2 3 4 5 6 7 8; do worker $w & done
+          wait
+          echo "LEFT ${{ matrix.wait }}: $(ls runs | wc -l) runs, $(grep -l '^VERDICT pass' runs/* | wc -l) passed, $(grep -l 'denied' runs/* | wc -l) denied"
+          grep -L '^VERDICT pass' runs/* | head -5 | while read -r f; do echo "LEFT $f: $(tail -1 "$f")"; done
