@@ -21,7 +21,7 @@ pub enum How {
 
 /// The tests with logic of their own.
 @derive(Copy)
-pub enum Own { ExitCodes, GameCodeStamp, Log, Settings, Setup, StandInXbe, TitleImage, Window, WindowsPaths }
+pub enum Own { Bridge, ExitCodes, GameCodeStamp, Log, Settings, Setup, StandInXbe, TitleImage, Window, WindowsPaths }
 
 /// Which other tests run at the same time. Builds always run side by side.
 pub enum Turn {
@@ -40,7 +40,7 @@ pub fn table() -> Vec<Test> {
             how: .Host(live.cxx.Host { build: .Cmake, env: [("XBE_VIRTUAL_PAD", "first.txt"), ("XBE_VIRTUAL_PAD2", "second.txt")] }),
         },
         Test { name: "x86_oracle", how: .Script },
-        Test { name: "bridge", how: .Script, turn: .Alone("a reply must come within 2 seconds, and a stopped game must end a wait within 5") },
+        Test { name: "bridge", how: .Blood(.Bridge), turn: .Alone("a reply must come within 2 seconds, and a stopped game must end a wait within 5") },
         Test { name: "exit_codes", how: .Blood(.ExitCodes) },
         Test {
             name: "files",
@@ -98,6 +98,7 @@ pub fn Test.build(t: Test, mut place: live.place.Place) needs { std.sys.Env, std
         .Script => {}
         .Host(host) => live.cxx.build(host, t.name, mut place)?,
         .Blood(own) => match own {
+            .Bridge => live.bridge_host.build(mut place)?,
             .ExitCodes => live.own.exit_codes.build(mut place)?,
             .GameCodeStamp => live.own.game_code_stamp.build(mut place)?,
             .Log => live.own.log.build(mut place)?,
@@ -111,7 +112,7 @@ pub fn Test.build(t: Test, mut place: live.place.Place) needs { std.sys.Env, std
     }
 }
 
-pub fn Test.run(t: Test, mut place: live.place.Place) -> core.Verdict needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+pub fn Test.run(t: Test, mut place: live.place.Place) -> core.Verdict needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
     match t.how {
         .Script => judge(place.start(host.program.Call { words: ["uv", "run", "tests/${t.name}/run.py"], folder: place.sdk.clone() })?),
         .Host(host) => {
@@ -128,8 +129,9 @@ pub fn Test.run(t: Test, mut place: live.place.Place) -> core.Verdict needs { li
     }
 }
 
-priv fn run_own(own: Own, mut place: live.place.Place, mut c: live.checks.Checks) needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+priv fn run_own(own: Own, mut place: live.place.Place, mut c: live.checks.Checks) needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
     match own {
+        .Bridge => live.own.bridge.run(mut place, mut c)?,
         .ExitCodes => live.own.exit_codes.run(mut place, mut c)?,
         .GameCodeStamp => live.own.game_code_stamp.run(mut place, mut c)?,
         .Log => live.own.log.run(mut place, mut c),

@@ -56,7 +56,7 @@ pub struct Condition { priv text: str }
 pub struct Held { pub frames: u64, pub matched: bool, pub value: Option<f64> }
 
 /// A game that runs, from its session file.
-pub struct Session { priv game: str, priv pid: i64, priv port: u16, priv token: str }
+pub struct Session { priv game: str, priv pid: i64, pub port: u16, pub token: str }
 
 pub struct Found {
     pub session: Session
@@ -121,13 +121,13 @@ priv fn is_gone(s: Session) -> bool needs { std.sys.Process } {
     (try std.sys.Process.kill(s.pid.to_u64(), 0)) is .Err(e) && e.code == std.os.ESRCH
 }
 
-priv fn connect(s: Session) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
-    std.sys.Net.connect(std.sys.SocketAddr.localhost(s.port), .Some(std.os.Timespec { sec: ANSWER_S.to_i64(), nsec: 0 }))?
+pub fn connect(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(std.os.Timespec { sec: ANSWER_S.to_i64(), nsec: 0 }))?
 }
 
 priv fn listens(s: Session) -> bool needs { std.sys.Net, std.sys.Process } {
     if is_gone(s) { return false }
-    let fd = connect(s) catch { std.sys.IoError { .. } => return false }
+    let fd = connect(s.port) catch { std.sys.IoError { .. } => return false }
     std.sys.Net.close_quiet(move fd)
     true
 }
@@ -221,9 +221,8 @@ pub fn Condition.state(name: str, path: str) -> Condition needs { std.sys.Fs } f
 
 pub fn Condition.text(c: Condition) -> str { c.text.clone() }
 
-/// Sends the request, and reads the answer until the game closes the connection.
-priv fn talk(fd: std.os.Fd, request: str, silence_ns: u64) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
-    std.sys.Net.send(fd, request)?
+/// Reads what the game answers until it closes the connection.
+pub fn answer_on(fd: std.os.Fd, silence_ns: u64) -> std.bytes.Bytes needs { std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
     std.sys.Net.set_nonblocking(fd, true)?
     let answer = std.bytes.Bytes.new()
     let end = std.sys.Clock.now() + silence_ns
@@ -255,9 +254,10 @@ pub fn Session.ask(s: Session, words: [str]) -> std.json.Value needs { std.sys.C
     let who = s.name()
     let request = "${s.token} ${std.text.join(words.to_vec(), " ")}\n"
     let answer = try {
-        let fd = connect(s)?
+        let fd = connect(s.port)?
         defer std.sys.Net.close_quiet(move fd)
-        talk(fd, request, silence_s(words) * SECOND)?
+        std.sys.Net.send(fd, request)?
+        answer_on(fd, silence_s(words) * SECOND)?
     } catch { e => fail refuse("$who did not answer: ${reason(e)}") }
     if answer.is_empty() { fail refuse("$who closed the connection without an answer") }
     let reply = std.json.Value.parse_bytes(answer) catch { e => fail refuse("$who answered something that is not JSON: $e") }
