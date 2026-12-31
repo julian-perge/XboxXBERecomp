@@ -58,10 +58,11 @@ priv fn report(verdict: core.Verdict) -> core.Report {
 }
 
 priv fn Scene.check(s: Scene, mode: values.Mode, verdict: core.Verdict, again: Option<str>) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    if plan(s.game, "Game", s.program(), mode, [], again)? is .Proven(_) { return SKIPPED }
-    let made = made(s.game, s.program())?
+    let asked = ask(s.game, "Game", s.program(), mode, [], again)?
+    if asked.plan is .Proven(_) { return SKIPPED }
+    let made = asked.now.made
     let record = core.record.Record { version: core.record.VERSION, writer: .Driver, mode, system: .here(), game: "Game", options: [], made: .None, build: .None, starts: [] }
-    if !(verdict is .Pass(_)) { withdraw(s.game, "Game", s.program(), mode, [], "out/evidence/run", report(verdict).verdict_line(), again)? }
+    if !(verdict is .Pass(_)) { withdraw(asked.now, mode, "out/evidence/run", report(verdict).verdict_line(), again)? }
     if note(made, record, "out/evidence/run", report(verdict), again)? is .Some(why) { "$RAN: $why" } else { RAN }
 }
 
@@ -95,7 +96,7 @@ test "a program that was built at A proves nothing at B, also after a build of B
             let _ = s.git(["checkout", "--quiet", second.clone()])?
             let why = "the program was built from commit ${first[..12]}, and the checkout is at ${second[..12]}"
             assert s.check(.Household, .passed(1), .None)? == "$RAN: $why"
-            assert plan(s.game, "Game", s.program(), .Build, [], .None)? == .Run(.Some(why))
+            assert ask(s.game, "Game", s.program(), .Build, [], .None)?.plan == .Run(.Some(why))
             assert [pass.key.mode for pass in passes()?] == [.Build]
         }
     }
@@ -216,9 +217,26 @@ test "another program beside the one of the build: no line and no skip, whatever
                     host.files.set_modified(file, 0)?
                 }
                 let why = "built_with.txt does not name Another as a file of its build"
-                assert plan(s.game, "Game", another, .Speed, [], .None)? == .Run(.Some(why.clone()))
+                assert ask(s.game, "Game", another, .Speed, [], .None)?.plan == .Run(.Some(why.clone()))
                 assert core.ledger.unproven(made(s.game, another)?) == .Some(why)
             }
+        }
+    }
+}
+
+test "a build of other code during a run takes the proof from its program" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-ledger")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { std.sys.Env.Overlay(home_in(temp.path())?) } {
+            let s = Scene.of(host.files.absolute(temp.path())?)?
+            s.build()?
+            let before = made(s.game, s.program())?
+            assert core.ledger.unproven(made_as_before(before, s.game, s.program())?) is .None
+            let _ = s.commit("game.cpp", "second")?
+            assert core.ledger.unproven(made_as_before(before, s.game, s.program())?) is .None
+            s.build_with("the second program")?
+            assert core.ledger.unproven(made_as_before(before, s.game, s.program())?) is .Some(_)
         }
     }
 }
@@ -279,7 +297,7 @@ test "a program of a package, of another preset or of another checkout does not 
             assert s.speed()? == RAN
             for folder in ["${s.game}/out/unpacked", "${s.game}/out/build/debug", build_folder("${s.game}/../another")] {
                 for name in host.files.names(build_folder(s.game))? { host.files.copy_with_time(std.path.join(build_folder(s.game), name), "$folder/$name")? }
-                assert plan(s.game, "Game", "$folder/Game", .Speed, [], .None)? == .Run(.Some("the program is not the one in the build folder of this checkout"))
+                assert ask(s.game, "Game", "$folder/Game", .Speed, [], .None)?.plan == .Run(.Some("the program is not the one in the build folder of this checkout"))
             }
         }
     }
@@ -293,7 +311,7 @@ test "the program of the build folder counts by whatever path it is named" {
             let s = Scene.of(host.files.absolute(temp.path())?)?
             s.build()?
             assert s.speed()? == RAN
-            assert plan(s.game, "Game", "${build_folder("${s.game}/../game")}/Game", .Speed, [], .None)? is .Proven(_)
+            assert ask(s.game, "Game", "${build_folder("${s.game}/../game")}/Game", .Speed, [], .None)?.plan is .Proven(_)
         }
     }
 }

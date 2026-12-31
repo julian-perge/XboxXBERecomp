@@ -59,11 +59,22 @@ priv fn computer() -> str needs { std.sys.Env, std.sys.Process } fails { core.Pr
 }
 
 pub fn made(checkout: str, program: str) -> core.record.Made needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    let at = checkout_at(checkout)?
+    made_at(checkout_at(checkout)?, computer()?, checkout, program)?
+}
+
+pub fn made_by_the_build(before: core.record.Made, checkout: str, program: str) -> core.record.Made needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    made_at(core.ledger.Checkout { commit: before.commit.clone(), sdk: before.sdk.clone(), has_changes: before.has_changes }, before.computer, checkout, program)?
+}
+
+pub fn made_as_before(before: core.record.Made, checkout: str, program: str) -> core.record.Made needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if core.ledger.unproven(before).is_some() { before.clone() } else { made_by_the_build(before, checkout, program)? }
+}
+
+priv fn made_at(at: core.ledger.Checkout, computer: str, checkout: str, program: str) -> core.record.Made needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let judged = program_at(checkout, program)?
     let noted: Vec<str> = if judged.note is .Some(note) && note.source is .Some(source) { [source.commit.clone()] } else { [] }
     core.record.Made {
-        computer: computer()?, commit: at.commit.clone(), sdk: at.sdk.clone(), has_changes: at.has_changes,
+        computer: computer.clone(), commit: at.commit.clone(), sdk: at.sdk.clone(), has_changes: at.has_changes,
         compiler: if judged.note is .Some(note) { note.compiler.clone() } else { "" },
         date: std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%Y-%m-%dT%H:%M:%SZ"),
         built: .Some(core.ledger.built(at, judged, same_but_for_documents(checkout, at.commit, noted)?)),
@@ -92,10 +103,13 @@ priv fn now(checkout: str, game: str, program: str, modes: Vec<values.Mode>, opt
     now
 }
 
-pub fn plan(checkout: str, game: str, program: str, mode: values.Mode, options: Vec<str>, again: Option<str>) -> core.ledger.Plan needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+pub struct Asked { pub plan: core.ledger.Plan, pub now: core.ledger.Now }
+
+pub fn ask(checkout: str, game: str, program: str, mode: values.Mode, options: Vec<str>, again: Option<str>) -> Asked needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     if again is .Some(why) && why.trim().is_empty() { fail core.Problem { why: "--again needs a reason, which goes into the ledger" } }
     let passes = read()?
-    core.ledger.plan(passes, now(checkout, game, program, [mode], options, passes)?, mode, again)
+    let now = now(checkout, game, program, [mode], options, passes)?
+    Asked { plan: core.ledger.plan(passes, now, mode, again), now }
 }
 
 pub fn of_a_release(checkout: str, game: str, program: str, modes: Vec<values.Mode>) -> Vec<values.Mode> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -108,7 +122,6 @@ pub fn note(made: core.record.Made, record: core.record.Record, folder: str, rep
     if report.exit_code() == 0 { core.ledger.unproven(made) } else { .None }
 }
 
-pub fn withdraw(checkout: str, game: str, program: str, mode: values.Mode, options: Vec<str>, folder: str, why: str, again: Option<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    let entries = read()?
-    if core.ledger.withdrawal(entries, now(checkout, game, program, [mode], options, entries)?, mode, folder, why, again) is .Some(withdrawal) { add(.Withdrawn(withdrawal))? }
+pub fn withdraw(before: core.ledger.Now, mode: values.Mode, folder: str, why: str, again: Option<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    for withdrawal in core.ledger.withdrawals(read()?, before, mode, folder, why, again) { add(.Withdrawn(withdrawal.clone()))? }
 }

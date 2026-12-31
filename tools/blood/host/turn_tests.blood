@@ -91,6 +91,26 @@ priv fn refusal(checkout: str) -> Option<str> needs { host.system.System, std.sy
     .None
 }
 
+test "a step that borrows the turn leaves room for a step of its own" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-turn")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = host.files.absolute(temp.path())?
+        host.files.write("$folder/$HOLDER", std.json.encode(Holder { id: "7-1", game: "Game", what: "all", folder: "", since: "" }))?
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set(OWNER, "7-1")?) } {
+            let borrowed = borrow(folder)?
+            let has_room = has_room_for_a_step(folder)
+            let is_borrowed = match move borrowed { .Some(turn) => { turn.release(); true }, .None => false }
+            assert is_borrowed && has_room
+        }
+    }
+}
+
+priv fn has_room_for_a_step(folder: str) -> bool needs { std.sys.Fs } {
+    let room = std.sys.Fs.try_lock_path("$folder/$STEPS", .Shared) catch { std.sys.IoError { .. } => return false }
+    match move room { .Some(lock) => { lock.release(); true }, .None => false }
+}
+
 test "a game that an earlier run left refuses the turn with its pid, and the turn is free again" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("recomp-turn")?

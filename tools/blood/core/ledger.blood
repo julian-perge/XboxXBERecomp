@@ -159,7 +159,9 @@ pub fn Pass.of(made: core.record.Made, record: core.record.Record, folder: str, 
 
 priv fn Key.is_the_same_but_for_the_commit(k: Key, key: Key) -> bool { k == (Key { commit: k.commit.clone(), ..key.clone() }) }
 
-pub fn commits(entries: Vec<Entry>, key: Key) -> Vec<str> { [entry.key().commit.clone() for entry in entries if entry.key().is_the_same_but_for_the_commit(key)] }
+pub fn commits(entries: Vec<Entry>, key: Key) -> Vec<str> {
+    [entry.key().commit.clone() for entry in entries if entry.key().is_the_same_but_for_the_commit(Key { compiler: entry.key().compiler.clone(), ..key.clone() })]
+}
 
 priv fn newest(entries: Vec<Entry>, now: Now, mode: values.Mode) -> Option<Entry> {
     let key = now.key(mode)
@@ -180,9 +182,17 @@ pub fn plan(entries: Vec<Entry>, now: Now, mode: values.Mode, again: Option<str>
     }
 }
 
-pub fn withdrawal(entries: Vec<Entry>, now: Now, mode: values.Mode, folder: str, why: str, again: Option<str>) -> Option<Withdrawal> {
-    if now.made.has_changes || !(newest(entries, now, mode) is .Some(.Passed(_))) { return .None }
-    .Some(Withdrawal { key: now.key(mode), date: now.made.date.clone(), record: folder.clone(), why: why.clone(), again: again.clone() })
+pub fn withdrawals(entries: Vec<Entry>, before: Now, mode: values.Mode, folder: str, why: str, again: Option<str>) -> Vec<Withdrawal> {
+    let compilers: Set<str> = Set.new()
+    for entry in entries { let _ = compilers.insert(entry.key().compiler.clone()) }
+    let out: Vec<Withdrawal> = []
+    for compiler in compilers.items_view() {
+        let with_it = Now { made: core.record.Made { compiler: compiler.clone(), ..before.made.clone() }, ..before.clone() }
+        if newest(entries, with_it, mode) is .Some(.Passed(_)) {
+            out.push(Withdrawal { key: with_it.key(mode), date: before.made.date.clone(), record: folder.clone(), why: why.clone(), again: again.clone() })
+        }
+    }
+    out
 }
 
 pub fn changes_only_documents(paths: Vec<str>) -> bool { ![is_document(path) for path in paths].contains(false) }
