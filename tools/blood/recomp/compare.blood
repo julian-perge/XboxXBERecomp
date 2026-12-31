@@ -264,19 +264,28 @@ priv fn side(case: core.compare.Case, places: Places, files: Vec<Input>, name: s
         .NotStarted(why) => return .NotStarted(why.clone()),
         .Ended(ended) => ended.clone(),
     }
-    let written = changes(before, states(s.game)?)
-    .Ran(core.compare.Ran { exit: ended.exit, stdout: plain_text(ended.stdout, places, below), stderr: plain_text(ended.stderr, places, below), written })
+    .Ran(ran(ended, places, below, changes(before, states(s.game)?)))
+}
+
+/// What the comparison sees of a program that ended.
+priv fn ran(ended: host.program.Ended, places: Places, game: str, written: Vec<core.compare.Written>) -> core.compare.Ran {
+    let (stdout, stderr) = (plain_text(ended.stdout, places, game), plain_text(ended.stderr, places, game))
+    core.compare.Ran { exit: ended.exit, stdout, stderr: without_frames(stderr), written: written.clone() }
 }
 
 /// The output without what differs between two computers and between the two sides.
 priv fn plain_text(text: str, places: Places, game: str) -> str {
     let slashes = if std.os.target() is .Windows { text.replace("\\", "/") } else { text.clone() }
-    without_frames(slashes.replace("${places.root}/$game", "{game}").replace(places.sdk, "{sdk}").replace(places.root, "{repo}").replace(game, "{game}"))
+    slashes.replace("${places.root}/$game", "{game}").replace(places.sdk, "{sdk}").replace(places.root, "{repo}").replace(game, "{game}")
 }
 
-/// A traceback of Python as its last line, which names the error. The lines before it name files of the computer.
+/// A traceback of Python on stderr as its last line, which names the error. The lines before it name files of the
+/// computer. The same words inside a line are no traceback, and what follows them stays.
 priv fn without_frames(text: str) -> str {
-    let start = text.find("Traceback (most recent call last):") catch { NotFound { .. } => return text.clone() }
+    let first = "Traceback (most recent call last):\n"
+    let start = if text.starts_with(first) { 0 } else {
+        1 + (text.find("\n$first") catch { NotFound { .. } => return text.clone() })
+    }
     let lines = text.trim().lines()
     "${text[..start]}{traceback} ${lines[lines.len() - 1]}\n"
 }

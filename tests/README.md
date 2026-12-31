@@ -109,7 +109,7 @@ why = "issue 97: only fclose saw that the disk was full"
 `check` is `test.<row of the table>`, `compare.<tool>.<case>`, `unit.<name that blood test prints>`, or the name of a line of another command, such as `rules.calls`. All six keys are needed.
 The runner copies the tracked files into `out/mutations` and runs the check, which must pass. In a second copy it writes the fault and runs the check again. The fault is caught when the named line is a `FAIL` with the text of `expect` in it, and no other line of the report changed.
 These are failures too: no fault file, a search text that does not stand exactly once, a file outside the copy, a fault that does not compile, and a check that fails without the fault. A check that needs another system is `not run`.
-A new file counts after `git add`. A copy takes the programs that `recomp test` built from the same sources, so run that first.
+A new file counts after `git add`. The runner first builds the programs of the named tests in the checkout, unless `recomp test` built them from the same sources, and the copies take them from there. On GitHub it has a job of its own.
 
 ## x86 oracle
 
