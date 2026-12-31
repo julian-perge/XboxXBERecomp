@@ -185,9 +185,21 @@ Run it before you merge a change in `tools/recomp` or `runtime/cpu`.
 It needs `uv`, `clang`, `cmake` and `ninja` on PATH.
 The first run builds `xbe_recomp` from this checkout into `out/x86_oracle`, which takes about 1 minute. A later run takes about 40 seconds on a 16-core PC and about 50 seconds on an M2 Pro.
 
-The same oracle in Blood is `blood run oracle.main`, with the same options, cases, texts and files. `--states <file>` also writes what Unicorn and the recompiled code left after each run. It links Capstone and Unicorn as static libraries, which `Ffi.archives` in `tools/blood/capstone` and `tools/blood/unicorn` names. The archives of Unicorn come from `.github/workflows/unicorn.yml`, which also compares both oracles on macOS, Linux and Windows. Until the owner publishes them in the release `unicorn-2.1.4`, that workflow is the only place where `oracle.main` builds, and `run.py` stays the test of the runner.
+The same oracle in Blood is `blood run oracle.main`, with the same cases, texts and files. `--states <file>` also writes what Unicorn and the recompiled code left after each run. It links Capstone and Unicorn as static libraries, which `Ffi.archives` in `tools/blood/capstone` and `tools/blood/unicorn` names. The archives of Unicorn come from `.github/workflows/unicorn.yml`, which also compares both oracles on macOS, Linux and Windows. Until the owner publishes them in the release `unicorn-2.1.4`, that workflow is the only place where `oracle.main` builds, and `run.py` stays the test of the runner.
 
 The test `static_libraries` builds a program with the archive of Capstone, and checks that a build stops on a system without one. On Windows, Blood unpacks an archive with the first `tar` on PATH. The one of Git Bash or MSYS2 takes `D:` for a host, so run `blood pkg fetch` once from PowerShell.
+
+`blood --frozen test x86_oracle` runs the driver of the Blood oracle without Unicorn, on every system. Small stand-ins for Unicorn, Capstone, `clang++`, `xbe_recomp` and the host know `inc eax`, `fld` and `fistp`, and a test plants a wrong answer on one side.
+
+The Blood oracle differs from `run.py` on purpose in these points:
+
+- `--seed` takes only a number that fits into 64 bits.
+- A negative count, a shortened option name, such as `--wide`, and `--jobs -1`, with which `run.py` never ends, are errors.
+- A field of `known_mismatches.toml` with a wrong type is an error that names the field.
+- A case file needs every field that the oracle reads: `name`, `code`, `state`, `memory` and `oracle` with `fill`, `xmm`, `mm`, `fcw` and `tol`. `run.py` puts its own values in place of a missing `oracle` field, and so runs a file of sp00nznet/xboxrecomp without `oracle`. The Blood oracle refuses that file.
+- `--states` is new.
+
+The generated runs all start with the x87 control word 0x027F. `x86_oracle/cases/x87_round_down_fistp.json` has 0x067F, which rounds down: run it with `--case` after a change to the control word. The tests of the driver run it too.
 
 The result depends on the host CPU, because the translated code runs on it. Run the oracle on an x86-64 host and on an arm64 host before you merge.
 

@@ -1,0 +1,47 @@
+namespace core.emulator
+
+@derive(Copy, Eq)
+pub enum Reg { Eax, Ecx, Edx, Ebx, Esp, Ebp, Esi, Edi, Eflags, Eip, Fpcw, Fpsw, Fptag, Mxcsr, Fp { index: u64 }, Xmm { index: u64 } }
+
+pub fn Reg.size(reg: Reg) -> u64 {
+    match reg { .Fpcw | .Fpsw | .Fptag => 2, .Fp(_) => 10, .Xmm(_) => 16, _ => 4 }
+}
+
+/// UC_ERR_EXCEPTION of https://github.com/unicorn-engine/unicorn/blob/2.1.4/include/unicorn/unicorn.h
+pub const EXCEPTION: i32 = 21
+
+pub struct Refused { pub call: str, pub code: i32 }
+
+@derive(Copy)
+pub struct Step { pub address: u32, pub ecx: u32 }
+
+pub struct Ended { pub code: i32, pub steps: Vec<Step> }
+
+pub service Cpu {
+    fn map(address: u64, size: u64) fails { Refused }
+    fn write(address: u64, bytes: [u8]) fails { Refused }
+    fn read(address: u64, size: u64) -> Vec<u8> fails { Refused }
+    fn set(reg: Reg, value: [u8]) fails { Refused }
+    fn get(reg: Reg) -> Vec<u8> fails { Refused }
+    fn forget_code(begin: u64, end: u64) fails { Refused }
+    fn start(begin: u64, until: u64, limit: u64) -> Ended
+}
+
+pub fn Cpu.set_u32(reg: Reg, value: u32) needs { Cpu } fails { Refused } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u32_le(value)
+    Cpu.set(reg, bytes.into_vec())?
+}
+
+pub fn Cpu.set_u16(reg: Reg, value: u16) needs { Cpu } fails { Refused } {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u16_le(value)
+    Cpu.set(reg, bytes.into_vec())?
+}
+
+pub fn Cpu.get_u32(reg: Reg) -> u32 needs { Cpu } fails { Refused } {
+    let value: u32 = 0
+    let bytes = Cpu.get(reg)?
+    for i in 0..bytes.len() { value |= bytes[i].to_u32() << (8 * i.to_u32()) }
+    value
+}
