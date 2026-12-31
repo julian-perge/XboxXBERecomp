@@ -85,7 +85,7 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 blood run recomp.main -- status macos [--games DIR] [--no-status]
 ```
 
-It builds both games at their default branch with this commit, runs the tools in each game and in the template, runs the steps of the jobs `tests` and `mutations` of `system.yml`, and posts `recomp-build/macos` for the commit. The report has a line for each step, and a step that did not run fails it.
+It builds both games at their default branch with this commit, runs the tools in each game and in the template, runs the steps of the jobs `tests`, `compare` and `mutations` of `system.yml`, and posts `recomp-build/macos` for the commit. The report has a line for each step, and a step that did not run fails it.
 
 - It needs the files of the games in `DIR/bustinout-recomp/assets` and `DIR/urbz-recomp/assets`. `DIR` is by default the folder that holds the primary checkout of this repository.
 - The commit must be on GitHub, the checkout must have no changes, and `gh` must be logged in. With `--no-status` it needs none of the three and posts nothing.
@@ -169,7 +169,7 @@ The runner copies the tracked files into folders below `out/mutations`, one for 
 These are failures too: no fault file, a search text that does not stand exactly once, a file outside the copy, a fault that does not compile, and a check that fails without the fault. A check that needs another system is `not run`.
 A new file counts after `git add`. The runner builds the programs of the named tests in the checkout, unless `recomp test` built them from the same sources, and the copies take them from there.
 
-`--part K/N` plants share K of N. The N shares together hold each fault once, and the verdict line names the share. A share without a fault fails. On GitHub each share has a job, and the list `part` of `system.yml` sets their number: one more entry makes one more share. `status macos` plants all faults in one run. The line before the results gives the seconds of each stage.
+`--part K/N` plants share K of N. The N shares together hold each fault once, and the verdict line names the share. A share without a fault fails. On GitHub each share has a job, and the list `parts` of `build.yml` sets their number for each system: one more entry makes one more share. GitHub runs 20 jobs at once, also those of the games. `status macos` plants all faults in one run. The line before the results gives the seconds of each stage.
 
 ## x86 oracle
 

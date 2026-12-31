@@ -7,7 +7,11 @@ test "the Mac status and the workflow of GitHub run the same commands of blood" 
         let github = std.path.join(host.sdk.folder()?, ".github")
 
         let workflow = host.files.read_text(std.path.join(github, "workflows/system.yml"))?
-        assert [command.replace(MUTATIONS_ON_GITHUB, "blood --frozen run recomp.main -- mutations") for command in core.status.commands_in(workflow)] == lines_of(core.status.in_sdk())
+        let on_github = [command.replace(MUTATIONS_ON_GITHUB, "blood --frozen run recomp.main -- mutations") for command in core.status.commands_in(workflow)]
+        let on_the_mac = lines_of(core.status.in_sdk())
+        on_github.sort()
+        on_the_mac.sort()
+        assert on_github == on_the_mac
 
         let action = host.files.read_text(std.path.join(github, "actions/build-game/action.yml"))?
         let only_on_github = ["xbe stand-in", "-- rules", "-- docs", "check exit-codes"]
@@ -20,13 +24,21 @@ const MUTATIONS_ON_GITHUB: str = r"blood --frozen run --dev recomp.main -- mutat
 
 test "the jobs of GitHub plant every part of the faults, and count no other matrix as a part" {
     provide { std.sys.Host } {
-        let workflow = host.files.read_text(std.path.join(host.sdk.folder()?, ".github/workflows/system.yml"))?.replace("\r\n", "\n")
+        let workflows = std.path.join(host.sdk.folder()?, ".github/workflows")
+        let workflow = host.files.read_text("$workflows/system.yml")?.replace("\r\n", "\n")
         let job = workflow[workflow.find("  mutations:\n")?..].clone()
-        let start = "\n      matrix:\n        part: ["
-        let list = job[job.find(start)? + start.len()..].clone()
-        let end = "]\n    runs-on:"
-        let parts = list[..list.find(end)?].clone().split(", ")
-        assert parts == ["$i" for i in 1..=parts.len()]
+        assert job.contains(MATRIX_OF_PARTS_ALONE)
         assert core.status.commands_in(job) == [MUTATIONS_ON_GITHUB]
+
+        let callers = host.files.read_text("$workflows/build.yml")?.lines()
+        let lists = [line.trim().replace("parts: ", "").replace("\"", "") for line in callers if line.trim().starts_with("parts: ")]
+        assert lists.len() == [line.clone() for line in callers if line.contains("uses: ./.github/workflows/system.yml")].len()
+        assert !lists.is_empty()
+        for list in lists {
+            let count = list.split(", ").len()
+            assert list == "[${std.text.join(["$i" for i in 1..=count], ", ")}]"
+        }
     }
 }
+
+const MATRIX_OF_PARTS_ALONE: str = "\n      matrix:\n        part: $${{ fromJSON(inputs.parts) }}\n    runs-on:"
