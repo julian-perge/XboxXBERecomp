@@ -1,0 +1,59 @@
+namespace core.logged
+
+const LOG: str = """
+    [ 0.1] Settings:
+    [ 0.1]   fps_cap = 60
+    [ 0.1]   hdr_peak = 600
+    [ 0.2] Game: default.xbe
+    [ 0.2]   vsync = true
+    [ 5.0] Vulkan device: early
+    [ 10.0] input: virtual pad seq=1 buttons=a
+    [ 70.0] Vulkan device: Apple M2 Pro
+    """
+
+const WITHIN: values.Limit = values.Limit { value: 60.0, direction: .AtMost, accepted: .NotAccepted, limits: "seconds" }
+
+priv fn verdict(line: values.LogLine, text: str) -> core.Verdict fails { core.Problem, core.evidence.Absent } { judge(line, core.log.lines(text))? }
+
+test "a line must be in the log, behind the other line and in time" {
+    let device = values.LogLine { pattern: "^Vulkan device: ", after: .Some(r"seq=1 "), within: .Some(WITHIN) }
+    assert verdict(device, LOG)? == core.Verdict.passed(1).saw("Vulkan device: Apple M2 Pro, 60.00 s (at most 60 s)")
+    assert verdict(device, LOG.replace("[ 70.0]", "[ 70.1]"))? == .Fail("the line `Vulkan device: Apple M2 Pro` came after 60.10 s (at most 60 s)")
+    assert verdict(device, LOG.replace("[ 70.0] Vulkan", "[ 70.0] D3D12"))? == .Fail("the log has no line `^Vulkan device: ` behind the line `seq=1 `")
+    assert verdict(values.LogLine { pattern: "^Vulkan device: ", within: .Some(WITHIN) }, LOG)? == core.Verdict.passed(1).saw("Vulkan device: early, 5.00 s (at most 60 s)")
+    assert verdict(values.LogLine { pattern: "^Game: " }, LOG)? == core.Verdict.passed(1).saw("Game: default.xbe")
+    assert verdict(values.LogLine { pattern: "^nothing" }, LOG)? == .Fail("the log has no line `^nothing`")
+}
+
+test "a line without a time, or behind a line that is not there, cannot be judged" {
+    let device = values.LogLine { pattern: "^Vulkan device: ", after: .Some("seq=1 "), within: .Some(WITHIN) }
+    let cases: Vec<(str, str)> = [
+        (LOG.replace("seq=1 ", "seq=2 "), "line `seq=1 ` in the log, behind which it looks for `^Vulkan device: `"),
+        (LOG.replace("[ 70.0] ", ""), "the time of the line `Vulkan device: Apple M2 Pro`"),
+        (LOG.replace("[ 10.0] ", ""), "the time of the line `input: virtual pad seq=1 buttons=a`"),
+    ]
+    for (log, wanted) in cases {
+        let missing = try { verdict(device, log)?.text() } catch { core.evidence.Absent { field } => field.clone(), core.Problem { why } => why.clone() }
+        assert missing == wanted
+    }
+}
+
+test "a line that must not be there, in all of the log or before another line" {
+    let log = core.log.lines(LOG)
+    assert judge_absent("^Game code:", .None, log)? == core.Verdict.passed(8).saw("no line `^Game code:` in 8 lines of the log")
+    assert judge_absent("Apple", .Some("^input: "), log)? == core.Verdict.passed(6).saw("no line `Apple` in 6 lines of the log")
+    assert judge_absent("early", .Some("^input: "), log)? == .Fail("the log has the line `Vulkan device: early` before the line `^input: `")
+    assert judge_absent("Apple", .None, log)? == .Fail("the log has the line `Vulkan device: Apple M2 Pro`")
+    assert judge_absent("Apple", .None, [])? == .Fail("it compared nothing")
+    let missing = try { judge_absent("Apple", .Some("^seq=9"), log)?.text() } catch { core.evidence.Absent { field } => field.clone(), core.Problem { why } => why.clone() }
+    assert missing == "line `^seq=9` in the log, before which it looks for `Apple`"
+}
+
+test "the settings of the start are the whole lines of their block" {
+    let log = core.log.lines(LOG)
+    assert settings(log) == .Some(["fps_cap = 60", "hdr_peak = 600"])
+    assert judge_settings(["fps_cap = 60", "hdr_peak = 600"], log)? == core.Verdict.passed(2).saw("fps_cap = 60, hdr_peak = 600")
+    assert judge_settings(["fps_cap = 6", "hdr_peak = 600", "vsync = true"], log)? == .Fail("the game did not load the setting `fps_cap = 6`, `vsync = true`")
+    assert judge_settings([], log)? == .Fail("it compared nothing")
+    assert (try judge_settings(["fps_cap = 60"], core.log.lines("[ 0.1]   fps_cap = 60"))) == .Err(core.evidence.Absent { field: "the block `Settings:` of the log" })
+}

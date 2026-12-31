@@ -155,6 +155,28 @@ test "a folder becomes a record, and what it does not hold is absent" {
     }
 }
 
+test "a folder with display rows gives the window of each picture, the saved settings and a capture" {
+    let setting: fn(str, str) -> values.Setting = { key, value => values.Setting { key: key.clone(), value: value.clone() } }
+    let display = values.Display { at_start: [setting("aspect_ratio", "21:9"), setting("width", "1280"), setting("height", "720")], opens_with: [], panel_picture: "panel", changes: [], saved_as: "after" }
+    let log = "$OS[ 0.1] Settings:\n[ 0.1]   aspect_ratio = '21:9'\n[ 0.1]   height = 720\n[ 0.1]   width = 1280\n[ 9.0] overlay: panel command save\n"
+    let files: Vec<(str, str)> = [
+        ("evidence/scene.log", log.clone()), ("evidence/display/01-start.png", ""), ("evidence/display/02-panel.png", ""), ("stage/settings.toml", "fps_cap = 1"),
+        ("stage/cap/1/final.bmp", ""), ("stage/cap/1/frame.txt", "0001 draw a\n"), ("stage/cap/2/final.bmp", ""),
+    ]
+    let acts: Vec<values.Act> = [.Capture("room"), .DisplayRows(display)]
+    provide { Folder(files.clone()) } {
+        let first = record(game_of(acts), .Scene)?.start("first")?
+        assert first.picture("box 01-start")?.shown is .Some(shown) && shown.window == values.Size { width: 1280, height: 720 } && first.picture("panel")?.shown.is_none()
+        assert first.picture("room")?.draw_count == .Some(1) && first.saved_settings == .Some([core.record.SavedSettings { when: "after", text: "fps_cap = 1" }])
+    }
+    files[0] = ("evidence/scene.log", log.replace("command save", "command close"))
+    files.push(("evidence/room.png", ""))
+    provide { Folder(files) } {
+        let first = record(game_of(acts), .Scene)?.start("first")?
+        assert first.saved_settings.is_none() && first.picture("room")?.file == "evidence/room.png" && first.picture("room")?.draw_count.is_none()
+    }
+}
+
 test "a picture of a second start belongs to it" {
     let files: Vec<(str, str)> = [("a/household-vulkan.log", OS), ("a/household-d3d12.log", "$OS[ 1.0] D3D12 adapter: a GPU"), ("a/household-scene-d3d12.png", ""), ("a/household-vulkan.png", "")]
     provide { Folder(files) } {

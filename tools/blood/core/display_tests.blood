@@ -1,0 +1,185 @@
+namespace core.display
+
+priv layer Pictures(move pictures: Vec<(str, image.Image)>): core.evidence.Evidence {
+    fn names() -> Vec<str> { [name.clone() for (name, _) in pictures] }
+    fn text(file: str) -> str fails { core.evidence.Absent } { fail core.evidence.Absent { field: file.clone() } }
+    fn picture(file: str) -> image.Image fails { core.evidence.Absent } {
+        for (name, picture) in pictures { if name == file { return picture.clone() } }
+        fail core.evidence.Absent { field: file.clone() }
+    }
+}
+
+priv fn with_box(window: values.Size, box: values.Box) -> image.Image {
+    let pixels: Vec<u8> = []
+    for y in 0..window.height {
+        for x in 0..window.width {
+            let light: u8 = if x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height { 200 } else { 0 }
+            for channel in [light, light, light, 255] { pixels.push(channel) }
+        }
+    }
+    image.Image { w: window.width.to_u32(), h: window.height.to_u32(), pixels: move pixels }
+}
+
+priv fn setting(key: str, value: str) -> values.Setting { values.Setting { key: key.clone(), value: value.clone() } }
+
+const WIDE: values.Size = values.Size { width: 320, height: 180 }
+const NARROW: values.Size = values.Size { width: 160, height: 120 }
+const NAMES: Vec<str> = ["box 01-start", "box 03-aspect_ratio-4x3", "box 04-ultrawide-1", "box 05-resolution-160x120"]
+
+priv fn display() -> values.Display {
+    values.Display {
+        at_start: [setting("aspect_ratio", "21:9"), setting("width", "320"), setting("height", "180")], opens_with: ["open"], panel_picture: "panel", saved_as: "display"
+        changes: [setting("aspect_ratio", "4:3"), setting("ultrawide", "1"), setting("resolution", "160x120")]
+    }
+}
+
+priv fn limit(value: f64) -> values.Limit { values.Limit { value, direction: .AtMost, accepted: .NotAccepted, limits: "a" } }
+
+const RULE: values.BoxRule = values.BoxRule { offset: limit(1.0), smaller: limit(1.0) }
+
+priv fn taken(name: str, shape: str, window: values.Size) -> core.record.Picture {
+    core.record.Picture {
+        name: name.clone(), file: "$name.png", taken_as: .Present, draws: .None, draw_count: .None,
+        shown: .Some(core.record.Shown { window, frame: .None, renderer: "vulkan", settings: [setting("resolution", "4:3"), setting("aspect_ratio", shape)] }),
+    }
+}
+
+priv fn all_taken() -> Vec<core.record.Picture> { [taken(NAMES[0], "21:9", WIDE), taken(NAMES[1], "4:3", WIDE), taken(NAMES[2], "4:3", WIDE), taken(NAMES[3], "4:3", NARROW)] }
+
+priv fn verdict_of(pictures: Vec<core.record.Picture>, narrow: values.Box) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let whole = values.Box { x: 0, y: 0, width: 320, height: 180 }
+    let files: Vec<(str, image.Image)> = [
+        ("${NAMES[0]}.png", with_box(WIDE, whole)), ("${NAMES[1]}.png", with_box(WIDE, narrow)), ("${NAMES[2]}.png", with_box(WIDE, narrow)),
+        ("${NAMES[3]}.png", with_box(NARROW, values.Box { x: 0, y: 0, width: 160, height: 120 })), ("box 09-other.png", with_box(WIDE, whole)),
+    ]
+    provide { Pictures(move files) } { judge_boxes(core.record.Start { pictures: pictures.clone(), ..core.record.Start.with_nothing("first") }, RULE, display())? }
+}
+
+const FOUR_THREE: values.Box = values.Box { x: 40, y: 0, width: 240, height: 180 }
+
+priv fn why(pictures: Vec<core.record.Picture>, narrow: values.Box) -> str fails { core.Problem, core.evidence.Absent } { if verdict_of(pictures, narrow)? is .Fail(why) { why.clone() } else { "it passed" } }
+
+test "each change of a display row gives the picture that must follow" {
+    let all = steps(display())?
+    assert [step.picture.clone() for step in all] == NAMES
+    assert [step.aspect_ratio.clone() for step in all] == ["21:9", "4:3", "4:3", "4:3"] && [step.window for step in all] == [WIDE, WIDE, WIDE, NARROW]
+    assert all[0].change.is_none() && all[3].change is .Some(change) && text(change) == "resolution=160x120"
+}
+
+test "display rows without a start, or with a size that is none, are refused" {
+    let cases: Vec<(values.Display, str)> = [
+        (values.Display { at_start: [setting("width", "320"), setting("height", "180")], ..display() }, "the display rows have no aspect_ratio at the start"),
+        (values.Display { changes: [setting("resolution", "1280")], ..display() }, "1280 is no size of a window"),
+        (values.Display { changes: [setting("resolution", "1280xb")], ..display() }, "b is no size of a window"),
+    ]
+    for (rows, wanted) in cases { assert (try steps(rows)) is .Err(problem) && problem.why == wanted }
+}
+
+test "each display setting is judged by its own box, and the picture of the panel is not" {
+    let pictures = all_taken()
+    pictures.push(taken("panel", "4:3", WIDE))
+    let got = verdict_of(pictures, FOUR_THREE)?
+    assert got is .Pass(compared) && compared.count == 4
+    assert got.text().starts_with("320x180 21:9: x 0 pixels (at most 1), y 0 pixels (at most 1), width 0 pixels (at most 1), height 0 pixels (at most 1); 320x180 4:3: ") && got.text().contains("; 160x120 4:3: ")
+}
+
+test "a box of one pixel is right, and of two pixels it is not" {
+    let cases: Vec<(values.Box, bool)> = [
+        (values.Box { x: 41, y: 0, width: 239, height: 180 }, true), (values.Box { x: 42, y: 0, width: 240, height: 180 }, false),
+        (values.Box { x: 40, y: 0, width: 238, height: 180 }, false), (values.Box { x: 39, y: 0, width: 240, height: 180 }, false),
+    ]
+    for (box, is_right) in cases { assert (verdict_of(all_taken(), box)? is .Pass(_)) == is_right }
+}
+
+test "a picture that did not follow its setting fails with its name" {
+    assert why(all_taken(), values.Box { x: 0, y: 0, width: 320, height: 180 })?.starts_with("box 03-aspect_ratio-4x3: aspect_ratio 4:3: picture 320x180 at x=0 y=0, expected 240x180 at x=40 y=0: ")
+}
+
+test "a picture of other settings, of another size or of no display row fails" {
+    let cases: Vec<(u64, core.record.Picture, str)> = [
+        (2, taken(NAMES[2], "auto", WIDE), "box 04-ultrawide-1: it shows aspect_ratio auto in a window of 320x180, and not 4:3 in 320x180"),
+        (3, taken(NAMES[3], "4:3", WIDE), "box 05-resolution-160x120: it shows aspect_ratio 4:3 in a window of 320x180, and not 4:3 in 160x120"),
+        (3, core.record.Picture { file: "box 01-start.png", ..taken(NAMES[3], "4:3", NARROW) }, "box 05-resolution-160x120: the picture is 320x180, the window was set to 160x120"),
+    ]
+    for (i, picture, wanted) in cases {
+        let pictures = all_taken()
+        pictures[i] = picture.clone()
+        assert why(pictures, FOUR_THREE)? == wanted
+    }
+    let more = all_taken()
+    more.push(taken("box 09-other", "4:3", WIDE))
+    assert why(more, FOUR_THREE)? == "box 09-other: no display row gives this picture"
+}
+
+test "a display setting without its picture, its window or its shape cannot be judged" {
+    let without: Vec<core.record.Picture> = [one.clone() for one in all_taken() if one.name != NAMES[2]]
+    let twice = all_taken()
+    twice.push(taken(NAMES[1], "4:3", WIDE))
+    let no_window = all_taken()
+    no_window[1].shown = .None
+    let no_shape = all_taken()
+    no_shape[1].shown = .Some(core.record.Shown { window: WIDE, frame: .None, renderer: "vulkan", settings: [] })
+    let no_file = all_taken()
+    no_file[1].file = "gone.png"
+    let cases: Vec<(Vec<core.record.Picture>, str)> = [
+        ([], "picture `box 01-start`"), (without, "picture `box 04-ultrawide-1`"), (twice, "single picture `box 03-aspect_ratio-4x3`, but 2"),
+        (no_window, "the window of box 03-aspect_ratio-4x3"), (no_shape, "aspect_ratio of box 03-aspect_ratio-4x3"), (no_file, "gone.png"),
+    ]
+    for (pictures, field) in cases {
+        let missing = try { verdict_of(pictures, FOUR_THREE)?.text() } catch { core.evidence.Absent { field: got } => got.clone(), core.Problem { why } => why.clone() }
+        assert missing == field
+    }
+}
+
+const SAVED: str = "aspect_ratio = '4:3'\nultrawide = false\nfps_cap = 1\nhdr_peak = 600\n"
+
+priv fn saved(files: Vec<(str, str)>) -> core.Verdict fails { core.evidence.Absent } {
+    judge_saved(core.record.Start { saved_settings: .Some([core.record.SavedSettings { when: when.clone(), text: text.clone() } for (when, text) in files]), ..core.record.Start.with_nothing("first") }, "display", SAVED)?
+}
+
+test "the saved settings have each value with its type" {
+    assert saved([("limit 60", "fps_cap = 60"), ("display", "hdr = \"on\"\nhdr_peak = 600\nfps_cap = 1\nultrawide = false\naspect_ratio = \"4:3\"\n")])? == core.Verdict.passed(4).saw("aspect_ratio = '4:3', ultrawide = false, fps_cap = 1, hdr_peak = 600")
+    let cases: Vec<(str, str)> = [
+        (SAVED.replace("fps_cap = 1", "fps_cap = 60"), "`fps_cap = 1`"), (SAVED.replace("fps_cap = 1", "fps_cap = true"), "`fps_cap = 1`"),
+        (SAVED.replace("hdr_peak = 600\n", ""), "`hdr_peak = 600`"), (SAVED.replace("false", "0").replace("4:3", "16:9"), "`aspect_ratio = '4:3'`, `ultrawide = false`"),
+        ("fps_cap =", "`aspect_ratio = '4:3'`, `ultrawide = false`, `fps_cap = 1`, `hdr_peak = 600`"),
+    ]
+    for (text, wrong) in cases { assert saved([("display", text.clone())])? == .Fail("settings.toml after Save does not have $wrong") }
+}
+
+test "settings that were not read once after Save cannot be judged" {
+    assert (try saved([("limit 60", SAVED)])) == .Err(core.evidence.Absent { field: "settings saved as `display`" })
+    assert (try saved([("display", SAVED), ("display", SAVED)])) == .Err(core.evidence.Absent { field: "single settings saved as `display`, but 2" })
+    assert (try judge_saved(core.record.Start.with_nothing("first"), "display", SAVED)) == .Err(core.evidence.Absent { field: "the saved settings" })
+}
+
+const OPENED: str = "[ 60.0] overlay: panel command open\n[ 60.5] overlay: panel command close\n[ 61.0] overlay: panel command open\n"
+
+priv fn rows(text: str) -> core.Verdict fails { core.evidence.Absent } { judge_rows(core.log.lines(text), ["Aspect ratio", "Ultrawide"], ["HDR", "Paper white"], limit(5.0))? }
+
+test "the panel draws its rows in time, and none about HDR" {
+    let drawn = "$OPENED[ 66.0] overlay: the settings panel draws the rows Resolution, Aspect ratio, Ultrawide\n"
+    assert rows(drawn)? == core.Verdict.passed(3).saw("3 rows after 5.00 s (at most 5 s): Resolution, Aspect ratio, Ultrawide")
+    let cases: Vec<(str, str)> = [
+        (drawn.replace("[ 66.0]", "[ 66.1]"), "the settings panel drew its rows after 5.10 s (at most 5 s)"),
+        (drawn.replace("Aspect ratio, ", ""), "the settings panel has no row Aspect ratio: Resolution, Ultrawide"),
+        (drawn.replace("Aspect ratio, Ultrawide", "Aspect"), "the settings panel has no row Aspect ratio, Ultrawide: Resolution, Aspect"),
+        (drawn.replace("Ultrawide", "Ultrawide, HDR output"), "the settings panel draws the row HDR output: Resolution, Aspect ratio, Ultrawide, HDR output"),
+        ("$drawn[ 70.0] overlay: the settings panel draws the rows Aspect ratio, Ultrawide, Paper white\n", "the settings panel draws the row Paper white: Aspect ratio, Ultrawide, Paper white"),
+        (OPENED.clone(), "the log does not say which rows the settings panel draws"),
+    ]
+    for (text, wanted) in cases { assert rows(text)? == .Fail(wanted.clone()) }
+}
+
+test "rows of a panel that nobody opened, or without a time, cannot be judged" {
+    let line = "overlay: the settings panel draws the rows Aspect ratio, Ultrawide\n"
+    assert (try rows("[ 66.0] $line")) == .Err(core.evidence.Absent { field: "the panel command open before the rows of the panel" })
+    assert (try rows("$OPENED$line")) == .Err(core.evidence.Absent { field: "the time of the line `overlay: the settings panel draws the rows Aspect ratio, Ultrawide`" })
+}
+
+test "the last name of the frame limit must be the one of the launcher" {
+    let said = "overlay: the Frame rate cap row says: No limit\noverlay: the Frame rate cap row says: Your display's rate\n"
+    assert judge_cap_label(core.log.lines(said), "Your display's rate") == core.Verdict.passed(1).saw("Your display's rate")
+    assert judge_cap_label(core.log.lines(said), "No limit") == .Fail("the settings panel names the frame limit `Your display's rate`, and the launcher names it `No limit`")
+    assert judge_cap_label([], "No limit") == .Fail("the log does not say how the settings panel names the frame limit")
+}

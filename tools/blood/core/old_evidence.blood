@@ -98,12 +98,23 @@ priv fn start(files: Files, all: Vec<Files>, names: Vec<str>, visit: Option<valu
         states: if followed.states.is_empty() { .None } else { .Some(followed.states) }
         pictures: pictures(files, all, names, acts, log)
         panel: panel(log, calls ?? [])
+        saved_settings: saved_settings(names, acts, log)
         cursor: cursor(log, of_the_cursor)
         stopped: stopped(log)
         speed: speed(log, calls ?? [], acts, names)
         calls
         ..core.record.Start.with_nothing(files.name)
     }
+}
+
+const SETTINGS_FILE: str = "stage/settings.toml"
+const SAVE: str = "save"
+
+priv fn saved_settings(names: Vec<str>, acts: Vec<values.Act>, log: [core.log.Line]) -> Option<Vec<core.record.SavedSettings>> needs { core.evidence.Evidence } {
+    let display = core.old_display.display_in(acts)?
+    if !names.contains(SETTINGS_FILE) || ![line.text == "$PANEL$SAVE" for line in log].contains(true) { return .None }
+    let text = core.evidence.Evidence.text(SETTINGS_FILE) catch { core.evidence.Absent { .. } => return .None }
+    .Some([core.record.SavedSettings { when: display.saved_as, text }])
 }
 
 const GAME_FILES: str = "Path: "
@@ -354,7 +365,7 @@ priv fn stopped(log: [core.log.Line]) -> Option<core.run.Stopped> {
 
 priv struct PanelGroup { first_line: u64, line_after: u64, asked: f64, closed: f64, commands: Vec<str> }
 
-const PANEL: str = "overlay: panel command "
+const PANEL: str = core.log.PANEL_COMMAND
 
 priv fn panel_groups(log: [core.log.Line]) -> Vec<PanelGroup> {
     let out: Vec<PanelGroup> = []
@@ -398,16 +409,24 @@ priv fn panel(log: [core.log.Line], calls: Vec<core.record.Call>) -> Option<Vec<
 
 priv fn pictures(files: Files, all: Vec<Files>, names: Vec<str>, acts: Vec<values.Act>, log: [core.log.Line]) -> Vec<core.record.Picture> needs { core.evidence.Evidence } {
     let out: Vec<core.record.Picture> = []
+    let display = core.old_display.display_in(acts)
+    let shown: Vec<(str, core.record.Shown)> = if display is .Some(rows) { core.old_display.shown(log, rows, renderer([], log) ?? "") } else { [] }
     for path in names {
         if is_staged(path) || !path.ends_with(".png") { continue }
         let stem = path[(if path.starts_with("evidence/") { "evidence/".len() } else { 0 })..path.len() - ".png".len()].clone()
         let owner: Option<str> = if all.len() == 1 { .None } else { owner_of(stem, all) }
         if (owner ?? all[0].name) != files.name { continue }
         let name = if owner is .Some(ending) { stem[..stem.len() - ending.len() - 1].clone() } else { stem }
-        out.push(core.record.Picture { taken_as: source_of(name, acts), name, file: path.clone(), draws: .None, draw_count: .None, shown: .None })
+        let source = source_of(name, acts)
+        if display is .Some(rows) { name = core.old_display.picture_name(name, rows) }
+        let of_this_picture = [window.clone() for (picture, window) in shown if picture == name]
+        out.push(core.record.Picture { taken_as: source, name, file: path.clone(), draws: .None, draw_count: .None, shown: of_this_picture.get_cloned(0) })
     }
     for act in acts {
-        if act is .WaitForDraws { picture, .. } && last_finished_but_one(names, log) is .Some(folder) {
+        let from_a_capture: Option<str> = match act { .WaitForDraws { picture, .. } => .Some(picture.clone()), .Capture(picture) => .Some(picture.clone()), _ => .None }
+        let .Some(picture) = from_a_capture else { continue }
+        if [one.name.clone() for one in out].contains(picture) { continue }
+        if last_finished_but_one(names, log) is .Some(folder) {
             let list = "$folder/frame.txt"
             let text = try core.evidence.Evidence.text(list)
             let count: Option<u64> = if text is .Ok(lines) { .Some(core.picture.draws_in(lines)) } else { .None }

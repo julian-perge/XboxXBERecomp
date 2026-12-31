@@ -1,0 +1,31 @@
+namespace core.old_display
+
+priv fn setting(key: str, value: str) -> values.Setting { values.Setting { key: key.clone(), value: value.clone() } }
+
+const DISPLAY: values.Display = values.Display {
+    at_start: [setting("aspect_ratio", "21:9"), setting("width", "1280"), setting("height", "720")], opens_with: [], panel_picture: "panel", saved_as: "display"
+    changes: [setting("aspect_ratio", "4:3"), setting("resolution", "1680x720"), setting("aspect_ratio", "4:3")]
+}
+
+const START: str = "[ 0.1] Settings:\n[ 0.1]   aspect_ratio = '32:9'\n[ 0.1]   height = 700\n[ 0.1]   width = 1200\n[ 0.2] Game: a\n"
+
+priv fn sent(commands: Vec<str>) -> str { std.text.join(["[ 60.0] overlay: panel command $command\n" for command in commands], "") }
+
+priv fn seen(log: str) -> Vec<str> { ["$picture ${one.settings[0].value} ${one.window.width}x${one.window.height} ${one.renderer}" for (picture, one) in shown(core.log.lines(log), DISPLAY, "Vulkan")] }
+
+test "the log says what the window showed at each picture" {
+    let log = "$START${sent(["open", "fps_cap=1", "apply", "close", "open", "open", "aspect_ratio=4:3", "apply", "close", "open", "resolution=1680x720", "apply", "close", "open", "aspect_ratio=4:3", "apply", "close", "open", "save", "close"])}"
+    assert seen(log) == ["box 01-start 32:9 1200x700 Vulkan", "box 03-aspect_ratio-4x3 4:3 1200x700 Vulkan", "box 04-resolution-1680x720 4:3 1680x720 Vulkan", "box 05-aspect_ratio-4x3 4:3 1680x720 Vulkan"]
+}
+
+test "a change that was not sent or not applied has no window, and so has a log without its settings" {
+    assert seen("$START${sent(["open", "aspect_ratio=4:3", "close", "open", "resolution=1680x720", "close"])}") == ["box 01-start 32:9 1200x700 Vulkan"]
+    assert seen("$START${sent(["open", "resolution=1680x720", "apply", "close"])}") == ["box 01-start 32:9 1200x700 Vulkan"]
+    assert seen(sent(["open", "aspect_ratio=4:3", "apply"])).is_empty() && seen(START.replace("  width = 1200", "  wide = 1200")).is_empty()
+}
+
+test "the pictures of the old folder get the names of the display rows" {
+    let names = [("display/01-start", "box 01-start"), ("display/02-panel", "panel"), ("display/04-resolution-1680x720", "box 04-resolution-1680x720"), ("display/scene", "scene"), ("display/09-other", "09-other"), ("household", "household")]
+    for (stem, wanted) in names { assert picture_name(stem, DISPLAY) == wanted }
+    assert display_in([.Cursor]).is_none() && display_in([.Cursor, .DisplayRows(DISPLAY)]).is_some()
+}

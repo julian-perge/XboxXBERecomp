@@ -37,21 +37,19 @@ priv fn lines_of(file: str) -> Vec<core.log.Line> needs { core.evidence.Evidence
 
 priv fn lacks(field: str) -> str { "the record has no ${std.text.strip_prefix(field, "the ") ?? field}" }
 
-priv fn in_start(judge: values.Judge, one: Seen) -> core.Verdict needs { core.evidence.Evidence } {
-    let verdict = try { row(judge, one.input)?.must_say() } catch {
+priv fn part_in_start(judge: values.Judge, one: Seen) -> core.Verdict needs { core.evidence.Evidence } {
+    try { row(judge, one.input)?.must_say() } catch {
         core.evidence.Absent { field } => .CouldNotJudge(if one.has_start { lacks(field) } else { lacks("start `${one.name}`") }),
         core.Problem { why } => .CouldNotJudge(why.clone()),
     }
-    core.rates.undisturbed(one.input.start, verdict)
 }
 
-priv fn in_each_start(row: values.Row, seen: Vec<Seen>) -> core.Verdict needs { core.evidence.Evidence } {
-    let all: Vec<core.Verdict> = []
-    for one in seen {
-        if !row.starts.contains(one.name) { continue }
-        let verdict = in_start(row.judge, one)
-        all.push(if row.starts.len() == 1 { verdict } else { verdict.of_start(one.name) })
-    }
+priv fn in_start(row: values.Row, one: Seen) -> core.Verdict needs { core.evidence.Evidence } {
+    core.rates.undisturbed(one.input.start, together([part_in_start(judge, one) for judge in row.parts()]))
+}
+
+priv fn together(all: Vec<core.Verdict>) -> core.Verdict {
+    if all.len() == 1 { return all[0].clone() }
     for one in all { if one is .Fail(_) { return one.clone() } }
     for one in all { if one is .CouldNotJudge(_) { return one.clone() } }
     for one in all { if one is .NotRun(_) { return one.clone() } }
@@ -60,27 +58,38 @@ priv fn in_each_start(row: values.Row, seen: Vec<Seen>) -> core.Verdict needs { 
     core.Verdict.passed(count).saw(std.text.join([one.text() for one in all], "; "))
 }
 
+priv fn in_each_start(row: values.Row, seen: Vec<Seen>) -> core.Verdict needs { core.evidence.Evidence } {
+    let all: Vec<core.Verdict> = []
+    for one in seen {
+        if !row.starts.contains(one.name) { continue }
+        let verdict = in_start(row, one)
+        all.push(if row.starts.len() == 1 { verdict } else { verdict.of_start(one.name) })
+    }
+    together(all)
+}
+
 priv fn core.Verdict.of_start(v: core.Verdict, name: str) -> core.Verdict {
     let text = "start $name: ${v.text()}"
     match v { .Fail(_) => .Fail(text), .CouldNotJudge(_) => .CouldNotJudge(text), .Pass(_) => v.saw(text), .NotRun(_) => v.clone() }
 }
 
 priv fn speed_told(check: values.Check, one: Seen) -> Vec<str> {
-    let rows = [row.id.clone() for row in check.rows if row.judge is .Speed(_) && row.starts.contains(one.name)]
-    if !rows.is_empty() && one.input.log is .Some(log) && (try core.rates.speed_of(check)) is .Ok(speed) { core.rates.table(speed, one.input.start, log) } else { [] }
+    let mine = values.parts_of([row.clone() for row in check.rows if row.starts.contains(one.name)])
+    let measures = [judge is .Speed(_) for judge in mine].contains(true)
+    if measures && one.input.log is .Some(log) && (try core.rates.speed_of(check)) is .Ok(speed) { core.rates.table(speed, one.input.start, log) } else { [] }
 }
 
 priv fn frames_told(rows: Vec<values.Row>, one: Seen) -> Vec<str> {
     let out: Vec<str> = []
-    for row in rows {
-        let borders = match row.judge { .LateFrames { borders, .. } => borders.clone(), .LateFramesLogged(borders) => borders.clone(), .LateFramesToldOnly(borders) => borders.clone(), _ => continue }
+    for judge in values.parts_of(rows) {
+        let borders = match judge { .LateFrames { borders, .. } => borders.clone(), .LateFramesLogged(borders) => borders.clone(), .LateFramesToldOnly(borders) => borders.clone(), _ => continue }
         let .Some(log) = one.input.log else { return ["late frames: not counted, ${lacks("log of the game")}"] }
         let late = core.frames.late(one.input.start, log, borders) catch { core.evidence.Absent { field } => return ["late frames: not counted, ${lacks(field)}"] }
         if out.is_empty() {
             out.append_move(core.frames.told(late))
             out.push(core.frames.shaders_told(log))
         }
-        if row.judge is .LateFrames { part, limits, .. } { out.append_move(core.frames.warnings(late, part, limits, borders.span)) }
+        if judge is .LateFrames { part, limits, .. } { out.append_move(core.frames.warnings(late, part, limits, borders.span)) }
     }
     out
 }
@@ -99,13 +108,26 @@ pub fn row(judge: values.Judge, input: Input) -> core.Verdict needs { core.evide
         }
         .PictureInTime { picture, within } => in_time(picture, core.record.needed(input.start.picture(picture)?.seen_after, "the time at which the picture `$picture` was seen")?, within),
         .Draws { picture, limits } => core.picture.judge_draws(core.record.needed(input.start.picture(picture)?.draw_count, "the draws of $picture")?, limits),
-        .Boxes { rule, boxes } => core.aspect.judge_boxes(input.start, rule, boxes)?,
+        .Boxes(rule) => core.display.judge_boxes(input.start, rule, core.display.of(input.check)?)?,
+        .PanelRows { wanted, never, within } => core.display.judge_rows(log(input)?, wanted, never, within)?,
+        .PanelCapLabel(label) => core.display.judge_cap_label(log(input)?, label),
+        .SettingsSaved { when, lines } => core.display.judge_saved(input.start, when, lines)?,
+        .SettingsLoaded(lines) => core.logged.judge_settings(lines, log(input)?)?,
+        .Logged(line) => core.logged.judge(line, log(input)?)?,
+        .NotLogged { pattern, before } => core.logged.judge_absent(pattern, before, log(input)?)?,
+        .WindowShown(when) => core.first_build.judge_window(input.start, when)?,
+        .ProgressBar { picture, rule } => core.first_build.judge_bar(pixels(input, picture)?, rule)?,
+        .Files { when, facts } => core.first_build.judge_files(input.start, when, facts)?,
+        .NoCompilerLeft { when, within } => core.first_build.judge_compilers(input.start, when, within)?,
+        .EndedOnSignal(within) => core.first_build.judge_signal(input.start, within)?,
+        .Compiles(files) => core.first_build.judge_compiled(files, log(input)?, match files { .Exactly(_) => .None, .FewerThan(start) | .AsManyAs(start) => .Some(log_of(input, start)?) })?,
         .LateFrames { part, limits, borders } => core.frames.judge(core.frames.late(input.start, log(input)?, borders)?, part, limits, borders.span),
         .LateFramesLogged(borders) => core.frames.judge_logged(core.frames.late(input.start, log(input)?, borders)?),
         .LateFramesToldOnly { .. } => .NotRun(values.Reason.NoLimitForLateFrames.text()),
         .Waits { limit, borders } => core.frames.judge_waits(input.start, log(input)?, limit, borders)?,
         .StateMarks => core.frames.judge_state_marks(log(input)?),
         .Speed(part) => core.rates.judge(part, core.rates.speed_of(input.check)?, input.start, log(input)?)?,
+        .All(of) => fail core.Problem { why: "a criterion of ${of.len()} parts is judged part by part" },
         .Later(limit) => .CouldNotJudge("no judge is written yet for: $limit"),
     }
 }
@@ -116,6 +138,10 @@ priv fn in_time(picture: str, after: f64, within: values.Limit) -> core.Verdict 
 }
 
 priv fn log(input: Input) -> Vec<core.log.Line> fails { core.evidence.Absent } { core.record.needed(input.log, "the log of the game")? }
+
+priv fn log_of(input: Input, start: str) -> Vec<core.log.Line> needs { core.evidence.Evidence } fails { core.evidence.Absent } {
+    lines_of(core.record.needed(input.record.start(start)?.log, "the log of the start `$start`")?)?
+}
 
 priv fn build(input: Input) -> core.record.Build fails { core.evidence.Absent } { core.record.needed(input.record.build, "the build")? }
 

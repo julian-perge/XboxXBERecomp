@@ -62,65 +62,6 @@ test "the setting auto takes 16:9 from a window of 3:2 on, and each named shape 
     for setting in ["16:10", "16:9", "21:9", "32:9"] { assert box_of_setting(setting, size(1680, 720)) == box(200, 0, 1280, 720) }
 }
 
-priv layer Pictures(move pictures: Vec<(str, image.Image)>): core.evidence.Evidence {
-    fn names() -> Vec<str> { [name.clone() for (name, _) in pictures] }
-    fn text(file: str) -> str fails { core.evidence.Absent } { fail core.evidence.Absent { field: file.clone() } }
-    fn picture(file: str) -> image.Image fails { core.evidence.Absent } {
-        for (name, picture) in pictures { if name == file { return picture.clone() } }
-        fail core.evidence.Absent { field: file.clone() }
-    }
-}
-
-priv fn start(pictures: Vec<core.record.Picture>) -> core.record.Start {
-    core.record.Start {
-        name: "first", renderer: .None, log: .None, stage: .None, calls: .None, marks: .None, walks: .None, states: .None, pictures: pictures.clone(),
-        panel: .None, saved_settings: .None, cursor: .None, quit: .None, stopped: .None, speed: .None, disturbed: .None,
-    }
-}
-
-priv fn taken(name: str, setting: str, window: values.Size) -> core.record.Picture {
-    core.record.Picture {
-        name: name.clone(), file: "$name.png", taken_as: .Present, draws: .None, draw_count: .None,
-        shown: .Some(core.record.Shown { window, frame: .None, renderer: "vulkan", settings: [values.Setting { key: "resolution", value: "4:3" }, values.Setting { key: SETTING, value: setting.clone() }] }),
-    }
-}
-
-const WINDOW: values.Size = values.Size { width: 320, height: 180 }
-
-priv fn limit(value: f64) -> values.Limit { values.Limit { value, direction: .AtMost, accepted: .NotAccepted, limits: "pixels" } }
-
-priv fn verdict(pictures: Vec<core.record.Picture>, boxes: u64) -> core.Verdict fails { core.evidence.Absent } {
-    let four_three = with_box(WINDOW, box(40, 0, 240, 180))
-    let panel = with_box(WINDOW, box(0, 0, 320, 180))
-    provide { Pictures([("box 1.png", four_three.clone()), ("box 2.png", panel.clone()), ("panel.png", panel)]) } {
-        judge_boxes(start(pictures), values.BoxRule { offset: limit(2.0), smaller: limit(4.0) }, boxes)?
-    }
-}
-
-test "each display setting is judged by its own box, and other pictures are not" {
-    assert verdict([taken("box 1", "4:3", WINDOW), taken("panel", "4:3", WINDOW), taken("box 2", "auto", WINDOW)], 2)?
-        == core.Verdict.passed(2).saw("4:3: x 0 pixels (at most 2), y 0 pixels (at most 2), width 0 pixels (at most 4), height 0 pixels (at most 4); auto: x 0 pixels (at most 2), y 0 pixels (at most 2), width 0 pixels (at most 4), height 0 pixels (at most 4)")
-}
-
-test "a picture that did not follow its setting fails with its name" {
-    assert verdict([taken("box 1", "4:3", WINDOW), taken("box 2", "4:3", WINDOW)], 2)? is .Fail(why)
-        && why == "box 2: aspect_ratio 4:3: picture 320x180 at x=0 y=0, expected 240x180 at x=40 y=0: its x is after the expected one by -40 pixels (at most 2), and less than 0 fails too"
-}
-
-test "a window of another size, or a missing display setting, fails" {
-    assert verdict([taken("box 1", "4:3", size(640, 360))], 1)? is .Fail(why) && why == "box 1: the picture is 320x180, the window was set to 640x360"
-    assert verdict([taken("box 1", "4:3", WINDOW)], 2)? is .Fail(why) && why == "1 pictures of display settings, expected 2"
-}
-
-test "a record without the window, the setting or the pictures cannot be judged" {
-    let without_window = core.record.Picture { shown: .None, ..taken("box 1", "4:3", WINDOW) }
-    assert (try verdict([without_window], 1)) == .Err(core.evidence.Absent { field: "the window of box 1" })
-    let without_setting = core.record.Picture { shown: .Some(core.record.Shown { window: WINDOW, frame: .None, renderer: "vulkan", settings: [] }), ..taken("box 1", "4:3", WINDOW) }
-    assert (try verdict([without_setting], 1)) == .Err(core.evidence.Absent { field: "aspect_ratio of box 1" })
-    assert (try verdict([taken("panel", "4:3", WINDOW)], 1)) == .Err(core.evidence.Absent { field: "a picture for each display setting" })
-    assert (try verdict([taken("box 3", "4:3", WINDOW)], 1)) == .Err(core.evidence.Absent { field: "box 3.png" })
-}
-
 const NARROW: values.Size = values.Size { width: 320, height: 180 }
 const WIDE: values.Size = values.Size { width: 420, height: 180 }
 

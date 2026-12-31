@@ -118,7 +118,11 @@ pub fn judge(part: values.SpeedPart, speed: values.Speed, start: core.record.Sta
         .GameSpeed(limit) => game_speed(measured(speed, start)?, log, limit),
         .SoundRate(limit) => sound_rate(speed, measured(speed, start)?, log, limit)?,
         .TripShots => trip_shots(trip(speed, start)?),
-        .TripCamera(limit) => trip_camera(trip(speed, start)?, limit),
+        .TripCamera(limit) => {
+            let measured = trip(speed, start)?
+            trip_camera(measured, measured.wanted.caps, limit)
+        }
+        .TripCameraAt { setting, limit } => trip_camera(trip(speed, start)?, [setting], limit),
         .TripArrives => if trip(speed, start)?.seen.arrived { core.Verdict.passed(1).saw("the vehicle arrived") } else { .Fail("the vehicle of the trip did not arrive") },
         .TripGap(limit) => trip_gap(trip(speed, start)?, limit)?,
         .CameraSteps => camera_steps(camera(speed, start)?),
@@ -300,9 +304,9 @@ priv fn trip_shots(t: Trip) -> core.Verdict {
     c.verdict()
 }
 
-priv fn trip_camera(t: Trip, limit: values.Limit) -> core.Verdict {
+priv fn trip_camera(t: Trip, caps: Vec<u64>, limit: values.Limit) -> core.Verdict {
     let r = Rates {}
-    for setting in t.wanted.caps {
+    for setting in caps {
         let rates = [(shot.new.value - shot.later.value) / (shot.later.at - shot.new.at) for shot in t.shots_at(setting) if shot.later.at > shot.new.at]
         if rates.is_empty() { r.wrong.push("limit $setting: no shot of the trip camera"); continue }
         r.all.push(Rated { label: "limit $setting", off: part_off(median(rates), CONSOLE_FPS), seen: "the shot of the trip camera has ${fixed(median(rates), 1)} ticks/s" })

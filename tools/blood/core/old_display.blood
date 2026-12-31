@@ -1,0 +1,60 @@
+namespace core.old_display
+
+const APPLIED: str = "apply"
+const FOLDER: str = "display/"
+const PANEL_PICTURE: str = "02-panel"
+const SHAPE: str = "aspect_ratio"
+const RESOLUTION: str = "resolution"
+
+pub fn display_in(acts: Vec<values.Act>) -> Option<values.Display> {
+    for act in acts { if act is .DisplayRows(display) { return .Some(display.clone()) } }
+    .None
+}
+
+pub fn picture_name(stem: str, display: values.Display) -> str {
+    let name = std.text.strip_prefix(stem, FOLDER) catch { NotFound { .. } => return stem.clone() }
+    if name == PANEL_PICTURE { return display.panel_picture.clone() }
+    let steps = core.display.steps(display) catch { core.Problem { .. } => return name.clone() }
+    for step in steps { if step.picture == "${core.display.BOX_PICTURE}$name" { return step.picture.clone() } }
+    name.clone()
+}
+
+priv struct Window { shape: str, size: values.Size }
+
+priv fn at_start(log: [core.log.Line]) -> Option<Window> {
+    let loaded = std.text.join(core.logged.settings(log)?, "\n")
+    let .Ok(settings) = (try toml.parse(loaded)) else { return .None }
+    .Some(Window { shape: settings.get_str(SHAPE)?, size: values.Size { width: settings.get_int("width")?, height: settings.get_int("height")? } })
+}
+
+pub fn shown(log: [core.log.Line], display: values.Display, renderer: str) -> Vec<(str, core.record.Shown)> {
+    let out: Vec<(str, core.record.Shown)> = []
+    let .Ok(steps) = (try core.display.steps(display)) else { return out }
+    let .Some(now) = at_start(log) else { return out }
+    out.push((steps[0].picture.clone(), now.shown(renderer)))
+    let next: u64 = 1
+    let is_sent = false
+    for line in log {
+        let command = std.text.strip_prefix(line.text, core.log.PANEL_COMMAND) catch { NotFound { .. } => continue }
+        if next == steps.len() { break }
+        if steps[next].change is .Some(change) && command == core.display.text(change) { is_sent = true }
+        now.follow(command)
+        if is_sent && command == APPLIED {
+            out.push((steps[next].picture.clone(), now.shown(renderer)))
+            next += 1
+            is_sent = false
+        }
+    }
+    out
+}
+
+priv fn Window.follow(mut w: Window, command: str) {
+    let words = command.split("=")
+    if words.len() != 2 { return }
+    if words[0] == SHAPE { w.shape = words[1].clone() }
+    if words[0] == RESOLUTION && (try core.display.size(words[1])) is .Ok(size) { w.size = size }
+}
+
+priv fn Window.shown(w: Window, renderer: str) -> core.record.Shown {
+    core.record.Shown { window: w.size, frame: .None, renderer: renderer.clone(), settings: [values.Setting { key: SHAPE.clone(), value: w.shape.clone() }] }
+}
