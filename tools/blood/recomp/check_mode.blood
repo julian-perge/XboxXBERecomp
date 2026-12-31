@@ -19,7 +19,7 @@ pub struct Options {
     renderer: Option<str>
 }
 
-pub struct Place { pub game: values.Game, pub checkout: str, pub program: str, pub made: core.record.Made, pub stage: Option<host.stage.Stage>, pub folder: str, pub round: host.walker.Round, pub is_of_a_package: bool = false, pub words: Vec<str> = [] }
+pub struct Place { pub game: values.Game, pub checkout: str, pub program: str, pub made: core.record.Made, pub stage: Option<host.stage.Stage>, pub folder: str, pub round: host.walker.Round, pub is_of_a_package: bool = false, pub words: Vec<str> = [], pub run: str = "" }
 
 pub fn check_of(game: values.Game, mode: values.Mode) -> values.Check fails { cli.Usage } {
     let here = values.System.here()
@@ -99,7 +99,7 @@ priv fn in_turn(checkout: str, game: values.Game, check: values.Check, options: 
     if asked.plan is .Proven(pass_of_the_run_before) { return from_the_ledger(pass_of_the_run_before)? }
     let before = asked.now
     let another = another_program(game, check.mode, .here())
-    let place = Place { words: words_of(options, words), ..place(game, check, checkout, options, proof_of(before.made, another))? }
+    let place = Place { words: words_of(options, words), run: "${std.sys.Process.pid()}-${std.sys.Clock.wall().ns}", ..place(game, check, checkout, options, proof_of(before.made, another))? }
     let ran: Result<Ended, core.run.Broken> = try { .Ok(with_a_warm_start(check, place, drive_and_judge(check, place)?)?) } catch {
         core.Problem { why } => .Err(.Problem(why)),
         core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
@@ -156,6 +156,8 @@ priv fn with_a_warm_start(check: values.Check, place: Place, first: Ran) -> Ende
         core.run.Interrupted { signal } => fail core.run.Interrupted { signal },
     }
     recomp.print(second.judged.report.text())?
+    for line in keep_the_cold_failures(second, again.folder)? { recomp.say(line)? }
+    if second.record.why_no_second_start_of(first.record) is .Some(why) { return Ended { report: first.judged.report.with_share("the second start decides nothing: $why"), record: first.record.clone() } }
     recomp.say("--- Both starts together ---")?
     Ended { report: core.judge.after_a_second_start(first.judged, second.judged), record: of_both(first.record, second.record) }
 }
@@ -186,7 +188,7 @@ priv fn why_the_pass_goes(ran: Result<core.Report, core.run.Broken>, another_pro
 priv struct Ran { record: core.record.Record, judged: core.judge.Judged }
 
 priv fn drive_and_judge(check: values.Check, place: Place) -> Ran needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
-    let record = core.record.Record { options: place.words.clone(), ..drive(check, place)? }
+    let record = core.record.Record { options: place.words.clone(), run: if place.run.is_empty() { .None } else { .Some(place.run.clone()) }, ..drive(check, place)? }
     host.evidence.save(place.folder, record)?
     let judged = judged(place.game, record, place.folder)?
     Ran { record, judged }
@@ -217,7 +219,7 @@ priv fn with_its_second_start(game: values.Game, record: core.record.Record, fol
     let kept: Option<core.record.Record> = if host.files.is_folder(below)? { host.evidence.load(below)? } else { .None }
     let .Some(written) = kept else { return first.report.with_share("the folder has no record of a second start, which would decide ${std.text.join(first.waits_for_a_warm_start, ", ")}") }
     let second = as_asked(game, written, words)?
-    if second.mode != record.mode || second.game != record.game || second.system != record.system || second.options != record.options { fail core.Problem { why: "$below holds the record of another run" } }
+    if second.why_no_second_start_of(record) is .Some(why) { fail core.Problem { why: "$below is no second start of this run: $why" } }
     recomp.print(first.report.text())?
     let judged_second = judged(game, second, below)?
     recomp.print(judged_second.report.text())?

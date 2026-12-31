@@ -14,7 +14,7 @@ layer Files(move files: Vec<(str, str)>): core.evidence.Evidence {
 pub const LOG: str = """
     [ 0.1] render thread: XBE_STATE_VERIFY compares each state
     [ 0.2] perf: late frame 3: guest 98.0 ms, present 0.5 ms
-    [ 20.0] perf: per frame 9 draws (9 raw) | 34 shaders 39 psos this second, 0 stand-in draws 0 waits
+    [ 39.5] perf: per frame 9 draws (9 raw) | 34 shaders 39 psos this second, 0 stand-in draws 0 waits
     [ 40.0] perf: late frame 2200: guest 79.5 ms, present 0.5 ms
     """
 
@@ -60,6 +60,7 @@ pub fn start(name: str) -> core.record.Start {
         log: .Some("$name.log")
         calls: .Some([call(0.0, "status", "{\"uptime_s\": 0.0}"), call(30.0, "wait --until no_overlay --frames 600", "{\"frames\": 2, \"matched\": true}")])
         marks: .Some([core.record.Mark { name: "load", log_line: 2, at: 1.0 }, core.record.Mark { name: "closed", log_line: 4, at: 41.0 }, core.record.Mark { name: "end", log_line: 4, at: 42.0 }])
+        stopped: .Some(.Closed(0))
         ..core.record.Start.with_nothing(name)
     }
 }
@@ -101,12 +102,23 @@ const SLOW_AND_WARM: str = "slow-and-warm.log"
 const UNMARKED_CHANGE: str = "unmarked.log"
 const NEW_DRIVER: str = "new-driver.log"
 
-/// The game that `judged` judges, with the four logs of a second start beside the cold one.
+const AS_COLD: str = "as-cold.log"
+const LESS_COLD: str = "less-cold.log"
+const UNCOUNTED: str = "uncounted.log"
+const EARLY_COMPILE: str = "early-compile.log"
+const WITH_WAITS: str = "with-waits.log"
+const WITHOUT_WAITS: str = "without-waits.log"
+const WAITS_WITHOUT_A_COMPILE: str = "waits-without-a-compile.log"
+
+/// The game that `judged` judges, with the logs of a second start beside the cold one.
 priv fn in_game(game: values.Game, starts: Vec<core.record.Start>) -> Judged fails { core.Problem } {
     let warm = LOG.replace("34 shaders", "0 shaders")
     let logs: Vec<(str, str)> = [
         ("first.log", LOG.clone()), (WARM.clone(), warm.replace("79.5", "9.5")), (SLOW_AND_WARM.clone(), warm.clone()), (UNMARKED_CHANGE.clone(), "$LOG\n[ 41.0] a state changed with no mark\n"),
         (NEW_DRIVER.clone(), "$warm\n[ 41.0] vulkan: shader cache in shadercache/ for dxc 1.9, pipeline.bin not read: made by another device or driver\n"),
+        (AS_COLD.clone(), LOG.replace("79.5", "9.5")), (LESS_COLD.clone(), LOG.replace("79.5", "9.5").replace("34 shaders", "33 shaders")), (UNCOUNTED.clone(), LOG.replace("79.5", "9.5").replace(" 34 shaders 39 psos this second,", "")),
+        (EARLY_COMPILE.clone(), LOG.replace("[ 39.5]", "[ 1.0]")), (WITH_WAITS.clone(), LOG.replace(" 0 waits", " 5 waits")), (WITHOUT_WAITS.clone(), LOG.replace(", 0 stand-in draws 0 waits", "")),
+        (WAITS_WITHOUT_A_COMPILE.clone(), warm.replace(" 0 waits", " 5 waits").replace("[ 0.2] perf: late frame 3: guest 98.0 ms, present 0.5 ms", "[ 5.0] perf: per frame 9 draws (9 raw) | 34 shaders 39 psos this second, 0 stand-in draws 0 waits")),
     ]
     provide { Files(logs) } { record(game, record_of(starts))? }
 }
@@ -157,11 +169,71 @@ test "the warm start decides the row that waited, and a failure of the second st
         """
     let slow = after(SLOW_AND_WARM)?
     assert slow.exit_code() == 1 && slow.text().contains("FAIL Game household.play: the second start: frames on time: play: the longest 80.0 ms")
-    let cold_again = after("first.log")?
-    assert cold_again.exit_code() == 1 && cold_again.verdict_line().ends_with("; the second start, 34 shaders compiled, decided household.play)")
     let with_another = after(UNMARKED_CHANGE)?
     assert with_another.exit_code() == 1 && with_another.text().contains("FAIL Game household.marks: the second start: 1 log lines name a change")
     assert after("gone.log")?.exit_code() == 3
+}
+
+test "a second start decides only when it is warmer, and its log says so" {
+    let as_cold = after(AS_COLD)?
+    assert as_cold.exit_code() == 1 && as_cold.text().contains("FAIL Game household.play: the second start is not warmer, so the shader cache does not work: 34 shaders compiled, and in the first start 34 shaders compiled")
+    assert after(LESS_COLD)?.exit_code() == 0 && after(LESS_COLD)?.verdict_line().ends_with("; the second start, 33 shaders compiled, decided household.play)")
+    let uncounted = after(UNCOUNTED)?
+    assert uncounted.exit_code() == 3 && uncounted.text().contains("COULD NOT JUDGE Game household.play: the log of the second start first does not count its shaders")
+    let game = game_with(play_and_marks())
+    assert after_a_second_start(in_game(game, [with_log(NEW_DRIVER)])?, in_game(game, [with_log(WARM)])?).exit_code() == 0
+    assert after_a_second_start(in_game(game, [with_log(NEW_DRIVER)])?, in_game(game, [with_log(NEW_DRIVER)])?).exit_code() == 1
+}
+
+priv fn with_ninja(one: core.record.Start) -> core.record.Start { core.record.Start { disturbed: .Some([core.record.Disturbance { at: 32.0, load: .None, programs: ["ninja"] }]), ..one.clone() } }
+
+priv fn that_crashed(one: core.record.Start) -> core.record.Start { core.record.Start { stopped: .Some(.Crashed("guest trap")), ..one.clone() } }
+
+test "a second start decides only when each of its starts came, ended well and ran alone" {
+    let marks = values.Row { starts: ["companion"], ..criterion("household.marks", .StateMarks) }
+    let game = game_with([criterion("household.play", play(66.7)), marks])
+    let of_no_row = core.record.Start { name: "of no row", ..with_log(WARM) }
+    let companion = core.record.Start { name: "companion", ..with_log(WARM) }
+    let first = in_game(game, [start("first"), companion.clone(), of_no_row.clone()])?
+    assert first.waits_for_a_warm_start == ["household.play"]
+    let whole = with_log(WARM)
+    let cases: Vec<(Vec<core.record.Start>, u8, str)> = [
+        ([whole.clone(), companion.clone(), of_no_row.clone()], 0, "PASS Game household.play: "),
+        ([whole.clone(), of_no_row.clone()], 3, "COULD NOT JUDGE Game household.marks: "),
+        ([whole.clone(), companion.clone()], 3, "COULD NOT JUDGE Game household.play: the second start has no whole start of no row"),
+        ([whole.clone(), with_ninja(companion), of_no_row.clone()], 3, "COULD NOT JUDGE Game household.marks: the second start: a compiler or a game ran beside the measurement: ninja at 32 s"),
+        ([with_ninja(whole), companion.clone(), of_no_row.clone()], 3, "COULD NOT JUDGE Game household.play: "),
+        ([that_crashed(whole), companion.clone(), of_no_row.clone()], 1, "FAIL Game household.play: in the second start, first: the game log reports a crash: guest trap"),
+        ([whole.clone(), companion.clone(), that_crashed(of_no_row)], 1, "FAIL Game household.play: in the second start, of no row: "),
+        ([], 3, "COULD NOT JUDGE Game household.play: "),
+    ]
+    for (starts, exit, line) in cases {
+        let got = after_a_second_start(first, in_game(game, starts)?)
+        assert got.exit_code() == exit && got.text().contains(line)
+    }
+}
+
+priv fn waits_with(row: values.Row, one: core.record.Start) -> bool fails { core.Problem } { in_game(game_with([row.clone()]), [one.clone()])?.waits_for_a_warm_start == [row.id.clone()] }
+
+test "a late frame waits only when shaders were compiled in its second or in the one before it" {
+    assert waits_with(criterion("household.play", play(66.7)), start("first"))? && !waits_with(criterion("household.play", play(66.7)), with_log(EARLY_COMPILE))?
+    assert first_to_fail([criterion("household.play", play(66.7))], [with_log(EARLY_COMPILE)])?.starts_with("household.play does not hold in the start first: ")
+}
+
+test "a wait for a pipeline waits for a warm start, and a log that counts no waits does not" {
+    let waits = criterion("household.waits", .Waits { limit: limit(0.0, .AtMost), borders: borders() })
+    assert waits_with(waits, with_log(WITH_WAITS))?
+    for log in [WITHOUT_WAITS, WAITS_WITHOUT_A_COMPILE] {
+        let got = in_game(game_with([waits.clone()]), [with_log(log)])?
+        assert got.report.exit_code() == 1 && got.waits_for_a_warm_start.is_empty()
+    }
+}
+
+test "a picture that came late waits only when shaders were compiled before it, and a hold of the menu never does" {
+    let in_time = criterion("household.panel", .PictureInTime { picture: "panel", within: limit(2.0, .AtMost) })
+    let at: fn(Option<f64>) -> core.record.Start = { captured_at => core.record.Start { pictures: [core.record.Picture { name: "panel", file: "panel.png", taken_as: .Window, draws: .None, draw_count: .None, shown: .None, seen_after: .Some(2.5), captured_at }], ..start("first") } }
+    assert waits_with(in_time, at(.Some(41.0)))? && !waits_with(in_time, at(.Some(60.0)))? && !waits_with(in_time, at(.None))? && !waits_with(in_time, start("first"))?
+    assert !values.Judge.Speed(.MenuHoldTime(limit(1.0, .AtMost))).is_slowed_by_a_compile()
 }
 
 test "a build passes with 0 only, and one that did not run is not judged" {
@@ -393,7 +465,7 @@ test "a visit that ended before it opened the panel fails for nothing that the p
 const QUICK: str = "quick.log"
 
 priv fn first_to_fail(rows: Vec<values.Row>, starts: Vec<core.record.Start>) -> str fails { core.Problem } {
-    provide { Files([("first.log", LOG.clone()), (QUICK.clone(), LOG.replace("79.5", "9.5")), (SLOW_AND_WARM.clone(), LOG.replace("34 shaders", "0 shaders"))]) } { first_that_fails(game_with(rows), record_of(starts))? ?? "none" }
+    provide { Files([("first.log", LOG.clone()), (QUICK.clone(), LOG.replace("79.5", "9.5")), (SLOW_AND_WARM.clone(), LOG.replace("34 shaders", "0 shaders")), (EARLY_COMPILE.clone(), LOG.replace("[ 39.5]", "[ 1.0]"))]) } { first_that_fails(game_with(rows), record_of(starts))? ?? "none" }
 }
 
 test "the first row of a start that does not hold is named, and one that does not run is none" {

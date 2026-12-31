@@ -229,6 +229,46 @@ test "the rate of the HUD clock is within 5% of the one at the first limit" {
     assert told_with(.HudRate(within(0.05)), urbz(), with_cap(0, still), good_log()) == "60: the HUD clock did not run"
 }
 
+/// Each limit is measured from 100 s on, 100 s apart, and the game compiles shaders at the limit `at`.
+priv fn log_with_a_compile(at: u64) -> str {
+    let lines = good_log().lines()
+    let timed = [lines[i].replace("[ 9.0]", "[ ${(i / LINES_AT_A_LIMIT + 1) * 100 + i % LINES_AT_A_LIMIT}.0]") for i in 0..lines.len()]
+    let begins = (at + 1) * 100
+    let counts: Vec<(u64, u64)> = [(begins + 1, 0), (begins + 2, 66)]
+    for (second, shaders) in counts { timed.push("[ $second.0] perf: per frame 9 draws (9 raw) | $shaders shaders $shaders psos this second") }
+    std.text.join(timed, "\n")
+}
+
+priv fn waits(part: values.SpeedPart, start: core.record.Start, log: str) -> bool fails { core.Problem, core.evidence.Absent } {
+    let lines = core.log.lines(log)
+    holds_without(core.cold.Compiles.of(lines), part, bustin_out(), start, lines)?
+}
+
+/// https://github.com/julian-perge/urbz-recomp/issues/131: one stop at the first limit made all seven fail.
+test "a rate waits for a warm start only when shaders were compiled at its limit, or at the first one that it is compared with" {
+    let slow = core.record.AtCap { hud: .Some(core.record.HudRun { minutes: 28.0, seconds: 40.0, fault: .None }), ..good_caps()[0].clone() }
+    assert waits(.HudRate(within(0.05)), with_cap(0, slow), log_with_a_compile(0))? && !waits(.HudRate(within(0.05)), with_cap(0, slow), log_with_a_compile(4))?
+    let of_the_fourth = core.record.AtCap { hud: slow.hud.clone(), ..good_caps()[4].clone() }
+    assert waits(.HudRate(within(0.05)), with_cap(4, of_the_fourth), log_with_a_compile(4))? && !waits(.HudRate(within(0.05)), with_cap(4, of_the_fourth), log_with_a_compile(2))?
+
+    for (part, right, wrong) in [(values.SpeedPart.CapRate(within(0.01)), "at 144.0 fps", "at 119.8 fps"), (.GameSpeed(within(0.03)), "0.990 game seconds per second at 144.0", "0.600 game seconds per second at 144.0")] {
+        assert waits(part, good_start(), log_with_a_compile(3).replace(right, wrong))? && !waits(part, good_start(), log_with_a_compile(5).replace(right, wrong))?
+    }
+    let without_the_fourth = std.text.join([line.clone() for line in log_with_a_compile(3).lines() if !line.contains("at 144.0 fps")], "\n")
+    assert !waits(.CapRate(within(0.01)), good_start(), without_the_fourth)?
+
+    let silent = core.record.AtCap { sound: .Some(ticks(30.0)), ..good_caps()[2].clone() }
+    assert waits(.SoundRate(within(0.05)), with_cap(2, silent), log_with_a_compile(2))? && !waits(.SoundRate(within(0.05)), with_cap(2, silent), log_with_a_compile(6))?
+}
+
+test "the camera of the trip waits for a warm start only when shaders were compiled during one of its shots" {
+    let status = core.record.Call { at: 0.0, took: 0.0, words: ["status"], reply: "{\"uptime_s\": 101.0}", is_answer: true }
+    let slow = core.record.Trip { shots: [core.record.ShotsAtCap { setting: 60, shots: shots(30.0) }, core.record.ShotsAtCap { setting: 240, shots: shots(63.0) }], ..good_trip() }
+    let start = core.record.Start { calls: .Some([status]), ..with_trip(slow) }
+    assert waits(.TripCamera(within(0.05)), start, log_with_a_compile(0))? && !waits(.TripCamera(within(0.05)), start, log_with_a_compile(1))?
+    assert !waits(.TripCamera(within(0.05)), core.record.Start { calls: .None, ..start }, log_with_a_compile(0))?
+}
+
 test "the HUD clock runs for the whole time at each limit" {
     let short = core.record.AtCap { hud: .Some(core.record.HudRun { minutes: 31.0, seconds: 39.9, fault: .None }), ..good_caps()[2].clone() }
     assert told_with(.HudClockRuns, urbz(), with_cap(2, short), good_log()) == "120: the HUD clock ran 31 minutes in 39.9 s, and the check needs 40 s"
