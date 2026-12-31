@@ -31,7 +31,29 @@ test "the app can read none of the folders that exist, and one must exist" {
     assert (try judge_hidden(record_with(.None, .None), FOLDERS)) == .Err(core.evidence.Absent { field: "the folders that are hidden from the app" })
 }
 
-const TWO_CHECKS: Vec<str> = ["wait 10", "expect page home", "shot a", "expect play on"]
+priv fn skin(files: Option<Vec<str>>) -> str {
+    let got = judge_skin(core.record.Build { exit: .None, xbe_sha1: .None, program: .None, launcher_files: files.clone() }, [".rcss", ".txt"]) catch { core.evidence.Absent { field } => return "absent: $field" }
+    if got is .Pass(_) { "pass" } else { got.text() }
+}
+
+test "the launcher folder has its style sheet and no picture" {
+    assert skin(.Some(["skin.rcss", "fonts/LICENSE.TXT"])) == "pass" && skin(.Some([])) == "the repository has no launcher/skin.rcss" && skin(.Some(["a.rcss"])) == "the repository has no launcher/skin.rcss"
+    assert skin(.Some(["skin.rcss", "logo.png", "README"])) == "launcher/ holds other files than .rcss, .txt: logo.png, README" && skin(.None) == "absent: the files of the launcher folder"
+}
+
+priv fn disc(text: str) -> str {
+    let start = core.record.Start { stage: .Some(core.record.Staged { folder: "C:\\a\\stage", has_library: .None }), saved_settings: .Some([core.record.SavedSettings { when: "play", text: text.clone() }]), ..core.record.Start.with_nothing("first") }
+    let got = judge_disc(start, "play") catch { core.evidence.Absent { field } => return "absent: $field" }
+    if got is .Pass(_) { "pass" } else { got.text() }
+}
+
+test "the saved disc is the folder with the game files in the stage" {
+    assert disc("disc = 'c:\\a\\stage\\assets'") == "pass" && disc("disc = 'C:/a/stage/assets/'") == "pass"
+    assert disc("disc = 'C:\\a\\assets'") == "the disc in settings.toml is C:\\a\\assets, and not the folder assets of the stage" && disc("fps_cap = 1") == "settings.toml names no disc" && disc("disc =") == "settings.toml cannot be read"
+    assert (try judge_disc(core.record.Start.with_nothing("first"), "play")) == .Err(core.evidence.Absent { field: "the stage" })
+}
+
+const TWO_CHECKS: Vec<str> =["wait 10", "expect page home", "shot a", "expect play on"]
 const LOG: str = """
     [ 0.1] launcher-script: 4 commands from a file
     [ 0.2] launcher-script: expect page home

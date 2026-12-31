@@ -1,0 +1,95 @@
+namespace core.perf
+
+priv layer OnePicture(move light: u8): core.evidence.Evidence {
+    fn names() -> Vec<str> { [] }
+    fn text(file: str) -> str fails { core.evidence.Absent } { fail core.evidence.Absent { field: file.clone() } }
+    fn picture(file: str) -> image.Image fails { core.evidence.Absent } {
+        if file != "end.png" { fail core.evidence.Absent { field: file.clone() } }
+        image.Image { w: 40, h: 30, pixels: Vec.filled(4800, light) }
+    }
+}
+
+priv fn limit(value: f64, direction: values.Direction) -> values.Limit { values.Limit { value, direction, accepted: .NotAccepted, limits: "a" } }
+
+priv fn second(at: str, draws: u64, made: u64) -> str {
+    std.text.join([
+        "[ $at] perf: 60.0 fps 16.67 ms/frame | host 0.53 (draw 0.50: assemble 0.00 bind 0.29 [check 0.00, upload 0.29] compile 0.00; clear 0.00 copy 0.00 sync 0.00 present 0.22 [swap 0.02 wait 0.00]) other 16.14"
+        "[ $at] perf: title thread per frame: recording 0.20 ms (state 0.10), waiting 1.44 ms (0.0 waits: read-back 0.00, next frame 0.00) | read-backs waited for: 0.0 lock"
+        "[ $at] perf: per frame $draws draws ($draws raw) 40k verts 2.1 MB upload 0.0 overflow | 0 shaders $made psos this second\n"
+    ], "\n")
+}
+
+const CAPTURE: str = "[ 9.0] vulkan: frame captured to /a/cap/1\n"
+const LOG: str = "$CAPTURE${second("10.0", 5, 9)}${second("11.0", 5, 9)}${second("12.0", 1000, 0)}${second("13.0", 1010, 0)}${second("14.0", 1020, 0)}${second("15.0", 5, 9)}"
+
+const END: core.record.Picture = core.record.Picture { name: "end", file: "end.png", taken_as: .Capture, draws: .None, draw_count: .Some(1000), shown: .None, captured_at: .Some(14.1) }
+const START: core.record.Start = core.record.Start { pictures: [END], measured: .Some(core.record.Measured { first_second: 2, last_press_at: .Some(11.9) }), ..core.record.Start.with_nothing("first") }
+
+priv struct Seen { log: str = LOG, options: Vec<str> = [], start: core.record.Start = START, light: u8 = 100 }
+
+priv fn told(part: values.PerfPart, seen: Seen) -> str {
+    let visit = values.Visit { settings: "", switches: [], acts: [.Cursor, .MeasureSeconds { stretch: values.Stretch { settle: 5, seconds: 3 }, picture: "end" }] }
+    let check = values.Check { mode: .Perf, rows: [], visit: .Some(visit) }
+    let game = values.Game {
+        program: "Game", title: "", repo: "", app: values.App { name: "", identifier: "" }, xbe: values.Xbe { sha1: "", also_accepted: [] }, env_prefix: "",
+        modes: values.PerSystem { macos: [], windows: [], linux: [] }, walks_per_round: values.PerSystem { macos: .None, windows: .None, linux: .None }, limits: [], places: [],
+    }
+    let record = core.record.Record { version: core.record.VERSION, writer: .Driver, mode: .Perf, system: .Windows, game: "Game", options: seen.options.clone(), made: .None, build: .None, starts: [seen.start.clone()] }
+    let input = core.judge.Input { game, check, run: core.judge.run(), record, start: seen.start.clone(), log: .None }
+    let light = seen.light
+    provide { OnePicture(light) } {
+        let got = judge(part, input, core.log.lines(seen.log)) catch { core.evidence.Absent { field } => return "absent: $field", core.Problem { why } => return why.clone() }
+        "${if got is .Pass(_) { "pass" } else { "fail" }}: ${got.text()}"
+    }
+}
+
+test "each measured second has the draws of the scene, and they hold" {
+    assert told(.LeastDraws(limit(1000.0, .AtLeast)), Seen {}) == "pass: 1000 draws (at least 1000) in the lowest of 3 seconds"
+    assert told(.LeastDraws(limit(1001.0, .AtLeast)), Seen {}) == "fail: a measured second has 1000 draws (at least 1001), so it does not show the scene"
+    assert told(.DrawsHold(limit(0.02, .AtMost)), Seen {}) == "pass: 1000 to 1020 draws in 3 seconds, change 2.00 % (at most 2 %)"
+    assert told(.DrawsHold(limit(0.019, .AtMost)), Seen {}).starts_with("fail: the scene did not hold still: 1000 to 1020 draws")
+    assert told(.DrawsHold(limit(0.02, .AtMost)), Seen { log: LOG.replace("frame 1000 draws", "frame 0 draws") }).starts_with("fail: ")
+}
+
+test "the median of the draws is near the wanted number" {
+    let wanted = values.PerfPart.DrawsWanted { off: limit(0.01, .AtMost) }
+    assert told(wanted, Seen { options: ["--draws", "1020"] }) == "pass: a median of 1010 draws, 0.98 % (at most 1 %) off the 1020"
+    assert told(wanted, Seen { options: ["--draws", "1021"] }) == "fail: a median of 1010 draws, not 1021: 1.08 % (at most 1 %)"
+    assert told(wanted, Seen { options: ["--draws", "0"] }) == "fail: --draws 0 names no scene" && told(wanted, Seen {}) == "absent: the number behind --draws"
+}
+
+test "no shader is built and no capture is taken in the measured seconds" {
+    assert told(.NoShaderBuilt, Seen {}) == "pass: no shader and no pipeline built in 3 measured seconds"
+    assert told(.NoShaderBuilt, Seen { options: ["--seconds", "4"] }) == "fail: the game built 9 shaders or pipelines in the measured seconds"
+    assert told(.NoCapture, Seen {}) == "pass: 1 captures, and none in the 3 measured seconds"
+    for (at, is_right) in [("10.4", true), ("10.5", false), ("14.0", false), ("14.1", true)] { assert told(.NoCapture, Seen { log: LOG.replace("[ 9.0]", "[ $at]") }).starts_with("pass") == is_right }
+}
+
+test "the walk is over before the first measured second" {
+    let pressed: fn(Option<f64>) -> str = { at => told(.WalkDoneFirst, Seen { start: core.record.Start { measured: .Some(core.record.Measured { first_second: 2, last_press_at: at }), ..START } }) }
+    assert pressed(.Some(11.9)) == "pass: the last press at 11.9 s, the first measured second at 12.0 s"
+    assert pressed(.Some(12.0)) == "fail: the walk still pressed a button at 12.0 s, and the measured seconds begin at 12.0 s"
+    assert pressed(.None) == "absent: the time of the last press of the walk"
+}
+
+const RULE: values.PictureRule = .EveryPixel { lit: limit(0.5, .AtLeast), luma: limit(20.0, .AtLeast), colours: limit(1.0, .AtLeast) }
+
+priv fn end(picture: core.record.Picture, light: u8, screen: Option<str>) -> str {
+    told(.EndFrame { picture: "end", rule: RULE, least: limit(1000.0, .AtLeast), screen: screen.clone() }, Seen { light, start: core.record.Start { pictures: [picture.clone()], ..START } })
+}
+
+test "the last frame was captured behind the measured seconds, and it shows the scene" {
+    assert end(END, 100, .None) == "pass: captured at 14.1 s, 0.1 s behind the last second: lit 1.00 (at least 0.50), mean luma 100.0 (at least 20), 1 colours (at least 1), 1000 draws (at least 1000)"
+    assert end(core.record.Picture { captured_at: .Some(14.0), ..END }, 100, .None) == "fail: `end` was captured at 14.0 s, before the end of the measured seconds at 14.0 s"
+    assert end(core.record.Picture { captured_at: .None, ..END }, 100, .None) == "absent: the time at which `end` was captured"
+    assert end(core.record.Picture { draw_count: .Some(999), ..END }, 100, .None) == "fail: 999 draws (at least 1000)" && end(core.record.Picture { draw_count: .None, ..END }, 100, .None) == "absent: the draws of `end`"
+    assert end(END, 0, .None).starts_with("fail: black frame") && end(END, 100, .Some("dialogue")).starts_with("fail: `end` shows ")
+}
+
+test "seconds that nobody measured, or that the log does not have, cannot be judged" {
+    assert told(.NoShaderBuilt, Seen { start: core.record.Start { measured: .None, ..START } }) == "absent: the measured seconds"
+    assert told(.NoShaderBuilt, Seen { options: ["--seconds", "5"] }) == "absent: log of 5 measured seconds: it has 6 seconds, and the first measured one is number 3"
+    assert told(.NoShaderBuilt, Seen { options: ["--seconds", "0"] }).starts_with("absent: ")
+    let stretch = with_options(values.Stretch { settle: 5, seconds: 30 }, ["--settle", "7"])
+    assert stretch.settle == 7 && stretch.seconds == 30
+}

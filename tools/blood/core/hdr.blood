@@ -1,0 +1,119 @@
+namespace core.hdr
+
+const ROW: str = "HDR"
+const APPLIED: str = "${core.log.PANEL_COMMAND}apply"
+const NEAR_THE_MEDIAN: f64 = 20.0
+const DARK_LUMA: f64 = 100.0
+const GREY_SPREAD: f64 = 40.0
+
+pub fn of(check: values.Check) -> values.Hdr fails { core.Problem } {
+    for act in check.acts() { if act is .HdrRows(hdr) { return hdr.clone() } }
+    fail core.Problem { why: "the mode ${check.mode.name()} changes no HDR rows" }
+}
+
+pub fn steps(hdr: values.Hdr, display: core.record.HdrDisplay) -> Vec<values.HdrStep> { if display.is_there { hdr.on_hdr_display.clone() } else { hdr.on_sdr_display.clone() } }
+
+pub fn judge_window(display: core.record.HdrDisplay) -> core.Verdict {
+    if display.has_window { core.Verdict.passed(1).saw("the window is on a display that Windows runs in HDR") } else { .Fail("the window of the game is not on the display that Windows runs in HDR") }
+}
+
+priv struct Part { step: values.HdrStep, from_line: u64, to_line: u64 }
+
+priv fn Part.name(p: Part) -> str { if p.step.commands.is_empty() { "the start" } else { std.text.join(p.step.commands, ", ") } }
+
+priv fn is_sent(log: [core.log.Line], at: u64, commands: Vec<str>) -> bool {
+    for i in 0..commands.len() { if at + i >= log.len() || log[at + i].text.trim() != "${core.log.PANEL_COMMAND}${commands[i]}" { return false } }
+    true
+}
+
+priv fn parts(steps: Vec<values.HdrStep>, log: [core.log.Line]) -> Vec<Part> fails { core.evidence.Absent } {
+    let out: Vec<Part> = []
+    let from: u64 = 0
+    for step in steps {
+        if !step.commands.is_empty() {
+            let wanted = step.commands.clone()
+            wanted.push("apply")
+            while from < log.len() && !is_sent(log, from, wanted) { from += 1 }
+            if from == log.len() { fail core.evidence.Absent { field: "panel commands ${std.text.join(step.commands, ", ")} in the log" } }
+        }
+        if !out.is_empty() { let last = out.len() - 1; out[last].to_line = from }
+        out.push(Part { step: step.clone(), from_line: from, to_line: log.len() })
+    }
+    out
+}
+
+pub fn judge_logged(steps: Vec<values.HdrStep>, log: [core.log.Line], within: values.Limit) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let shown: Vec<str> = []
+    for part in parts(steps, log)? {
+        let mine = log[part.from_line..part.to_line]
+        let .Some(at) = core.run.line_with(mine, 0, part.step.logged)? else { return .Fail("after ${part.name()} the log has no line `${part.step.logged}`") }
+        let line = mine[at].text.trim()
+        if part.step.commands.is_empty() { shown.push(line); continue }
+        let applied = [core.logged.time_of(one)? for one in mine if one.text.trim() == APPLIED]
+        let time = core.measured.one(core.logged.time_of(mine[at])? - applied[0], .Seconds, [within.clone()])
+        if !time.holds() { return .Fail("after ${part.name()} the line `$line` came after ${time.text}") }
+        shown.push("${part.name()}: $line, ${time.text}")
+    }
+    core.Verdict.passed(shown.len()).saw(std.text.join(shown, "; "))
+}
+
+pub fn judge_says(steps: Vec<values.HdrStep>, log: [core.log.Line]) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let shown: Vec<str> = []
+    for part in parts(steps, log)? {
+        if part.step.picture.is_none() { continue }
+        let said = core.display.said(log[part.from_line..part.to_line], ROW)
+        if said.is_empty() { return .Fail("after ${part.name()} the log does not say what the HDR row says") }
+        if !core.display.is_whole(said[0], part.step.says)? { return .Fail("after ${part.name()} the HDR row says `${said[0]}`, expected `${part.step.says}`") }
+        shown.push("${part.name()}: ${said[0]}")
+    }
+    core.Verdict.passed(shown.len()).saw(std.text.join(shown, "; "))
+}
+
+@derive(Copy)
+priv struct Middle { red: f64, green: f64, blue: f64, one_colour: f64 }
+
+priv fn median(counts: [u64], all: u64) -> f64 {
+    let (low, high) = ((all - 1) / 2, all / 2)
+    let (seen, first): (u64, Option<u64>) = (0, .None)
+    for value in 0..counts.len() {
+        seen += counts[value]
+        if first.is_none() && seen > low { first = .Some(value) }
+        if seen > high { return ((first ?? value) + value).to_f64() / 2.0 }
+    }
+    0.0
+}
+
+priv fn middle(picture: view image.Image) -> Option<Middle> {
+    let (width, height) = (picture.w.to_f64(), picture.h.to_f64())
+    let (left, right, top, bottom) = ((width * 0.4).to_u64(), (width * 0.6).to_u64(), (height * 0.3).to_u64(), (height * 0.7).to_u64())
+    let all = (right - left) * (bottom - top)
+    if all == 0 { return .None }
+    let p = picture.pixels.view_of()
+    let counts: Vec<Vec<u64>> = [Vec.filled(256, 0), Vec.filled(256, 0), Vec.filled(256, 0)]
+    for y in top..bottom { for x in left..right { for channel in 0..3 { counts[channel][p[4 * (y * picture.w.to_u64() + x) + channel].to_u64()] += 1 } } }
+    let medians = [median(counts[0], all), median(counts[1], all), median(counts[2], all)]
+    let near: u64 = 0
+    for y in top..bottom {
+        for x in left..right {
+            let is_near = true
+            for channel in 0..3 { if std.f64.abs(p[4 * (y * picture.w.to_u64() + x) + channel].to_f64() - medians[channel]) > NEAR_THE_MEDIAN { is_near = false } }
+            if is_near { near += 1 }
+        }
+    }
+    .Some(Middle { red: medians[0], green: medians[1], blue: medians[2], one_colour: near.to_f64() / all.to_f64() })
+}
+
+priv fn Middle.is_dark(m: Middle) -> bool {
+    let (most, least) = (std.num.max(m.red, std.num.max(m.green, m.blue)), std.num.min(m.red, std.num.min(m.green, m.blue)))
+    let luma = m.red * 0.299 + m.green * 0.587 + m.blue * 0.114
+    luma < DARK_LUMA && most - least <= GREY_SPREAD
+}
+
+pub fn judge_panel(name: str, picture: view image.Image, one_colour: values.Limit, is_open: bool) -> core.Verdict {
+    let .Some(seen) = middle(picture) else { return .Fail("the picture `$name` has no pixels") }
+    let share = core.measured.one(seen.one_colour, .Number(2), [one_colour.clone()])
+    let colour = "median ${values.number_text(seen.red)}, ${values.number_text(seen.green)}, ${values.number_text(seen.blue)}"
+    let text = "`$name`: one colour in ${share.text} of the middle, $colour${if seen.is_dark() { "" } else { ", which is not the dark grey of the panel" }}"
+    let shows = seen.is_dark() && share.holds()
+    if shows == is_open { core.Verdict.passed(1).saw(text) } else { .Fail("${if is_open { "the window does not show the settings panel" } else { "the window looks like the settings panel before it opened" }}: $text") }
+}

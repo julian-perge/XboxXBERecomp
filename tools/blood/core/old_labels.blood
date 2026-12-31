@@ -1,0 +1,128 @@
+/// The runs of `perf` and `ab`, which the old checks kept under a label: `ab-<label>.log`, `ab-<label>.json` and pictures.
+namespace core.old_labels
+
+const LOG: str = ".log"
+const JSON: str = ".json"
+const TURNED: str = "perf: from here XBE_NO_STATE_DIRTY is "
+
+@derive(std.Json)
+priv struct KeptWindow { code: str }
+
+@derive(std.Json)
+priv struct Kept {
+    seconds: u64
+    uncapped: bool
+    label: Option<str>
+    renderer: Option<str>
+    settle: Option<u64>
+    first_second: Option<u64>
+    paused: Option<bool>
+    switches: Option<Vec<str>>
+    reference_draws: Option<u64>
+    windows: Option<Vec<KeptWindow>>
+}
+
+pub struct Run { pub options: Vec<str>, pub first_second: Option<u64> }
+
+pub fn has_labels(mode: values.Mode) -> bool { mode is .Ab | .Perf }
+
+priv fn file_name(path: str) -> str {
+    let at = std.text.rfind(path, "/") catch { NotFound { .. } => return path.clone() }
+    path[at + 1..].clone()
+}
+
+priv fn stem(path: str, ending: str) -> str { std.text.strip_suffix(file_name(path), ending) ?? file_name(path) }
+
+/// The log that names the kept captures, because the stage belongs to the last run. Without captures it is the last log.
+pub fn chosen(logs: Vec<str>, folders: Vec<str>) -> u64 needs { core.evidence.Evidence } {
+    for i in 0..logs.len() {
+        let text = core.evidence.Evidence.text(logs[i]) catch { core.evidence.Absent { .. } => continue }
+        if !core.old_captures.shots(folders, core.log.lines(text)).is_empty() { return i }
+    }
+    logs.len() - 1
+}
+
+/// The names without the files of the other labels.
+pub fn of_the_run(names: Vec<str>, mode: values.Mode, log: str) -> Vec<str> {
+    let mine = stem(log, LOG)
+    let runs = [stem(path, JSON) for path in names if file_name(path).starts_with("${mode.name()}-") && path.ends_with(JSON)]
+    [path.clone() for path in names if (owner(file_name(path), runs) ?? mine) == mine]
+}
+
+priv fn owner(file: str, runs: Vec<str>) -> Option<str> {
+    let out: Option<str> = .None
+    for run in runs { if (file.starts_with("$run.") || file.starts_with("$run-")) && run.len() > (out ?? "").len() { out = .Some(run.clone()) } }
+    out
+}
+
+priv fn kept(path: str) -> Option<Kept> needs { core.evidence.Evidence } {
+    let text = core.evidence.Evidence.text(path) catch { core.evidence.Absent { .. } => return .None }
+    (try std.json.decode<Kept>(text)).ok()
+}
+
+/// The second measurement of a run has a JSON file and pictures of its own, and no log.
+priv fn label_without_a_log(names: Vec<str>, mode: values.Mode, first: Kept) -> Option<str> needs { core.evidence.Evidence } {
+    let logs = [stem(path, LOG) for path in names if path.ends_with(LOG)]
+    for path in names {
+        if !file_name(path).starts_with("${mode.name()}-") || !path.ends_with(JSON) || logs.contains(stem(path, JSON)) { continue }
+        if kept(path) is .Some(other) && other.uncapped && !first.uncapped && other.renderer.is_some() && other.renderer == first.renderer { return other.label.clone() }
+    }
+    .None
+}
+
+pub fn run(names: Vec<str>, mode: values.Mode, log: str) -> Run needs { core.evidence.Evidence } {
+    let out: Vec<str> = []
+    for path in names {
+        if file_name(path) != "${stem(log, LOG)}$JSON" { continue }
+        let .Some(one) = kept(path) else { continue }
+        out.append_move([core.ab.SECONDS.clone(), "${one.seconds}"])
+        if one.windows is .Some(windows) { out.append_move([core.ab.WINDOWS.clone(), "${windows.len() / core.ab.TURNS_OF_A_WINDOW}"]) }
+        if one.uncapped { out.push(core.ab.UNCAPPED.clone()) }
+        if one.paused == .Some(true) { out.push(core.ab.STILL.clone()) }
+        if one.settle is .Some(settle) { out.append_move([core.perf.SETTLE.clone(), "$settle"]) }
+        if one.renderer is .Some(renderer) {
+            out.append_move([values.RENDERER_OPTION.clone(), renderer.clone()])
+            if one.label is .Some(label) { out.append_move([core.perf.LABEL.clone(), label.clone()]) }
+        }
+        for name in one.switches ?? [] { out.append_move([core.ab.SWITCH.clone(), name.clone()]) }
+        if one.reference_draws is .Some(draws) { out.append_move([core.ab.WANTED_DRAWS.clone(), "$draws"]) }
+        if label_without_a_log(names, mode, one) is .Some(label) { out.append_move([core.ab.THEN_UNCAPPED.clone(), label.clone()]) }
+        return Run { options: out, first_second: one.first_second }
+    }
+    Run { options: out, first_second: .None }
+}
+
+pub fn picture_name(stem: str) -> str {
+    for (ending, name) in [("-walk", "walk"), ("-city", "city")] { if stem.ends_with(ending) { return name.clone() } }
+    if (try std.text.find(stem, "-frame-")) is .Ok(at) { return "${core.ab.FRAMES}${stem[at + "-frame-".len()..]}" }
+    if stem.starts_with("perf-") { "end" } else { stem.clone() }
+}
+
+pub struct Frame { pub name: str, pub shot: core.old_captures.Shot }
+
+priv fn last_between(shots: Vec<core.old_captures.Shot>, after: f64, until: f64) -> Option<core.old_captures.Shot> {
+    let out: Option<core.old_captures.Shot> = .None
+    for shot in shots { if shot.at > after && shot.at <= until { out = .Some(shot.clone()) } }
+    out
+}
+
+/// The capture before the first turn, and the last one before the end of each turn.
+pub fn frames(shots: Vec<core.old_captures.Shot>, log: [core.log.Line]) -> Vec<Frame> {
+    let (capped, uncapped): (Vec<f64>, Vec<f64>) = ([], [])
+    let off: Option<f64> = .None
+    for line in log {
+        let .Some(at) = line.at else { continue }
+        if line.text == core.ab.UNCAPPED_LINE { off = .Some(at) }
+        if line.text.starts_with(TURNED) { if off.is_some() { uncapped.push(at) } else { capped.push(at) } }
+    }
+    let out: Vec<Frame> = []
+    if capped.is_empty() { return out }
+    if last_between(shots, -1.0, capped[0]) is .Some(shot) { out.push(Frame { name: "${core.ab.FRAMES}0", shot: shot.clone() }) }
+    for (turns, prefix, end) in [(capped, core.ab.FRAMES, off ?? std.f64.INFINITY), (uncapped, core.ab.UNCAPPED_FRAMES, std.f64.INFINITY)] {
+        for i in 0..turns.len() {
+            let until = turns.get_cloned(i + 1) ?? end
+            if last_between(shots, turns[i], until) is .Some(shot) { out.push(Frame { name: "$prefix${i + 1}", shot: shot.clone() }) }
+        }
+    }
+    out
+}

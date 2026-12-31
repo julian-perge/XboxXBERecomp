@@ -35,8 +35,32 @@ priv fn shown(fact: values.FileFact, seen: core.record.FilesSeen) -> str {
     }
 }
 
+priv fn files_at(start: core.record.Start, when: str) -> core.record.FilesSeen fails { core.evidence.Absent } {
+    only([one.clone() for one in core.record.needed(start.files, "the files of the stage")? if one.when == when], "look at the files of the stage $when")?
+}
+
+pub fn judge_each_compiled(start: core.record.Start, when: str, log: [core.log.Line]) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let seen = files_at(start, when)?
+    let .Some(count) = files_to_compile(log)? else { return .Fail("the log does not say how many files the game compiles") }
+    if count == 0 { return .Fail("the game compiles no file") }
+    if seen.objects == count { core.Verdict.passed(count).saw("${seen.objects} compiled files of $count") } else { .Fail("$when there are ${seen.objects} compiled files of $count") }
+}
+
+pub fn judge_library_since(is: values.LibrarySince, when: str, now: core.record.Start, before: core.record.Start) -> core.Verdict fails { core.evidence.Absent } {
+    let (new, old) = (files_at(now, when)?, files_at(before, when)?)
+    let time = "the time of the library"
+    let stamp = "the stamp of the library"
+    let has_new_time = core.record.needed(new.library_time, time)? != core.record.needed(old.library_time, time)?
+    let has_new_stamp = core.record.needed(new.stamp, stamp)? != core.record.needed(old.stamp, stamp)?
+    match is {
+        .Same => if has_new_time || has_new_stamp { .Fail("the library is another one than in the start `${before.name}`") } else { core.Verdict.passed(1).saw("the library of the start `${before.name}`") },
+        .Newer => if has_new_time { core.Verdict.passed(1).saw("a newer library than in the start `${before.name}`") } else { .Fail("the library is still the one of the start `${before.name}`") },
+        .NewerWithANewStamp => if has_new_time && has_new_stamp { core.Verdict.passed(2).saw("a newer library than in the start `${before.name}`, with a new stamp") } else { .Fail("the ${if has_new_time { "stamp" } else { "library" }} is still the one of the start `${before.name}`") },
+    }
+}
+
 pub fn judge_files(start: core.record.Start, when: str, facts: Vec<values.FileFact>) -> core.Verdict fails { core.evidence.Absent } {
-    let seen = only([one.clone() for one in core.record.needed(start.files, "the files of the stage")? if one.when == when], "look at the files of the stage $when")?
+    let seen = files_at(start, when)?
     let wrong: Vec<str> = []
     for fact in facts { if why_not(fact, seen) is .Some(why) { wrong.push(why) } }
     if !wrong.is_empty() { return .Fail("$when: ${std.text.join(wrong, ", and ")}") }

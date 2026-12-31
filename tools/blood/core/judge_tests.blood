@@ -167,6 +167,42 @@ test "a criterion of an option is judged only in a run that had it, or that did 
         provide { Files([("first.log", LOG.clone())]) } { let got = record(game_with(rows), with) catch { core.Problem { why } => return [why] }; [one.word.clone() for one in got.report.record().outcomes] }
     }
     assert words([], rows) == ["NOT RUN", "PASS", "NOT RUN"] && words(["--still"], rows) == ["PASS", "NOT RUN", "FAIL"]
+    let both: Vec<values.Row> = [values.Row { may_skip: .Some(.OptionNotGiven("--still --draws")), ..criterion("household.both", .OnlyWith { option: "--still --draws", of: marks.to_vec() }) }]
+    assert words(["--still"], both) == ["NOT RUN"] && words(["--draws", "9"], both) == ["NOT RUN"] && words(["--draws", "9", "--still"], both) == ["PASS"]
+}
+
+priv fn parts(first: values.Judge, second: values.Judge) -> values.Row {
+    values.Row { starts: ["first", "second"], ..criterion("household.both", .All([.InStart { start: "first", of: [first.clone()] }, .InStart { start: "second", of: [second.clone()] }])) }
+}
+
+test "a part of one start is judged in that start only" {
+    let nothing = values.Judge.Logged(values.LogLine { pattern: "nothing" })
+    let starts: Vec<core.record.Start> = [start("first"), start("second")]
+    assert outcomes(judged([parts(.StateMarks, .StateMarks)], starts)?)[0].starts_with("PASS household.both: start first: ")
+    assert outcomes(judged([parts(nothing, .StateMarks)], starts)?) == ["FAIL household.both: start first: the log has no line `nothing`"] && outcomes(judged([parts(.StateMarks, nothing)], starts)?) == ["FAIL household.both: start second: the log has no line `nothing`"]
+    assert outcomes(judged([values.Row { starts: ["second"], ..criterion("household.one", .InStart { start: "first", of: [.StateMarks] }) }], starts)?) == ["FAIL household.one: it compared nothing"]
+}
+
+test "a row of an HDR display is not run on another one, and a row of an SDR display not on an HDR one" {
+    let rows: Vec<values.Row> = [
+        values.Row { may_skip: .Some(.NoHdrDisplay), ..criterion("household.hdr", .OnHdrDisplay([.WindowOnHdrDisplay])) }, values.Row { may_skip: .Some(.HasHdrDisplay), ..criterion("household.sdr", .OnSdrDisplay([.StateMarks])) },
+    ]
+    let on: fn(bool, bool) -> core.record.Start = { is_there, has_window => core.record.Start { hdr_display: .Some(core.record.HdrDisplay { is_there, has_window }), ..start("first") } }
+    let hdr = outcomes(judged(rows, [on(true, true)])?)
+    assert hdr[0].starts_with("PASS household.hdr: ") && hdr[1] == "NOT RUN household.sdr: a display of this computer runs in HDR"
+    assert outcomes(judged(rows, [on(true, false)])?)[0].starts_with("FAIL household.hdr: ")
+    let sdr = outcomes(judged(rows, [on(false, false)])?)
+    assert sdr[0] == "NOT RUN household.hdr: no display of this computer runs in HDR" && sdr[1].starts_with("PASS household.sdr: ")
+    assert outcomes(judged(rows, [start("first")])?) == ["COULD NOT JUDGE household.hdr: the record has no look at the displays", "COULD NOT JUDGE household.sdr: the record has no look at the displays"]
+}
+
+test "the window has both icons, and the frame limit goes off in time" {
+    let rows: Vec<values.Row> = [criterion("household.icons", .WindowIcons), criterion("household.uncapped", .UncappedInTime(limit(10.0, .AtMost)))]
+    let seen: fn(bool, bool, f64) -> core.record.Start = { has_small, has_big, after => core.record.Start { icons: .Some(core.record.IconsSeen { has_small, has_big }), uncapped_after: .Some(after), ..start("first") } }
+    assert outcomes(judged(rows, [seen(true, true, 10.0)])?) == ["PASS household.icons: a small and a big icon", "PASS household.uncapped: 10.00 s (at most 10 s)"]
+    assert outcomes(judged(rows, [seen(true, false, 10.1)])?) == ["FAIL household.icons: the window has no big icon", "FAIL household.uncapped: the frame limit was off after 10.10 s (at most 10 s)"]
+    assert outcomes(judged(rows, [seen(false, true, 0.0)])?)[0] == "FAIL household.icons: the window has no small icon"
+    assert outcomes(judged(rows, [start("first")])?) == ["COULD NOT JUDGE household.icons: the record has no look at the icons of the window", "COULD NOT JUDGE household.uncapped: the record has no time until the frame limit was off"]
 }
 
 test "the seconds in the scene, the saved game and the files of another start" {

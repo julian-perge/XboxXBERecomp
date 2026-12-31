@@ -5,6 +5,7 @@ const FOLDER: str = "display/"
 const PANEL_PICTURE: str = "02-panel"
 const SHAPE: str = "aspect_ratio"
 const RESOLUTION: str = "resolution"
+const SWAP_CHAIN: str = ": swap chain "
 
 pub fn display_in(acts: Vec<values.Act>) -> Option<values.Display> {
     for act in acts { if act is .DisplayRows(display) { return .Some(display.clone()) } }
@@ -35,6 +36,7 @@ pub fn shown(log: [core.log.Line], display: values.Display, renderer: str) -> Ve
     let next: u64 = 1
     let is_sent = false
     for line in log {
+        if steps[next - 1].fills_the_display && size_of_swap_chain(line.text) is .Some(size) { out[next - 1].1.window = size }
         let command = std.text.strip_prefix(line.text, core.log.PANEL_COMMAND) catch { NotFound { .. } => continue }
         if next == steps.len() { break }
         if steps[next].change is .Some(change) && command == core.display.text(change) { is_sent = true }
@@ -46,6 +48,19 @@ pub fn shown(log: [core.log.Line], display: values.Display, renderer: str) -> Ve
         }
     }
     out
+}
+
+priv fn size_of_swap_chain(text: str) -> Option<values.Size> {
+    let at = (try std.text.find(text, SWAP_CHAIN)).ok()?
+    (try core.display.size(text[at + SWAP_CHAIN.len()..].clone().split(",")[0])).ok()
+}
+
+pub fn shown_at_start(log: [core.log.Line], renderer: str) -> Option<core.record.Shown> { .Some(at_start(log)?.shown(renderer)) }
+
+pub fn without_folder(name: str, acts: Vec<values.Act>) -> str {
+    let at = std.text.rfind(name, "/") catch { NotFound { .. } => return name.clone() }
+    let short = name[at + 1..].clone()
+    if core.criteria.gives_picture(acts, short) { short } else { name.clone() }
 }
 
 priv fn Window.follow(mut w: Window, command: str) {

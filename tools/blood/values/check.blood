@@ -7,6 +7,19 @@ pub struct Check {
     pub visit: Option<Visit> = .None
     /// The starts after the first one.
     pub later: Vec<Visit> = []
+    pub named: Option<Named> = .None
+}
+
+/// The other criteria and the one start of a run with the option --renderer.
+pub struct Named { pub rows: Vec<Row>, pub visit: Visit }
+
+pub fn Check.with_a_named_renderer(c: Check) -> Option<Check> {
+    if c.named is .Some(named) { .Some(Check { mode: c.mode, rows: named.rows.clone(), visit: .Some(named.visit.clone()) }) } else { .None }
+}
+
+/// The check as a run with these options drives and judges it.
+pub fn Check.of_options(c: Check, options: Vec<str>) -> Check {
+    if options.contains(RENDERER_OPTION) && c.with_a_named_renderer() is .Some(named) { named.clone() } else { c.clone() }
 }
 
 pub const FIRST_START: str = "first"
@@ -45,11 +58,39 @@ pub struct Visit {
     pub has_other_xbe: bool = false
     /// These files of the compiler folder get one line more and a date of 2020 before the start.
     pub changed: Vec<str> = []
+    /// The same for the program.
+    pub has_changed_program: bool = false
+    /// The program gets the time of now, as in a copy of the folder that did not keep it.
+    pub has_new_program_time: bool = false
+    /// The compiler folder is deleted before the start.
+    pub lacks_compiler: bool = false
     /// The game opens its launcher, which runs this script.
     pub launcher_script: Vec<str> = []
     /// The stage gets a copy of the hard disk that this mode left in its stage.
     pub hard_disk_of: Option<Mode> = .None
+    pub renderer: RendererOf = .OfTheSystem
 }
+
+@derive(Copy, Eq, Show)
+pub enum RendererOf {
+    /// settings.toml names no renderer.
+    OfTheSystem
+    Always { renderer: Renderer }
+    /// The one behind the option --renderer.
+    OfTheOption
+    /// The same, and this one without the option.
+    OfTheOptionOr { renderer: Renderer }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Renderer { Vulkan, Direct3D12, Direct3D11 }
+
+pub const RENDERERS: Vec<Renderer> = [.Vulkan, .Direct3D12, .Direct3D11]
+
+/// The name in settings.toml and behind --renderer.
+pub fn Renderer.key(r: Renderer) -> str { match r { .Vulkan => "vulkan", .Direct3D12 => "d3d12", .Direct3D11 => "d3d11" } }
+
+pub const RENDERER_OPTION: str = "--renderer"
 
 /// What a start finds in its stage.
 @derive(Copy, Eq, Show)
@@ -102,7 +143,25 @@ pub enum Act {
     Turns { turns: Turns }
     /// Only with the option --still.
     OpenPauseMenu { first: str, then: str }
+    /// Looks at each new picture of the window until its draws are within the limits and it has its box.
+    WaitForBox { picture: str, limits: Vec<Limit>, rule: BoxRule }
+    /// Moves the window to the first display that Windows runs in HDR, or leaves it where it is.
+    MoveToHdrDisplay
+    HdrRows { hdr: Hdr }
+    LookAtIcons
+    /// Keeps the settings.toml that lies in the stage.
+    KeepSettings { when: str }
+    /// Measures seconds of one scene without a capture. Then it takes the picture of the first capture behind the last one.
+    MeasureSeconds { stretch: Stretch, picture: str }
+    /// Only with the option --uncapped: turns the frame limit and vsync off in the running game.
+    TurnUncapped
+    /// Only with the option --then-uncapped: turns the frame limit and vsync off, and does the turns again.
+    UncappedTurns { turns: Turns }
 }
+
+/// The first `settle` seconds behind the walk are not measured.
+@derive(Copy)
+pub struct Stretch { pub settle: u64, pub seconds: u64 }
 
 /// The virtual pad of SDL, which the game reads from the file that XBE_VIRTUAL_PAD names.
 pub enum PadAct {
@@ -129,7 +188,8 @@ pub enum BuildAct {
 }
 
 /// `windows` counts the turns of each code. The files of these names in the folder of captures turn the old code on.
-pub struct Turns { pub switches: Vec<str>, pub seconds: u64, pub windows: u64 }
+/// A run with --renderer in another renderer than Vulkan does not turn the ones `only_in_vulkan`.
+pub struct Turns { pub switches: Vec<str>, pub seconds: u64, pub windows: u64, pub only_in_vulkan: Vec<str> = [] }
 
 /// A state of the virtual pad as SDL has it: a stick from -32768 to 32767, a trigger from 0 to 32767.
 @derive(Eq, Show)
@@ -174,7 +234,28 @@ pub enum AbPart {
     LastFrameDraws { limit: Limit }
     StillPixels { limit: Limit }
     StillDrawLines
+    /// Prints the medians of the state and of the draws, scaled to the number behind the option --draws.
+    ScaledMedians
 }
+
+/// The measured seconds of the act `MeasureSeconds`.
+@derive(Eq)
+pub enum PerfPart {
+    LeastDraws { least: Limit }
+    DrawsHold { change: Limit }
+    /// The median is near the number behind the option --draws.
+    DrawsWanted { off: Limit }
+    NoShaderBuilt
+    /// The walk pressed its last button before the first measured second.
+    WalkDoneFirst
+    NoCapture
+    /// The picture was captured behind the last measured second, and it shows the scene.
+    EndFrame { picture: str, rule: PictureRule, least: Limit, screen: Option<str> }
+}
+
+/// What became of the library with the game code since another start.
+@derive(Copy, Eq, Show)
+pub enum LibrarySince { Same, Newer, NewerWithANewStamp }
 
 @derive(Copy, Eq, Show, std.Json)
 pub enum ReleaseStep { Release, Unpack, ReleaseCheck, Signature }
@@ -195,6 +276,8 @@ pub enum Judge {
     NoCrash
     Picture { picture: str, rule: PictureRule, part: PicturePart }
     PictureExists { picture: str }
+    /// The picture has no black bars of a cutscene.
+    NoBars { picture: str, bars: Bars }
     /// The check saw the picture within this time after it began to look for it.
     PictureInTime { picture: str, within: Limit }
     Draws { picture: str, limits: Vec<Limit> }
@@ -250,9 +333,47 @@ pub enum Judge {
     LauncherScript { script: Vec<str> }
     /// Each of these must hold. An old check gave one line for them.
     All { of: Vec<Judge> }
-    /// As `All`, for a run with the option. Without it the row is `not run`.
+    /// As `All`, for a run with the option, or with each option of `--a --b`. Without it the row is `not run`.
     OnlyWith { option: str, of: Vec<Judge> }
     OnlyWithout { option: str, of: Vec<Judge> }
+    /// As `All`, in this start only. The row names every start for which it has such a part.
+    InStart { start: str, of: Vec<Judge> }
+    /// As `All`, on a computer with a display that runs in HDR. On another one the row is `not run`.
+    OnHdrDisplay { of: Vec<Judge> }
+    OnSdrDisplay { of: Vec<Judge> }
+    /// The log has the line of the renderer of this start, and no line that another one took its place.
+    DrawsWithItsRenderer
+    /// The picture has the box that its window and its setting of the shape ask for.
+    Box { picture: str, rule: BoxRule }
+    /// Each line of the log that gives the text of this row of the settings panel has the whole pattern.
+    PanelSays { row: str, says: str }
+    WindowOnHdrDisplay
+    /// The middle of the picture of the window is dark and has one colour, as the open settings panel has.
+    ShowsPanel { picture: str, one_colour: Limit, is_open: bool }
+    /// After each step of the act `HdrRows`, the log has the line of the step.
+    HdrLogged { within: Limit }
+    HdrRowSays
+    HdrPictures { one_colour: Limit }
+    /// The window gave its small and its big icon.
+    WindowIcons
+    Perf { part: PerfPart }
+    /// As `Ab`, for the turns of the act `UncappedTurns`.
+    AbUncapped { part: AbPart }
+    /// The time until the log said that the frame limit and vsync are off.
+    UncappedInTime { within: Limit }
+    /// The options name the renderer and the label of the run.
+    NamesItsRun
+    /// The run with --then-uncapped begins with the frame limit, and its two measurements have two labels.
+    TwoLabels
+    /// This part of the pixels of the first picture has another colour in the second one, which has the same size.
+    LooksOther { first: str, then: str, least: Limit }
+    /// The launcher folder of the repository has its style sheet and no other kinds of files than these.
+    SkinFiles { kinds: Vec<str> }
+    /// `disc` in the settings kept as `when` is the folder with the game files in the stage.
+    SavedDisc { when: str }
+    /// The stage has one compiled file for each file that the log names in this start.
+    CompiledEach { when: str }
+    LibrarySince { when: str, start: str, is: LibrarySince }
     /// A criterion of a mode that has no Blood form yet. A mode with such a row does not start.
     Later { limit: str }
 }
@@ -277,15 +398,34 @@ pub fn Judge.parts(j: Judge) -> Vec<Judge> {
 
 pub fn Row.parts(r: Row) -> Vec<Judge> { r.judge.parts() }
 
-/// The parts of the judge, also those that wait for an option.
+priv fn Judge.inside(j: Judge) -> Option<Vec<Judge>> {
+    match j {
+        .All(of) => .Some(of.clone()), .OnlyWith { of, .. } => .Some(of.clone()), .OnlyWithout { of, .. } => .Some(of.clone()), .InStart { of, .. } => .Some(of.clone()),
+        .OnHdrDisplay(of) => .Some(of.clone()), .OnSdrDisplay(of) => .Some(of.clone()),
+        _ => .None,
+    }
+}
+
+/// The parts of the judge, also those that wait for an option, for a start or for a display.
 pub fn Judge.leaves(j: Judge) -> Vec<Judge> {
-    let of: Vec<Judge> = match j { .All(of) => of.clone(), .OnlyWith { of, .. } => of.clone(), .OnlyWithout { of, .. } => of.clone(), _ => return [j.clone()] }
+    let .Some(of) = j.inside() else { return [j.clone()] }
     let out: Vec<Judge> = []
     for one in of { out.append_move(one.leaves()) }
     out
 }
 
+/// The leaves that must hold in this start.
+pub fn Judge.leaves_in(j: Judge, start: str) -> Vec<Judge> {
+    if j is .InStart { start: other, .. } && other != start { return [] }
+    let .Some(of) = j.inside() else { return [j.clone()] }
+    let out: Vec<Judge> = []
+    for one in of { out.append_move(one.leaves_in(start)) }
+    out
+}
+
 pub fn Row.leaves(r: Row) -> Vec<Judge> { r.judge.leaves() }
+
+pub fn Row.leaves_in(r: Row, start: str) -> Vec<Judge> { if r.starts.contains(start) { r.judge.leaves_in(start) } else { [] } }
 
 pub fn leaves_of(rows: Vec<Row>) -> Vec<Judge> {
     let out: Vec<Judge> = []

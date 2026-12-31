@@ -6,10 +6,12 @@ const SHAPE: str = "aspect_ratio"
 const WIDTH: str = "width"
 const HEIGHT: str = "height"
 const RESOLUTION: str = "resolution"
+const MODE: str = "display_mode"
+const BORDERLESS: str = "Borderless"
 const NUMBER_OF_THE_FIRST_CHANGE: u64 = 3
 
 @derive(Eq, Show)
-pub struct Step { pub picture: str, pub change: Option<values.Setting>, pub window: values.Size, pub aspect_ratio: str }
+pub struct Step { pub picture: str, pub change: Option<values.Setting>, pub window: values.Size, pub aspect_ratio: str, pub fills_the_display: bool = false }
 
 priv fn value_of(settings: [values.Setting], key: str) -> str fails { core.Problem } {
     for one in settings { if one.key == key { return one.value.clone() } }
@@ -38,6 +40,7 @@ pub fn steps(display: values.Display) -> Vec<Step> fails { core.Problem } {
         now.picture.push("-${change.key}-${change.value.replace(":", "x")}")
         if change.key == SHAPE { now.aspect_ratio = change.value.clone() }
         if change.key == RESOLUTION { now.window = size(change.value)? }
+        if change.key == MODE { now.fills_the_display = change.value == BORDERLESS }
         now.change = .Some(change)
         out.push(now.clone())
     }
@@ -56,6 +59,18 @@ priv fn aspect_ratio_of(shown: core.record.Shown, picture: str) -> str fails { c
 
 priv fn size_text(size: values.Size) -> str { "${size.width}x${size.height}" }
 
+priv fn box_in(picture: core.record.Picture, rule: values.BoxRule) -> core.Verdict needs { core.evidence.Evidence } fails { core.evidence.Absent } {
+    let shown = core.record.needed(picture.shown, "the window of ${picture.name}")?
+    let setting = aspect_ratio_of(shown, picture.name)?
+    let pixels = core.evidence.Evidence.picture(picture.file)?
+    let size = core.picture.size_of(pixels)
+    if size != shown.window { return .Fail("${picture.name}: the picture is ${size_text(size)}, the window was set to ${size_text(shown.window)}") }
+    let verdict = core.picture.judge_box(core.picture.lit_box(pixels), core.aspect.box_of_setting(setting, size), rule)
+    if verdict is .Fail(why) { .Fail("${picture.name}: $SHAPE $setting: $why") } else { verdict }
+}
+
+pub fn judge_box(start: core.record.Start, picture: str, rule: values.BoxRule) -> core.Verdict needs { core.evidence.Evidence } fails { core.evidence.Absent } { box_in(start.picture(picture)?, rule)? }
+
 pub fn judge_boxes(start: core.record.Start, rule: values.BoxRule, display: values.Display) -> core.Verdict needs { core.evidence.Evidence } fails { core.Problem, core.evidence.Absent } {
     let (right, wrong): (Vec<str>, Vec<str>) = ([], [])
     let steps = steps(display)?
@@ -63,29 +78,29 @@ pub fn judge_boxes(start: core.record.Start, rule: values.BoxRule, display: valu
         let picture = start.picture(step.picture)?
         let shown = core.record.needed(picture.shown, "the window of ${picture.name}")?
         let setting = aspect_ratio_of(shown, picture.name)?
-        if setting != step.aspect_ratio || shown.window != step.window {
-            wrong.push("${picture.name}: it shows $SHAPE $setting in a window of ${size_text(shown.window)}, and not ${step.aspect_ratio} in ${size_text(step.window)}")
+        let window = if step.fills_the_display { shown.window } else { step.window }
+        if setting != step.aspect_ratio || shown.window != window {
+            wrong.push("${picture.name}: it shows $SHAPE $setting in a window of ${size_text(shown.window)}, and not ${step.aspect_ratio} in ${size_text(window)}")
             continue
         }
-        let pixels = core.evidence.Evidence.picture(picture.file)?
-        let size = core.picture.size_of(pixels)
-        if size != shown.window {
-            wrong.push("${picture.name}: the picture is ${size_text(size)}, the window was set to ${size_text(shown.window)}")
-            continue
-        }
-        let verdict = core.picture.judge_box(core.picture.lit_box(pixels), core.aspect.box_of_setting(setting, size), rule)
-        if verdict is .Fail(why) { wrong.push("${picture.name}: $SHAPE $setting: $why") } else { right.push("${size_text(size)} $setting: ${verdict.text()}") }
+        let verdict = box_in(picture, rule)?
+        if verdict is .Fail(why) { wrong.push(why.clone()) } else { right.push("${size_text(window)} $setting: ${verdict.text()}") }
     }
     let known = [step.picture.clone() for step in steps]
     for picture in start.pictures { if picture.name.starts_with(BOX_PICTURE) && !known.contains(picture.name) { wrong.push("${picture.name}: no display row gives this picture") } }
     if wrong.is_empty() { core.Verdict.passed(right.len()).saw(std.text.join(right, "; ")) } else { .Fail(std.text.join(wrong, "; ")) }
 }
 
-pub fn judge_saved(start: core.record.Start, when: str, wanted: str) -> core.Verdict fails { core.evidence.Absent } {
+pub fn saved_as(start: core.record.Start, when: str) -> core.record.SavedSettings fails { core.evidence.Absent } {
     let mine = [one.clone() for one in core.record.needed(start.saved_settings, "the saved settings")? if one.when == when]
-    if mine.len() != 1 { fail core.evidence.Absent { field: if mine.is_empty() { "settings saved as `$when`" } else { "single settings saved as `$when`, but ${mine.len()}" } } }
+    if mine.len() == 1 { return mine[0].clone() }
+    fail core.evidence.Absent { field: if mine.is_empty() { "settings saved as `$when`" } else { "single settings saved as `$when`, but ${mine.len()}" } }
+}
+
+pub fn judge_saved(start: core.record.Start, when: str, wanted: str) -> core.Verdict fails { core.evidence.Absent } {
+    let saved = saved_as(start, when)?
     let lines = [line.trim() for line in wanted.lines() if !line.trim().is_empty()]
-    let wrong = ["`$line`" for line in lines if !mine[0].holds(line)]
+    let wrong = ["`$line`" for line in lines if !saved.holds(line)]
     if wrong.is_empty() { core.Verdict.passed(lines.len()).saw(std.text.join(lines, ", ")) } else { .Fail("settings.toml after Save does not have ${std.text.join(wrong, ", ")}") }
 }
 
@@ -112,6 +127,21 @@ pub fn judge_rows(log: [core.log.Line], wanted: Vec<str>, never: Vec<str>, withi
     let .Some((rows, time)) = first else { return .Fail("the log does not say which rows the settings panel draws") }
     if !time.holds() { return .Fail("the settings panel drew its rows after ${time.text}") }
     core.Verdict.passed(if wanted.is_empty() { 0 } else { rows.len() }).saw("${rows.len()} rows after ${time.text}: ${std.text.join(rows, ", ")}")
+}
+
+pub fn said(log: [core.log.Line], row: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in log { if behind(line, "overlay: the $row row says: ") is .Some(text) { out.push(text) } }
+    out
+}
+
+pub fn is_whole(text: str, pattern: str) -> bool fails { core.Problem } { core.rules.matcher("^(?:$pattern)$$")?.captures(text).is_some() }
+
+pub fn judge_says(log: [core.log.Line], row: str, pattern: str) -> core.Verdict fails { core.Problem } {
+    let all = said(log, row)
+    if all.is_empty() { return .Fail("the log does not say what the $row row of the settings panel says") }
+    for text in all { if !is_whole(text, pattern)? { return .Fail("the $row row of the settings panel says `$text`, expected `$pattern`") } }
+    core.Verdict.passed(all.len()).saw("the $row row says `${all[0]}`")
 }
 
 pub fn judge_cap_label(log: [core.log.Line], label: str) -> core.Verdict {

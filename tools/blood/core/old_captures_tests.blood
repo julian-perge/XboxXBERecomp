@@ -58,9 +58,11 @@ priv fn good_run() -> Vec<Frame> {
     ]
 }
 
-priv fn found(frames: Vec<Frame>) -> Vec<str> {
+priv fn found(frames: Vec<Frame>) -> Vec<str> { found_in(frames, false) }
+
+priv fn found_in(frames: Vec<Frame>, lacks_some: bool) -> Vec<str> {
     let shots = [Shot { at: one.at, folder: folder_of(one) } for one in frames]
-    let ends = provide { Captures(frames.clone()) } { walks(wanted_walks(), shots, 5.0) }
+    let ends = provide { Captures(frames.clone()) } { walks(wanted_walks(), shots, 5.0, lacks_some) }
     ["${end.name} ${end.steps} ${end.missed.is_none()}" for end in ends]
 }
 
@@ -76,6 +78,16 @@ test "a walk that the captures do not show has no end, and neither has one behin
     assert found(without(12.0, 13.0)).is_empty() && found(without(22.0, 22.0)).is_empty()
     assert found(without(30.0, 30.0)) == ["pages 2 true"]
     assert found(without(46.0, 46.0)) == ["pages 2 true", "names 2 true"]
+}
+
+test "a walk whose captures are deleted has no end, and the walk behind it is still judged" {
+    assert found_in(without(0.0, 30.0), true) == ["city 1 true"] && found(without(0.0, 30.0)).is_empty()
+    assert found_in(without(0.0, 43.0), true) == ["city 1 true"] && found_in(without(0.0, 44.0), true).is_empty()
+}
+
+test "the log names the captures that are not kept" {
+    let log = core.log.lines("[ 1.5] vulkan: frame captured to /a/cap/001\n[ 2.5] vulkan: frame captured to /a/cap/003\n[ 3.0] a")
+    assert lacks_some(["cap/001"], log, 0.0) && lacks_some(["cap/001"], log, 2.0) && !lacks_some(["cap/003"], log, 2.0) && !lacks_some(["cap/001", "cap/003"], log, 0.0) && !lacks_some([], log, 3.0)
 }
 
 test "a page that was left too late is not shown as left" {

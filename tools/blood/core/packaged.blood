@@ -30,6 +30,33 @@ pub fn judge_hidden(record: core.record.Record, folders: Vec<str>) -> core.Verdi
     core.Verdict.passed(hidden.len()).saw("the app cannot read ${std.text.join(hidden, ", ")}")
 }
 
+const STYLE_SHEET: str = "skin.rcss"
+
+priv fn is_of_kind(file: str, kind: str) -> bool {
+    let at = std.text.rfind(file, ".") catch { NotFound { .. } => return false }
+    std.text.eq_ignore_ascii_case(file[at..], kind)
+}
+
+pub fn judge_skin(build: core.record.Build, kinds: Vec<str>) -> core.Verdict fails { core.evidence.Absent } {
+    let files = core.record.needed(build.launcher_files, "the files of the launcher folder")?
+    if !files.contains(STYLE_SHEET) { return .Fail("the repository has no launcher/$STYLE_SHEET") }
+    let others = [file.clone() for file in files if ![is_of_kind(file, kind) for kind in kinds].contains(true)]
+    if !others.is_empty() { return .Fail("launcher/ holds other files than ${std.text.join(kinds, ", ")}: ${std.text.join(others, ", ")}") }
+    core.Verdict.passed(files.len()).saw("${files.len()} files, each ${std.text.join(kinds, ", ")}")
+}
+
+const GAME_FILES: str = "assets"
+
+priv fn is_same_path(a: str, b: str) -> bool { std.text.eq_ignore_ascii_case(std.path.normalize(a.replace("\\", "/")), std.path.normalize(b.replace("\\", "/"))) }
+
+pub fn judge_disc(start: core.record.Start, when: str) -> core.Verdict fails { core.evidence.Absent } {
+    let stage = core.record.needed(start.stage, "the stage")?
+    let saved = core.display.saved_as(start, when)?
+    let .Ok(settings) = (try toml.parse(saved.text)) else { return .Fail("settings.toml cannot be read") }
+    let .Some(disc) = settings.get_str("disc") else { return .Fail("settings.toml names no disc") }
+    if is_same_path(disc, "${stage.folder}/$GAME_FILES") { core.Verdict.passed(1).saw("the disc is the folder $GAME_FILES of the stage") } else { .Fail("the disc in settings.toml is $disc, and not the folder $GAME_FILES of the stage") }
+}
+
 pub fn judge_script(script: Vec<str>, log: [core.log.Line]) -> core.Verdict {
     let wanted = [line.clone() for line in script if line.starts_with(EXPECT)]
     let (asked, passed): (Vec<str>, u64) = ([], 0)

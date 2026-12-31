@@ -105,6 +105,47 @@ test "no shader is built and no capture taken in a measured second" {
     assert told(.NoCapture, Seen { log: LOG.replace("[ 13.5] ", "") }) == "absent: the time of the line `vulkan: frame captured to /a/cap/1`"
 }
 
+test "the medians are scaled to the wanted draws" {
+    assert told(.ScaledMedians, Seen { options: [WANTED_DRAWS, "1000"] }) == "PASS scaled from 2000 to 1000 draws, old code -> new code: state 0.78 -> 0.35 ms, draw 1.25 -> 1.20 ms"
+    assert told(.ScaledMedians, Seen {}) == "absent: the number behind --draws" && told(.ScaledMedians, Seen { options: [WANTED_DRAWS, "0"] }).starts_with("FAIL ")
+}
+
+const BOTH: str = "$LOG[ 25.0] $UNCAPPED_LINE\n${OLD.replace("[ 1", "[ 3")}${NEW.replace("[ 2", "[ 4").replace("2010", "3000")}"
+const AGAIN: Vec<str> = ["--label", "a", THEN_UNCAPPED, "b"]
+
+priv fn told_uncapped(part: values.AbPart, seen: Seen) -> str {
+    provide { Files([("0.png", grey(100, 0)), ("3.png", grey(100, seen.changed))], [("0.txt", LIST), ("3.txt", seen.last_list.clone())]) } {
+        let got = judge_uncapped(part, input(seen.options, seen.start, seen.turns), core.log.lines(seen.log)) catch { core.evidence.Absent { field } => return "absent: $field", core.Problem { why } => return why.clone() }
+        "${match got { .Pass(_) => "PASS", .Fail(_) => "FAIL", _ => "OPEN" }} ${got.text()}"
+    }
+}
+
+test "the turns without the frame limit are judged apart from the ones before them" {
+    let change = values.AbPart.DrawsHold { least: limit(2000.0, .AtLeast), change: limit(0.005, .AtMost) }
+    assert told(change, Seen { log: BOTH, options: AGAIN }).starts_with("PASS 2000 to 2010 draws in 4 seconds") && told_uncapped(change, Seen { log: BOTH, options: AGAIN }).starts_with("FAIL the scene did not hold: 2000 to 3000 draws")
+    assert told(.Switched, Seen { log: BOTH }) == "FAIL the log names the switches 4 times, and the run has 2 turns"
+    assert told_uncapped(.Switched, Seen { options: AGAIN }) == "FAIL the log does not say `$UNCAPPED_LINE`"
+}
+
+test "the frames and the times without the frame limit are those behind the first turns" {
+    let turns: Vec<core.record.TurnSeen> = [core.record.TurnSeen { logged_after: 0.4 }, core.record.TurnSeen { logged_after: 10.0 }, core.record.TurnSeen { logged_after: 0.5 }, core.record.TurnSeen { logged_after: 10.1 }]
+    let uncapped: fn(u64, u64) -> core.record.Picture = { i, file => core.record.Picture { name: "$UNCAPPED_FRAMES$i", ..frame(file) } }
+    let start = core.record.Start { pictures: [frame(0), frame(1), uncapped(1, 0), uncapped(2, 3)], turns: .Some(turns), ..START }
+    let seen = Seen { log: BOTH, options: AGAIN, start }
+    let ten = values.AbPart.SwitchedInTime { within: limit(10.0, .AtMost) }
+    assert told(ten, seen) == "PASS turn 1: 0.40 s, turn 2: 10.00 s (each at most 10 s)" && told_uncapped(ten, seen) == "FAIL the log named the switches too late: turn 2: 10.10 s (at most 10 s)"
+    let still = values.AbPart.StillPixels { limit: limit(0.005, .AtMost) }
+    assert told_uncapped(still, seen) == "PASS frame 1 0.00 %, frame 2 0.50 % (each at most 0.50 %) of the pixels changed" && told_uncapped(still, Seen { changed: 6, ..seen }).starts_with("FAIL the scene moved: frame 2 0.60 %")
+    assert told_uncapped(still, Seen { log: BOTH, options: AGAIN }) == "absent: picture `frame 1`"
+}
+
+test "another renderer than Vulkan does not turn the code that only Vulkan has" {
+    let turns = values.Turns { only_in_vulkan: ["no_draw_reuse"], ..TURNS }
+    let switches: fn(values.Turns, Vec<str>) -> Vec<str> = { turns, options => with_options(turns, options).switches }
+    assert switches(turns, ["--renderer", "d3d12"]) == ["no_state_dirty"] && switches(turns, ["--renderer", "vulkan"]) == TURNS.switches && switches(turns, []) == TURNS.switches
+    assert switches(turns, ["--renderer", "d3d12", "--switch", "no_draw_reuse"]) == ["no_draw_reuse"]
+}
+
 test "the medians of one code stay together, by the larger of two limits" {
     let turns = values.Turns { windows: 2, ..TURNS }
     let again = OLD.replace("[ 1", "[ 3").replace("1.50", "1.80").replace("1.60", "1.90")

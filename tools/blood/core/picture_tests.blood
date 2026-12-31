@@ -209,9 +209,30 @@ priv fn with_band(lit: u64, light: u64) -> image.Image {
     drawn(160, 120) { x, y => if y < 7 || y >= 23 || (y - 7) * 160 + x < lit { (light, light, light) } else { BLACK } }
 }
 
+test "a kept picture is the capture with the same colours, without its alpha" {
+    let whole = drawn(4, 2) { x, y => (x, y, 9) }
+    let clear = whole.clone()
+    for i in 0..8u64 { clear.pixels[4 * i + 3] = 0 }
+    assert is_same(whole, clear) && !is_same(whole, drawn(2, 4) { _, _ => BLACK })
+    for channel in 28..31u64 {
+        let other = whole.clone()
+        other.pixels[channel] = 77
+        assert !is_same(whole, other)
+    }
+}
+
+test "the look of a page changes when enough pixels have another colour" {
+    let half = drawn(100, 10) { x, _ => if x < 50 { (0, 0, 25) } else { (24, 24, 24) } }
+    let black = drawn(100, 10) { _, _ => BLACK }
+    assert judge_other(black, half, at_least(0.5))? == core.Verdict.passed(1000).saw("50.00 % (at least 50 %) of the pixels change")
+    assert judge_other(half, black, at_least(0.51))? == .Fail("only 50.00 % (at least 51 %) of the pixels change")
+    assert judge_other(black, drawn(10, 100) { _, _ => (255, 255, 255) }, at_least(0.0))? == .Fail("the pictures have 100x10 and 10x100 pixels")
+}
+
 test "a cutscene has bars when less than 5 of 100 pixels of the band are lit" {
     let bars = values.Bars { from_line: 30, to_line: 95, lit: limit(0.05, .Below) }
     assert has_bars(with_band(127, 200), bars) && !has_bars(with_band(128, 200), bars)
     assert has_bars(with_band(2560, 24), bars) && !has_bars(with_band(2560, 25), bars)
     assert !has_bars(drawn(4, 4) { _, _ => BLACK }, bars)
+    assert judge_no_bars("city", with_band(127, 200), bars) == .Fail("the picture `city` has the black bars of a cutscene") && judge_no_bars("city", with_band(128, 200), bars) is .Pass(_)
 }

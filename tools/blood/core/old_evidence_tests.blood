@@ -178,6 +178,31 @@ test "a folder with display rows gives the window of each picture, the saved set
     }
 }
 
+test "a capture that the log does not name is of another run" {
+    let files: Vec<(str, str)> = [
+        ("evidence/scene.log", "$OS[ 9.0] vulkan: frame captured to /a/cap/1\n[ 9.1] vulkan: frame captured to /a/cap/2\n"),
+        ("stage/cap/8/final.bmp", ""), ("stage/cap/8/frame.txt", "0001 draw a\n"), ("stage/cap/9/final.bmp", ""),
+    ]
+    provide { Folder(files.clone()) } { assert record(game_of(SCENE_ACTS), .Scene)?.start("first")?.pictures.is_empty() }
+    files[0] = ("evidence/scene.log", OS)
+    provide { Folder(files) } { assert record(game_of(SCENE_ACTS), .Scene)?.start("first")?.picture("room")?.file == "stage/cap/8/final.bmp" }
+}
+
+test "the newest capture is kept when the captures stop behind it, and a picture can lie in a folder of its start" {
+    let files: Vec<(str, str)> = [("evidence/scene-5/scene.log", OS), ("evidence/scene-5/scene.png", ""), ("stage/cap/1/final.bmp", ""), ("stage/cap/2/final.bmp", "")]
+    provide { Folder(files.clone()) } {
+        let first = record(game_of([.Frame("scene"), .NewestCapture("city"), .PauseCaptures(true)]), .Scene)?.start("first")?
+        assert first.picture("city")?.file == "stage/cap/1/final.bmp" && first.picture("scene")?.file == "evidence/scene-5/scene.png"
+    }
+    provide { Folder(files) } { assert (try record(game_of([.NewestCapture("city"), .PauseCaptures(false)]), .Scene)?.start("first")?.picture("city")) is .Err(_) }
+}
+
+test "the log says when the game was asked to quit and when it ended" {
+    let asked = "[ 7.0] overlay: panel command quit\n"
+    assert quit(core.log.lines("$asked[ 7.5] Exit (0)\n")) == .Some(core.record.Quit { after: .Some(0.5), code: .None })
+    assert quit(core.log.lines("[ 6.0] Exit (0)\n$asked")) == .Some(core.record.Quit { after: .None, code: .None }) && quit(core.log.lines("[ 7.5] Exit (0)\n")).is_none()
+}
+
 test "a run of ab gives its options and the names of its frames" {
     let kept = "{\"label\": \"pin\", \"seconds\": 5, \"uncapped\": false, \"paused\": true, \"windows\": [{\"code\": \"old\", \"samples\": []}, {\"code\": \"new\", \"samples\": []}, {\"code\": \"old\"}, {\"code\": \"new\"}]}"
     let files: Vec<(str, str)> = [("evidence/ab-pin.log", OS), ("evidence/ab-pin.json", kept.clone()), ("evidence/ab-pin-walk.png", ""), ("evidence/ab-pin-frame-0.png", ""), ("evidence/ab-pin-frame-4.png", "")]

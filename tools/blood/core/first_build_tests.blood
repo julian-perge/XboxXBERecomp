@@ -35,6 +35,30 @@ test "each fact about the files passes for one stage and fails for the other" {
     assert files(BUILT, [])? == .Fail("it compared nothing")
 }
 
+priv fn each_compiled(objects: u64, log: str) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    judge_each_compiled(core.record.Start { files: .Some([core.record.FilesSeen { objects, ..BUILT }]), ..NOTHING }, "after the build", core.log.lines(log))?
+}
+
+test "the stage has one compiled file for each file that the log names" {
+    let log = "[ 1.0] Game code: compiling 66 files, 8 at a time\n"
+    assert each_compiled(66, log)? is .Pass(_) && each_compiled(65, log)? == .Fail("after the build there are 65 compiled files of 66") && each_compiled(67, log)? is .Fail(_)
+    assert each_compiled(0, log.replace("66", "0"))? == .Fail("the game compiles no file") && each_compiled(66, "")? == .Fail("the log does not say how many files the game compiles")
+}
+
+priv fn since(is: values.LibrarySince, time: Option<str>, stamp: Option<str>) -> str {
+    let with: fn(Option<str>, Option<str>) -> core.record.Start = { library_time, stamp => core.record.Start { files: .Some([core.record.FilesSeen { library_time: library_time.clone(), stamp: stamp.clone(), ..BUILT }]), ..NOTHING } }
+    let got = judge_library_since(is, "after the build", with(time, stamp), with(.Some("1"), .Some("a"))) catch { core.evidence.Absent { field } => return "absent: $field" }
+    if got is .Pass(_) { "pass" } else { got.text() }
+}
+
+test "a start keeps the library of the start before it, or links a new one" {
+    assert since(.Same, .Some("1"), .Some("a")) == "pass" && since(.Newer, .Some("2"), .Some("a")) == "pass" && since(.NewerWithANewStamp, .Some("2"), .Some("b")) == "pass"
+    assert since(.Same, .Some("2"), .Some("a")) == "the library is another one than in the start `first`" && since(.Same, .Some("1"), .Some("b")).starts_with("the library is another one")
+    assert since(.Newer, .Some("1"), .Some("b")) == "the library is still the one of the start `first`"
+    assert since(.NewerWithANewStamp, .Some("2"), .Some("a")) == "the stamp is still the one of the start `first`" && since(.NewerWithANewStamp, .Some("1"), .Some("b")) == "the library is still the one of the start `first`"
+    assert since(.Same, .None, .Some("a")) == "absent: the time of the library" && since(.Same, .Some("1"), .None) == "absent: the stamp of the library"
+}
+
 test "files that nobody looked at cannot be judged" {
     assert (try judge_files(NOTHING, "after the build", [.HasStamp])) == .Err(core.evidence.Absent { field: "the files of the stage" })
     assert (try judge_files(core.record.Start { files: .Some([BUILT]), ..NOTHING }, "after the quit", [.HasStamp])) == .Err(core.evidence.Absent { field: "look at the files of the stage after the quit" })

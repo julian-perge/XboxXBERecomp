@@ -20,8 +20,8 @@ test "a replay counts only the rows that agree on the files of one run" {
     ]
 }
 
-test "Linux and macOS have a table of old results, and Windows has none yet" {
-    assert [table_of(system) for system in [values.System.Linux, .Macos, .Windows]] == [.Some("old/CRITERIA-linux.tsv"), .Some("old/CRITERIA-macos.tsv"), .None]
+test "each system has a table of old results" {
+    assert [table_of(system) for system in [values.System.Linux, .Macos, .Windows]] == ["old/CRITERIA-linux.tsv", "old/CRITERIA-macos.tsv", "old/CRITERIA-windows.tsv"]
 }
 
 test "a replay that agreed on no row fails" {
@@ -39,6 +39,24 @@ test "a run that is older than a rule must fail it, and with the reason that is 
     let fails = of_the_run(icon, .Fail("the log says nothing: it has no icon line, so the SDK is too old"))
     assert fails.compared is .FailsAsWanted(_) && verdict([agreed(), fails]) == .passed(1)
     for new in [core.Verdict.passed(1), .Fail("it says `icon: none`"), .CouldNotJudge("the record has no log")] { assert of_the_run(icon, new).compared is .Differs(_) }
+}
+
+test "the old frame behind a measurement must fail, because it is from before it" {
+    let end = old("perf.end_frame", .Files, "a.png")
+    assert of_the_run(end, .Fail("`end` was captured at 1.0 s, before the end of the measured seconds at 2.0 s")).text().starts_with("  perf.end_frame: fails, and that is wanted, because the old check took a frame from before the measurement: ")
+    assert of_the_run(end, .Fail("black frame")).compared is .Differs(_) && of_the_run(end, .passed(1)).compared is .Differs(_)
+}
+
+test "only the camera, and the first start on Windows, have no kept run" {
+    assert without_a_run(.Camera, .Linux).is_some() && without_a_run(.FirstStart, .Windows).is_some()
+    assert without_a_run(.FirstStart, .Macos).is_none() && without_a_run(.Household, .Windows).is_none()
+}
+
+test "a run had the options whose rows have an old result" {
+    let row: fn(str, str) -> values.Row = { id, option => values.Row { id: id.clone(), judge: .Host, may_skip: .Some(.OptionNotGiven(option.clone())) } }
+    let check = values.Check { mode: .Ab, rows: [row("ab.a", "--still"), row("ab.b", "--draws --still"), row("ab.c", "--uncapped"), row("ab.d", "--other"), values.Row { id: "ab.e", judge: .Host }] }
+    let all: Vec<core.old_evidence.Result> = [old("ab.a", .Files, "a"), old("ab.b", .Files, "a"), old("ab.c", .PrintedLine, "a"), old("ab.e", .Files, "a")]
+    assert options_of(check, all, "ub/speed/1") == ["--still", "--draws"] && options_of(check, all, "ub/speed/2").is_empty()
 }
 
 test "a program is judged only when the table names it for the run" {
