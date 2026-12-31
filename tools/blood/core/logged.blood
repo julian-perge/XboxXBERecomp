@@ -1,0 +1,53 @@
+namespace core.logged
+
+const SETTINGS: str = "Settings:"
+const INDENT: str = "  "
+
+pub fn time_of(line: core.log.Line) -> f64 fails { core.evidence.Absent } { core.record.needed(line.at, "the time of the line `${line.text.trim()}`")? }
+
+pub fn judge(wanted: values.LogLine, log: [core.log.Line]) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let from: u64 = 0
+    let since = 0.0
+    if wanted.after is .Some(before) {
+        let .Some(at) = core.run.line_with(log, 0, before)? else { fail core.evidence.Absent { field: "line `$before` in the log, behind which it looks for `${wanted.pattern}`" } }
+        from = at + 1
+        if wanted.within.is_some() { since = time_of(log[at])? }
+    }
+    let .Some(at) = core.run.line_with(log, from, wanted.pattern)? else {
+        return .Fail("the log has no line `${wanted.pattern}`${if wanted.after is .Some(before) { " behind the line `$before`" } else { "" }}")
+    }
+    let line = log[at].text.trim()
+    let .Some(within) = wanted.within else { return core.Verdict.passed(1).saw(line) }
+    let after = core.clock.between("the line `${wanted.after ?? "the start"}`", since, "the line `$line`", time_of(log[at])?)?
+    let time = core.measured.one(after, .Seconds, [within.clone()])
+    if time.holds() { core.Verdict.passed(1).saw("$line, ${time.text}") } else { .Fail("the line `$line` came after ${time.text}") }
+}
+
+pub fn judge_absent(pattern: str, before: Option<str>, log: [core.log.Line]) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let end = log.len()
+    if before is .Some(other) {
+        let .Some(at) = core.run.line_with(log, 0, other)? else { fail core.evidence.Absent { field: "line `$other` in the log, before which it looks for `$pattern`" } }
+        end = at
+    }
+    if core.run.line_with(log, 0, pattern)? is .Some(at) && at < end { return .Fail("the log has the line `${log[at].text.trim()}`${if before is .Some(other) { " before the line `$other`" } else { "" }}") }
+    core.Verdict.passed(end).saw("no line `$pattern` in $end lines of the log")
+}
+
+pub fn settings(log: [core.log.Line]) -> Option<Vec<str>> {
+    for i in 0..log.len() {
+        if log[i].text.trim() != SETTINGS { continue }
+        let out: Vec<str> = []
+        for line in log[i + 1..] {
+            if !line.text.starts_with(INDENT) { break }
+            out.push(line.text.trim())
+        }
+        return .Some(out)
+    }
+    .None
+}
+
+pub fn judge_settings(wanted: Vec<str>, log: [core.log.Line]) -> core.Verdict fails { core.evidence.Absent } {
+    let loaded = core.record.needed(settings(log), "the block `$SETTINGS` of the log")?
+    let missing = ["`$line`" for line in wanted if !loaded.contains(line)]
+    if missing.is_empty() { core.Verdict.passed(wanted.len()).saw(std.text.join(wanted, ", ")) } else { .Fail("the game did not load the setting ${std.text.join(missing, ", ")}") }
+}

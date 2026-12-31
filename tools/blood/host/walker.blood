@@ -128,7 +128,7 @@ pub fn Hands.ask(h: Hands, call: core.walk.Call, mut game: host.run.Running, mut
 
 priv struct Eyes { seen: Vec<host.captures.Capture> = [] }
 
-priv fn write_step(file: str, word: str) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+pub fn write_step(file: str, word: str) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
     for _ in 1..TRIES_TO_WRITE_A_STEP {
         if (try host.files.write(file, "$word\n")).is_ok() { return }
         std.sys.Clock.sleep(std.time.millis(20))
@@ -183,7 +183,13 @@ priv fn mark(name: str, h: Hands, game: host.run.Running, mut start: core.record
 }
 
 pub fn take(walk: values.Walk, run: values.Run, mut game: host.run.Running, hands: Hands, round: Round, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
-    if walk.counts { round.add(walk.name)? }
+    if walk.counts {
+        if core.rates.ran_beside(game.beside()?) is .Some(why) {
+            start.ended_beside = .Some(true)
+            fail core.Problem { why: "the walk ${walk.name} was not taken: $why" }
+        }
+        round.add(walk.name)?
+    }
     let walker = core.walk.Walker.of(walk, run)
     let eyes = Eyes {}
     let got: core.walk.Got = .Nothing

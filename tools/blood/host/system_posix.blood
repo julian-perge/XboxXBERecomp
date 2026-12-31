@@ -1,16 +1,19 @@
 namespace host.posix
 
 const SIGINT: i32 = 2
-const SIGTERM: i32 = 15
 
 pub fn ask_to_end(pid: u64, how: values.Stop) needs { std.sys.Process } fails { core.Problem } {
     let signal = match how {
-        .Terminate { .. } => SIGTERM,
+        .Terminate { .. } => host.signal.TERM,
         .Interrupt { .. } => SIGINT,
         .CloseWindow { .. } => fail core.Problem { why: "this system closes no window for a check" },
     }
-    std.sys.Process.kill(pid, signal) catch { std.os.Errno { code } => fail core.Problem { why: "the process $pid gets no signal $signal: error $code of the system" } }
+    host.signal.send(pid, signal)?
 }
+
+pub fn kill(pid: u64) needs { std.sys.Process } fails { core.Problem } { host.signal.send(pid, host.signal.KILL)? }
+
+pub fn command_lines() -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { core.Problem } { printed(["ps", "-axww", "-o", "args="])?.lines() }
 
 pub fn exit_code(seen: std.sys.Exit) -> u64 {
     match seen { .Code(code) => code.to_u64(), .Signal(number) => 128 + number.to_u64(), .Unknown => 255 }

@@ -15,6 +15,10 @@ layer Computer(beside: str): host.system.System needs { std.sys.Clock } {
     fn load() -> Option<f64> { .Some(2.5) }
     fn os() -> Option<str> { .None }
     fn ask_to_end(pid: u64, how: values.Stop) fails { core.Problem } { fail not_here() }
+    fn kill(pid: u64) fails { core.Problem } { fail not_here() }
+    fn mapped_files(pids: Vec<u64>) -> Vec<Vec<str>> fails { core.Problem } { fail not_here() }
+    fn command_lines() -> Vec<str> fails { core.Problem } { fail not_here() }
+    fn words_of(pid: u64) -> Vec<str> fails { core.Problem } { if pid == 9 { ["blood", "--db", "../store", "--frozen", "test", "-k", "run"] } else { [] } }
     fn exit_code(mut child: std.sys.IoChild) -> Option<u64> fails { core.Problem } { fail not_here() }
     fn windows(pid: u64) -> host.system.Windows fails { core.Problem } { fail not_here() }
     fn keep_awake(pid: u64) fails { core.Problem } { fail not_here() }
@@ -30,7 +34,7 @@ layer Computer(beside: str): host.system.System needs { std.sys.Clock } {
 priv fn not_here() -> core.Problem { core.Problem { why: "the watch of the turn does not need this" } }
 
 priv fn seen_in_ten_seconds() -> Vec<core.record.Disturbance> needs { host.system.System, std.sys.Clock } fails { core.Problem } {
-    let watch = Watch.begin(THIRD_GAME)
+    let watch = Watch.begin(THIRD_GAME, false)
     for _ in 0..100 {
         watch.look([OWN_GAME]) catch { e => { let _ = watch.end(); fail e } }
         std.sys.Clock.sleep(std.time.millis(100))
@@ -40,8 +44,8 @@ priv fn seen_in_ten_seconds() -> Vec<core.record.Disturbance> needs { host.syste
 
 test "a compiler that starts and ends inside the measured time is seen, once in each second" {
     let want: Vec<core.record.Disturbance> = [
-        core.record.Disturbance { at: 3.0, load: .Some(2.5), programs: ["/usr/bin/ninja"] },
-        core.record.Disturbance { at: 4.0, load: .Some(2.5), programs: ["/usr/bin/ninja"] },
+        core.record.Disturbance { at: 3.0, load: .Some(2.5), programs: ["/usr/bin/ninja"], pids: .Some([9]) },
+        core.record.Disturbance { at: 4.0, load: .Some(2.5), programs: ["/usr/bin/ninja"], pids: .Some([9]) },
     ]
     provide { std.sys.Clock.Test } { provide { Computer("/usr/bin/ninja") } { assert seen_in_ten_seconds()? == want } }
 }
@@ -50,7 +54,7 @@ test "compilers of each system and another game disturb, and other programs do n
     for program in ["clang++", "clang-18", "/usr/lib/gcc/cc1plus", "C:/tools/cl.exe", "ld.lld", "Urbz", "Urbz.exe", "SimsBustinOut"] {
         provide { std.sys.Clock.Test } { provide { Computer(program) } { assert seen_in_ten_seconds()?.len() == 2 } }
     }
-    for program in ["clangd", "bash", "code", "ninja-notes", "blood", "link-checker", ""] {
+    for program in ["clangd", "bash", "code", "ninja-notes", "blood-notes", "link-checker", ""] {
         provide { std.sys.Clock.Test } { provide { Computer(program) } { assert seen_in_ten_seconds()? == [] } }
     }
 }
@@ -73,9 +77,61 @@ test "a second start of the game itself disturbs, and the game that this run sta
     provide { std.sys.Clock.Test } { provide { Computer("/other/Game") } { assert seen_in_ten_seconds()? == [] } }
     provide { std.sys.Clock.Test } {
         provide { Computer("/usr/bin/ninja") } {
-            let watch = Watch.begin("SimsBustinOut")
+            let watch = Watch.begin("SimsBustinOut", false)
             let looked = try watch.look([OWN_GAME])
             assert watch.end().is_empty() && looked.is_ok()
+        }
+    }
+}
+
+test "a compiler that the game itself started does not disturb, and one of another program does" {
+    let all: Vec<host.system.Process> = [
+        host.system.Process { pid: 1, program: "/sbin/launchd" }, host.system.Process { pid: OWN_GAME, program: "/game/Game", parent: 8 }, host.system.Process { pid: 20, program: "clang++", parent: OWN_GAME },
+        host.system.Process { pid: 21, program: "clang", parent: 20 }, host.system.Process { pid: 30, program: "ninja", parent: 1 }, host.system.Process { pid: 31, program: "clang", parent: 30 },
+        host.system.Process { pid: 40, program: "clang", parent: 40 }, host.system.Process { pid: 50, program: "/home/a/bin/blood", parent: 1 }, host.system.Process { pid: 51, program: "/usr/bin/clang", parent: 50 },
+        host.system.Process { pid: 52, program: "/usr/bin/clang", parent: 51 },
+    ]
+    let names = [named(process, "Game", all) for process in all if process.pid >= 30 && process.pid != 50]
+    assert names == ["ninja", "clang", "clang", "/usr/bin/clang, started by blood,", "/usr/bin/clang, started by blood,"]
+    let own: Vec<u64> = [process.pid for process in all if is_started_by(process, [OWN_GAME], all)]
+    assert own.len() == 3 && own[0] == OWN_GAME && own[1] == 20 && own[2] == 21
+}
+
+test "a Blood build disturbs, and another command of Blood does not" {
+    let builds: Vec<(str, str)> = [
+        ("blood build recomp.main", "build"), ("/a/blood --frozen test -k run", "test"), ("blood --db ../store --slot run check", "check"), ("blood --color never --db=run lint", "lint"), ("blood --offline bench", "bench"),
+    ]
+    for (line, command) in builds { assert compiles_blood(line.split(" ")) == .Some(command.clone()) }
+    assert compiles_blood(["blood", "--db", "/tmp/with space", "check"]) == .Some("check") && compiles_blood(["blood", "--an-option-of-later", "its word", "lint"]) == .Some("lint")
+    let others: Vec<str> = ["blood", "blood an-unknown-word", "blood lsp", "blood run recomp.main -- test", "blood --frozen run recomp.main -- check build", "blood --db test guide", "blood map --sig", "blood -V"]
+    for line in others { assert compiles_blood(line.split(" ")).is_none() }
+    provide { std.sys.Clock.Test } { provide { Computer("/a/blood") } { assert [one.programs.clone() for one in seen_in_ten_seconds()?] == [["/a/blood test"], ["/a/blood test"]] } }
+}
+
+layer BloodAboveTheGame: host.system.System needs { host.system.System } {
+    fn processes() -> Vec<host.system.Process> fails { core.Problem } {
+        [
+            host.system.Process { pid: 9, program: "/a/blood", parent: 1 }, host.system.Process { pid: 10, program: "recomp", parent: 9 }, host.system.Process { pid: OWN_GAME, program: "/game/Game", parent: 10 },
+            host.system.Process { pid: 20, program: "/usr/bin/clang++", parent: OWN_GAME },
+        ]
+    }
+    ..
+}
+
+priv fn seen_below_the_game(builds_the_code: bool) -> Vec<core.record.Disturbance> needs { host.system.System, std.sys.Clock } fails { core.Problem } {
+    let watch = Watch.begin(THIRD_GAME, builds_the_code)
+    watch.look([OWN_GAME]) catch { e => { let _ = watch.end(); fail e } }
+    watch.end()
+}
+
+test "a compiler below the game disturbs a mode that measures play, and not one that builds the code. The build above the check never does" {
+    provide { std.sys.Clock.Test } {
+        provide { Computer("") } {
+            provide { BloodAboveTheGame } {
+                assert seen_below_the_game(true)?.is_empty()
+                let seen = seen_below_the_game(false)?
+                assert seen.len() == 1 && seen[0].programs == ["/usr/bin/clang++, started by Game,"]
+            }
         }
     }
 }

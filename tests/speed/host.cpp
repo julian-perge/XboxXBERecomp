@@ -16,6 +16,10 @@
 #include <thread>
 #include <vector>
 
+#ifdef __APPLE__
+#include <fcntl.h>
+#include <sys/syslimits.h>
+#endif
 #include <unistd.h>
 
 #include "bridge/bridge.h"
@@ -291,8 +295,13 @@ void SetPad(const bridge::PadState& pad) {
 }
 
 std::string LogFile() {
+#ifdef __APPLE__
+    char path[PATH_MAX] = {};
+    return fcntl(1, F_GETPATH, path) == 0 ? path : "";
+#else
     std::error_code error;
     return fs::read_symlink("/proc/self/fd/1", error).string();
+#endif
 }
 
 std::string Status() {
@@ -338,7 +347,8 @@ void Take(const std::string& command) {
     if (command.rfind("fps_cap=", 0) == 0) cap = command.substr(8);
     if (command.rfind("vsync=", 0) == 0) vsync = command.substr(6) == "1";
     if (command == "save" || command == "apply") SetLimit(std::atoi(cap.c_str()));
-    if (command == "save") SaveSettings(cap, vsync);
+    static int saves = 0;
+    if (command == "save" && !(g_fault == "keeps-the-limit-before-the-trip" && saves++ >= 2)) SaveSettings(cap, vsync);
     if (command == "quit") Leave(0);
 }
 

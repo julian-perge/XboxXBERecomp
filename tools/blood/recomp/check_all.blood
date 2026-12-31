@@ -8,6 +8,11 @@ const NO_LIMIT_FOR_WALKS: str = "no limit is accepted for the walks of a round o
 @derive(Copy)
 pub struct Ended { mode: values.Mode, exit: u8 }
 
+@derive(Copy)
+pub enum Round { OfEachMode, UntilOneFails }
+
+pub fn Round.goes_on_after(r: Round, exit: u8) -> bool { r is .OfEachMode || exit == 0 }
+
 pub fn modes_of(game: values.Game) -> Vec<values.Mode> fails { cli.Usage } {
     let here = values.System.here()
     let modes: Vec<values.Mode> = []
@@ -60,7 +65,7 @@ priv fn wait_for(mut child: std.sys.IoChild, mut signals: std.sys.SignalWatcher)
         if seen is .Some(signal) && asked_by.is_none() {
             let number = recomp.check_speed.number(signal)
             asked_by = .Some(number)
-            std.sys.Process.kill(child.pid().to_u64(), number.to_i32()) ?? ()
+            host.signal.send(child.pid().to_u64(), number.to_i32()) ?? ()
         }
     }
 }
@@ -82,7 +87,7 @@ priv fn walks_file(game: values.Game, checkout: str) -> str needs { std.sys.Env,
     file
 }
 
-priv fn in_turn(game: values.Game, checkout: str, modes: Vec<values.Mode>, options: recomp.check_mode.Options, turn: str, mut signals: std.sys.SignalWatcher) -> core.Report needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+priv fn in_turn(game: values.Game, checkout: str, modes: Vec<values.Mode>, options: recomp.check_mode.Options, round: Round, turn: str, mut signals: std.sys.SignalWatcher) -> core.Report needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
     let own = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail core.Problem { why: "this program does not know its own path" } }
     let walks = walks_file(game, checkout)?
     let env: Vec<(str, str)> = [(host.turn.OWNER, turn.clone()), ("${game.env_prefix}WALKS", walks.clone())]
@@ -91,8 +96,10 @@ priv fn in_turn(game: values.Game, checkout: str, modes: Vec<values.Mode>, optio
         recomp.say("=== check ${mode.name()} ===")?
         let words: Vec<str> = [own.clone()]
         words.append_move(words_of(mode, options))
-        ended.push(Ended { mode, exit: run_mode(words, env, mut signals)? })
+        let exit = run_mode(words, env, mut signals)?
+        ended.push(Ended { mode, exit })
         recomp.say("")?
+        if !round.goes_on_after(exit) { break }
     }
     judge(game, modes, ended, host.walker.Round.of(.None, walks).walks()?.len())
 }
@@ -101,13 +108,15 @@ pub fn run(options: recomp.check_mode.Options) -> core.Report needs { host.syste
     if options.replay.is_some() { fail cli.refuse("check all starts each mode, so it takes no --replay. Judge a kept record with the mode that wrote it") }
     if options.package.is_some() { fail cli.refuse("check all builds the program that it judges, so it takes no --package") }
     if options.again is .Some(why) && why.trim().is_empty() { fail cli.refuse("--again needs a reason, which goes into the ledger") }
-    let game = game.GAME
-    let modes = modes_of(game)?
+    run_modes(game.GAME, modes_of(game.GAME)?, options, .OfEachMode)?
+}
+
+pub fn run_modes(game: values.Game, modes: Vec<values.Mode>, options: recomp.check_mode.Options, round: Round) -> core.Report needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
     let checkout = host.sdk.game_folder()?
     let turn = host.turn.take(host.turn.Claim { game: game.program.clone(), what: NAME.clone(), folder: checkout.clone() })?
     let id = turn.id()
     let signals = std.sys.Signals.open([.Term, .Hup, .Int]) catch { std.sys.IoError { .. } => { turn.release(); fail core.Problem { why: "this system tells the check of no signal" } } }
-    let done: Result<core.Report, core.run.Broken> = try { .Ok(in_turn(game, checkout, modes, options, id, mut signals)?) } catch {
+    let done: Result<core.Report, core.run.Broken> = try { .Ok(in_turn(game, checkout, modes, options, round, id, mut signals)?) } catch {
         core.Problem { why } => .Err(.Problem(why)),
         core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
     }

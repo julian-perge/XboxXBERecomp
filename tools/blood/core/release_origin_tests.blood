@@ -1,0 +1,51 @@
+namespace core.release_origin
+
+const LINUX: str = "Game-v1.0.0-jp.1-linux-x64.tar.zst"
+const WINDOWS: str = "Game-v1.0.0-jp.1-windows-x64.zip"
+const NOTE: Note = Note { commit: "abc", packages: [Packed { name: LINUX, origin: .Built, sha256: "11" }, Packed { name: WINDOWS, origin: .Given, sha256: "22" }] }
+const TEXT: str = "built here  11  $LINUX\ngiven  22  $WINDOWS\nfrom commit  abc\n"
+
+test "the note says for each package whether it was built here or given" {
+    assert NOTE.text() == TEXT && read(TEXT) == .Some(NOTE) && read(TEXT.replace("\n", "\r\n")) == .Some(NOTE)
+    for text in ["", "abc\n", "from commit  abc\n", "built here  11  $LINUX\n", "made  11  $LINUX\nfrom commit  abc\n"] { assert read(text) is .None }
+}
+
+test "each package that was given, or built for another system, is named as not checked" {
+    let given = "NOT CHECKED: $WINDOWS was given, no mode of recomp check ran on it"
+    let of_another_system = "NOT CHECKED: $LINUX was built here for another system, no mode of recomp check ran on it"
+    assert not_checked(NOTE.packages, LINUX) == [given.clone()]
+    assert not_checked(NOTE.packages, "Game-v1.0.0-jp.1-macos-arm64.zip") == [of_another_system, given.clone()]
+    assert not_checked(NOTE.packages.slice(0, 1), LINUX) == [] && not_checked(NOTE.packages.slice(1, 2), WINDOWS) == [given]
+}
+
+priv fn wanted(linux: Option<str>, windows: Option<str>) -> Vec<Wanted> {
+    [Wanted { name: LINUX, option: "--linux-tar", given_sha256: linux.clone() }, Wanted { name: WINDOWS, option: "--windows-zip", given_sha256: windows.clone() }]
+}
+
+priv fn judged(note: Note, linux: Option<str>, windows: Option<str>) -> Folder { judge(.Some(note.clone()), "abc",wanted(linux, windows), "out") }
+
+test "a folder is the release when each package was built from HEAD, or is given again with the same bytes" {
+    assert judged(NOTE, .None, .Some("22")) == .IsTheRelease
+    assert judged(NOTE, .None, .None) == .Refused("$WINDOWS in out/ was given and not built here: name the same file again with --windows-zip")
+    assert judged(NOTE, .None, .Some("33")) == .Refused("--windows-zip names another file than the $WINDOWS in out/: run build again with the file that you want")
+    assert judged(NOTE, .Some("11"), .Some("22")) == .MustBeBuilt
+}
+
+test "each package in the folder has the SHA-256 that the note names, also one that was given" {
+    let changed: fn(u64) -> Vec<Packed> = { i => [if j == i { Packed { sha256: "99", ..NOTE.packages[j].clone() } } else { NOTE.packages[j].clone() } for j in 0..NOTE.packages.len()] }
+    assert not_as_noted(.Some(NOTE), NOTE.packages, "out") is .None
+    for (i, name) in [(0u64, LINUX), (1u64, WINDOWS)] { assert not_as_noted(.Some(NOTE), changed(i), "out") == .Some("$name in out/ is not the file that commit.txt names: run build again") }
+    let another: Vec<Packed> = [Packed { name: "Game-v1.0.0-jp.1-macos-arm64.zip", ..NOTE.packages[0].clone() }]
+    assert not_as_noted(.Some(NOTE), another, "out").is_some() && not_as_noted(.None, NOTE.packages, "out").is_some() && not_as_noted(.Some(NOTE), [], "out").is_some()
+}
+
+test "a folder with as many packages under other names is built again" {
+    let other_names = Note { packages: [Packed { name: "Game-v1.0.0-jp.1-macos-arm64.zip", ..NOTE.packages[0].clone() }, NOTE.packages[1].clone()], ..NOTE }
+    assert judged(other_names, .None, .Some("22")) == .MustBeBuilt
+}
+
+test "a folder of another commit, with changes, with other packages or without a note is built again" {
+    for commit in ["abd", "abc with changes"] { assert judged(Note { commit: commit.clone(), ..NOTE }, .None, .Some("22")) == .MustBeBuilt }
+    assert judged(Note { packages: NOTE.packages.slice(0, 1), ..NOTE }, .None, .Some("22")) == .MustBeBuilt
+    assert judge(.None, "abc", wanted(.None, .Some("22")), "out") == .MustBeBuilt
+}

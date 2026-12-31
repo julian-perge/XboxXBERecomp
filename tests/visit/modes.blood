@@ -1,0 +1,205 @@
+namespace game
+
+const SOON_S: values.Limit = limit(20.0, .AtMost, "seconds until a line of the log")
+const TITLE_DRAWS: values.Limit = limit(30.0, .AtMost, "draws of the title")
+const MOVIE_DRAWS: values.Limit = limit(6.0, .AtMost, "draws of a movie")
+const MENU_DRAWS: values.Limit = limit(50.0, .AtLeast, "draws of the menu")
+const NO_MENU_DRAWS: values.Limit = limit(40.0, .Below, "draws of a frame without the menu")
+const PAD_TAKEN_S: values.Limit = limit(5.0, .AtMost, "seconds until the game takes a state of the pad")
+const PAD_PRESSES: values.Limit = limit(20.0, .AtMost, "presses of START")
+const SIGNAL_S: values.Limit = limit(5.0, .AtMost, "seconds from the signal to the end of the game")
+const COMPILERS_S: values.Limit = limit(3.0, .AtMost, "seconds from the end of the game to the end of its compilers")
+const PAD_RULE: values.PadRule = values.PadRule {
+    stick_at_rest: limit(1.0, .Within, "of a stick at rest")
+    stick_full: limit(30000.0, .AtLeast, "of a stick at its end")
+    stick_half: [limit(8000.0, .AtLeast, "of a stick at its half"), limit(20000.0, .AtMost, "of a stick at its half")]
+    trigger_half: [limit(100.0, .AtLeast, "of a trigger at its half"), limit(140.0, .AtMost, "of a trigger at its half")]
+    within: limit(5.0, .AtMost, "seconds until a state of the pad reaches the report")
+}
+const PAD_STATES: Vec<values.PadState> = [
+    values.PadState { buttons: ["a"] }, values.PadState { buttons: ["dpup"] }, values.PadState { lx: 32767 }, values.PadState { ly: -32768 }, values.PadState { ry: 16384 }, values.PadState { lt: 16384 },
+    values.PadState { buttons: ["a", "start", "dpleft"], lx: -32768, ry: 32767, rt: 32767 },
+]
+
+const PAD_ATTACHED: values.LogLine = values.LogLine { pattern: "^input: virtual pad attached", within: .Some(SOON_S) }
+const PAD_PLUGGED: values.LogLine = values.LogLine { pattern: "plugged in: XBE virtual pad", within: .Some(SOON_S) }
+const COMPILING: values.LogLine = values.LogLine { pattern: r"^Game code: compiling \d+ files", within: .Some(SOON_S) }
+const FIRST_COMPILED: values.LogLine = values.LogLine { pattern: r"^Game code: compiled \d+ of", after: .Some("^Game code: compiling "), within: .Some(SOON_S) }
+const BUILT: values.LogLine = values.LogLine { pattern: "^Game code: ready", after: .Some("^Game code: compiling "), within: .Some(SOON_S) }
+const PRESSED_A: str = r"^input: virtual pad seq=\d+ buttons=a\b"
+const RENDERER: values.LogLine = values.LogLine { pattern: "^Vulkan device: ", within: .Some(SOON_S) }
+const RENDERER_AFTER_A: values.LogLine = values.LogLine { after: .Some(PRESSED_A), ..RENDERER }
+const OTHER_XBE: values.LogLine = values.LogLine { pattern: "^Game: .* another release", within: .Some(SOON_S) }
+
+priv fn in_start(start: str, one: values.Row) -> values.Row { values.Row { starts: [start.clone()], ..one.clone() } }
+
+const PAD: values.Check = values.Check {
+    mode: .Pad
+    rows: [
+        row("pad.prerequisites", .StageReady),
+        row("pad.attached", .Logged(PAD_ATTACHED)),
+        row("pad.opened", .Logged(PAD_PLUGGED)),
+        row("pad.port_read", .Pad(.PortRead(SOON_S))),
+        row("pad.states", .Pad(.States { states: PAD_STATES, rule: PAD_RULE })),
+        row("pad.title", .All([.Draws { picture: "title", limits: [TITLE_DRAWS] }, .DrawsOutside { picture: "title", limit: MOVIE_DRAWS }])),
+        row("pad.title_in_time", .PictureInTime { picture: "title", within: SOON_S }),
+        row("pad.taken", .Pad(.Taken(PAD_TAKEN_S))),
+        row("pad.menu_absent", .All([.Draws { picture: "title later", limits: [NO_MENU_DRAWS] }, .Pad(.LookedAfter { picture: "title later", from: "title", time: limit(0.3, .AtLeast, "seconds without a button") })])),
+        row("pad.start_taken", .Pad(.PressedAfter { button: "start", pictures: ["title later"], within: PAD_TAKEN_S })),
+        row("pad.no_other_pad", .Pad(.NoOtherPad)),
+        row("pad.menu", .Draws { picture: "menu", limits: [MENU_DRAWS] }),
+        row("pad.menu_in_time", .PictureInTime { picture: "menu", within: SOON_S }),
+        row("pad.bridge", .BridgeAnswers(BRIDGE_S)),
+        row("pad.start_opens_menu", .All([.Walk("title"), .Pad(.Opens { button: "start", state: "main_menu", from: "start_test", presses: PAD_PRESSES })])),
+        row("pad.no_other_button", .Pad(.NoOtherButton("start_test"))),
+        row("pad.menu_picture", .Picture { picture: "pad-menu", rule: EVERY_PIXEL, part: .Whole }),
+        row("pad.no_crash", .NoCrash),
+    ]
+    visit: .Some(values.Visit {
+        settings: "fps_cap = 60\n"
+        switches: [("XBE_VIRTUAL_PAD", "vpad.txt"), ("GAME_STEP", "step.txt"), ("XBE_PAD_TRACE", "1"), ("XBE_BRIDGE", "1")]
+        acts: [
+            .WaitForLine(PAD_ATTACHED),
+            .WaitForLine(PAD_PLUGGED),
+            .Pad(.States(PAD_STATES)),
+            .Pad(.PressUntilDraws { picture: "title", button: "start", on: .ScriptedPad, limits: [TITLE_DRAWS], none_of: [MOVIE_DRAWS] }),
+            .Stay(values.Seconds { count: 0.3 }),
+            .NewestCapture("title later"),
+            .Pad(.PressUntilDraws { picture: "menu", button: "start", on: .VirtualPad, limits: [MENU_DRAWS], none_of: [] }),
+            .Walk(values.Walk { name: "title", steps: [.Mark { name: "start_test" }, .Wait { until: "title", limit: values.Seconds { count: 20.0 } }] }),
+            .Pad(.PressUntil { button: "start", until: "main_menu", times: 20 }),
+            .Frame("pad-menu"),
+        ]
+    })
+}
+
+const FIRST_START: values.Check = values.Check {
+    mode: .FirstStart
+    rows: [
+        row("firststart.prerequisites", .StageWithoutLibrary),
+        row("firststart.compile_starts", .Logged(COMPILING)),
+        row("firststart.ready", .Logged(BUILT)),
+        row("firststart.pictures", .All([.PictureExists("firststart-compiling"), .PictureExists("firststart-ready")])),
+        row("firststart.library", .Files { when: "after the build", facts: [.HasLibrary, .HasStamp, .KeepsObjects] }),
+        row("firststart.waits_for_a", .NotLogged { pattern: "^Vulkan device: ", before: .Some(PRESSED_A) }),
+        row("firststart.renderer_first", .Logged(RENDERER_AFTER_A)),
+        row("firststart.bridge", .BridgeAnswers(BRIDGE_S)),
+        row("firststart.walk", .Walk("title")),
+        row("firststart.picture",.Picture { picture: "firststart-scene", rule: EVERY_PIXEL, part: .Whole }),
+        values.Row { starts: ["first", "second"], ..row("firststart.no_crash", .NoCrash) },
+        in_start("second", row("firststart.second_builds_nothing", .All([.Logged(RENDERER), .NotLogged { pattern: "^Game code: building", before: .None }]))),
+    ]
+    visit: .Some(values.Visit {
+        settings: "fps_cap = 60\nskip_launcher = true\n"
+        switches: [("XBE_BRIDGE", "1"), ("XBE_VIRTUAL_PAD", "vpad.txt")]
+        code: .Compiler
+        acts: [
+            .WaitForLine(COMPILING),
+            .WaitForLine(BUILT),
+            .KeepPicture { picture: "firststart-compiling", file: "game_code_compiling_half.bmp" },
+            .KeepPicture { picture: "firststart-ready", file: "game_code_ready.bmp" },
+            .Build(.LookAtFiles("after the build")),
+            .MustHold(["firststart.pictures", "firststart.library", "firststart.waits_for_a"]),
+            .Pad(.Press { button: "a", time: values.Seconds { count: 0.3 } }),
+            .WaitForLine(RENDERER_AFTER_A),
+            .Walk(values.Walk { name: "title", steps: [.Wait { until: "title", limit: values.Seconds { count: 20.0 } }] }),
+            .Frame("firststart-scene"),
+        ]
+    })
+    later: [values.Visit { settings: "", switches: [], start: "second", code: .OfTheStartBefore, acts: [.WaitForLine(RENDERER)] }]
+}
+
+const INTERRUPT: values.Check = values.Check {
+    mode: .Interrupt
+    rows: [
+        in_start("quit", row("interrupt.prerequisites", .StageWithoutLibrary)),
+        in_start("quit", row("interrupt.compile_starts", .All([.Logged(COMPILING), .Logged(FIRST_COMPILED)]))),
+        in_start("quit", row("interrupt.quit_ends", .EndedOnSignal(SIGNAL_S))),
+        in_start("quit", row("interrupt.quit_logged", .Logged(values.LogLine { pattern: "^Game code: stopped before it was done" }))),
+        in_start("quit", row("interrupt.quit_keeps_objects", .Files { when: "after the quit", facts: [.KeepsObjects, .NoLibrary] })),
+        in_start("quit", row("interrupt.quit_no_compiler", .NoCompilerLeft { when: "after the quit", within: .None })),
+        in_start("quit", row("interrupt.quit_no_crash", .NoCrash)),
+        in_start("kill", row("interrupt.carries_on", .All([.Logged(COMPILING), .Compiles(.FewerThan("quit"))]))),
+        in_start("kill", row("interrupt.kill_no_compiler", .All([.Logged(FIRST_COMPILED), .NoCompilerLeft { when: "after the kill", within: .Some(COMPILERS_S) }]))),
+        in_start("finish", row("interrupt.finishes", .All([.Logged(COMPILING), .Compiles(.FewerThan("quit")), .Logged(BUILT)]))),
+        in_start("finish", row("interrupt.no_tmp", .Files { when: "after the build", facts: [.HasLibrary, .NoHalfWrittenFile] })),
+        in_start("other-xbe", row("interrupt.other_xbe_named", .Logged(OTHER_XBE))),
+        in_start("other-xbe", row("interrupt.other_xbe_builds_nothing", .All([.NotLogged { pattern: "Game code:", before: .None }, .Files { when: "while it asks", facts: [.NoLibrary, .NoWorkFolder] }]))),
+    ]
+    visit: .Some(values.Visit {
+        settings: "fps_cap = 60\n", switches: [], start: "quit", code: .Compiler
+        acts: [
+            .WaitForLine(COMPILING), .WaitForLine(FIRST_COMPILED), .Build(.AskToEnd), .Build(.LookAtFiles("after the quit")), .Build(.LookAtCompilers("after the quit")),
+            .MustHold(["interrupt.quit_ends", "interrupt.quit_no_compiler"]),
+        ]
+    })
+    later: [
+        values.Visit { settings: "", switches: [], start: "kill", code: .OfTheStartBefore, acts: [.WaitForLine(COMPILING), .WaitForLine(FIRST_COMPILED), .Build(.Kill), .Build(.LookAtCompilers("after the kill"))] },
+        values.Visit { settings: "", switches: [], start: "finish", code: .OfTheStartBefore, acts: [.WaitForLine(COMPILING), .WaitForLine(BUILT), .Build(.LookAtFiles("after the build"))] },
+        values.Visit { settings: "fps_cap = 60\n", switches: [], start: "other-xbe", code: .Compiler, has_other_xbe: true, acts: [.WaitForLine(OTHER_XBE), .Stay(values.Seconds { count: 0.5 }), .Build(.LookAtFiles("while it asks"))] },
+    ]
+}
+
+const SCENE_DRAWS: values.Limit = limit(20.0, .AtLeast, "draws of the scene")
+const STILL_SHARE: values.Limit = limit(0.02, .AtMost, "of the pixels or draws that change")
+const NO_BARS: values.Bars = values.Bars { from_line: 30, to_line: 95, lit: limit(0.05, .Below, "of the lines of a bar that are lit") }
+const STEADY_MS: values.Limit = limit(0.2, .AtMost, "ms between two turns of one code")
+const STEADY_SHARE: values.Limit = limit(0.15, .AtMost, "of a time between two turns of one code")
+
+const AB: values.Check = values.Check {
+    mode: .Ab
+    rows: [
+        row("ab.prerequisites", .StageReady),
+        row("ab.pause_menu", .OnlyWith { option: "--still", of: [.HoldsStill { first: "pause 1", then: "pause 2", draws: SCENE_DRAWS, pixels: STILL_SHARE, bars: NO_BARS }] }),
+        row("ab.switches", .Ab(.Switched)),
+        row("ab.switches_in_time", .Ab(.SwitchedInTime(limit(5.0, .AtMost, "seconds until the log names the switches")))),
+        row("ab.seconds", .Ab(.Seconds)),
+        row("ab.uncapped_logged", .OnlyWith { option: "--uncapped", of: [.SettingsLoaded(["fps_cap = 0", "vsync = false"])] }),
+        row("ab.draws_hold", .Ab(.DrawsHold { least: SCENE_DRAWS, change: STILL_SHARE })),
+        row("ab.draws_wanted", .OnlyWith { option: "--draws", of: [.Ab(.DrawsWanted(STILL_SHARE))] }),
+        row("ab.no_shader_built", .Ab(.NoShaderBuilt)),
+        row("ab.no_capture", .Ab(.NoCapture)),
+        row("ab.steady", .Ab(.Steady { ms: STEADY_MS, share: STEADY_SHARE })),
+        row("ab.last_frame", .Ab(.LastFrame { rule: EVERY_PIXEL, screen: .None })),
+        row("ab.last_frame_draws", .Ab(.LastFrameDraws(SCENE_DRAWS))),
+        row("ab.still_pixels", .Ab(.StillPixels(STILL_SHARE))),
+        row("ab.still_draw_lines", .Ab(.StillDrawLines)),
+        row("ab.no_crash", .NoCrash),
+    ]
+    visit: .Some(values.Visit {
+        settings: "fps_cap = 60\nvsync = true\n"
+        switches: [("GAME_STEP", "step.txt"), ("XBE_BRIDGE", "1"), ("XBE_PERF", "1")]
+        acts: [
+            .OpenPauseMenu { first: "pause 1", then: "pause 2" },
+            .Capture("frame 0"),
+            .Turns(values.Turns { switches: ["no_state_dirty", "no_draw_reuse"], seconds: 15, windows: 2 }),
+        ]
+    })
+}
+
+const VERIFY: values.Check = values.Check {
+    mode: .Verify
+    rows: [
+        row("verify.prerequisites", .StageReady),
+        row("verify.stays", .Stayed(limit(0.5, .AtLeast, "seconds in the scene"))),
+        row("verify.no_crash", .NoCrash),
+        row("verify.state_marks", .StateMarks),
+    ]
+    visit: .Some(values.Visit { settings: "fps_cap = 60\n", switches: [("XBE_STATE_VERIFY", "1")], acts: [.WaitForLine(RENDERER), .Stay(values.Seconds { count: 0.6 })] })
+}
+
+const UPDATE: values.Check = values.Check {
+    mode: .Update
+    rows: [
+        row("update.prerequisites", .StageWithoutLibrary),
+        row("update.first_build", .All([.Logged(COMPILING), .Logged(BUILT)])),
+        in_start("host", row("update.host_one_file", .All([.Logged(COMPILING), .Compiles(.Exactly(1)), .Logged(BUILT)]))),
+        in_start("header", row("update.header_all_files", .All([.Logged(COMPILING), .Compiles(.AsManyAs("first")), .Logged(BUILT)]))),
+        values.Row { starts: ["first", "host", "header"], ..row("update.no_crash", .NoCrash) },
+    ]
+    visit: .Some(values.Visit { settings: "fps_cap = 60\n", switches: [], code: .Compiler, acts: [.WaitForLine(COMPILING), .WaitForLine(BUILT)] })
+    later: [
+        values.Visit { settings: "", switches: [], start: "host", code: .OfTheStartBefore, changed: ["Game_host.cpp"], acts: [.WaitForLine(COMPILING), .WaitForLine(BUILT)] },
+        values.Visit { settings: "", switches: [], start: "header", code: .OfTheStartBefore, changed: ["Game_host.cpp", "include/cpu/x86_ops.h"], acts: [.WaitForLine(COMPILING), .WaitForLine(BUILT)] },
+    ]
+}

@@ -25,6 +25,8 @@ pub fn is_there(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
 
 pub fn is_file(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } { followed(path)? is .Some(stat) && stat.kind is .File }
 
+pub fn is_folder(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } { followed(path)? is .Some(stat) && stat.kind is .Dir }
+
 pub fn is_taken(path: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
     std.sys.Fs.exists(path) catch { e => fail problem(e) }
 }
@@ -172,6 +174,14 @@ pub fn name(path: str) -> str { std.path.file_name_in(std.path.host_flavor(), pa
 pub fn set_modified(path: str, seconds: i64) needs { std.sys.Fs } fails { core.Problem } {
     let time = std.sys.FileTime.At { value: std.time.Timestamp { ns: seconds * 1000000000 } }
     std.sys.Fs.set_times(path, time, time) catch { e => fail problem(e) }
+}
+
+pub fn set_mode(path: str, mode: u32) needs { std.sys.Fs } fails { core.Problem } {
+    try {
+        let file = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.set_file_mode(file, mode)?
+    } catch { std.sys.IoError { kind, .. } => fail problem(std.sys.IoError { kind, path: path.clone() }) }
 }
 
 pub fn copy(from_path: str, to_path: str) needs { std.sys.Fs } fails { core.Problem } {

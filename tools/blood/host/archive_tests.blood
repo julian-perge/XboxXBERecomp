@@ -1,0 +1,47 @@
+namespace host.archive
+
+const TIME: std.time.Timestamp = std.time.Timestamp { ns: 1767225600000000000 }
+
+priv fn an_app() -> Vec<Item> {
+    [
+        Item.folder("Game.app"),
+        Item.folder("Game.app/compiler"),
+        Item.file("Game.app/Game", std.bytes.of_str("a program"), PROGRAM),
+        Item.file("Game.app/compiler/lld", std.bytes.of_str("lld ".repeat(4000)), PROGRAM),
+        Item { path: "Game.app/compiler/ld64.lld", mode: PROGRAM, content: .Link("lld") },
+        Item.file("Game.app/LICENSE.txt", std.bytes.of_str("a text")),
+    ]
+}
+
+priv fn told(items: Vec<Item>) -> Vec<str> {
+    [match item.content {
+        .Folder => "${item.name()} ${item.mode}",
+        .File(bytes) => "${item.name()} ${item.mode} ${std.hash.crc32(bytes)}",
+        .Link(to) => "${item.name()} -> $to",
+    } for item in items]
+}
+
+test "two packs of one build are the same bytes, in whichever order the files come" {
+    let app = an_app()
+    let other_order = [app[app.len() - 1 - i].clone() for i in 0..app.len()]
+    assert host.archive.names(other_order) != host.archive.names(app)
+    assert to_zip(app, TIME)? == to_zip(other_order, TIME)?
+    assert to_tar(app, TIME)? == to_tar(other_order, TIME)?
+}
+
+test "a package keeps the modes, the links and the content" {
+    let want = told(an_app())
+    want.sort()
+    let zipped = told(from_zip(to_zip(an_app(), TIME)?)?)
+    let tarred = told(from_tar(to_tar(an_app(), TIME)?)?)
+    zipped.sort()
+    tarred.sort()
+    assert zipped == want
+    assert tarred == want
+}
+
+test "the time of the commit is in the package" {
+    let later = std.time.Timestamp { ns: TIME.ns + 60000000000 }
+    assert to_zip(an_app(), TIME)? != to_zip(an_app(), later)?
+    assert to_tar(an_app(), TIME)? != to_tar(an_app(), later)?
+}

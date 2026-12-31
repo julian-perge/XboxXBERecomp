@@ -5,6 +5,8 @@ pub struct Check {
     pub mode: Mode
     pub rows: Vec<Row>
     pub visit: Option<Visit> = .None
+    /// The starts after the first one.
+    pub later: Vec<Visit> = []
 }
 
 pub const FIRST_START: str = "first"
@@ -19,23 +21,62 @@ pub struct Row {
 }
 
 @derive(Eq, Show)
-pub enum Reason { NoLimitForLateFrames, NoBuildFilesInAPackage, OptionNotGiven { option: str }, NoHdrDisplay, HasHdrDisplay }
+pub enum Reason { NoLimitForLateFrames, NoBuildFilesInAPackage, OptionNotGiven { option: str }, OptionGiven { option: str }, NoHdrDisplay, HasHdrDisplay }
 
 pub fn Reason.text(r: Reason) -> str {
     match r {
         .NoLimitForLateFrames => "no limit is accepted for the late frames on this system",
         .NoBuildFilesInAPackage => "an unpacked package has no build files",
         .OptionNotGiven(option) => "$option was not given",
+        .OptionGiven(option) => "$option was given",
         .NoHdrDisplay => "no display of this computer runs in HDR",
         .HasHdrDisplay => "a display of this computer runs in HDR",
     }
 }
 
-/// One start of the game. `settings` is the text of its settings.toml.
+/// One start of the game. `settings` is the text of its settings.toml. `start` is its name in the rows and in the record.
 pub struct Visit {
     pub settings: str
     pub switches: Vec<(str, str)>
     pub acts: Vec<Act>
+    pub start: str = FIRST_START
+    pub code: GameCode = .Library
+    /// The stage has an `assets/default.xbe` whose last byte is another one.
+    pub has_other_xbe: bool = false
+    /// These files of the compiler folder get one line more and a date of 2020 before the start.
+    pub changed: Vec<str> = []
+    /// The game opens its launcher, which runs this script.
+    pub launcher_script: Vec<str> = []
+    /// The stage gets a copy of the hard disk that this mode left in its stage.
+    pub hard_disk_of: Option<Mode> = .None
+    /// The game runs in a sandbox that cannot read these folders, on macOS.
+    pub hides: Vec<str> = []
+}
+
+/// What a start finds in its stage.
+@derive(Copy, Eq, Show)
+pub enum GameCode {
+    Library
+    /// The folder of the compiler and no library, so the game builds its code first.
+    Compiler
+    /// All that the start before left there.
+    OfTheStartBefore
+}
+
+/// The visits of a mode, in the order of its starts.
+pub fn Check.visits(c: Check) -> Vec<Visit> {
+    let out: Vec<Visit> = if c.visit is .Some(first) { [first.clone()] } else { [] }
+    out.append_cloned(c.later)
+    out
+}
+
+/// The game compiles its code in one of the starts, so a compiler that it starts is no program beside the check.
+pub fn Check.builds_the_code(c: Check) -> bool { [visit.code is .Compiler for visit in c.visits()].contains(true) }
+
+pub fn Check.acts(c: Check) -> Vec<Act> {
+    let out: Vec<Act> = []
+    for visit in c.visits() { out.append_cloned(visit.acts) }
+    out
 }
 
 pub enum Act {
@@ -53,14 +94,115 @@ pub enum Act {
     Measure { speed: Speed }
     Cursor
     Quit
+    /// Waits until the log has the line, at most as long as `within` of the line.
+    WaitForLine { line: LogLine }
+    Stay { time: Seconds }
+    /// Judges these rows by what the check has seen so far. When one does not pass, the visit ends here, and no walk is spent.
+    MustHold { rows: Vec<str> }
+    /// The newest capture that is finished, with its list of draws.
+    NewestCapture { picture: str }
+    /// A picture that the game wrote by itself into its folder of captures, or the launcher into the one for its pictures.
+    KeepPicture { picture: str, file: str }
+    Pad { act: PadAct }
+    Build { act: BuildAct }
+    /// Turns the old code of the switches on and off, and takes a frame before the first turn and after each.
+    Turns { turns: Turns }
+    /// Only with the option --still.
+    OpenPauseMenu { first: str, then: str }
 }
 
+/// The virtual pad of SDL, which the game reads from the file that XBE_VIRTUAL_PAD names.
+pub enum PadAct {
+    /// Sends each state behind one without a button, and waits for the report of the game after each.
+    States { states: Vec<PadState> }
+    Press { button: str, time: Seconds }
+    /// Holds the button for 8 frames and waits 90 more, until the state holds.
+    PressUntil { button: str, until: str, times: u64 }
+    /// Presses the button every 3 seconds until a capture has draws within `limits` and outside `none_of`.
+    PressUntilDraws { picture: str, button: str, on: PressedOn, limits: Vec<Limit>, none_of: Vec<Limit> }
+}
+
+@derive(Copy, Eq, Show)
+pub enum PressedOn { ScriptedPad, VirtualPad }
+
+pub enum BuildAct {
+    LookAtWindows { when: str }
+    LookAtFiles { when: str }
+    /// Looks until no compiler of the game runs.
+    LookAtCompilers { when: str }
+    WatchCompilers { when: str, until: LogLine }
+    LookAtLibraries { when: str }
+    /// Sends the signal that asks the game to end.
+    AskToEnd
+    Kill
+}
+
+/// `windows` counts the turns of each code. The files of these names in the folder of captures turn the old code on.
+pub struct Turns { pub switches: Vec<str>, pub seconds: u64, pub windows: u64 }
+
+/// A state of the virtual pad as SDL has it: a stick from -32768 to 32767, a trigger from 0 to 32767.
+@derive(Eq, Show)
+pub struct PadState { pub buttons: Vec<str> = [], pub lx: i64 = 0, pub ly: i64 = 0, pub rx: i64 = 0, pub ry: i64 = 0, pub lt: i64 = 0, pub rt: i64 = 0 }
+
+/// How far the report of the game may be from the state of the pad. `half` is about a stick or trigger at 16384.
+@derive(Eq)
+pub struct PadRule {
+    pub stick_at_rest: Limit
+    pub stick_full: Limit
+    pub stick_half: Vec<Limit>
+    pub trigger_half: Vec<Limit>
+    pub within: Limit
+}
+
+@derive(Eq)
+pub enum PadPart {
+    /// The game reads the port of the virtual pad within this time after it opened the pad.
+    PortRead { within: Limit }
+    States { states: Vec<PadState>, rule: PadRule }
+    /// The button took the game to the state after the mark, with no button of the bridge.
+    Opens { button: str, state: str, from: str, presses: Limit }
+    /// No other port reported a button after the mark.
+    NoOtherButton { from: str }
+    NoOtherPad
+    /// The game took each state that the check sent within this time after the check wrote it.
+    Taken { within: Limit }
+    /// The check looked at the picture this long after it saw the picture `from`.
+    LookedAfter { picture: str, from: str, time: Limit }
+    /// The game took the button within this time after the check wrote it, and the check wrote it after it had looked at each of the pictures.
+    PressedAfter { button: str, pictures: Vec<str>, within: Limit }
+}
+
+@derive(Eq)
+pub enum AbPart {
+    /// The log names the switches of each turn, old code and new code by turns.
+    Switched
+    SwitchedInTime { within: Limit }
+    Seconds
+    DrawsHold { least: Limit, change: Limit }
+    /// The draws are near the number behind the option --draws.
+    DrawsWanted { off: Limit }
+    NoShaderBuilt
+    NoCapture
+    /// The medians of the windows of one code differ by at most the larger of the two.
+    Steady { ms: Limit, share: Limit }
+    LastFrame { rule: PictureRule, screen: Option<str> }
+    LastFrameDraws { limit: Limit }
+    StillPixels { limit: Limit }
+    StillDrawLines
+}
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum ReleaseStep { Release, Unpack, ReleaseCheck, Signature }
+
+@derive(Eq)
 pub enum Judge {
     Host
     Xbe
     BuildExit
     Program { fact: ProgramFact }
     StageReady
+    /// The game ran in its stage, with no library of the game code beside it.
+    StageWithoutLibrary
     BridgeAnswers { within: Limit }
     Walk { walk: str }
     RanWithoutButton { walk: str, frames: Limit }
@@ -71,7 +213,30 @@ pub enum Judge {
     /// The check saw the picture within this time after it began to look for it.
     PictureInTime { picture: str, within: Limit }
     Draws { picture: str, limits: Vec<Limit> }
-    Boxes { rule: BoxRule, boxes: u64 }
+    /// Each picture that the act `DisplayRows` takes has its box.
+    Boxes { rule: BoxRule }
+    /// The settings panel draws each of these rows, and no row whose name has one of the other words.
+    PanelRows { wanted: Vec<str>, never: Vec<str>, within: Limit }
+    /// The last name that the panel gave to its frame limit.
+    PanelCapLabel { label: str }
+    /// The settings file that was read at `when` has each of these lines, with the same type of value.
+    SettingsSaved { when: str, lines: str }
+    /// The block `Settings:` at the start of the log has each of these lines.
+    SettingsLoaded { lines: Vec<str> }
+    Logged { line: LogLine }
+    /// No line of the log has the pattern, or none before the first line with the pattern `before`.
+    NotLogged { pattern: str, before: Option<str> }
+    /// The system listed a window of the running game at this moment of the run.
+    WindowShown { when: str }
+    ProgressBar { picture: str, rule: BarRule }
+    /// What lies in the stage at this moment of the run.
+    Files { when: str, facts: Vec<FileFact> }
+    /// Without a time, the first look must find none.
+    NoCompilerLeft { when: str, within: Option<Limit> }
+    /// The game ended after the signal that asks it to.
+    EndedOnSignal { within: Limit }
+    /// How many files this start of the game compiles.
+    Compiles { files: Compiled }
     LateFrames { part: FramePart, limits: FrameLimits, borders: FrameBorders }
     LateFramesLogged { borders: FrameBorders }
     /// Prints the late frames. This row is always `not run`, because no limit is accepted for them here.
@@ -83,10 +248,76 @@ pub enum Judge {
     Icon
     Quit { part: QuitPart }
     Speed { part: SpeedPart }
+    /// The draws are not within the limit, such as more draws than a movie has.
+    DrawsOutside { picture: str, limit: Limit }
+    /// The second picture shows the same scene: its draws, the pixels that differ, the same list of draws and no bars.
+    HoldsStill { first: str, then: str, draws: Limit, pixels: Limit, bars: Bars }
+    /// The game ran this long after the last act, and the check watched it.
+    Stayed { time: Limit }
+    SavedGame
+    Pad { part: PadPart }
+    Ab { part: AbPart }
+    /// The program could list none of these folders that exist on this computer, and one exists.
+    HiddenFolders { folders: Vec<str> }
+    CompilerOfTheApp { when: str }
+    RendererOfTheApp { when: str }
+    /// This step of the release ended with 0.
+    Released { step: ReleaseStep }
+    /// Each `expect` of the script passed, in its order, and the launcher finished the script without a failure.
+    LauncherScript { script: Vec<str> }
+    /// Each of these must hold. An old check gave one line for them.
+    All { of: Vec<Judge> }
+    /// As `All`, for a run with the option. Without it the row is `not run`.
+    OnlyWith { option: str, of: Vec<Judge> }
+    OnlyWithout { option: str, of: Vec<Judge> }
     /// A criterion of a mode that has no Blood form yet. A mode with such a row does not start.
     Later { limit: str }
 }
 
+/// The first line of the log with the pattern, or the first one behind the line with the pattern `after`.
+/// `within` is the time from that line, or from the start of the game.
+@derive(Eq)
+pub struct LogLine { pub pattern: str, pub after: Option<str> = .None, pub within: Option<Limit> = .None }
+
+@derive(Copy, Eq, Show)
+pub enum FileFact { HasLibrary, NoLibrary, HasStamp, KeepsObjects, NoHalfWrittenFile, NoWorkFolder }
+
+@derive(Eq, Show)
+pub enum Compiled { Exactly { count: u64 }, FewerThan { start: str }, AsManyAs { start: str } }
+
+pub fn Judge.parts(j: Judge) -> Vec<Judge> {
+    let .All(of) = j else { return [j.clone()] }
+    let out: Vec<Judge> = []
+    for one in of { out.append_move(one.parts()) }
+    out
+}
+
+pub fn Row.parts(r: Row) -> Vec<Judge> { r.judge.parts() }
+
+/// The parts of the judge, also those that wait for an option.
+pub fn Judge.leaves(j: Judge) -> Vec<Judge> {
+    let of: Vec<Judge> = match j { .All(of) => of.clone(), .OnlyWith { of, .. } => of.clone(), .OnlyWithout { of, .. } => of.clone(), _ => return [j.clone()] }
+    let out: Vec<Judge> = []
+    for one in of { out.append_move(one.leaves()) }
+    out
+}
+
+pub fn Row.leaves(r: Row) -> Vec<Judge> { r.judge.leaves() }
+
+pub fn leaves_of(rows: Vec<Row>) -> Vec<Judge> {
+    let out: Vec<Judge> = []
+    for row in rows { out.append_move(row.leaves()) }
+    out
+}
+
+/// The rows that judge something which `other` does not judge in the same way, by the same limit.
+/// A round may leave the mode out only when this is empty.
+pub fn Check.without_a_partner(c: Check, other: Check) -> Vec<str> {
+    let judged = leaves_of(other.rows)
+    [row.id.clone() for row in c.rows if [judged.contains(leaf) for leaf in row.leaves()].contains(false)]
+}
+
+@derive(Eq)
 pub enum ProgramFact {
     Elf
     MachO
@@ -100,19 +331,24 @@ pub enum ProgramFact {
     MacosFloor { limit: Limit }
 }
 
+@derive(Eq)
 pub enum QuitPart { Time { limit: Limit }, Code, Log }
 
+@derive(Eq)
 pub enum SpeedPart {
     CapSet
     HudClockRuns
     IntervalLogged
     /// The measured rate is the frame limit that was set.
     CapRate { limit: Limit }
+    /// The same at these settings only, where the display holds the others back.
+    CapRateAt { settings: Vec<u64>, limit: Limit }
     HudRate { limit: Limit }
     GameSpeed { limit: Limit }
     SoundRate { limit: Limit }
     TripShots
     TripCamera { limit: Limit }
+    TripCameraAt { setting: u64, limit: Limit }
     TripArrives
     TripGap { limit: Limit }
     CameraSteps

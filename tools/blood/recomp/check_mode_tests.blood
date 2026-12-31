@@ -13,6 +13,7 @@ test "a mode judges the program of the build, and with a package the one in it" 
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = host.files.absolute(path)?
         let unpacked = with_package(.Some(root.clone()))
+        host.files.write("$root/$FILES_OF_THE_LINUX_PACKAGE", "MyGame-linux-x64/\nMyGame-linux-x64/MyGame\n")?
         assert program(my_game(), .Household, root, with_package(.None))? == built_program(my_game(), root)
         assert (try program(my_game(), .Household, root, unpacked)) == .Err(core.Problem { why: "$root holds ${program_name()} 0 times, and an unpacked package holds it once" })
         host.files.write("$root/MyGame-package/${program_name()}", "a program")?
@@ -23,9 +24,26 @@ test "a mode judges the program of the build, and with a package the one in it" 
     }
 }
 
+test "a package without a library of the list is refused by the name of that library" {
+    provide { std.sys.MemFs } {
+        host.files.write("/checkout/$FILES_OF_THE_LINUX_PACKAGE", "MyGame-linux-x64/MyGame\nMyGame-linux-x64/README.md\nMyGame-linux-x64/lib/\nMyGame-linux-x64/lib/libOne.so\nMyGame-linux-x64/lib/libTwo.so\n")?
+        host.files.write("/package/MyGame", "a program")?
+        host.files.write("/package/lib/libOne.so", "a library")?
+        let one_is_missing = "/package has no lib/libTwo.so, which $FILES_OF_THE_LINUX_PACKAGE lists. Build the package in the container of tools/release"
+        assert (try refuse_a_package_without_its_libraries(my_game(), "/checkout", "/package/MyGame")) == .Err(core.Problem { why: one_is_missing })
+        host.files.write("/package/lib/libTwo.so", "a library")?
+        assert (try refuse_a_package_without_its_libraries(my_game(), "/checkout", "/package/MyGame")) == .Ok(())
+    }
+}
+
+test "a list that does not name the program is no list of its package" {
+    assert (try libraries_in("", "MyGame")) == .Err(core.Problem { why: "$FILES_OF_THE_LINUX_PACKAGE does not name MyGame, so it is no list of the files of its package" })
+    assert libraries_in("MyGame-linux-x64/MyGame\n", "MyGame")?.is_empty()
+}
+
 priv fn refusal(mode: values.Mode, record: core.record.Record) -> str needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
     host.evidence.save("/evidence", record)?
-    try { "judged with ${replay(my_game(), mode, "/evidence")?.exit_code()}" } catch { cli.Usage { message, code, .. } => "$code: $message", core.Problem { why } => why.clone() }
+    try { "judged with ${replay(my_game(), mode, "/evidence", [])?.exit_code()}" } catch { cli.Usage { message, code, .. } => "$code: $message", core.Problem { why } => why.clone() }
 }
 
 test "a replay judges only a record of its own mode and game" {
@@ -37,11 +55,25 @@ test "a replay judges only a record of its own mode and game" {
     }
 }
 
-test "the mode that builds judges what it built, and takes no package" {
+test "a mode that nothing drives starts no game" {
+    let pad = values.Check { mode: .Pad, rows: [] }
+    assert (try refuse_what_nothing_drives(pad)) is .Err(usage) && usage.code == 2
+        && usage.message == "the mode pad is not in Blood yet: nothing drives its starts. It judges a kept record with --replay"
+    assert (try refuse_what_nothing_drives(values.Check { visit: .Some(values.Visit { settings: "", switches: [], acts: [.Quit] }), ..pad.clone() })).is_ok()
+    assert (try refuse_what_nothing_drives(values.Check { mode: .Build, ..pad })).is_ok()
+}
+
+test "a mode that builds or packs judges what it made, and takes no package" {
     provide { std.sys.Host } {
-        assert (try program(my_game(), .Build, "/checkout", with_package(.Some("/package")))) == .Err(core.Problem { why: "the mode build judges the program that it builds, so it takes no package" })
+        let modes: Vec<values.Mode> = [.Build, .Tools, .Package]
+        for mode in modes {
+            assert (try program(my_game(), mode, "/checkout", with_package(.Some("/package")))) == .Err(core.Problem { why: "the mode ${mode.name()} judges the program that it builds, so it takes no package" })
+        }
         provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("MYGAME_BIN", "/another/program")?) } {
-            assert program(my_game(), .Build, "/checkout", with_package(.None))? == built_program(my_game(), "/checkout")
+            for mode in modes {
+                assert program(my_game(), mode, "/checkout", with_package(.None))? == built_program(my_game(), "/checkout")
+                assert (try refuse_another_program(my_game(), mode)) is .Err(usage) && usage.message == "MYGAME_BIN names another program, and check ${mode.name()} judges the one that it builds: unset MYGAME_BIN"
+            }
             let other = program(my_game(), .Speed, "/checkout", with_package(.None))?
             assert other == if values.System.here() is .Macos { "/another/program" } else { built_program(my_game(), "/checkout") }
         }

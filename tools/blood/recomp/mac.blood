@@ -1,0 +1,49 @@
+namespace recomp.mac
+
+@derive(cli.Command)
+pub enum Command {
+    /// Build the compiler of a macOS package once, from the source of LLVM, keep it in ~/.cache/xbe-recomp and print its path
+    Compiler
+    /// Pack a macOS build of a game as an app that needs nothing of Homebrew or Apple's tools, and print its path
+    App(recomp.mac.Options)
+}
+
+@derive(cli.Command)
+pub struct Options {
+    /// The build folder
+    @cli.Command(positional: true)
+    build: str
+    /// The file name of the executable
+    @cli.Command(value_name: "NAME")
+    program: str
+    /// The name that macOS shows
+    @cli.Command(value_name: "NAME")
+    name: str
+    /// Such as io.github.me.my-game
+    @cli.Command(value_name: "ID")
+    identifier: str
+    /// Such as 0.1.0-jp.4, without a v
+    @cli.Command(value_name: "VERSION")
+    version: str
+    /// The config folder of the game
+    @cli.Command(value_name: "FOLDER")
+    configs: str
+    /// The program that `recomp mac compiler` made
+    @cli.Command(value_name: "FILE")
+    compiler: str
+    /// The folder for the app
+    @cli.Command(value_name: "FOLDER")
+    out: str
+}
+
+pub fn run(command: Command) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { cli.Usage, core.Problem } {
+    if command is .App(options) && !core.mac_app.starts_with_a_number(options.version) { fail cli.refuse("--version ${options.version} does not start with a number") }
+    if !(std.os.target() is .MacOs) { fail core.Problem { why: "This runs on a Mac only." } }
+    recomp.say(match command {
+        .Compiler => host.mac_app.compiler(host.sdk.folder()?)?,
+        .App(o) => host.mac_app.app(host.mac_app.Wanted {
+            sdk: host.sdk.folder()?, build: o.build.clone(), configs: o.configs.clone(), out: o.out.clone()
+            app: core.mac_app.App { program: o.program.clone(), name: o.name.clone(), identifier: o.identifier.clone(), version: o.version.clone() }
+        }, o.compiler)?,
+    })?
+}

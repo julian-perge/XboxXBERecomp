@@ -1,0 +1,134 @@
+namespace core.display
+
+pub const BOX_PICTURE: str = "box "
+
+const SHAPE: str = "aspect_ratio"
+const WIDTH: str = "width"
+const HEIGHT: str = "height"
+const RESOLUTION: str = "resolution"
+const NUMBER_OF_THE_FIRST_CHANGE: u64 = 3
+
+@derive(Eq, Show)
+pub struct Step { pub picture: str, pub change: Option<values.Setting>, pub window: values.Size, pub aspect_ratio: str }
+
+priv fn value_of(settings: [values.Setting], key: str) -> str fails { core.Problem } {
+    for one in settings { if one.key == key { return one.value.clone() } }
+    fail core.Problem { why: "the display rows have no $key at the start" }
+}
+
+priv fn pixels(text: str) -> i64 fails { core.Problem } { std.num.parse_i64(text) catch { _ => fail core.Problem { why: "$text is no size of a window" } } }
+
+pub fn size(text: str) -> values.Size fails { core.Problem } {
+    let between = text.find("x") catch { NotFound { .. } => fail core.Problem { why: "$text is no size of a window" } }
+    values.Size { width: pixels(text[..between].clone())?, height: pixels(text[between + 1..].clone())? }
+}
+
+pub fn text(change: values.Setting) -> str { "${change.key}=${change.value}" }
+
+pub fn steps(display: values.Display) -> Vec<Step> fails { core.Problem } {
+    let now = Step {
+        picture: "${BOX_PICTURE}01-start", change: .None, aspect_ratio: value_of(display.at_start,SHAPE)?,
+        window: values.Size { width: pixels(value_of(display.at_start,WIDTH)?)?, height: pixels(value_of(display.at_start,HEIGHT)?)? },
+    }
+    let out = [now.clone()]
+    for i in 0..display.changes.len() {
+        let change = display.changes[i].clone()
+        now.picture = BOX_PICTURE.clone()
+        std.text.push_u64_pad_start(mut now.picture, i + NUMBER_OF_THE_FIRST_CHANGE, 2, std.text.Char('0'))
+        now.picture.push("-${change.key}-${change.value.replace(":", "x")}")
+        if change.key == SHAPE { now.aspect_ratio = change.value.clone() }
+        if change.key == RESOLUTION { now.window = size(change.value)? }
+        now.change = .Some(change)
+        out.push(now.clone())
+    }
+    out
+}
+
+pub fn commands_of(change: values.Setting) -> Vec<str> { ["open", text(change), "apply", "close"] }
+
+pub fn commands_that_save() -> Vec<str> { ["open", "save", "close"] }
+
+pub fn commands(display: values.Display) -> Vec<str> {
+    let out = display.opens_with.clone()
+    for change in display.changes { out.append_move(commands_of(change)) }
+    out.append_move(commands_that_save())
+    out
+}
+
+pub fn of(check: values.Check) -> values.Display fails { core.Problem } {
+    if check.visit is .Some(visit) { for act in visit.acts { if act is .DisplayRows(display) { return display.clone() } } }
+    fail core.Problem { why: "the mode ${check.mode.name()} changes no display rows" }
+}
+
+priv fn aspect_ratio_of(shown: core.record.Shown, picture: str) -> str fails { core.evidence.Absent } {
+    for one in shown.settings { if one.key == SHAPE { return one.value.clone() } }
+    fail core.evidence.Absent { field: "$SHAPE of $picture" }
+}
+
+priv fn size_text(size: values.Size) -> str { "${size.width}x${size.height}" }
+
+pub fn judge_boxes(start: core.record.Start, rule: values.BoxRule, display: values.Display) -> core.Verdict needs { core.evidence.Evidence } fails { core.Problem, core.evidence.Absent } {
+    let (right, wrong): (Vec<str>, Vec<str>) = ([], [])
+    let steps = steps(display)?
+    for step in steps {
+        let picture = start.picture(step.picture)?
+        let shown = core.record.needed(picture.shown, "the window of ${picture.name}")?
+        let setting = aspect_ratio_of(shown, picture.name)?
+        if setting != step.aspect_ratio || shown.window != step.window {
+            wrong.push("${picture.name}: it shows $SHAPE $setting in a window of ${size_text(shown.window)}, and not ${step.aspect_ratio} in ${size_text(step.window)}")
+            continue
+        }
+        let pixels = core.evidence.Evidence.picture(picture.file)?
+        let size = core.picture.size_of(pixels)
+        if size != shown.window {
+            wrong.push("${picture.name}: the picture is ${size_text(size)}, the window was set to ${size_text(shown.window)}")
+            continue
+        }
+        let verdict = core.picture.judge_box(core.picture.lit_box(pixels), core.aspect.box_of_setting(setting, size), rule)
+        if verdict is .Fail(why) { wrong.push("${picture.name}: $SHAPE $setting: $why") } else { right.push("${size_text(size)} $setting: ${verdict.text()}") }
+    }
+    let known = [step.picture.clone() for step in steps]
+    for picture in start.pictures { if picture.name.starts_with(BOX_PICTURE) && !known.contains(picture.name) { wrong.push("${picture.name}: no display row gives this picture") } }
+    if wrong.is_empty() { core.Verdict.passed(right.len()).saw(std.text.join(right, "; ")) } else { .Fail(std.text.join(wrong, "; ")) }
+}
+
+pub fn judge_saved(start: core.record.Start, when: str, wanted: str) -> core.Verdict fails { core.evidence.Absent } {
+    let mine = [one.clone() for one in core.record.needed(start.saved_settings, "the saved settings")? if one.when == when]
+    if mine.len() != 1 { fail core.evidence.Absent { field: if mine.is_empty() { "settings saved as `$when`" } else { "single settings saved as `$when`, but ${mine.len()}" } } }
+    let lines = [line.trim() for line in wanted.lines() if !line.trim().is_empty()]
+    let wrong = ["`$line`" for line in lines if !mine[0].holds(line)]
+    if wrong.is_empty() { core.Verdict.passed(lines.len()).saw(std.text.join(lines, ", ")) } else { .Fail("settings.toml after Save does not have ${std.text.join(wrong, ", ")}") }
+}
+
+const ROWS: str = "overlay: the settings panel draws the rows "
+const CAP_ROW: str = "overlay: the Frame rate cap row says: "
+
+priv fn behind(line: core.log.Line, words: str) -> Option<str> { (try std.text.strip_prefix(line.text, words)).ok().map { move rest => rest.trim() } }
+
+pub fn judge_rows(log: [core.log.Line], wanted: Vec<str>, never: Vec<str>, within: values.Limit) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let opened: Option<f64> = .None
+    let first: Option<(Vec<str>, core.measured.Measured)> = .None
+    for line in log {
+        if line.text.trim() == "${core.log.PANEL_COMMAND}open" { opened = .Some(core.logged.time_of(line)?) }
+        let .Some(names) = behind(line, ROWS) else { continue }
+        let rows = names.split(", ")
+        let missing = [row.clone() for row in wanted if !rows.contains(row)]
+        if !missing.is_empty() { return .Fail("the settings panel has no row ${std.text.join(missing, ", ")}: $names") }
+        for word in never { for row in rows { if row.contains(word) { return .Fail("the settings panel draws the row $row: $names") } } }
+        if first.is_none() {
+            let since = core.record.needed(opened, "the panel command open before the rows of the panel")?
+            let after = core.clock.between("the panel command open", since, "the rows of the panel", core.logged.time_of(line)?)?
+            first = .Some((rows, core.measured.one(after, .Seconds, [within.clone()])))
+        }
+    }
+    let .Some((rows, time)) = first else { return .Fail("the log does not say which rows the settings panel draws") }
+    if !time.holds() { return .Fail("the settings panel drew its rows after ${time.text}") }
+    core.Verdict.passed(if wanted.is_empty() { 0 } else { rows.len() }).saw("${rows.len()} rows after ${time.text}: ${std.text.join(rows, ", ")}")
+}
+
+pub fn judge_cap_label(log: [core.log.Line], label: str) -> core.Verdict {
+    let said: Option<str> = .None
+    for line in log { if behind(line, CAP_ROW) is .Some(name) { said = .Some(name) } }
+    let .Some(name) = said else { return .Fail("the log does not say how the settings panel names the frame limit") }
+    if name == label { core.Verdict.passed(1).saw(name) } else { .Fail("the settings panel names the frame limit `$name`, and the launcher names it `$label`") }
+}

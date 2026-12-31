@@ -1,0 +1,30 @@
+namespace host.sandbox
+
+pub fn without(folders: Vec<str>) -> Vec<str> fails { core.Problem } {
+    if folders.is_empty() { return [] }
+    if !(std.os.target() is .MacOs) { fail core.Problem { why: "only macOS can hide folders from a game" } }
+    let rules = "(version 1)(allow default)"
+    for folder in folders {
+        if !folder.starts_with("/") || folder.contains("\"") || folder.contains("\\") { fail core.Problem { why: "`$folder` is no folder that a sandbox can hide" } }
+        rules.push("(deny file-read* (subpath \"$folder\"))")
+    }
+    ["/usr/bin/sandbox-exec", "-p", rules]
+}
+
+priv fn listed(through: Vec<str>, folder: str) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let words = through.clone()
+    words.append_move(["/bin/ls", "-A", folder.clone()])
+    let .Ended(ended) = host.program.start(host.program.Call { words, env: [("LC_ALL", "C")] })? else { fail core.Problem { why: "the look at $folder does not start" } }
+    ended
+}
+
+priv fn seen(folder: str, is_there: bool, listed: host.program.Ended) -> core.record.HiddenFolder {
+    if listed.exit == 0 { return core.record.HiddenFolder { path: folder.clone(), is_there, names_that_the_app_sees: .Some(listed.stdout.lines().len()) } }
+    let error = listed.stderr.trim().split(": ")
+    core.record.HiddenFolder { path: folder.clone(), is_there, names_that_the_app_sees: .None, refusal: .Some(error[error.len() - 1].clone()) }
+}
+
+pub fn look(folders: Vec<str>) -> Vec<core.record.HiddenFolder> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let through = without(folders)?
+    [seen(folder, host.files.is_there(folder)?, listed(through, folder)?) for folder in folders]
+}

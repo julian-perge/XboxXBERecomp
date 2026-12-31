@@ -6,7 +6,6 @@ const ONE_FRAME: values.Frames = values.Frames { count: 1 }
 const ONE_SECOND: values.Seconds = values.Seconds { count: 1.0 }
 const HALF_A_SECOND_OF_A_SHOT: values.Seconds = values.Seconds { count: 0.5 }
 const MESSAGES_BEFORE_THE_TRIP: u64 = 10
-const BEFORE_THE_TRIP: u64 = 60
 const MINUTES_OF_AN_HOUR: f64 = 60.0
 const SECONDS_OF_A_MINUTE: f64 = 60.0
 const SECONDS_OF_A_DAY: f64 = 86400.0
@@ -38,16 +37,12 @@ priv fn look(mut running: host.run.Running, mut eyes: Eyes, pause: host.meter.Pa
     }
 }
 
-pub fn commands(setting: u64, applied: values.Applied) -> Vec<str> {
-    ["open", "fps_cap=$setting", "vsync=0", match applied { .SettingsFile => "save", .LogLine { .. } => "apply" }, "close"]
-}
-
 priv fn set_limit(setting: u64, when: str, speed: values.Speed, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start, mut eyes: Eyes) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { host.meter.Halt } {
     let within = match speed.applied {
         .SettingsFile => values.Seconds { count: (core.criteria.deadline(tools.check, .Panel) catch { e => fail broken(e) }).value },
         .LogLine(within) => within,
     }
-    let call = tools.panel.send(commands(setting, speed.applied), mut running, within) catch {
+    let call = tools.panel.send(core.rates.commands_of(setting, speed.applied), mut running, within) catch {
         core.Problem { why } => fail host.meter.problem(why),
         core.run.Interrupted { signal } => fail .Broken(.Interrupted(signal)),
     }
@@ -58,15 +53,19 @@ priv fn set_limit(setting: u64, when: str, speed: values.Speed, mut tools: host.
     if speed.applied is .SettingsFile {
         let text = host.files.read_text(std.path.join(running.stage().data(), "settings.toml")) catch { e => fail broken(e) }
         let saved = start.saved_settings.clone() ?? []
-        saved.push(core.record.SavedSettings { when: when.clone(), text })
+        let mine = core.record.SavedSettings { when: when.clone(), text }
+        saved.push(mine.clone())
         start.saved_settings = .Some(saved)
+        if core.rates.why_not_saved(mine, setting) is .Some(why) {
+            start.ended_at = core.rates.row_of_the_limits(tools.check)
+            fail host.meter.problem(why)
+        }
     }
     look(mut running, mut eyes, .Rest(values.Seconds { count: 0.0 }))?
     true
 }
 
-@derive(Copy)
-pub struct HudCount { turn: f64, previous: Option<f64> = .None, read_at: f64 = 0.0, moved_at: f64 = 0.0, seconds: f64 = 0.0, advanced: f64 = 0.0 }
+pub struct HudCount { turn: f64, previous: Option<f64> = .None, read_at: f64 = 0.0, moved_at: f64 = 0.0, seconds: f64 = 0.0, advanced: f64 = 0.0, not_judged: Option<str> = .None }
 
 pub fn HudCount.begin(mut h: HudCount, now: f64) {
     h.previous = .None
@@ -77,7 +76,10 @@ pub fn HudCount.see(mut h: HudCount, now: f64, current: f64) fails { host.meter.
     if h.previous is .Some(previous) {
         let more = core.rates.step_of_the_hud_clock(previous, current, h.turn) catch { core.Problem { why } => fail .Fault(why) }
         h.advanced += more
-        h.seconds += now - h.read_at
+        match (try core.clock.between("a read of the HUD clock", h.read_at, "the next one", now)) {
+            .Ok(seconds) => { h.seconds += seconds }
+            .Err(core.Problem { why }) => { h.not_judged = .Some(why.clone()) }
+        }
         if more > 0.0 { h.moved_at = now }
     } else { h.moved_at = now }
     h.previous = .Some(current)
@@ -146,12 +148,13 @@ priv fn read_the_clock(speed: values.Speed, at: values.GuestNumber, each: values
 priv fn hud_run(speed: values.Speed, pace: values.Pace, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> core.record.HudRun needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
     let (turn, per_minute): (f64, f64) = match speed.hud { .Waited { .. } => (MINUTES_OF_AN_HOUR, 1.0), .Read { .. } => (SECONDS_OF_A_DAY, SECONDS_OF_A_MINUTE) }
     let count = HudCount { turn }
+    let began = m.now()
     let ran = match speed.hud {
         .Waited { minute, .. } => try wait_for_minutes(speed, minute, pace, mut count, mut m, rest),
         .Read { at, each, visible } => try read_the_clock(speed, at, each, visible, mut count, mut m, rest),
     }
     let fault: Option<str> = match ran { .Ok(_) => .None, .Err(.Fault(why)) => .Some(why.clone()), .Err(halt) => fail halt }
-    core.record.HudRun { minutes: count.advanced / per_minute, seconds: count.seconds, fault }
+    core.record.HudRun { minutes: count.advanced / per_minute, seconds: count.seconds, fault, watched: .Some(m.now() - began), not_judged: count.not_judged.clone() }
 }
 
 priv fn close_with_a(pace: values.Pace, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) needs { std.sys.Clock, std.sys.Net } fails { host.meter.Halt } {
@@ -237,7 +240,7 @@ priv fn arrive(trip: values.Trip, mut m: host.meter.Meter, mut seen: core.record
 }
 
 priv fn drive_the_trip(speed: values.Speed, trip: values.Trip, mut tools: host.visit.Tools, mut running: host.run.Running, mut start: core.record.Start, mut eyes: Eyes, mut m: host.meter.Meter, mut seen: core.record.Trip) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { host.meter.Halt } {
-    if !set_limit(BEFORE_THE_TRIP, "limit $BEFORE_THE_TRIP before the trip", speed, mut tools, mut running, mut start, mut eyes)? { return false }
+    if !set_limit(core.rates.BEFORE_THE_TRIP, core.rates.limit_set_before_the_trip(), speed, mut tools, mut running, mut start, mut eyes)? { return false }
     close_messages(speed, tools.run.pace, mut m, { pause => look(mut running, mut eyes, pause) })?
     if !walk(trip.walk, tools, mut running, mut start, mut m)? { return false }
     start.pictures.push(m.picture("speed-trip", tools.folder, { pause => look(mut running, mut eyes, pause) })?)

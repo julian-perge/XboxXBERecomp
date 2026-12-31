@@ -4,11 +4,15 @@ const SECOND: u64 = 1000000000
 const WAIT_S: u64 = 20
 const SIGKILL: i32 = 9
 const SIGTERM: i32 = 15
+const SIGUSR1: i32 = 30
 const EXIT_AFTER_SIGTERM: u64 = 143
 const SIZE_OF_THE_VOLUME: str = "64m"
 const MORE_THAN_HALF_OF_THE_VOLUME: u64 = 36000000
 
-pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { live.made_up_game.build(mut place)? }
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    live.made_up_game.build(mut place)?
+    live.cxx.compile(mut place, "window", ["-fmodules", "-fcxx-modules"], ["tests/mac_start/window.mm"])?
+}
 
 priv fn app(place: live.place.Place, name: str, xbe: str) -> live.made_up_game.Scene needs { std.sys.Fs } fails { core.Problem } {
     let scene = live.made_up_game.Scene.of(place, name)?
@@ -42,7 +46,7 @@ priv fn a_driver_that_ends_while_an_app_builds(place: live.place.Place, mut c: l
     let scene = app(place, "app-that-builds-for-ever", "an XBE that builds for ever")?
     let driver = host.program.in_background(host.program.Call { words: [scene.driver.clone(), "drive", scene.checkout.clone(), scene.program.clone(), "stays"] }, "${place.out}/builds-for-ever.txt")?
     let pid = try text_that_comes("${scene.stage()}/data/build/pid")
-    let signalled = try std.sys.Process.kill(driver.pid().to_u64(), SIGTERM)
+    let signalled = try host.signal.send(driver.pid().to_u64(), SIGTERM)
     let exit = driver.wait_within(WAIT_S * SECOND) ?? .None
     driver.abort()
     let text = pid?
@@ -81,8 +85,9 @@ priv fn a_stage_on(volume: str, place: live.place.Place, mut c: live.checks.Chec
 }
 
 priv fn a_copy_takes_no_space(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    let image = "${place.new_folder("volume")?}/small.dmg"
     let volume = "${place.out}/volume/mounted"
+    live.drives.detach_below("${place.out}/volume")?
+    let image = "${place.new_folder("volume")?}/small.dmg"
     host.program.must(["hdiutil", "create", "-size", SIZE_OF_THE_VOLUME, "-fs", "APFS", "-volname", "recomp-stage", "-quiet", image.clone()], ".", [])?
     host.program.must(["hdiutil", "attach", image, "-nobrowse", "-quiet", "-mountpoint", volume.clone()], ".", [])?
     let staged = try a_stage_on(volume, place, mut c)
@@ -90,10 +95,80 @@ priv fn a_copy_takes_no_space(place: live.place.Place, mut c: live.checks.Checks
     staged?
 }
 
+priv fn drives_after(folder: str, count: u64) -> u64 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let until = std.sys.Clock.now() + WAIT_S * SECOND
+    loop {
+        let seen = live.drives.below(folder)?.len()
+        if seen == count || std.sys.Clock.now() >= until { return seen }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
+priv fn a_stopped_test_leaves_no_drive(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = "${place.out}/stopped"
+    live.drives.detach_below(folder)?
+    let _ = place.new_folder("stopped")?
+    let scene = host.program.in_background(host.program.Call { words: [live.stand_ins.path(place.sdk), "setup", folder.clone(), "--drive", "--", "/bin/sleep", "60"] }, "${place.out}/stopped.txt")?
+    let attached = try drives_after(folder, 1)
+    host.signal.send(scene.pid().to_u64(), SIGTERM) ?? ()
+    let left = try drives_after(folder, 0)
+    scene.abort()
+    live.drives.detach_below(folder)?
+    c.that(attached? == 1, "the test drive of the setup cases was not attached")
+    c.that(left? == 0, "a test that gets SIGTERM leaves its drive attached")
+}
+
+priv fn a_drive_that_is_left_is_detached(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = "${place.out}/left"
+    live.drives.detach_below(folder)?
+    let image = "${place.new_folder("left")?}/small.dmg"
+    host.program.must(["hdiutil", "create", "-size", "1m", "-fs", "HFS+", "-volname", "recomp-left", "-quiet", image.clone()], ".", [])?
+    host.program.must(["hdiutil", "attach", image, "-nobrowse", "-quiet", "-mountpoint", "$folder/drive"], ".", [])?
+    let before = live.drives.below(folder)?
+    live.drives.detach_below(folder)?
+    c.that(before.len() == 1 && live.drives.below(folder)?.is_empty(), "a drive that an earlier run left is still attached")
+}
+
+priv fn windows_of(place: live.place.Place, pid: u32) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    host.program.must([live.stand_ins.path(place.sdk), "windows", "$pid"], ".", [])?.trim()
+}
+
+const SHOWN: str = "320x200 at 40,60, on the screen"
+const HIDDEN: str = "320x200 at 40,60, not on the screen"
+const A_WINDOW_CHANGES_WITHIN_S: u64 = 5
+
+priv fn windows_after(place: live.place.Place, pid: u32, wanted: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let until = std.sys.Clock.now() + A_WINDOW_CHANGES_WITHIN_S * SECOND
+    loop {
+        let seen = windows_of(place, pid)?
+        if seen == wanted || std.sys.Clock.now() >= until { return seen }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+priv fn a_window_is_listed_with_its_place(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let said = "${place.out}/window.txt"
+    let program = host.program.in_background(host.program.Call { words: [live.cxx.program(place, "window")] }, said)?
+    let seen: Result<(str, str), core.Problem> = try {
+        let _ = text_that_comes(said)?
+        let shown = windows_after(place, program.pid(), SHOWN)?
+        host.signal.send(program.pid().to_u64(), SIGUSR1) ?? ()
+        (shown, windows_after(place, program.pid(), HIDDEN)?)
+    }
+    program.abort()
+    let (shown, hidden) = seen?
+    c.equal("the window of a program", shown, SHOWN)
+    c.equal("the window of a program that hides it", hidden, HIDDEN)
+    c.equal("a program without a window", windows_of(place, std.sys.Process.pid())?, "")
+}
+
 pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    an_app_builds_its_code_first(place, mut c)?
-    a_driver_that_ends_while_an_app_builds(place, mut c)?
-    live.own.driver_ends.a_sudden_end(place, mut c, "a killed driver in the folder é's", [], .Some(SIGKILL), .Signal(9))?
-    the_screen_stays_on(place, mut c)?
-    a_copy_takes_no_space(place, mut c)?
+    if c.starts("an app builds its code first") { an_app_builds_its_code_first(place, mut c)? }
+    if c.starts("a driver that ends while an app builds") { a_driver_that_ends_while_an_app_builds(place, mut c)? }
+    if c.starts("a killed driver") { live.own.driver_ends.a_sudden_end(place, mut c, "a killed driver in the folder é's", [], .Some(SIGKILL), .Signal(9))? }
+    if c.starts("the screen stays on") { the_screen_stays_on(place, mut c)? }
+    if c.starts("a copy takes no space") { a_copy_takes_no_space(place, mut c)? }
+    if c.starts("a stopped test") { a_stopped_test_leaves_no_drive(place, mut c)? }
+    if c.starts("a drive that is left") { a_drive_that_is_left_is_detached(place, mut c)? }
+    if c.starts("a window is listed") { a_window_is_listed_with_its_place(place, mut c)? }
 }

@@ -1,0 +1,127 @@
+namespace core.release
+
+test "a tag has three numbers and the number of the port" {
+    for tag in ["v0.1.0-jp.4", "v1.0.0-jp.10", "v10.20.30-jp.0"] { assert is_tag(tag) }
+    for tag in ["", "v", "v9banana", "1.0.0-jp.1", "v1.0-jp.1", "v1.0.0", "v1.0.0-jp.", "v1.0.0-jp.1a", "v1.0.0-jp.1.2", "v1..0-jp.1", "v1.0.0-rc.1", " v1.0.0-jp.1", "V1.0.0-jp.1"] { assert !is_tag(tag) }
+}
+
+const NO_TAG: str = "has no tag v<x>.<y>.<z>-jp.<n> in its name, and `release pack` gives no package this name"
+
+test "a package has a tag in its name, or the name that pack gives" {
+    let tag = "v1.0.0-jp.4"
+    for system in [System.Macos, .Linux, .Windows, .Mingw] { assert wrong_name("out/${system.package("Game", tag)}", "Game", system).is_empty() }
+    let packed: Vec<(str, System)> = [("Game-linux-x64.tar.zst", .Linux), ("Game.zip", .Windows)]
+    for (name, system) in packed { assert wrong_name("out/$name", "Game", system).is_empty() }
+    let wrong: Vec<(str, System)> = [
+        ("Game-v9banana-windows-x64.zip", .Windows), ("Game-v9banana-linux-x64.tar.zst", .Linux), ("Game-v9banana-macos-arm64.zip", .Macos), ("Game-windows-x64.zip", .Windows),
+        ("Other-v1.0.0-jp.4-windows-x64.zip", .Windows), ("Game-v1.0.0-jp.4-windows-x64 (1).zip", .Windows), ("Game.zip", .Macos), ("Game.zip", .Linux),
+    ]
+    for (name, system) in wrong { assert wrong_name("out/$name", "Game", system) == ["$name $NO_TAG"].to_vec() }
+}
+
+priv fn entry(path: str, mode: u32) -> Entry { Entry { path: path.clone(), mode } }
+
+test "a program has the mode 755 and each other file 644 or 755" {
+    let right: Vec<Entry> = [entry("top/Game", 0o755), entry("top/compiler/clang", 0o755), entry("top/lib/libone.so", 0o755), entry("top/README.md", 0o644), Entry { is_folder: true, ..entry("top/lib", 0o755) }]
+    assert wrong_modes(right, "Game") == (2, [])
+    let wrong: Vec<(Entry, str)> = [
+        (entry("top/compiler/ld.lld", 0o644), "top/compiler/ld.lld has the mode 644, not 755"),
+        (entry("top/compiler/xbe_recomp", 0o4755), "top/compiler/xbe_recomp has the mode 4755, not 755"),
+        (entry("top/notes.txt", 0o666), "top/notes.txt has the mode 666, not 644 or 755"),
+        (Entry { is_folder: true, ..entry("top/assets", 0o700) }, "top/assets has the mode 700, not 755"),
+    ]
+    for (one, why) in wrong {
+        let entries = right.clone()
+        entries.push(one.clone())
+        assert wrong_modes(entries, "Game").1 == [why.clone()].to_vec()
+    }
+}
+
+test "a package without a program fails, because no mode of one was compared" {
+    assert wrong_modes([entry("top/README.md", 0o644)], "Game") == (0, ["the package holds no program, so no mode was compared"].to_vec())
+}
+
+priv fn link(path: str, to: str) -> Entry { Entry { links_to: .Some(to.clone()), ..entry(path, 0o755) } }
+
+test "a link leads to a file of the package" {
+    let files: Vec<Entry> = [entry("app/bin/lld", 0o755), entry("app/LICENSE", 0o644)]
+    for (path, to) in [("app/bin/ld64.lld", "lld"), ("app/bin/other", "./../LICENSE"), ("app/bin/more", "../../app/LICENSE")] {
+        let entries = files.clone()
+        entries.push(link(path, to))
+        assert wrong_links(entries) == (1, [])
+    }
+    let wrong: Vec<(str, str, str)> = [
+        ("app/bin/a", "../../../outside", "which leads out of the package"), ("app/bin/a", "/bin/sh", "which leads out of the package"), ("app/bin/a", "..\\..\\outside", "which leads out of the package"),
+        ("app/bin/a", "", "which leads out of the package"), ("app/bin/a", "../../app/bin/none", "which is not in the package"), ("a", "..", "which leads out of the package"),
+        ("app/bin/a", "../../../app/LICENSE", "which leads out of the package"),
+    ]
+    for (path, to, why) in wrong {
+        let entries = files.clone()
+        entries.push(link(path, to))
+        assert wrong_links(entries) == (1, ["$path is a link to $to, $why"].to_vec())
+    }
+    assert wrong_links(files) == (0, [])
+}
+
+test "a link is followed to its end, and a circle is refused" {
+    let chain: Vec<Entry> = [entry("c/lld", 0o755), link("c/a", "b"), link("c/b", "./lld")]
+    assert wrong_links(chain) == (2, [])
+    assert wrong_links([link("c/clang", "clang")]) == (1, ["c/clang is a link to clang, which leads in a circle"].to_vec())
+    assert wrong_links([link("c/a", "b"), link("c/b", "a")]) == (2, [
+        "c/a leads to a link: c/b is a link to a, which leads in a circle", "c/b leads to a link: c/a is a link to b, which leads in a circle",
+    ].to_vec())
+    assert wrong_links([link("c/a", "b"), link("c/b", "gone")]) == (2, ["c/a leads to a link: c/b is a link to gone, which is not in the package", "c/b is a link to gone, which is not in the package"].to_vec())
+    assert wrong_links([link("c/a", "b"), link("c/b", "../../sh")]).1[0] == "c/a leads to a link: c/b is a link to ../../sh, which leads out of the package"
+}
+
+priv fn program(path: str) -> Entry { Entry { kind: System.Linux.kind(), ..entry(path, 0o755) } }
+
+test "each command of the compiler ends at a program that can be started" {
+    let right: Vec<Entry> = [program("top/Game"), program("top/compiler/clang"), link("top/compiler/ld.lld", "clang"), entry("top/compiler/clang_link.txt", 0o644), entry("top/lib/clang", 0o644)]
+    assert wrong_commands(right, .Linux) == (2, [])
+    let wrong: Vec<(Entry, str)> = [
+        (link("top/compiler/xbe_recomp", "xbe_recomp"), "top/compiler/xbe_recomp is a link to xbe_recomp, which leads in a circle"),
+        (link("top/compiler/xbe_recomp", "clang_link.txt"), "top/compiler/xbe_recomp leads to top/compiler/clang_link.txt, which is a file of another kind, expected an ELF x86-64 executable"),
+        (Entry { kind: System.Macos.kind(), ..program("top/compiler/xbe_recomp") }, "top/compiler/xbe_recomp is a Mach-O arm64 executable, expected an ELF x86-64 executable"),
+        (Entry { mode: 0o644, ..program("top/compiler/xbe_recomp") }, "top/compiler/xbe_recomp has the mode 644, so nobody can start it"),
+        (link("top/compiler/xbe_recomp", "../lib"), "top/compiler/xbe_recomp leads to top/lib, which is a folder, expected an ELF x86-64 executable"),
+    ]
+    for (one, why) in wrong {
+        let entries = right.clone()
+        entries.push(Entry { is_folder: true, ..entry("top/lib", 0o755) })
+        entries.push(one.clone())
+        let (commands, refusals) = wrong_commands(entries, .Linux)
+        assert commands == 3 && refusals.get_cloned(0) == .Some(why.clone())
+    }
+    let without_modes = Entry { kind: System.Windows.kind(), ..entry("compiler/lld-link.exe", 0) }
+    assert wrong_commands([without_modes], .Windows) == (1, [])
+    assert wrong_commands([program("top/Game")], .Linux) == (0, ["the package holds no command of a compiler, so none was compared"].to_vec())
+}
+
+test "a computer with a newer glibc than the oldest system of the package builds none" {
+    assert too_new_to_build_on("glibc 2.35\n")? is .None && too_new_to_build_on("glibc 2.31")? is .None
+    assert (too_new_to_build_on("glibc 2.43\n")? ?? "").starts_with("this computer has glibc 2.43, and the package must start on Ubuntu 22.04 with glibc 2.35")
+    assert (try too_new_to_build_on("musl")) == .Err(core.Problem { why: "getconf GNU_LIBC_VERSION says `musl`, and that names no glibc" })
+}
+
+test "only a function with the address of the game is game code" {
+    assert game_functions("0 T _sub_00012340\n0 T _subtract\n0 T sub_1234\n0 U __imp__sub_0001234F\n") == ["the executable holds 2 sub_ symbols of the game's code"].to_vec()
+    assert game_functions("0 T _main\n").is_empty()
+}
+
+test "a program does not ask for a newer macOS than the oldest one of the game" {
+    let floors: Vec<(str, bool)> = [("11.7", false), ("12.0", false), ("12.0.1", true), ("12.1", true), ("13.0", true)]
+    for (asked, is_refused) in floors {
+        let loads = Loads { libraries: [], minos: .Some(asked.clone()) }
+        assert newer_macos("Game", .Some(loads), "12.0").is_empty() != is_refused
+    }
+    assert newer_macos("Game", .Some(Loads { libraries: [], minos: .None }), "12.0") == ["Game does not say which macOS it asks for"].to_vec()
+}
+
+test "a compiler folder without a program fails, because no DLL was compared" {
+    let folder: Map<str, Vec<u8>> = Map.new()
+    let dlls = Dlls.of(folder)
+    assert dlls.programs == 0 && dlls.refusals == ["the compiler folder holds no .exe, so no DLL was compared"].to_vec()
+    folder.insert("clang.exe", std.bytes.of_str("no program"))
+    assert Dlls.of(folder).refusals == ["clang.exe has a list of libraries that cannot be read"].to_vec()
+}

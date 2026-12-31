@@ -1,0 +1,155 @@
+namespace core.ab
+
+priv layer Files(move pictures: Vec<(str, image.Image)>, move texts: Vec<(str, str)>): core.evidence.Evidence {
+    fn names() -> Vec<str> { [] }
+    fn text(file: str) -> str fails { core.evidence.Absent } {
+        for (name, text) in texts { if name == file { return text.clone() } }
+        fail core.evidence.Absent { field: file.clone() }
+    }
+    fn picture(file: str) -> image.Image fails { core.evidence.Absent } {
+        for (name, picture) in pictures { if name == file { return picture.clone() } }
+        fail core.evidence.Absent { field: file.clone() }
+    }
+}
+
+priv fn limit(value: f64, direction: values.Direction) -> values.Limit { values.Limit { value, direction, accepted: .NotAccepted, limits: "a" } }
+
+const TURNS: values.Turns = values.Turns { switches: ["no_state_dirty", "no_draw_reuse"], seconds: 2, windows: 1 }
+
+priv fn second(at: str, state: str, draw: str, draws: u64, made: u64) -> str {
+    std.text.join([
+        "[ $at] perf: 60.0 fps 16.67 ms/frame | host 0.53 (draw $draw: assemble 0.00 bind 0.29 [check 0.00, upload 0.29] compile 0.00; clear 0.00 copy 0.00 sync 0.00 present 0.22 [swap 0.02 wait 0.00]) other 16.14"
+        "[ $at] perf: title thread per frame: recording 0.20 ms (state $state), waiting 1.44 ms (0.0 waits: read-back 0.00, next frame 0.00) | read-backs waited for: 0.0 lock"
+        "[ $at] perf: per frame $draws draws ($draws raw) 40k verts 2.1 MB upload 0.0 overflow | 0 shaders $made psos this second\n"
+    ], "\n")
+}
+
+priv fn switches(at: str, dirty: str, reuse: str) -> str { "[ $at] perf: from here XBE_NO_STATE_DIRTY is $dirty and XBE_NO_DRAW_REUSE is $reuse\n" }
+
+const CAPTURE: str = "[ 13.5] vulkan: frame captured to /a/cap/1\n"
+const OLD: str = "${switches("10.0", "on", "on")}${second("11.0", "9.00", "9.00", 1, 9)}${second("12.0", "1.50", "2.50", 2000, 0)}${second("13.0", "1.60", "2.50", 2000, 0)}"
+const NEW: str = "${switches("20.0", "off", "off")}${second("21.0", "9.00", "9.00", 1, 9)}${second("22.0", "0.70", "2.40", 2000, 0)}${second("23.0", "0.70", "2.40", 2010, 0)}${second("24.0", "9.00", "9.00", 1, 9)}"
+const LOG: str = "[ 1.0] a\n${second("5.0", "1.00", "1.00", 1, 3)}$OLD$CAPTURE$NEW"
+
+priv fn grey(light: u8, changed: u64) -> image.Image {
+    let pixels: Vec<u8> = []
+    for i in 0..1000u64 { for channel in [if i < changed { 255 } else { light }, light, light, 255] { pixels.push(channel) } }
+    image.Image { w: 100, h: 10, pixels: move pixels }
+}
+
+const LIST: str = "0001 draw a\n0002 clear b\n0003 set c\n0004 draw d  \n"
+
+priv fn frame(i: u64) -> core.record.Picture { core.record.Picture { name: "frame $i", file: "$i.png", taken_as: .Capture, draws: .Some("$i.txt"), draw_count: .Some(2000), shown: .None } }
+
+priv fn input(options: Vec<str>, start: core.record.Start, turns: values.Turns) -> core.judge.Input {
+    let check = values.Check { mode: .Ab, rows: [], visit: .Some(values.Visit { settings: "", switches: [], acts: [.Cursor, .Turns(turns.clone())] }) }
+    let game = values.Game {
+        program: "Game", title: "", repo: "", app: values.App { name: "", identifier: "" }, xbe: values.Xbe { sha1: "", also_accepted: [] }, env_prefix: "",
+        modes: values.PerSystem { macos: [], windows: [], linux: [] }, walks_per_round: values.PerSystem { macos: .None, windows: .None, linux: .None }, limits: [], places: [],
+    }
+    let record = core.record.Record { version: core.record.VERSION, writer: .Driver, mode: .Ab, system: .Macos, game: "Game", options: options.clone(), made: .None, build: .None, starts: [start.clone()] }
+    core.judge.Input { game, check, run: core.judge.run(), record, start: start.clone(), log: .None }
+}
+
+const START: core.record.Start = core.record.Start { pictures: [frame(0), frame(1), frame(2)], turns: .Some([core.record.TurnSeen { logged_after: 0.4 }, core.record.TurnSeen { logged_after: 10.0 }]), ..core.record.Start.with_nothing("first") }
+
+priv struct Seen { log: str = LOG, options: Vec<str> = [], start: core.record.Start = START, turns: values.Turns = TURNS, changed: u64 = 5, last_list: str = LIST }
+
+priv fn told(part: values.AbPart, seen: Seen) -> str {
+    let pictures: Vec<(str, image.Image)> = [("0.png", grey(100, 0)), ("1.png", grey(100, 0)), ("2.png", grey(100, seen.changed))]
+    let texts: Vec<(str, str)> = [("0.txt", LIST), ("1.txt", LIST), ("2.txt", seen.last_list.clone())]
+    provide { Files(pictures, texts) } {
+        let got = judge(part, input(seen.options, seen.start, seen.turns), core.log.lines(seen.log)) catch { core.evidence.Absent { field } => return "absent: $field", core.Problem { why } => return why.clone() }
+        "${match got { .Pass(_) => "PASS", .Fail(_) => "FAIL", _ => "OPEN" }} ${got.text()}"
+    }
+}
+
+test "the samples of a second are read from its three lines" {
+    let all = samples(core.log.lines(LOG))?
+    assert all.len() == 8 && all[2].at == .Some(12.0) && all[2].state == 1.5 && all[2].draw == 2.5 && all[2].draws == 2000 && all[1].made == 9
+    assert samples(core.log.lines(second("1.0", "1.00", "1.00", 1, 0).replace("title thread", "other thread")))?.is_empty()
+}
+
+test "the old and the new code run by turns, each for its seconds" {
+    assert told(.Switched, Seen {}) == "PASS 2 turns, old and new code by turns: no_state_dirty, no_draw_reuse" && told(.Seconds, Seen {}) == "PASS 2 turns of 2 s"
+    assert told(.Switched, Seen { log: OLD }) == "FAIL the log names the switches 1 times, and the run has 2 turns"
+    assert told(.Switched, Seen { log: LOG.replace("XBE_NO_DRAW_REUSE is off", "XBE_NO_DRAW_REUSE is on") }) == "FAIL turn 2 has XBE_NO_STATE_DIRTY off, XBE_NO_DRAW_REUSE on, and not XBE_NO_STATE_DIRTY off, XBE_NO_DRAW_REUSE off"
+    assert told(.Switched, Seen { options: ["--switch", "no_draw_reuse"] }) == "FAIL turn 1 has XBE_NO_STATE_DIRTY on, XBE_NO_DRAW_REUSE on, and not XBE_NO_STATE_DIRTY off, XBE_NO_DRAW_REUSE on"
+    assert told(.Seconds, Seen { options: ["--seconds", "3"] }) == "FAIL turn 1 has 2 of 3 measured seconds" && told(.Seconds, Seen { options: ["--windows", "2"] }) == "OPEN the log names the switches 2 times, and the run has 4 turns"
+    for part in [values.AbPart.NoShaderBuilt, .NoCapture, .DrawsHold { least: limit(1.0, .AtLeast), change: limit(1.0, .AtMost) }] { assert told(part, Seen { options: ["--seconds", "3"] }) == "OPEN turn 1 has 2 of 3 measured seconds" }
+    assert told(.Seconds, Seen { options: ["--seconds", "0"] }) == "FAIL no second was measured"
+}
+
+test "the log names the switches in time" {
+    let ten = values.AbPart.SwitchedInTime { within: limit(10.0, .AtMost) }
+    assert told(ten, Seen {}) == "PASS turn 1: 0.40 s, turn 2: 10.00 s (each at most 10 s)"
+    assert told(.SwitchedInTime(limit(9.9, .AtMost)), Seen {}) == "FAIL the log named the switches too late: turn 2: 10.00 s (at most 9.90 s)"
+    assert told(ten, Seen { options: ["--windows", "2"] }) == "FAIL the record has 2 turns, not 4"
+    assert told(ten, Seen { start: core.record.Start { turns: .None, ..START } }) == "absent: the turns"
+    let backwards = core.record.Start { turns: .Some([core.record.TurnSeen { logged_after: 0.4 }, core.record.TurnSeen { logged_after: -0.2 }]), ..START }
+    assert told(ten, Seen { start: backwards }) == "the clock runs backwards: the change of the switches for turn 2 at 0.00 s, and the line that names them at -0.20 s"
+}
+
+test "the draws hold, and hold near a wanted number" {
+    let hold: fn(f64, f64) -> values.AbPart = { least, change => .DrawsHold { least: limit(least, .AtLeast), change: limit(change, .AtMost) } }
+    assert told(hold(2000.0, 0.005), Seen {}) == "PASS 2000 to 2010 draws in 4 seconds: 2000 draws (at least 2000), change 0.50 % (at most 0.50 %)"
+    assert told(hold(2001.0, 0.005), Seen {}).starts_with("FAIL the scene did not hold: ") && told(hold(2000.0, 0.0049), Seen {}).starts_with("FAIL the scene did not hold: ")
+    let wanted = values.AbPart.DrawsWanted { off: limit(0.01, .AtMost) }
+    assert told(wanted, Seen { options: [WANTED_DRAWS, "2020"] }) == "PASS the first frame 0.99 %, the median 0.99 % (each at most 1 %) off the 2020 draws"
+    assert told(wanted, Seen { options: [WANTED_DRAWS, "2021"] }).starts_with("FAIL 2000 draws in the first frame and a median of 2000, not 2021: the first frame 1.04 % (at most 1 %), ")
+    assert told(wanted, Seen {}) == "absent: the number behind --draws" && told(wanted, Seen { options: [WANTED_DRAWS, "0"] }) == "FAIL --draws 0 names no scene"
+}
+
+test "no shader is built and no capture taken in a measured second" {
+    assert told(.NoShaderBuilt, Seen {}) == "PASS no shader and no pipeline built in 4 measured seconds" && told(.NoShaderBuilt, Seen { log: LOG.replace("2010 raw) 40k verts 2.1 MB upload 0.0 overflow | 0 shaders 0", "2010 raw) 40k verts 2.1 MB upload 0.0 overflow | 1 shaders 2") }) == "FAIL the game built 3 shaders or pipelines in the measured seconds"
+    assert told(.NoCapture, Seen {}) == "PASS 1 captures, and none in the 4 measured seconds"
+    for (at, is_right) in [("13.0", false), ("10.5", false), ("10.4", true), ("13.1", true), ("20.4", true), ("20.5", false)] { assert told(.NoCapture, Seen { log: LOG.replace("[ 13.5]", "[ $at]") }).starts_with("PASS") == is_right }
+    assert told(.NoCapture, Seen { log: LOG.replace("[ 13.5] ", "") }) == "absent: the time of the line `vulkan: frame captured to /a/cap/1`"
+    assert told(.NoCapture, Seen { log: LOG.replace("[ 13.0]", "[ 3.0]") }) == "the clock runs backwards: measured second 1 of turn 1 at 12.00 s, and the next one at 3.00 s"
+    let three = OLD.replace("[ 13.0]", "[ 12.5]").replace(second("12.0", "1.50", "2.50", 2000, 0), "${second("12.0", "1.50", "2.50", 2000, 0)}${second("11.5", "1.50", "2.50", 2000, 0)}")
+    assert told(.NoCapture, Seen { log: LOG.replace(OLD, three).replace(NEW, NEW.replace("[ 24.0]", "[ 24.5]")), turns: values.Turns { seconds: 3, ..TURNS } }) == "the clock runs backwards: measured second 1 of turn 1 at 12.00 s, and the next one at 11.50 s"
+}
+
+test "the medians of one code stay together, by the larger of two limits" {
+    let turns = values.Turns { windows: 2, ..TURNS }
+    let again = OLD.replace("[ 1", "[ 3").replace("1.50", "1.80").replace("1.60", "1.90")
+    let four = Seen { log: "$LOG$again${NEW.replace("[ 2", "[ 4").replace("2.40", "2.60")}", turns }
+    let steady: fn(f64, f64) -> values.AbPart = { ms, share => .Steady { ms: limit(ms, .AtMost), share: limit(share, .AtMost) } }
+    assert told(steady(0.2, 0.2), four) == "PASS old code, state 1.55 to 1.85 ms, 0.300 (at most 0.310) apart; old code, draw 2.50 to 2.50 ms, 0.000 (at most 0.500) apart; new code, state 0.70 to 0.70 ms, 0.000 (at most 0.200) apart; new code, draw 2.40 to 2.60 ms, 0.200 (at most 0.480) apart"
+    assert told(steady(0.31, 0.0), four).starts_with("PASS ")
+    assert told(steady(0.2, 0.15), four) == "FAIL the machine was not quiet: old code, state 1.55 to 1.85 ms, 0.300 (at most 0.2325) apart"
+}
+
+const PICTURE: values.PictureRule = .EveryPixel { lit: limit(0.5, .AtLeast), luma: limit(20.0, .AtLeast), colours: limit(1.0, .AtLeast) }
+
+test "the last frame is a picture of the scene with its draws" {
+    assert told(.LastFrame { rule: PICTURE, screen: .None }, Seen {}).starts_with("PASS lit 1.00 (at least 0.50), ") && told(.LastFrame { rule: PICTURE, screen: .Some("dialogue") }, Seen {}) == "FAIL the last frame shows intro, and not dialogue"
+    assert told(.LastFrame { rule: PICTURE, screen: .Some("intro") }, Seen {}).ends_with(", and it shows intro")
+    assert told(.LastFrameDraws(limit(3.0, .AtLeast)), Seen {}) == "PASS 3 draws (at least 3)" && told(.LastFrameDraws(limit(3.0, .AtLeast)), Seen { last_list: "0001 draw a\n" }) == "FAIL 1 draws (at least 3)"
+    let short = core.record.Start { pictures: [frame(0), frame(1)], ..START }
+    assert told(.LastFrameDraws(limit(3.0, .AtLeast)), Seen { start: short }) == "absent: picture `frame 2`"
+}
+
+test "a scene that holds still changes few pixels and no draw line" {
+    let still = values.AbPart.StillPixels { limit: limit(0.005, .AtMost) }
+    assert told(still, Seen {}) == "PASS frame 1 0.00 %, frame 2 0.50 % (each at most 0.50 %) of the pixels changed" && told(still, Seen { changed: 6 }) == "FAIL the scene moved: frame 2 0.60 % (at most 0.50 %) of the pixels changed"
+    assert told(.StillDrawLines, Seen {}) == "PASS the same 3 draw lines in 3 frames"
+    for (list, changed) in [(LIST.replace("draw d", "draw e"), 1u64), ("0001 draw a\n", 2), ("${LIST}0005 clear f\n", 1)] { assert told(.StillDrawLines, Seen { last_list: list.clone() }) == "FAIL the scene moved: $changed of 3 draw lines changed in frame 2" }
+    assert changed_pixels(grey(1, 0), image.Image { w: 1, h: 1, pixels: [1, 1, 1, 255] }) == 1.0
+}
+
+const BARS: values.Bars = values.Bars { from_line: 30, to_line: 95, lit: limit(0.05, .Below) }
+
+priv fn menu(changed: u64, list: str, light: u8, draws: f64) -> str {
+    let start = core.record.Start { pictures: [frame(0), frame(1)], ..START }
+    provide { Files([("0.png", grey(light, 0)), ("1.png", grey(light, changed))], [("0.txt", LIST), ("1.txt", list.clone())]) } {
+        let got = judge_still(start, ("frame 0", "frame 1"), limit(draws, .AtLeast), limit(0.005, .AtMost), BARS) catch { core.evidence.Absent { field } => return "absent: $field" }
+        got.text()
+    }
+}
+
+test "the pause menu stands still over the city, with no bars" {
+    assert menu(5, LIST, 100, 2000.0) == "2000 draws (at least 2000), frame 1 0.50 % (at most 0.50 %) of the pixels changed, the same 3 draw lines in 2 frames, no bars"
+    assert menu(6, LIST, 100, 2000.0).starts_with("the scene moved: ") && menu(5, "0001 draw a\n", 100, 2000.0).starts_with("the scene moved: 2 of 3 draw lines")
+    assert menu(5, LIST, 100, 2001.0) == "the menu is not over the city: 2000 draws (at least 2001)" && menu(0, LIST, 0, 2000.0) == "frame 1 has the bars of a cutscene"
+}

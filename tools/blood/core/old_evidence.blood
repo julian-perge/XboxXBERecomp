@@ -14,22 +14,64 @@ pub fn record(game: values.Game, mode: values.Mode) -> core.record.Record needs 
         used.push(found[i].log.clone())
         for one in [found[i].calls.clone(), found[i].cursor.clone()] { if one is .Some(file) { used.push(file.clone()) } }
     }
-    let visit = visit_of(game, mode, system)
+    let visits = visits_of(game, mode, system)
+    let told = if mode is .Ab { options_of_ab(names) } else { ToldOptions { given: [], not_written_down: [] } }
     core.record.Record {
-        version: core.record.VERSION, writer: .OldTool(used), mode, system, game: game.program.clone(), options: [], made: .None, build: .None,
-        starts: [start(one, found, names, visit, game.program)? for one in found],
+        version: core.record.VERSION, writer: .OldTool(used), mode, system, game: game.program.clone(), options: told.given.clone(), made: .None, build: .None,
+        options_nobody_wrote_down: if told.not_written_down.is_empty() { .None } else { .Some(told.not_written_down.clone()) }
+        starts: [start(one, found, names, acts_of(visits, one.name), game.program)? for one in found],
     }
+}
+
+@derive(std.Json)
+priv struct KeptWindow { code: str }
+
+@derive(std.Json)
+priv struct KeptAb { seconds: u64, uncapped: bool, paused: Option<bool>, switches: Option<Vec<str>>, windows: Vec<KeptWindow> }
+
+priv struct ToldOptions { given: Vec<str>, not_written_down: Vec<str> }
+
+priv fn options_of_ab(names: Vec<str>) -> ToldOptions needs { core.evidence.Evidence } {
+    let out: Vec<str> = []
+    let says_still = false
+    for path in names {
+        if !file_name(path).starts_with("ab-") || !path.ends_with(".json") { continue }
+        let text = core.evidence.Evidence.text(path) catch { core.evidence.Absent { .. } => continue }
+        let kept = std.json.decode<KeptAb>(text) catch { std.json.Bad { .. } => continue }
+        out.append_move([core.ab.SECONDS.clone(), std.text.show(kept.seconds), core.ab.WINDOWS.clone(), std.text.show(kept.windows.len() / 2)])
+        for name in kept.switches ?? [] { out.append_move([core.ab.SWITCH.clone(), name.clone()]) }
+        if kept.uncapped { out.push(core.ab.UNCAPPED.clone()) }
+        if kept.paused is .Some(is_still) {
+            says_still = true
+            if is_still { out.push(core.ab.STILL.clone()) }
+        }
+    }
+    ToldOptions { given: out, not_written_down: if says_still { [core.ab.WANTED_DRAWS.clone()] } else { [core.ab.WANTED_DRAWS.clone(), core.ab.STILL.clone()] } }
+}
+
+priv fn prefix(mode: values.Mode) -> str { if mode is .Package { "launcher" } else { mode.name() } }
+
+priv fn known_name(stem: str) -> str {
+    let name = stem.replace("package/", "")
+    if !name.starts_with("ab-") { return name }
+    if (try std.text.find(name, "-frame-")) is .Ok(at) { return "${core.ab.FRAMES}${name[at + "-frame-".len()..]}" }
+    if name.ends_with("-walk") { "walk" } else { name }
 }
 
 priv fn read(file: str) -> str needs { core.evidence.Evidence } fails { core.Problem } {
     core.evidence.Evidence.text(file) catch { core.evidence.Absent { field } => fail core.Problem { why: "$field cannot be read" } }
 }
 
-priv fn visit_of(game: values.Game, mode: values.Mode, system: values.System) -> Option<values.Visit> {
+priv fn visits_of(game: values.Game, mode: values.Mode, system: values.System) -> Vec<values.Visit> {
     for one in [system, .Linux, .Macos, .Windows] {
-        if core.criteria.find(game, mode, one) is .Some(check) && check.visit is .Some(visit) { return .Some(visit.clone()) }
+        if core.criteria.find(game, mode, one) is .Some(check) && check.visit.is_some() { return check.visits() }
     }
-    .None
+    []
+}
+
+priv fn acts_of(visits: Vec<values.Visit>, start: str) -> Vec<values.Act> {
+    for visit in visits { if visit.start == start || visits.len() == 1 { return visit.acts.clone() } }
+    []
 }
 
 priv struct Files { name: str, log: str, calls: Option<str>, cursor: Option<str> = .None }
@@ -53,24 +95,27 @@ priv fn nearest(paths: Vec<str>) -> Option<str> {
     out
 }
 
+const PRINTED: str = "printed/"
+
 priv fn starts_in(names: Vec<str>, mode: values.Mode) -> Vec<Files> {
     let endings: Vec<str> = []
+    let prefix = prefix(mode)
     for path in names {
         let file = file_name(path)
-        if is_staged(path) || !file.starts_with(mode.name()) || !file.ends_with(".log") { continue }
-        let ending = file[mode.name().len()..file.len() - ".log".len()].clone()
+        if is_staged(path) || path.starts_with(PRINTED) || !file.starts_with(prefix) || !file.ends_with(".log") { continue }
+        let ending = file[prefix.len()..file.len() - ".log".len()].clone()
         let is_a_start = (ending.is_empty() || ending.starts_with("-")) && !ending.contains("-walk") && !ending.ends_with("-cursor") && mode != .Build
         if is_a_start && !endings.contains(ending) { endings.push(ending) }
     }
     endings.sort()
     let out: Vec<Files> = []
     for ending in endings {
-        let calls = file_named(names, "${mode.name()}-walk$ending.log")
+        let calls = file_named(names, "$prefix-walk$ending.log")
         out.push(Files {
             name: if ending.is_empty() || endings.len() == 1 { values.FIRST_START.clone() } else { ending[1..].clone() }
-            log: file_named(names, "${mode.name()}$ending.log") ?? ""
-            calls: if calls.is_some() { calls } else { file_named(names, "${mode.name()}$ending-walk.log") }
-            cursor: file_named(names, "${mode.name()}$ending-cursor.log")
+            log: file_named(names, "$prefix$ending.log") ?? ""
+            calls: if calls.is_some() { calls } else { file_named(names, "$prefix$ending-walk.log") }
+            cursor: file_named(names, "$prefix$ending-cursor.log")
         })
     }
     if out.is_empty() && mode != .Build && file_named(names, "run.log") is .Some(log) {
@@ -79,11 +124,10 @@ priv fn starts_in(names: Vec<str>, mode: values.Mode) -> Vec<Files> {
     out
 }
 
-priv fn start(files: Files, all: Vec<Files>, names: Vec<str>, visit: Option<values.Visit>, program: str) -> core.record.Start needs { core.evidence.Evidence } fails { core.Problem } {
+priv fn start(files: Files, all: Vec<Files>, names: Vec<str>, acts: Vec<values.Act>, program: str) -> core.record.Start needs { core.evidence.Evidence } fails { core.Problem } {
     let log = core.log.lines(read(files.log)?)
     let of_the_cursor: Vec<core.record.Call> = if files.cursor is .Some(file) { calls_on_one_clock(file)? } else { [] }
     let calls: Option<Vec<core.record.Call>> = if files.calls is .Some(file) { .Some(calls_on_one_clock(file)?) } else { .None }
-    let acts: Vec<values.Act> = if visit is .Some(one) { one.acts.clone() } else { [] }
     let followed = follow_acts(calls ?? [], acts)
     let marks = marks(calls ?? [], core.criteria.walks(acts), log)
     let ends = followed.ends.clone()
@@ -98,12 +142,23 @@ priv fn start(files: Files, all: Vec<Files>, names: Vec<str>, visit: Option<valu
         states: if followed.states.is_empty() { .None } else { .Some(followed.states) }
         pictures: pictures(files, all, names, acts, log)
         panel: panel(log, calls ?? [])
+        saved_settings: saved_settings(names, acts, log)
         cursor: cursor(log, of_the_cursor)
         stopped: stopped(log)
         speed: speed(log, calls ?? [], acts, names)
         calls
         ..core.record.Start.with_nothing(files.name)
     }
+}
+
+const SETTINGS_FILE: str = "stage/settings.toml"
+const SAVE: str = "save"
+
+priv fn saved_settings(names: Vec<str>, acts: Vec<values.Act>, log: [core.log.Line]) -> Option<Vec<core.record.SavedSettings>> needs { core.evidence.Evidence } {
+    let display = core.old_display.display_in(acts)?
+    if !names.contains(SETTINGS_FILE) || ![line.text == "$PANEL$SAVE" for line in log].contains(true) { return .None }
+    let text = core.evidence.Evidence.text(SETTINGS_FILE) catch { core.evidence.Absent { .. } => return .None }
+    .Some([core.record.SavedSettings { when: display.saved_as, text }])
 }
 
 const GAME_FILES: str = "Path: "
@@ -371,9 +426,9 @@ priv fn stopped(log: [core.log.Line]) -> Option<core.run.Stopped> {
     .None
 }
 
-priv struct PanelGroup { first_line: u64, line_after: u64, asked: f64, closed: f64, commands: Vec<str> }
+priv struct PanelGroup { first_line: u64, line_after: u64, asked: f64, applied: f64, closed: f64, commands: Vec<str> }
 
-const PANEL: str = "overlay: panel command "
+const PANEL: str = core.log.PANEL_COMMAND
 
 priv fn panel_groups(log: [core.log.Line]) -> Vec<PanelGroup> {
     let out: Vec<PanelGroup> = []
@@ -382,9 +437,11 @@ priv fn panel_groups(log: [core.log.Line]) -> Vec<PanelGroup> {
         if !log[i].text.starts_with(PANEL) { continue }
         let command = log[i].text[PANEL.len()..].clone()
         let at = log[i].at ?? 0.0
-        if command == "open" || !is_open { out.push(PanelGroup { first_line: i, line_after: i, asked: at, closed: at, commands: [] }) }
+        if command == "open" || !is_open { out.push(PanelGroup { first_line: i, line_after: i, asked: at, applied: at, closed: at, commands: [] }) }
         let last = out.len() - 1
         is_open = command != "close"
+        let was_applied = out[last].commands.contains("apply") || out[last].commands.contains("save")
+        if !was_applied { out[last].applied = at }
         out[last].commands.push(command)
         out[last].line_after = i + 1
         out[last].closed = at
@@ -417,22 +474,32 @@ priv fn panel(log: [core.log.Line], calls: Vec<core.record.Call>) -> Option<Vec<
 
 priv fn pictures(files: Files, all: Vec<Files>, names: Vec<str>, acts: Vec<values.Act>, log: [core.log.Line]) -> Vec<core.record.Picture> needs { core.evidence.Evidence } {
     let out: Vec<core.record.Picture> = []
+    let display = core.old_display.display_in(acts)
+    let shown: Vec<(str, core.record.Shown)> = if display is .Some(rows) { core.old_display.shown(log, rows, renderer([], log) ?? "") } else { [] }
     for path in names {
         if is_staged(path) || !path.ends_with(".png") { continue }
         let stem = path[(if path.starts_with("evidence/") { "evidence/".len() } else { 0 })..path.len() - ".png".len()].clone()
         let owner: Option<str> = if all.len() == 1 { .None } else { owner_of(stem, all) }
         if (owner ?? values.FIRST_START) != files.name { continue }
         let name = if owner is .Some(ending) { stem[..stem.len() - ending.len() - 1].clone() } else { stem }
-        out.push(core.record.Picture { taken_as: source_of(name, acts), name, file: path.clone(), draws: .None, draw_count: .None, shown: .None })
+        let source = source_of(name, acts)
+        name = known_name(name)
+        if display is .Some(rows) { name = core.old_display.picture_name(name, rows) }
+        let of_this_picture = [window.clone() for (picture, window) in shown if picture == name]
+        out.push(core.record.Picture { taken_as: source, name, file: path.clone(), draws: .None, draw_count: .None, shown: of_this_picture.get_cloned(0) })
     }
     for act in acts {
-        if act is .WaitForDraws { picture, .. } && last_finished_but_one(names, log) is .Some(folder) {
+        let from_a_capture: Option<str> = match act { .WaitForDraws { picture, .. } => .Some(picture.clone()), .Capture(picture) => .Some(picture.clone()), _ => .None }
+        let .Some(picture) = from_a_capture else { continue }
+        if [one.name.clone() for one in out].contains(picture) { continue }
+        if last_finished_but_one(names, log) is .Some(folder) {
             let list = "$folder/frame.txt"
             let text = try core.evidence.Evidence.text(list)
             let count: Option<u64> = if text is .Ok(lines) { .Some(core.picture.draws_in(lines)) } else { .None }
             out.push(core.record.Picture { name: picture.clone(), file: "$folder/$FINISHED", taken_as: .Capture, draws: if count.is_some() { .Some(list) } else { .None }, draw_count: count, shown: .None })
         }
     }
+    out.append_move(core.old_pad.pictures(acts, core.old_captures.shots(finished(names), log), log.to_vec()))
     out
 }
 
@@ -465,11 +532,11 @@ priv struct Window { from_line: u64, to_line: u64, calls: Vec<core.record.Call> 
 
 priv fn window(groups: Vec<PanelGroup>, i: u64, log: [core.log.Line], calls: Vec<core.record.Call>, ahead: Option<core.frames.Ahead>) -> Window {
     let is_last = i + 1 == groups.len()
-    let (from_time, to_time) = (groups[i].closed, if is_last { std.f64.INFINITY } else { groups[i + 1].asked })
+    let (from_time, to_time) = (groups[i].applied, if is_last { std.f64.INFINITY } else { groups[i + 1].asked })
     Window {
         from_line: groups[i].line_after
         to_line: if is_last { log.len() } else { groups[i + 1].first_line }
-        calls: if ahead is .Some(by) { [call.clone() for call in calls if call.at + by.at_most >= from_time && call.at + by.at_most < to_time] } else { [] }
+        calls: if ahead is .Some(by) { [call.clone() for call in calls if call.at + by.at_least >= from_time && call.at + by.at_least < to_time] } else { [] }
     }
 }
 
@@ -499,6 +566,7 @@ priv fn hud(calls: Vec<core.record.Call>, speed: values.Speed) -> Option<core.re
     let (minutes, seconds): (f64, f64) = (0.0, 0.0)
     let previous: Option<f64> = .None
     let ticked: Option<f64> = .None
+    let (first_asked, last_read): (Option<f64>, Option<f64>) = (.None, .None)
     let reads: u64 = 0
     for call in calls {
         let asked = call.words.get(2) ?? ""
@@ -507,10 +575,13 @@ priv fn hud(calls: Vec<core.record.Call>, speed: values.Speed) -> Option<core.re
             continue
         }
         reads += 1
+        let now = call.at + call.took
+        let _ = core.clock.between("a read of the HUD clock", last_read ?? now, "the next one", now) catch { core.Problem { why } => return .Some(core.record.HudRun { minutes, seconds, fault: .None, not_judged: .Some(why) }) }
+        last_read = .Some(now)
+        first_asked = .Some(first_asked ?? call.at)
         let .Some(value) = number_in(call.reply, "value") else { continue }
         if !asked[clock.len()..].starts_with("!=") { previous = .Some(value); continue }
         if !matched(call) { continue }
-        let now = call.at + call.took
         if ticked is .Some(before) && previous is .Some(minute) {
             minutes += core.rates.step_of_the_hud_clock(minute, value, 60.0) catch { core.Problem { why } => return .Some(core.record.HudRun { minutes, seconds, fault: .Some(why) }) }
             seconds += now - before
@@ -520,7 +591,7 @@ priv fn hud(calls: Vec<core.record.Call>, speed: values.Speed) -> Option<core.re
     }
     if reads == 0 { return .None }
     let has_run = seconds >= speed.hud_runs.count
-    .Some(core.record.HudRun { minutes, seconds, fault: if has_run { .None } else { .Some("the HUD clock ran for ${std.text.fmt_f64_fixed(seconds, 1)} s, and not for ${values.number_text(speed.hud_runs.count)} s") } })
+    .Some(core.record.HudRun { minutes, seconds, watched: .Some((last_read ?? 0.0) - (first_asked ?? 0.0)), fault: if has_run { .None } else { .Some("the HUD clock ran for ${std.text.fmt_f64_fixed(seconds, 1)} s, and not for ${values.number_text(speed.hud_runs.count)} s") } })
 }
 
 priv fn counts(calls: Vec<core.record.Call>, number: values.GuestNumber) -> Option<Vec<core.record.Counted>> {

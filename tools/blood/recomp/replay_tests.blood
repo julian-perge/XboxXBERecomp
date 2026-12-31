@@ -16,8 +16,12 @@ test "a replay counts only the rows that agree on the files of one run" {
     assert verdict([agreed(), open(), printed(), of_another_run.clone(), new.clone()]) == .passed(1)
     assert [one.text() for one in [agreed(), open(), printed(), of_another_run, new]] == [
         "  scene.host: agree: the log is of Linux", "  scene.quit: could not judge: the record has no quit", "  scene.walk: agree, but the old line is of another run: 1 compared",
-        "  scene.draws: agree, but the old line is of another run: 585 draws (at least 570)", "  scene.new: not run: no old result is left",
+        "  scene.draws: agree, but the old line is of another run: 585 draws (at least 570)", "  scene.new: not run: no old result is left. The new judge says: 1 compared",
     ]
+}
+
+test "Linux and macOS have a table of old results, and Windows has none yet" {
+    assert [table_of(system) for system in [values.System.Linux, .Macos, .Windows]] == [.Some("old/CRITERIA-linux.tsv"), .Some("old/CRITERIA-macos.tsv"), .None]
 }
 
 test "a replay that agreed on no row fails" {
@@ -35,6 +39,13 @@ test "a run that is older than a rule must fail it, and with the reason that is 
     let fails = of_the_run(icon, .Fail("the log says nothing: it has no icon line, so the SDK is too old"))
     assert fails.compared is .FailsAsWanted(_) && verdict([agreed(), fails]) == .passed(1)
     for new in [core.Verdict.passed(1), .Fail("it says `icon: none`"), .CouldNotJudge("the record has no log")] { assert of_the_run(icon, new).compared is .Differs(_) }
+}
+
+test "the old check stopped the game before the build after a changed header ended, so its run fails for the missing end only" {
+    let header = old("update.header_all_files", .Files, "a.log")
+    let cut_off = "the log has no line `^Game code: ready` behind the line `^Game code: compiling `"
+    assert of_the_run(header, .Fail(cut_off)).compared is .FailsAsWanted(_)
+    for new in [core.Verdict.passed(1), .Fail("the game compiles 1 files, and the first start 40")] { assert of_the_run(header, new).compared is .Differs(_) }
 }
 
 test "a program is judged only when the table names it for the run" {

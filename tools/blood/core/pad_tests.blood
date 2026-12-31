@@ -1,0 +1,164 @@
+namespace core.pad
+
+priv fn limit(value: f64, direction: values.Direction) -> values.Limit { values.Limit { value, direction, accepted: .NotAccepted, limits: "a" } }
+
+const RULE: values.PadRule = values.PadRule {
+    stick_at_rest: limit(1.0, .Within), stick_full: limit(30000.0, .AtLeast), stick_half: [limit(8000.0, .AtLeast), limit(20000.0, .AtMost)], trigger_half: [limit(100.0, .AtLeast), limit(140.0, .AtMost)], within: limit(5.0, .AtMost)
+}
+
+const NEUTRAL: str = "[ 1.0] input: virtual pad seq=1 buttons= lx=0 ly=0 rx=0 ry=0 lt=0 rt=0\n"
+const AT_REST: str = "wButtons=0x0000 analog=00 00 00 00 00 00 00 00 lx=0 ly=-1 rx=0 ry=-1"
+const PLUGGED: str = "[ 0.5] input: controller 1 plugged in: XBE virtual pad\n"
+
+priv fn report(at: str, port: u64, state: str) -> str { "[ $at] xapi: pad port=$port packet=1 $state\n" }
+
+const START: str = "${PLUGGED}${report("0.9", 0, AT_REST)}$NEUTRAL"
+const PRESSED_A: str = "wButtons=0x0000 analog=FF 00 00 00 00 00 00 00 lx=0 ly=-1 rx=0 ry=-1"
+const A: str = "[ 2.0] input: virtual pad seq=2 buttons=a lx=0 ly=0 rx=0 ry=0 lt=0 rt=0\n${report("2.1", 0, PRESSED_A)}"
+const RELEASED: str = "[ 3.0] input: virtual pad seq=3 buttons= lx=0 ly=0 rx=0 ry=0 lt=0 rt=0\n${report("3.1", 0, AT_REST)}"
+const UP: str = "[ 4.0] input: virtual pad seq=4 buttons= lx=0 ly=-32768 rx=0 ry=0 lt=0 rt=16384\n${report("4.2", 0, "wButtons=0x0000 analog=00 00 00 00 00 00 00 7F lx=0 ly=32766 rx=0 ry=-1")}"
+
+const WANTED: Vec<values.PadState> = [values.PadState { buttons: ["a"] }, values.PadState { ly: -32768, rt: 16384 }]
+
+priv fn told(verdict: Result<core.Verdict, str>) -> str { match verdict { .Ok(got) => "${match got { .Pass(_) => "PASS", .Fail(_) => "FAIL", _ => "?" }} ${got.text()}", .Err(field) => "absent: $field" } }
+
+priv fn judged(part: values.PadPart, text: str, start: core.record.Start) -> str {
+    told(try { .Ok(judge(part, start, core.log.lines(text))?) } catch { core.evidence.Absent { field } => .Err(field.clone()), core.Problem { why } => .Err(why.clone()) })
+}
+
+priv fn states(text: str) -> str { judged(.States { states: WANTED, rule: RULE }, text, core.record.Start.with_nothing("first")) }
+
+test "each state reaches the report behind a neutral one" {
+    assert states("$START$A$RELEASED$UP") == "PASS 2 states reached the report, each behind a neutral one, the slowest after 0.20 s (at most 5 s)"
+}
+
+test "a report from before its state is not judged, also when every other state is in time" {
+    assert states("$START$A$RELEASED${UP.replace("[ 4.2]", "[ 3.9]")}").starts_with("absent: the clock runs backwards: the state ly=-32768+rt=16384 at ")
+    assert states("$START$A$RELEASED${UP.replace("[ 4.2]", "[ 3.9]")}").ends_with(", and its report at 3.90 s")
+}
+
+test "a state that is missing, wrong, late or not behind a neutral one fails" {
+    let cases: Vec<(str, str)> = [
+        ("$START$A$RELEASED", "FAIL 1 faults in 2 states of the pad: ly=-32768+rt=16384 was not sent"),
+        ("$START$A$RELEASED${UP.replace("7F", "FF")}", "FAIL 1 faults in 2 states of the pad: ly=-32768+rt=16384 did not reach the report"),
+        ("$START$A$UP", "FAIL 1 faults in 2 states of the pad: before ly=-32768+rt=16384 the pad was not neutral"),
+        ("$START$A${RELEASED.replace(AT_REST, PRESSED_A)}$UP", "FAIL 1 faults in 2 states of the pad: before ly=-32768+rt=16384 the pad was not neutral"),
+        ("$START$A$RELEASED${UP.replace("[ 4.2]", "[ 9.1]")}", "FAIL 1 faults in 2 states of the pad: the slowest state took 5.10 s (at most 5 s)"),
+        ("$START$A$RELEASED${UP.replace("port=0", "port=1")}", "FAIL 1 faults in 2 states of the pad: ly=-32768+rt=16384 did not reach the report"),
+        (PLUGGED, "absent: states of the virtual pad in the log"), ("$PLUGGED$NEUTRAL", "FAIL the game never reported port 0"),
+        ("$START$A".replace("XBE virtual pad", "Xbox Pad"), "absent: line of the log with the number of the virtual pad"),
+    ]
+    for (text, wanted) in cases { assert states(text) == wanted }
+}
+
+priv fn read(state: str) -> Report fails { core.Problem } { reports(core.log.lines(report("1.0", 0, state)))?[0].clone() }
+
+test "a report matches its state at the borders of the rule only" {
+    let axis: fn(i64) -> str = { value => "wButtons=0x0000 analog=00 00 00 00 00 00 00 00 lx=$value ly=0 rx=0 ry=0" }
+    let trigger: fn(str) -> str = { byte => "wButtons=0x0000 analog=00 00 00 00 00 00 $byte 00 lx=0 ly=0 rx=0 ry=0" }
+    let cases: Vec<(values.PadState, str, bool)> = [
+        (values.PadState { lx: 32767 }, axis(30000), true), (values.PadState { lx: 32767 }, axis(29999), false), (values.PadState { lx: -32768 }, axis(-30000), true), (values.PadState { lx: -32768 }, axis(30000), false),
+        (values.PadState { lx: 16384 }, axis(8000), true), (values.PadState { lx: 16384 }, axis(7999), false), (values.PadState { lx: -16384 }, axis(-20000), true), (values.PadState { lx: -16384 }, axis(-20001), false),
+        (values.PadState {}, axis(1), true), (values.PadState {}, axis(-1), true), (values.PadState {}, axis(2), false),
+        (values.PadState { lt: 16384 }, trigger("64"), true), (values.PadState { lt: 16384 }, trigger("63"), false), (values.PadState { lt: 16384 }, trigger("8C"), true), (values.PadState { lt: 16384 }, trigger("8D"), false),
+        (values.PadState { lt: 32767 }, trigger("FF"), true), (values.PadState { lt: 32767 }, trigger("FE"), false), (values.PadState {}, trigger("01"), false),
+        (values.PadState { buttons: ["dpleft", "start"] }, "wButtons=0x0014 analog=00 00 00 00 00 00 00 00 lx=0 ly=0 rx=0 ry=0", true), (values.PadState { buttons: ["dpleft"] }, "wButtons=0x0014 analog=00 00 00 00 00 00 00 00 lx=0 ly=0 rx=0 ry=0", false),
+        (values.PadState { buttons: ["leftshoulder"] }, "wButtons=0x0000 analog=00 00 00 00 00 FF 00 00 lx=0 ly=0 rx=0 ry=0", true), (values.PadState { buttons: ["leftshoulder"] }, "wButtons=0x0000 analog=00 00 00 00 FF 00 00 00 lx=0 ly=0 rx=0 ry=0", false),
+    ]
+    for (state, line, is_right) in cases { assert matches(read(line)?, state, RULE) == is_right }
+    assert matches(read("wButtons=0x0000 analog=00 00 00 00 00 00 00 00 lx=0 ly=-32767 rx=0 ry=32767")?, values.PadState { ly: 32767, ry: -32768 }, RULE)
+}
+
+test "the game reads the port of the virtual pad in time" {
+    let port: fn(str) -> str = { text => judged(.PortRead(limit(90.0, .AtMost)), text, core.record.Start.with_nothing("first")) }
+    let second = "[ 0.5] input: controller 2 plugged in: XBE virtual pad\n"
+    assert port("$PLUGGED${report("90.5", 0, AT_REST)}") == "PASS 90.00 s (at most 90 s)" && port("$PLUGGED${report("90.6", 0, AT_REST)}") == "FAIL the game read port 0 only after 90.10 s (at most 90 s)"
+    assert port("$second${report("1.0", 0, AT_REST)}") == "FAIL the game never read port 1" && port("$second${report("1.0", 0, AT_REST)}${report("1.5", 1, AT_REST)}") == "PASS 1.00 s (at most 90 s)"
+    assert port("${report("0.4", 1, AT_REST)}$second") == "FAIL the game never read port 1"
+}
+
+const YES: str = "{\"frames\": 1, \"matched\": true}"
+
+priv fn call(words: str, reply: str) -> core.record.Call { core.record.Call { at: 0.0, took: 0.0, words: words.split(" "), reply: reply.clone(), is_answer: true } }
+
+priv fn after_the_mark(calls: Vec<core.record.Call>) -> core.record.Start {
+    core.record.Start { calls: .Some(calls.clone()), marks: .Some([core.record.Mark { name: "test", log_line: 3, at: 5.0 }]), ..core.record.Start.with_nothing("first") }
+}
+
+const PRESS: str = "[ 6.0] input: virtual pad seq=5 buttons=start lx=0 ly=0 rx=0 ry=0 lt=0 rt=0\n"
+
+priv fn opens(text: str, calls: Vec<core.record.Call>) -> str { judged(.Opens { button: "start", state: "menu", from: "test", presses: limit(2.0, .AtMost) }, "$START$text", after_the_mark(calls)) }
+
+test "the virtual pad alone opens the menu" {
+    let menu: Vec<core.record.Call> = [call("wait --until menu --frames 8", YES)]
+    assert opens("$PRESS$PRESS", menu) == "PASS 2 presses of start (at most 2)" && opens("$PRESS$PRESS$PRESS", menu) == "FAIL the state menu held only after 3 presses of start (at most 2)"
+    assert opens(PRESS, [call("wait --until menu --frames 8", YES.replace("true", "false"))]) == "FAIL the state menu did not hold after 1 presses of start (at most 2)"
+    assert opens("", menu) == "FAIL the state menu held, and the virtual pad did not press start"
+    assert opens(PRESS, [call("press start --frames 8", YES), menu[0].clone()]) == "FAIL the bridge pressed a button, so the pad proves nothing"
+    assert judged(.Opens { button: "start", state: "menu", from: "other", presses: limit(2.0, .AtMost) }, START, after_the_mark(menu)) == "absent: mark `other`"
+}
+
+test "a neutral report has its own time, and one that was there already needs none" {
+    let slow = "$START$A${RELEASED.replace("[ 3.1]", "[ 8.1]")}${UP.replace("[ 4.0]", "[ 9.0]").replace("[ 4.2]", "[ 9.2]")}"
+    assert states(slow) == "FAIL 1 faults in 2 states of the pad: the slowest state took 5.10 s (at most 5 s)"
+    assert states(slow.replace("[ 8.1]", "[ 8.0]")) == "PASS 2 states reached the report, each behind a neutral one, the slowest after 5.00 s (at most 5 s)"
+    assert states("$START$A$RELEASED$UP".replace("[ 1.0]", "[ 7.0]").replace("[ 0.9]", "[ 0.6]")).starts_with("PASS ")
+}
+
+priv fn sent_state(seq: u64, buttons: Vec<str>, at: f64, taken_after: Option<f64>) -> core.record.PadSent { core.record.PadSent { seq, buttons: buttons.clone(), at, log_line: at.to_u64(), taken_after } }
+
+test "each state is taken in time" {
+    let taken: fn(Vec<core.record.PadSent>) -> str = { sent => judged(.Taken(limit(5.0, .AtMost)), "$START$A", core.record.Start { sent: .Some(sent.clone()), ..core.record.Start.with_nothing("first") }) }
+    assert taken([sent_state(1, [], 1.0, .Some(0.1)), sent_state(2, ["a"], 2.0, .Some(5.0))]) == "PASS 2 states taken, the slowest after 5.00 s (at most 5 s)"
+    assert taken([sent_state(1, [], 1.0, .Some(5.1))]) == "FAIL the game took a state only after 5.10 s (at most 5 s)" && taken([sent_state(1, [], 1.0, .Some(0.1)), sent_state(2, ["a"], 2.0, .None)]) == "FAIL the game did not take the state 2 (a)"
+    assert taken([sent_state(1, [], 1.0, .Some(-0.5))]) == "absent: the clock runs backwards: the state 1 (no button) at 1.00 s, and its acknowledgement at 0.50 s"
+    assert taken([sent_state(3, ["a"], 2.0, .Some(0.1))]) == "FAIL the log does not name the state 3 (a) that the check sent" && taken([sent_state(2, ["b"], 2.0, .Some(0.1))]) == "FAIL the log does not name the state 2 (b) that the check sent"
+    assert taken([]) == "FAIL the check sent no state"
+    assert judged(.Taken(limit(5.0, .AtMost)), START, core.record.Start.with_nothing("first")) == "absent: the states that the check wrote for the virtual pad"
+}
+
+priv fn picture(name: str, at: f64) -> core.record.Picture {
+    core.record.Picture { name: name.clone(), file: "", taken_as: .Capture, draws: .None, draw_count: .Some(20), shown: .None, looked: .Some(core.record.Look { at, log_line: at.to_u64() }) }
+}
+
+const LOOKS: Vec<str> = ["after 1 s", "after 9 s"]
+
+priv fn with_looks(sent: Vec<core.record.PadSent>) -> core.record.Start {
+    core.record.Start { sent: .Some(sent.clone()), pictures: [picture("title", 10.0), picture(LOOKS[0], 18.0), picture(LOOKS[1], 26.0)], ..core.record.Start.with_nothing("first") }
+}
+
+test "a look proves how long the check waited for it" {
+    let after: fn(f64) -> str = { seconds => judged(.LookedAfter { picture: "after 1 s", from: "title", time: limit(seconds, .AtLeast) }, START, with_looks([])) }
+    assert after(8.0) == "PASS 8.00 s (at least 8 s)" && after(8.1) == "FAIL the look at `after 1 s` came 8.00 s (at least 8.10 s) after `title`"
+    assert judged(.LookedAfter { picture: "title", from: "after 1 s", time: limit(8.0, .AtLeast) }, START, with_looks([])) == "absent: the clock runs backwards: the look at `after 1 s` at 18.00 s, and the look at `title` at 10.00 s"
+    let without = with_looks([])
+    without.pictures[1].looked = .None
+    assert judged(.LookedAfter { picture: "after 1 s", from: "title", time: limit(8.0, .AtLeast) }, START, without) == "absent: the time of the look at the picture `after 1 s`"
+}
+
+test "START counts only when the check pressed it after both looks and the game took it in time" {
+    let quiet = std.text.join(["[ $second.0] a line\n" for second in 1..=26], "")
+    let press = "[ 27.0] input: virtual pad seq=9 buttons=start lx=0 ly=0 rx=0 ry=0 lt=0 rt=0\n"
+    let pressed: fn(str, Vec<core.record.PadSent>) -> str = { text, sent => judged(.PressedAfter { button: "start", pictures: LOOKS, within: limit(5.0, .AtMost) }, text, with_looks(sent)) }
+    assert pressed("$quiet$press", [sent_state(9, ["start"], 27.0, .Some(0.1))]) == "PASS start taken after 0.10 s (at most 5 s)"
+    assert pressed("$quiet$press", [sent_state(8, ["start"], 27.0, .None), sent_state(9, ["start"], 35.0, .Some(0.1))]) == "PASS start taken after 0.10 s (at most 5 s), at try 2: the game did not take the ones before"
+    assert pressed("$quiet$press", [sent_state(42, ["start"], 27.0, .Some(0.1))]).starts_with("FAIL the game took none of 1 presses of start")
+    assert pressed("$press$quiet", [sent_state(9, ["start"], 27.0, .Some(0.1))]) == "FAIL the game took start before the check had looked at after 1 s and after 9 s"
+    assert pressed("$quiet$press", [sent_state(9, ["start"], 20.0, .Some(0.1))]) == "FAIL the check pressed start before it had looked at after 1 s and after 9 s"
+    assert pressed(quiet, [sent_state(9, ["start"], 27.0, .None)]) == "FAIL the game took none of 1 presses of start (at most 5 s)" && pressed("$quiet$press", [sent_state(9, ["start"], 27.0, .Some(5.1))]).starts_with("FAIL the game took none ")
+    assert pressed(quiet, [sent_state(9, ["start"], 27.0, .Some(0.1))]).starts_with("FAIL ") && pressed(quiet, []).starts_with("FAIL the game took none of 0 ")
+}
+
+test "a button of another port spoils the test, and a report from before the mark does not" {
+    let other: fn(str) -> str = { text => judged(.NoOtherButton("test"), text, after_the_mark([])) }
+    let mine = report("6.0", 0, PRESSED_A)
+    assert other("$START$mine${report("6.1", 1, AT_REST)}") == "PASS 1 reports of port 0, and no button of another port"
+    assert other("${report("0.1", 1, PRESSED_A)}$START$mine").starts_with("PASS ") && other(START) == "FAIL the game reported port 0 not once after the mark `test`"
+    for state in [PRESSED_A, AT_REST.replace("0x0000", "0x0010")] { assert other("$START$mine${report("6.1", 1, state)}").starts_with("FAIL another controller pressed a button, so the test proves nothing: xapi: pad port=1 ") }
+}
+
+test "the virtual pad is the only one that is plugged in" {
+    let only: fn(str) -> str = { text => judged(.NoOtherPad, text, core.record.Start.with_nothing("first")) }
+    assert only(START) == "PASS the virtual pad is the only controller" && only("$START[ 2.0] input: controller 2 plugged in: Xbox Wireless Controller\n") == "FAIL another controller is plugged in: Xbox Wireless Controller"
+    assert only("[ 1.0] a\n") == "FAIL the log names no controller, not even the virtual pad"
+}

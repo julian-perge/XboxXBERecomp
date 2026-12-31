@@ -1,0 +1,20 @@
+namespace stand_ins.program_file
+
+const SHA1: str = "0123456789012345678901234567890123456789"
+
+test "the made-up programs are of the three kinds" {
+    let made = Made { text: SHA1 }
+    for (bytes, system) in [(elf(made), core.release.System.Linux), (pe(made), .Windows), (mach_o(made), .Macos)] {
+        assert core.release.kind_of(bytes) == system.kind()
+        assert core.release.made_for(bytes, SHA1).1.is_empty()
+    }
+}
+
+test "the libraries of the made-up programs" {
+    let made = Made { libraries: ["b.so", "a.so", "a.so"] }
+    assert core.release.libraries_of_elf(elf(made)) == .Some(["a.so", "b.so"].to_vec())
+    assert core.release.libraries_of_pe(pe(made)) == .Some(["a.so", "b.so"].to_vec())
+    let .Some(loads) = core.release.Loads.of(mach_o(made)) else { assert false; return }
+    assert loads.libraries == ["b.so", "a.so", "a.so", "/usr/lib/dyld"].to_vec()
+    assert loads.minos == .Some("12.0")
+}

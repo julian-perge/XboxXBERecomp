@@ -1,0 +1,213 @@
+namespace recomp.cases
+
+const MAC_COMMIT: str = "badf4d9ae4d9465ef2b1182695c1fba81d887a39"
+
+priv struct Packed { program: str, name: str, identifier: str, version: str = "0.0.0-jp.0", configs: Vec<str> }
+
+priv fn bustinout_app() -> Packed {
+    Packed { program: "SimsBustinOut", name: "The Sims Bustin' Out", identifier: "io.github.julian-perge.bustinout-recomp", configs: ["found-crt-xapi.toml", "found-d3d8.toml", "found-data.toml", "found-dsound.toml", "game.toml"] }
+}
+
+priv fn urbz_app() -> Packed { Packed { program: "Urbz", name: "The Urbz", identifier: "io.github.julian-perge.urbz-recomp", configs: ["game.toml"] } }
+
+priv fn words_of_an_app(p: Packed) -> Vec<str> {
+    let build = "{folder}/build"
+    [build, "--program", p.program.clone(), "--name", p.name.clone(), "--identifier", p.identifier.clone(), "--version", p.version.clone(), "--configs", "{folder}/config", "--compiler", "{folder}/llvm", "--out", "{folder}/out"]
+}
+
+priv fn old_app(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["uv", "run", "--quiet", "--python", "3.15", "{sdk}/tools/macos/package_app.py"]
+    out.append_cloned(words)
+    out
+}
+
+priv fn new_app(words: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["mac", "app"]
+    out.append_cloned(words)
+    out
+}
+
+priv fn packed(name: str, p: Packed, scene: Vec<str>) -> core.compare.Case {
+    let through: Vec<str> = ["{stand_ins}", "mac-app", "{game}", "--program", p.program.clone()]
+    for config in p.configs { through.append_move(["--config", config.clone()]) }
+    through.append_cloned(scene)
+    through.push("--")
+    core.compare.Case { name: name.clone(), input: .Empty, through, systems: [.MacOs], old: old_app(words_of_an_app(p)), new: new_app(words_of_an_app(p)) }
+}
+
+priv fn urbz_with(name: str, scene: Vec<str>) -> core.compare.Case { packed(name, urbz_app(), scene) }
+
+const MAC_PARSER: str = "the text is the one of cli.Command and not of argparse"
+const MARK_WAS_COPIED: str = "the old tool meant to copy no extended attribute, and shutil.copyfile of Python 3.15 copies them"
+const ANY_WORD_WAS_A_FAULT: str = "the old tool took no word, also not --help, and printed its text as an error"
+const OLD_APP_USAGE: str = """
+    usage: package_app.py [-h] --program PROGRAM --name NAME
+                          --identifier IDENTIFIER --version VERSION
+                          --configs CONFIGS --compiler COMPILER --out OUT
+                          build
+
+    """
+const OLD_APP_HELP: str = """
+
+    Packs a macOS build of a game as an app that needs nothing of Homebrew or Apple's tools.
+
+      uv run tools/macos/package_app.py out/build/macos-release --program MyGame --name "My Game"       --identifier io.github.me.my-game --version 1.0.0 --configs config       --compiler "$$(uv run tools/macos/build_compiler.py)" --out out/package/macos
+
+    It writes <out>/<program>.app, in place of an older one, and prints its path:
+
+      Contents/MacOS/<program>
+      Contents/Frameworks/libMoltenVK.dylib   MoltenVK of Homebrew on this Mac
+      Contents/Resources/compiler             the compiler folder of the build, clang, ld64.lld and
+                                              libSystem.tbd
+      Contents/Resources/licenses
+      Contents/Info.plist
+
+    The app has an ad hoc signature, so a change in it breaks it. It holds no code of the game: the work
+    folder of the compiler stays out. The script makes no app when the compiler folder has a file too
+    few or too many, when a program needs a newer macOS than 12 or a library that macOS does not have,
+    or when MoltenVK has another version than the one below. It needs Apple's Command Line Tools and the
+    Homebrew package molten-vk.
+
+    positional arguments:
+      build                 the build folder
+
+    options:
+      -h, --help            show this help message and exit
+      --program PROGRAM     the file name of the executable
+      --name NAME           the name that macOS shows
+      --identifier IDENTIFIER
+      --version VERSION     such as 0.1.0-jp.4, without a v
+      --configs CONFIGS     config folder of the game
+      --compiler COMPILER   what build_compiler.py made
+      --out OUT
+
+    """
+const NEW_APP_USAGE: str = "Usage: recomp mac app [OPTIONS] --program <NAME> --name <NAME> --identifier <ID> --version <VERSION> --configs <FOLDER> --compiler <FILE> --out <FOLDER> <BUILD>\n"
+const NEW_APP_WITHOUT_WORDS: str = """
+    error: the following required arguments were not provided:
+      <BUILD>
+      --program <NAME>
+      --name <NAME>
+      --identifier <ID>
+      --version <VERSION>
+      --configs <FOLDER>
+      --compiler <FILE>
+      --out <FOLDER>
+
+    $NEW_APP_USAGE
+    For more information, try '--help'.
+
+    """
+const NEW_APP_HELP: str = """
+    Pack a macOS build of a game as an app that needs nothing of Homebrew or Apple's tools, and print
+    its path
+
+    $NEW_APP_USAGE
+    Arguments:
+      <BUILD>  The build folder
+
+    Options:
+          --program <NAME>     The file name of the executable
+          --name <NAME>        The name that macOS shows
+          --identifier <ID>    Such as io.github.me.my-game
+          --version <VERSION>  Such as 0.1.0-jp.4, without a v
+          --configs <FOLDER>   The config folder of the game
+          --compiler <FILE>    The program that `recomp mac compiler` made
+          --out <FOLDER>       The folder for the app
+      -h, --help               Print help
+
+    """
+const OLD_COMPILER_HELP: str = """
+    Builds the compiler of the macOS package, one program that is both clang and ld64.lld.
+
+      compiler=$$(uv run tools/macos/build_compiler.py)
+
+    LLVM offers no macOS download of the version in the Linux package, so this builds it from LLVM's
+    source. The program runs on Apple silicon with macOS 12 and later. It needs Apple's Command Line
+    Tools, cmake, ninja, 4 GB of free disk space and about 10 minutes.
+
+    The program stays in ~/.cache/xbe-recomp ($$XDG_CACHE_HOME/xbe-recomp when that is set), and the next
+    run only prints its path. Another version of LLVM or other options below make another program. The
+    path is the only line on stdout. CMAKE_BUILD_PARALLEL_LEVEL limits the number of jobs.
+
+
+    """
+const NEW_COMPILER_HELP: str = """
+    Build the compiler of a macOS package once, from the source of LLVM, keep it in ~/.cache/xbe-recomp
+    and print its path
+
+    Usage: recomp mac compiler
+
+    Options:
+      -h, --help  Print help
+
+    """
+
+const FAKE_LIBRARY: str ="/opt/homebrew/opt/fake/lib/libfake.dylib"
+
+pub fn mac_app() -> core.compare.Tool {
+    let cases: Vec<core.compare.Case> = [
+        core.compare.Case { timed: true, ..packed("bustinout", bustinout_app(), []) },
+        packed("urbz", urbz_app(), []),
+        packed("a_name_and_a_version_with_other_signs", Packed { name: "A <Game> & \"More\"", version: "12.3.45-jp.6+b7", ..urbz_app() }, []),
+        core.compare.Case {
+            wanted: [core.compare.Difference { part: .Stdout, old: "a file has the mark of a download", new: "no file has the mark of a download", why: MARK_WAS_COPIED, one_line: true }],
+            ..urbz_with("a_downloaded_compiler", ["--downloaded", "llvm"])
+        },
+        urbz_with("a_library_of_a_newer_homebrew_build", ["--moltenvk", "1.4.2_12"]),
+        urbz_with("a_library_that_macos_has", ["--rebuild", "llvm", "--loads", "/usr/lib/libz.1.dylib"]),
+        urbz_with("a_program_for_an_older_macos", ["--rebuild", "build/Urbz", "--macos", "11.0"]),
+        urbz_with("no_program", ["--without", "build/Urbz"]),
+        urbz_with("no_clang", ["--without", "llvm"]),
+        urbz_with("no_config", ["--without", "build/compiler/config/game.toml"]),
+        urbz_with("no_translator", ["--without", "build/compiler/xbe_recomp"]),
+        urbz_with("a_config_that_the_build_does_not_have", ["--with", "config/found.toml"]),
+        urbz_with("a_file_too_many", ["--with", "build/compiler/x86_recomp.1.cpp"]),
+        urbz_with("a_program_for_macos_13", ["--rebuild", "build/Urbz", "--macos", "13.0"]),
+        urbz_with("a_compiler_for_macos_12_3", ["--rebuild", "llvm", "--macos", "12.3"]),
+        urbz_with("a_translator_with_a_library_of_homebrew", ["--rebuild", "build/compiler/xbe_recomp", "--loads", FAKE_LIBRARY]),
+        urbz_with("another_moltenvk", ["--moltenvk", "1.4.1"]),
+        urbz_with("moltenvk_for_macos_27", ["--rebuild", "moltenvk", "--macos", "27.0"]),
+        urbz_with("moltenvk_with_a_library_of_homebrew", ["--rebuild", "moltenvk", "--loads", FAKE_LIBRARY]),
+        urbz_with("a_clang_that_is_no_program", ["--without", "llvm", "--with", "llvm"]),
+        urbz_with("no_license_of_moltenvk", ["--without", "Cellar/molten-vk/1.4.2_1/LICENSE"]),
+        core.compare.Case {
+            wanted: [differs(.Stderr, "${OLD_APP_USAGE}package_app.py: error: --version v1.0.0 does not start with a number\n", "--version v1.0.0 does not start with a number\n", MAC_PARSER)],
+            ..packed("a_version_with_a_v", Packed { version: "v1.0.0", ..urbz_app() }, [])
+        },
+        core.compare.Case {
+            name: "no_words", input: .Empty, systems: [.MacOs], old: old_app([]), new: new_app([]),
+            wanted: [differs(.Stderr, "${OLD_APP_USAGE}package_app.py: error: the following arguments are required: build, --program, --name, --identifier, --version, --configs, --compiler, --out\n", NEW_APP_WITHOUT_WORDS, MAC_PARSER)],
+        },
+        core.compare.Case {
+            name: "help", input: .Empty, systems: [.MacOs], old: old_app(["--help"]), new: new_app(["--help"]),
+            wanted: [differs(.Stdout, "$OLD_APP_USAGE$OLD_APP_HELP", NEW_APP_HELP, MAC_PARSER)],
+        },
+    ]
+    core.compare.Tool { name: "mac_app", commit: MAC_COMMIT, cases }
+}
+
+priv fn compiler_case(name: str, scene: Vec<str>) -> core.compare.Case {
+    let through: Vec<str> = ["{stand_ins}", "mac-compiler", "{game}"]
+    through.append_cloned(scene)
+    through.push("--")
+    core.compare.Case { name: name.clone(), input: .Empty, through, systems: [.MacOs], old: ["uv", "run", "--quiet", "--python", "3.15", "{sdk}/tools/macos/build_compiler.py"], new: ["mac", "compiler"] }
+}
+
+const FINISHED_COMPILER: str = "LLVM-23.1.7-macOS-ARM64-db04c535"
+const ARCHIVE_OF_THE_SOURCE: str = "llvm-project-23.1.7.src.tar.xz"
+
+pub fn mac_compiler() -> core.compare.Tool {
+    let cases: Vec<core.compare.Case> = [
+        compiler_case("a_finished_one", ["--has", FINISHED_COMPILER]),
+        compiler_case("another_download", []),
+        compiler_case("another_archive_that_is_there", ["--has", ARCHIVE_OF_THE_SOURCE]),
+        compiler_case("half_of_a_download", ["--has", "$ARCHIVE_OF_THE_SOURCE.part"]),
+        compiler_case("no_download", ["--curl-ends-with", "22"]),
+        core.compare.Case {
+            name: "help", input: .Empty, systems: [.MacOs], old: ["uv", "run", "--quiet", "--python", "3.15", "{sdk}/tools/macos/build_compiler.py", "--help"], new: ["mac", "compiler", "--help"],
+            wanted: [exit_becomes(1, 0, ANY_WORD_WAS_A_FAULT), differs(.Stdout, "", NEW_COMPILER_HELP, MAC_PARSER), differs(.Stderr, OLD_COMPILER_HELP, "", ANY_WORD_WAS_A_FAULT)],
+        },
+    ]
+    core.compare.Tool { name: "mac_compiler", commit: MAC_COMMIT, cases }
+}

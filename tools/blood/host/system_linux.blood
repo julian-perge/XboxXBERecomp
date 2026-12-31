@@ -23,9 +23,21 @@ pub fn processes() -> Vec<host.system.Process> needs { std.sys.Fs } fails { core
     for name in host.files.names("/proc")? {
         let pid = std.num.parse_u64(name) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
         let program = program_of("/proc/$name")
-        if !program.is_empty() { out.push(host.system.Process { pid, program }) }
+        if !program.is_empty() { out.push(host.system.Process { pid, program, parent: parent_in(std.sys.Fs.read_text("/proc/$name/stat") ?? "") }) }
     }
     out
+}
+
+pub fn words_of(pid: u64) -> Vec<str> needs { std.sys.Fs } {
+    let line = std.sys.Fs.read_text("/proc/$pid/cmdline") ?? ""
+    [word.clone() for word in line.split("\0") if !word.is_empty()]
+}
+
+pub fn parent_in(stat: str) -> u64 {
+    let end_of_the_name = std.text.rfind(stat, ") ") catch { NotFound { .. } => return 0 }
+    let words = stat[end_of_the_name + 2..].clone().split(" ")
+    if words.len() < 2 { return 0 }
+    std.num.parse_u64(words[1]) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
 }
 
 pub fn load() -> Option<f64> needs { std.sys.Fs } {

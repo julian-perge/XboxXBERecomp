@@ -1,0 +1,152 @@
+namespace live.own.mac_app
+
+const SHA1_IN_CMAKE: str = "GAME_SHA1=\""
+const ICON: str = "icon 2x2 10203080 00000000 00000000 405060ff"
+const READY: str = "progress 1.000 Ready to play"
+const MISSING: str = "The compiler folder is missing files. Extract the whole release again, then set the game up again."
+const WAIT_S: u64 = 30
+const WRITES_CODE: str = "#!/bin/sh\necho code | tee \"$$3/x86_func_mapping.cpp\" \"$$3/x86_recomp.0.cpp\" > \"$$3/x86_recomp_shared.h\"\n"
+const WRITES_ITS_CALL: str = "#!/bin/sh\ncall=\"$$0 $$*\"\nwhile [ \"$$1\" != -o ]; do shift; done\necho \"$$call\" > \"$$2\"\n"
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { live.cxx.cmake(mut place, "mac_app", ["Game"])? }
+
+priv fn game() -> Vec<u8> {
+    let pixels = std.bytes.Bytes.new()
+    for pixel in [0x80102030u32, 0, 0, 0xFF405060] { pixels.push_u32_le(pixel) }
+    live.own.title_image.xbe("$$$$XTIMAGE", live.own.title_image.picture(live.own.title_image.A8R8G8B8, 1, 1, pixels.into_vec()))
+}
+
+priv struct Mac { root: str, app: str, plain: str, inside_other_folders: str }
+
+priv fn put_program(path: str, text: str) needs { std.sys.Fs } fails { core.Problem } {
+    host.files.write(path, text)?
+    host.files.set_mode(path, 0o755)?
+}
+
+priv fn Mac.of(place: live.place.Place, name: str) -> Mac needs { std.sys.Fs } fails { core.Problem } {
+    let root = host.files.absolute(place.new_folder("work-$name")?)?
+    let mac = Mac { app: "$root/The Game.app/Contents", plain: "$root/plain", inside_other_folders: "$root/Games/Contents/MacOS", root }
+    host.files.write("${mac.root}/assets/sound.bin", "sound")?
+    host.files.write("${mac.root}/assets/default.xbe", game())?
+    host.files.make_folder("${mac.root}/home")?
+    for (program, compiler) in [("${mac.app}/MacOS/Game", "${mac.app}/Resources/compiler"), ("${mac.plain}/Game", "${mac.plain}/compiler"), ("${mac.inside_other_folders}/Game", "${mac.inside_other_folders}/compiler")] {
+        host.files.copy("${place.out}/Game", program)?
+        put_program("$compiler/xbe_recomp", WRITES_CODE)?
+        host.files.write("$compiler/config/game.toml", "[xbe]\npath = \"default.xbe\"\npartitions = 1\n")?
+        for file in ["clang_compile.txt", "clang_link.txt", "Game_host.cpp", "xdk/1/layout.toml"] { host.files.write("$compiler/$file", file)? }
+    }
+    for tool in ["clang", "ld64.lld"] { put_program("${mac.app}/Resources/compiler/$tool", WRITES_ITS_CALL)? }
+    host.files.write("${mac.app}/Resources/compiler/libSystem.tbd", "stub")?
+    host.files.write("${mac.app}/Frameworks/libMoltenVK.dylib", "MoltenVK")?
+    for tool in ["clang++", "ld"] { put_program("${mac.root}/apple/usr/bin/$tool", WRITES_ITS_CALL)? }
+    host.files.write("${mac.root}/apple/SDKs/MacOSX.sdk/usr/lib/libSystem.tbd", "Apple's")?
+    mac
+}
+
+priv fn Mac.run(mac: Mac, place: live.place.Place, program: str, words: Vec<str>, data: Option<str>) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let all: Vec<str> = [program.clone()]
+    all.append_cloned(words)
+    let of_the_caller = [name.clone() for (name, _) in std.sys.Env.vars() if name.starts_with("XBE_") || name.starts_with("RECOMPLAUNCHER_")]
+    let env: Vec<(str, str)> = [("HOME", "${mac.root}/home"), ("XBE_DEVELOPER_DIR", "${mac.root}/apple")]
+    if data is .Some(folder) { env.push(("RECOMPLAUNCHER_DATA", folder.clone())) }
+    place.ended(host.program.Call { words: all, folder: mac.root.clone(), env, unset: of_the_caller, limit_s: WAIT_S })?
+}
+
+priv fn files(folder: str) -> Map<str, str> needs { std.sys.Fs } fails { core.Problem } {
+    let out: Map<str, str> = Map.new()
+    for file in host.files.below(folder)? { out.insert(file.clone(), host.files.sha256("$folder/$file")?) }
+    out
+}
+
+priv struct Uses { code: str, data: str, work: str, clang: str, vulkan: str }
+
+priv struct Start { name: str, program: str, uses: Uses, words: Vec<str> = [], data: Option<str> = .None }
+
+priv fn Mac.starts(mac: Mac, place: live.place.Place, mut c: live.checks.Checks, s: Start) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let (name, uses) = (s.name.clone(), s.uses.clone())
+    let before = files(mac.root)?
+    let game: Vec<str> = ["--game", "${mac.root}/assets"]
+    game.append_cloned(s.words)
+    let setup: Vec<str> = ["--prepare"]
+    setup.append_cloned(game)
+    let ready = mac.run(place, s.program, setup, s.data)?
+    c.that(ready.exit == 0 && ready.stdout.lines().contains(READY), "$name: the setup ended with ${ready.exit}: ${std.text.fmt_quoted(ready.stdout)}")
+    let started = mac.run(place, s.program, game, s.data)?
+    let lines = started.stdout.lines()
+    c.that(started.exit == 0, "$name: the start ended with ${started.exit}")
+    for line in ["library ${uses.code}/Game.dylib", "vulkan ${uses.vulkan}", ICON, "preset Recommended"] { c.that(lines.contains(line), "$name: no line `$line` in ${std.text.fmt_quoted(started.stdout)}") }
+    c.that(started.stdout.ends_with("window shown\nwindow raised\n"), "$name: the window was not raised: ${std.text.fmt_quoted(started.stdout)}")
+    c.that(!lines.contains("preset Steam Deck"), "$name: a Mac gets the preset Steam Deck")
+
+    let after = files(mac.root)?
+    let changed = [file.clone() for file in before.keys() if after.lookup(file) != before.lookup(file)]
+    c.that(changed.is_empty(), "$name: changed or deleted: ${std.text.join(changed, ", ")}")
+    let new = [file.clone() for file in after.keys() if !before.contains(file)]
+    let own: Vec<str> = ["${uses.code}/Game.dylib", "${uses.code}/Game_built.txt", "${uses.data}/settings.toml", "${uses.data}/logs/", "${uses.work}/Game/"]
+    let strays: Vec<str> = []
+    for file in new {
+        let path = "${mac.root}/$file"
+        if ![path == one || (one.ends_with("/") && path.starts_with(one)) for one in own].contains(true) { strays.push(file.clone()) }
+    }
+    c.that(strays.is_empty(), "$name: files in other folders: ${std.text.join(strays, ", ")}")
+    for path in ["${uses.data}/logs/test.log", "${uses.work}/Game/x86_recomp.0.o"] { c.that(new.contains(path[mac.root.len() + 1..]), "$name: $path is not there") }
+    let library = "${uses.code}/Game.dylib"
+    let link = if host.files.is_file(library)? { host.files.read_text(library)? } else { "" }
+    c.that(link.starts_with("${uses.clang} "), "$name: the link was ${std.text.fmt_quoted(link)}")
+    link
+}
+
+priv fn in_an_app(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let mac = Mac.of(place, "app")?
+    let compiler = "${mac.app}/Resources/compiler"
+    let (given, named) = ("${mac.root}/given", "${mac.root}/named")
+    let starts: Vec<(str, str, Vec<str>, Option<str>)> = [
+        ("app", "${mac.root}/home/Library/Application Support/Game", [], .None), ("app with the variable", given.clone(), [], .Some(given.clone())),
+        ("app with --data", named.clone(), ["--data", named], .Some("${mac.root}/unused")),
+    ]
+    for (name, data, words, variable) in starts {
+        let uses = Uses { code: "$data/build", data: data.clone(), work: "$data/cache/work", clang: "$compiler/clang", vulkan: "${mac.app}/Frameworks/libMoltenVK.dylib" }
+        let link = mac.starts(place, mut c, Start { name: name.clone(), program: "${mac.app}/MacOS/Game", uses, words: words.clone(), data: variable.clone() })?
+        for part in ["--ld-path=$compiler/ld64.lld", "$compiler/libSystem.tbd"] { c.that(link.contains(part), "$name: no $part in the link ${std.text.fmt_quoted(link)}") }
+    }
+}
+
+priv fn outside_an_app(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let mac = Mac.of(place, "plain")?
+    let (clang, vulkan, given) = ("${mac.root}/apple/usr/bin/clang++", "${host.files.absolute(place.out)?}/libvulkan.dylib", "${mac.root}/given")
+    for (name, folder) in [("plain", mac.plain.clone()), ("plain, in Contents/MacOS", mac.inside_other_folders.clone())] {
+        let uses = Uses { code: folder.clone(), data: folder.clone(), work: "$folder/compiler/work", clang: clang.clone(), vulkan: vulkan.clone() }
+        let _ = mac.starts(place, mut c, Start { name: name.clone(), program: "$folder/Game", uses })?
+    }
+    let uses = Uses { code: "$given/build", data: given.clone(), work: "$given/cache/work", clang, vulkan }
+    let _ = mac.starts(place, mut c, Start { name: "plain with the variable", program: "${mac.plain}/Game", uses, data: .Some(given) })?
+}
+
+priv fn the_delete_box(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let mac = Mac.of(place, "delete-box")?
+    let before = files(mac.app)?
+    let in_app = mac.run(place, "${mac.app}/MacOS/Game", [], .None)?
+    c.that(in_app.exit == 0 && in_app.stdout.lines().len() > 1, "app, first start: ${in_app.exit}, ${std.text.fmt_quoted(in_app.stdout)}")
+    let after = files(mac.app)?
+    c.that(before.len() == after.len() && [after.lookup(file) == before.lookup(file) for file in before.keys()].contains(false) == false, "app: Space at the progress window changed the app")
+    let plain = mac.run(place, "${mac.plain}/Game", [], .None)?
+    c.that(plain.exit == 0 && plain.stdout.lines().len() > 1, "plain, first start: ${plain.exit}, ${std.text.fmt_quoted(plain.stdout)}")
+    c.that(!host.files.is_there("${mac.plain}/compiler")?, "plain: Space did not delete the compiler")
+}
+
+priv fn an_app_does_not_fall_back_to_the_tools_of_apple(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let mac = Mac.of(place, "broken")?
+    host.files.remove_file("${mac.app}/Resources/compiler/ld64.lld")?
+    let ended = mac.run(place, "${mac.app}/MacOS/Game", ["--prepare", "--game", "${mac.root}/assets"], .None)?
+    c.that(ended.exit == 4 && ended.stdout.ends_with("$MISSING\n"), "app without its linker: ${ended.exit}, ${std.text.fmt_quoted(ended.stdout)}")
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let sha1 = std.enc.hex_str(std.crypto.sha1(game()))
+    let cmake = host.files.read_text("${place.sdk}/tests/mac_app/CMakeLists.txt")?
+    c.that(cmake.contains("$SHA1_IN_CMAKE$sha1\""), "tests/mac_app/CMakeLists.txt does not name $sha1, the SHA-1 of the XBE of this test")
+    if c.starts("in an app") { in_an_app(place, mut c)? }
+    if c.starts("outside an app") { outside_an_app(place, mut c)? }
+    if c.starts("the delete box") { the_delete_box(place, mut c)? }
+    if c.starts("an app without its linker") { an_app_does_not_fall_back_to_the_tools_of_apple(place, mut c)? }
+}

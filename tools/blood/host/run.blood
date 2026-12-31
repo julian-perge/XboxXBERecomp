@@ -6,6 +6,7 @@ pub struct Start {
     pub through: Vec<str> = []
     pub skips_launcher: bool = true
     pub kind: host.turn.Kind = .Timed
+    pub builds_the_code: bool = false
 }
 
 pub struct Ended { pub stopped: core.run.Stopped, pub disturbed: Option<Vec<core.record.Disturbance>> }
@@ -13,17 +14,21 @@ pub struct Ended { pub stopped: core.run.Stopped, pub disturbed: Option<Vec<core
 pub linear struct Running {
     priv kind: host.turn.Kind
     priv watch: host.turn.Watch
+    priv began: u64
     priv child: std.sys.IoChild
     priv signals: std.sys.SignalWatcher
     priv stage: host.stage.Stage
     priv run: values.Run
     priv ended: Option<u64>
+    priv ended_at: Option<u64>
     priv signal: Option<u8>
 }
 
+pub const PREPARED: str = "prepare.log"
 const SECOND: f64 = 1000000000.0
 const LOOK: values.Seconds = values.Seconds { count: 0.1 }
 const LONGEST_NAP_NS: u64 = 5000000
+const GONE_AFTER_A_KILL_WITHIN: values.Seconds = values.Seconds { count: 5.0 }
 const SKIP_LAUNCHER: str = "XBE_SKIP_LAUNCHER"
 const SOUND_IS_OFF: str = "XBE_MUTE"
 const SOUND_IS_OFF_WITHIN: values.Seconds = values.Seconds { count: 60.0 }
@@ -89,9 +94,10 @@ priv fn end_of(mut child: std.sys.IoChild, signals: std.sys.SignalWatcher) -> st
     }
 }
 
-priv fn build_code_of_app(stage: host.stage.Stage, start: Start, environment: Vec<(str, str)>, signals: std.sys.SignalWatcher) needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+priv fn build_code_of_app(stage: host.stage.Stage, start: Start, environment: Vec<(str, str)>, signals: std.sys.SignalWatcher) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let command = command_of(stage, start, ["--prepare", "--game=${stage.game_files()}"], environment)
-    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+    let output = std.sys.Stream.File { path: std.path.join(stage.data(), PREPARED), append: true }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: output.clone(), stderr: output, own_group: true, reset_sigpipe: true }
     let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail core.Problem { why: "${stage.program()} does not start" } }
     let ended: Result<std.sys.Exit, core.run.Broken> = try { .Ok(end_of(mut child, signals)?) } catch {
         core.Problem { why } => .Err(.Problem(why)),
@@ -99,7 +105,13 @@ priv fn build_code_of_app(stage: host.stage.Stage, start: Start, environment: Ve
     }
     child.abort()
     let exit: std.sys.Exit = match ended { .Ok(exit) => exit, .Err(broken) => broken.raise()? }
-    if exit != .Code(0) { fail core.Problem { why: "the app did not build its code: ${std.path.join(stage.data(), "logs")}" } }
+    if exit != .Code(0) { fail core.Problem { why: "the app did not build its code: ${std.path.join(stage.data(), "logs")}${last_words(stage)?}" } }
+    if !host.files.is_file(stage.library())? { fail core.Problem { why: "the setup step of ${stage.program()} ended well, and there is no ${stage.library()}" } }
+}
+
+priv fn last_words(stage: host.stage.Stage) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let said = std.text.from_utf8_lossy(host.files.read(std.path.join(stage.data(), PREPARED))?).trim()
+    if said.is_empty() { "" } else { let lines = said.lines(); " (${lines[lines.len() - 1]})" }
 }
 
 priv fn output(stage: host.stage.Stage, run: values.Run) -> std.sys.Stream {
@@ -128,7 +140,7 @@ pub fn start(game: values.Game, stage: host.stage.Stage, start: Start) -> Runnin
             fail core.Problem { why: "${stage.program()} does not start" }
         }
     }
-    let r = Running { kind: start.kind, watch: host.turn.Watch.begin(game.program), child, signals, stage: stage.clone(), run: run.clone(), ended: .None, signal: .None }
+    let r = Running { kind: start.kind, watch: host.turn.Watch.begin(game.program, start.builds_the_code), began: std.sys.Clock.now(), child, signals, stage: stage.clone(), run: run.clone(), ended: .None, ended_at: .None, signal: .None }
     try {
         stage.note_pid(host.stage.Left { pid: r.pid(), program: stage.program() })?
         r.look_around()?
@@ -155,6 +167,9 @@ priv fn Running.wait_until_the_sound_is_off(mut r: Running) needs { host.system.
 
 pub fn Running.pid(r: Running) -> u64 { r.child.pid().to_u64() }
 
+/// The seconds since the start of the game, and the length of its log.
+pub fn Running.moment(r: Running) -> core.record.Look needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } { core.record.Look { at: (std.sys.Clock.now() - r.began).to_f64() / SECOND, log_line: r.log()?.len() } }
+
 pub fn Running.stage(r: Running) -> host.stage.Stage { r.stage.clone() }
 
 pub fn Running.log_file(r: Running) -> str {
@@ -168,14 +183,40 @@ pub fn Running.log(r: Running) -> Vec<core.log.Line> needs { std.sys.Fs } fails 
     core.log.lines(std.text.from_utf8_lossy(host.files.read(file)?))
 }
 
-priv fn Running.look(mut r: Running) -> Option<u64> needs { host.system.System } fails { core.Problem } {
-    if r.ended.is_none() { r.ended = host.system.System.exit_code(mut r.child)? }
+priv fn Running.look(mut r: Running) -> Option<u64> needs { host.system.System, std.sys.Clock } fails { core.Problem } {
+    if r.ended.is_none() {
+        r.ended = host.system.System.exit_code(mut r.child)?
+        if r.ended.is_some() { r.ended_at = .Some(std.sys.Clock.now()) }
+    }
     r.ended
+}
+
+/// The seconds since the check first saw that the game had ended.
+pub fn Running.since_its_end(r: Running) -> Option<f64> needs { std.sys.Clock } { r.ended_at.map { move at => (std.sys.Clock.now() - at).to_f64() / SECOND } }
+
+pub fn Running.ask_to_end(mut r: Running, within: values.Seconds) -> core.record.Quit needs { host.system.System, std.sys.Clock, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    if r.look()? is .Some(code) { fail core.Problem { why: "before the check asked it to end, ${core.run.exited(code)}" } }
+    let asked = std.sys.Clock.now()
+    host.system.System.ask_to_end(r.pid(), r.run.stop.on(.here()))?
+    let waited = r.wait_for_end(within)?
+    if waited is .Ended(code) { core.record.Quit { after: .Some((std.sys.Clock.now() - asked).to_f64() / SECOND), code: .Some(code) } } else { core.record.Quit { after: .None, code: .None } }
+}
+
+pub fn Running.kill(mut r: Running) needs { host.system.System, std.sys.Clock, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    if r.look()? is .Some(code) { fail core.Problem { why: "before the check killed it, ${core.run.exited(code)}" } }
+    host.system.System.kill(r.pid())?
+    if !(r.wait_for_end(GONE_AFTER_A_KILL_WITHIN)? is .Ended(_)) { fail core.Problem { why: "the game still runs ${values.number_text(GONE_AFTER_A_KILL_WITHIN.count)} s after it was killed" } }
 }
 
 priv fn Running.look_around(mut r: Running) needs { host.system.System, std.sys.Clock } fails { core.Problem } {
     let own: Vec<u64> = [r.pid()]
-    if r.kind is .Timed { r.watch.look(own)? }
+    if r.kind is .Timed && r.ended.is_none() { r.watch.look(own)? }
+}
+
+/// The programs that disturbed the measurement so far. A mode that no program can disturb has none.
+pub fn Running.beside(mut r: Running) -> Vec<core.record.Disturbance> needs { host.system.System, std.sys.Clock } fails { core.Problem } {
+    let own: Vec<u64> = [r.pid()]
+    if r.kind is .Timed && r.ended.is_none() { r.watch.seen_so_far(own)? } else { [] }
 }
 
 pub fn Running.why_it_stopped(mut r: Running) -> Option<str> needs { host.system.System, std.sys.Clock, std.sys.Fs } fails { core.Problem } {
@@ -184,7 +225,7 @@ pub fn Running.why_it_stopped(mut r: Running) -> Option<str> needs { host.system
     if core.run.crash(r.log()?, r.run.crash_words.on(.here()))? is .Some(line) { .Some(core.run.crashed(line)) } else { .None }
 }
 
-priv fn number(signal: std.sys.Signal) -> u8 { match signal { .Hup => 1, .Int => 2, .Quit => 3, .Usr1 => 10, .Usr2 => 12, .Term => 15 } }
+pub fn number(signal: std.sys.Signal) -> u8 { match signal { .Hup => 1, .Int => 2, .Quit => 3, .Usr1 => 10, .Usr2 => 12, .Term => 15 } }
 
 priv fn left(until: u64) -> u64 needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
@@ -246,7 +287,7 @@ priv fn Running.end(mut r: Running) -> core.run.Stopped needs { host.system.Syst
 
 pub fn Running.stop(move r: Running) -> Ended needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } {
     let stopped = r.end()
-    let Running { kind, watch, child, signals, stage, run: _, ended: _, signal: _ } = move r
+    let Running { kind, watch, began: _, child, signals, stage, run: _, ended: _, ended_at: _, signal: _ } = move r
     child.abort()
     stage.forget_pid() ?? ()
     close(move signals)

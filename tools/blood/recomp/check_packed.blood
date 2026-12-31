@@ -1,0 +1,64 @@
+namespace recomp.check_packed
+
+const FOLDER: str = "unpacked"
+
+priv struct Package { recomp: str, name: str, zip: str, unpacked: str, program: str, staged_app: str }
+
+priv fn Package.of(place: recomp.check_mode.Place, folder: str) -> Package needs { std.sys.Process } fails { core.Problem } {
+    let .Some(stage) = place.stage else { fail core.Problem { why: "a packed app has no stage" } }
+    let recomp = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail core.Problem { why: "this program does not know its own path" } }
+    let (name, app) = (core.release.System.Macos.package(place.game.program, host.release_pack.TAG_OF_A_TEST), "${place.game.program}.app")
+    Package { recomp, zip: "$folder/$name", unpacked: "$folder/app", program: "$folder/app/$app/Contents/MacOS/${place.game.program}", staged_app: "${stage.folder()}/$app", name }
+}
+
+priv fn words(step: values.ReleaseStep, p: Package) -> Vec<str> {
+    match step {
+        .Release => [p.recomp.clone(), "release", "pack", "macos", "--tag", host.release_pack.TAG_OF_A_TEST],
+        .Unpack => ["/usr/bin/ditto", "-x", "-k", p.zip.clone(), p.unpacked.clone()],
+        .ReleaseCheck => [p.recomp.clone(), "release", "check", p.zip.clone()],
+        .Signature => ["/usr/bin/codesign", "--verify", "--deep", "--strict", p.staged_app.clone()],
+    }
+}
+
+priv fn log_of(step: values.ReleaseStep) -> str { match step { .Release => "release.log", .Unpack => "unpack.log", .ReleaseCheck => "release-check.log", .Signature => "signature.log" } }
+
+priv fn take(step: values.ReleaseStep, p: Package, place: recomp.check_mode.Place) -> core.record.StepSeen needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    if step is .Release { host.files.remove_file("${place.checkout}/${p.name}")? }
+    let exit = recomp.check_build.with_a_log(place, words(step, p), log_of(step))?
+    if step is .Release && exit == 0 { host.files.rename("${place.checkout}/${p.name}", p.zip)? }
+    if step is .Unpack && exit == 0 && !host.files.is_file(p.program)? { fail core.Problem { why: "${p.name} holds no ${host.files.name(p.staged_app)} with the program ${host.files.name(p.program)}" } }
+    core.record.StepSeen { step, exit }
+}
+
+priv fn why_it_does_not_start(record: core.record.Record, folders: Vec<str>) -> Option<str> {
+    for seen in record.release ?? [] { if seen.exit != 0 { return .Some("${core.packaged.name(seen.step)} ended with ${seen.exit}") } }
+    if folders.is_empty() { return .None }
+    match core.packaged.judge_hidden(record, folders) catch { core.evidence.Absent { field } => .CouldNotJudge(field.clone()) } { .Pass(_) => .None, verdict => .Some(verdict.text()) }
+}
+
+pub fn drive(check: values.Check, place: recomp.check_mode.Place) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+    let place_of_the_package = host.stage.Stage.of(place.checkout, FOLDER)?
+    place_of_the_package.wipe()?
+    host.files.make_folder(place_of_the_package.folder())?
+    let package = Package.of(place, place_of_the_package.folder())?
+    let steps: Vec<core.record.StepSeen> = []
+    for step in core.packaged.steps_before_the_start(check.mode) {
+        let seen = take(step, package, place)?
+        steps.push(seen)
+        if seen.exit != 0 { break }
+    }
+    let folders: Vec<str> = []
+    for visit in check.visits() { for folder in visit.hides { if !folders.contains(folder) { folders.push(folder.clone()) } } }
+    let not_started = core.record.Record {
+        version: core.record.VERSION, writer: .Driver, mode: check.mode, system: .here(), game: place.game.program.clone(), options: [], made: .Some(place.made.clone()),
+        build: .Some(core.record.Build { exit: .None, xbe_sha1: .Some(recomp.check_build.xbe_sha1(place.checkout)?), program: .None }), starts: [], release: .Some(steps.clone()),
+        hidden: if folders.is_empty() { .None } else { .Some(host.sandbox.look(folders)?) },
+    }
+    if why_it_does_not_start(not_started, folders) is .Some(why) {
+        recomp.say("The app does not start: $why")?
+        return not_started
+    }
+    let played = recomp.check_scene.drive(check, recomp.check_mode.Place { program: package.program.clone(), ..place.clone() })?
+    if played.starts.len() == check.visits().len() { for step in core.packaged.steps_after_the_play(check.mode) { steps.push(take(step, package, place)?) } }
+    core.record.Record { made: .Some(host.ledger.made_as_before(place.made, place.checkout, place.program)?), release: .Some(steps), hidden: not_started.hidden.clone(), ..played }
+}

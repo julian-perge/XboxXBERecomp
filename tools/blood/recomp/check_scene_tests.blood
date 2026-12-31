@@ -8,8 +8,38 @@ priv fn build(xbe_sha1: str, sha1_texts: Vec<str>) -> core.record.Build {
 }
 
 priv fn why(build: core.record.Build) -> str {
-    let rows = [values.Row { id: "scene.${name}", judge: judge.clone() } for (name, judge) in [("walk", values.Judge.Walk("room")), ("xbe", .Xbe), ("elf", .Program(.Elf)), ("sha1", .Program(.HoldsSha1)), ("objects", .Program(.NoGameObjects))]]
+    let rows = [values.Row { id: "scene.${name}", judge: judge.clone() } for (name, judge) in [("walk", values.Judge.Walk("room")), ("xbe", .Xbe), ("elf", .Program(.Elf)), ("sha1", .All([.Program(.ExecutableBit), .Program(.HoldsSha1)])), ("objects", .Program(.NoGameObjects))]]
     wrong_facts(values.Check { mode: .Scene, rows }, build, XBE) ?? "starts"
+}
+
+priv fn staged(root: str, visit: values.Visit) -> host.visit.Staging needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    staging(recomp.check_mode.Place {
+        game: host.run.game(.Names([])), checkout: "$root/checkout", program: "$root/built/Game", made: core.record.Made { computer: "", commit: "", sdk: "", has_changes: false, compiler: "", date: "", built: .None }, stage: .None, folder: "$root/evidence"
+        round: host.walker.Round.of(.None, "$root/walks.txt")
+    }, visit)?
+}
+
+test "each start of a visit gets the contents that its values name" {
+    provide { std.sys.MemFs, std.sys.Env.Empty } {
+        host.files.write("/a/checkout/assets/default.xbe", "XBE\0")?
+        host.files.write("/a/checkout/out/check/household/hdd/E/UDATA/family", "a family")?
+        let visit = values.Visit { settings: "fps_cap = 60\n", switches: [], acts: [], code: .Compiler, has_other_xbe: true, hard_disk_of: .Some(.Household) }
+        assert staged("/a", visit)? is .Filled(contents) && contents.code == .Compiler && contents.settings == .Some("fps_cap = 60\n\n") && contents.launcher_script.is_none()
+            && contents.hard_disk == .Some("/a/checkout/out/check/household/hdd") && contents.xbe is .Bytes(bytes) && bytes == [88, 66, 69, 255]
+        let launcher = values.Visit { settings: "", switches: [], acts: [], launcher_script: ["wait 800", "pad start"] }
+        assert staged("/a", launcher)? is .Filled(contents) && contents.code == .Library && contents.settings.is_none() && contents.launcher_script == .Some("wait 800\npad start\n") && contents.xbe is .OfTheOwner
+        let later = values.Visit { code: .OfTheStartBefore, changed: ["Game_host.cpp"], ..launcher.clone() }
+        assert staged("/a", later)? is .GoesOn { changed, launcher_script } && changed == ["Game_host.cpp"] && launcher_script == .Some("wait 800\npad start\n")
+        assert (try staged("/a", values.Visit { changed: ["Game_host.cpp"], ..launcher.clone() })).is_err()
+        assert (try staged("/a", values.Visit { hard_disk_of: .Some(.Scene), ..launcher })).is_err()
+        host.files.write("/a/checkout/out/check/household/unfinished.txt", "")?
+        assert (try staged("/a", visit)) is .Err(core.Problem { why }) && why.contains("was cut off, so its hard disk in /a/checkout/out/check/household proves nothing")
+    }
+}
+
+test "a run without a limit of the frame rate changes both settings, and needs them once each" {
+    assert uncapped("width = 1280\nfps_cap = 60\nvsync = true\n\n")? == "width = 1280\nfps_cap = 0\nvsync = false\n\n"
+    for settings in ["fps_cap = 60\n", "vsync = true\n", "fps_cap = 60\nvsync = true\nfps_cap = 30\n", "fps_cap = 240\nvsync = true\n"] { assert (try uncapped(settings)).is_err() }
 }
 
 test "a game with another XBE, or whose program was made from another one, does not start" {

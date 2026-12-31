@@ -2,8 +2,9 @@ namespace live.own.visit
 
 const SECOND: u64 = 1000000000
 const WAIT_S: u64 = 20
+const SIGKILL: i32 = 9
 const SIGTERM: i32 = 15
-const LAST_PRESS_BESIDE_THE_COMPILER: str = "pad: press 4"
+const FIRST_PRESS: str = "pad: press 1"
 const COMMANDS: Vec<str> = ["open", "close", "open", "close", "quit"]
 const BUILD_FILES: str = """
     rule library
@@ -31,7 +32,7 @@ pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.s
     tools().build(place.sdk)?
 }
 
-priv fn tools() -> live.blood_program.Program { live.blood_program.of_a_game("visit", [("tests/visit/values.blood", "tools/game/values.blood")]) }
+priv fn tools() -> live.blood_program.Program { live.blood_program.of_a_game("visit", [("tests/visit/values.blood", "tools/game/values.blood"), ("tests/visit/modes.blood", "tools/game/modes.blood")]) }
 
 priv struct Scene { folder: str, checkout: str, checker: str }
 
@@ -40,9 +41,11 @@ priv fn Scene.of(place: live.place.Place, name: str) -> Scene needs { std.sys.En
     let checkout = "$folder/checkout"
     let built = host.ledger.build_folder(checkout)
     host.files.copy(live.cxx.program(place, "host"), "$built/Game")?
-    for (file, text) in [("$built/Game.so", "a library"), ("$built/build.ninja", BUILD_FILES), ("$checkout/assets/default.xbe", "a made-up XBE"), ("$checkout/tools/states.toml", states()), ("$checkout/workspace.blood", ""), ("$checkout/tools/game/values.blood", ""), ("$checkout/.gitignore", "/out/\n")] {
+    let library = if std.os.target() is .MacOs { "Game.dylib" } else { "Game.so" }
+    for (file, text) in [("$built/$library", "a library"), ("$built/build.ninja", BUILD_FILES), ("$checkout/assets/default.xbe", "a made-up XBE"), ("$checkout/tools/states.toml", states()), ("$checkout/workspace.blood", ""), ("$checkout/tools/game/values.blood", ""), ("$checkout/.gitignore", "/out/\n")] {
         host.files.write(file, text)?
     }
+    for (name, text) in [("xbe_recomp", "a translator"), ("Game_host.cpp", "int host;\n"), ("include/cpu/x86_ops.h", "int header;\n")] { host.files.write("$built/compiler/$name", text)? }
     host.program.must(["git", "init", "--quiet", "."], checkout, [])?
     host.program.must(["git", "add", "--all", "."], checkout, [])?
     host.program.must(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "--quiet", "--message", "a game"], checkout, [])?
@@ -100,11 +103,128 @@ priv fn a_whole_visit(place: live.place.Place, mut c: live.checks.Checks, mode: 
     c.that(start.disturbed == .Some([]), "$mode: the record does not say that nothing ran beside the game")
 }
 
-priv fn beside_a_compiler_in_the_walk(place: live.place.Place, scene: Scene, more: Vec<(str, str)>) -> host.program.Ended needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    let compiler = "${scene.folder}/ninja"
-    host.files.copy(live.cxx.program(place, "host"), compiler)?
-    let ends_in_the_walk = host.program.Call { words: [compiler, "until", "${scene.stage("household")}/run.log", LAST_PRESS_BESIDE_THE_COMPILER] }
-    let beside = host.program.in_background(ends_in_the_walk, "${scene.folder}/ninja.log")?
+const COMMANDS_OF_THE_DISPLAY_ROWS: Vec<str> = [
+    "open", "fps_cap=1", "apply", "close", "open",
+    "open", "aspect_ratio=4:3", "apply", "close", "open", "aspect_ratio=16:10", "apply", "close", "open", "aspect_ratio=16:9", "apply", "close",
+    "open", "aspect_ratio=32:9", "apply", "close", "open", "ultrawide=1", "apply", "close", "open", "aspect_ratio=auto", "apply", "close",
+    "open", "resolution=420x180", "apply", "close", "open", "ultrawide=0", "apply", "close", "open", "aspect_ratio=4:3", "apply", "close",
+    "open", "aspect_ratio=21:9", "apply", "close", "open", "resolution=320x240", "apply", "close", "open", "aspect_ratio=auto", "apply", "close",
+    "open", "aspect_ratio=16:9", "apply", "close", "open", "aspect_ratio=4:3", "apply", "close",
+    "open", "save", "close",
+    "close", "open", "close", "quit",
+]
+const BOXES: Vec<str> = [
+    "display/01-start.png", "display/03-aspect_ratio-4x3.png", "display/04-aspect_ratio-16x10.png", "display/05-aspect_ratio-16x9.png", "display/06-aspect_ratio-32x9.png",
+    "display/07-ultrawide-1.png", "display/08-aspect_ratio-auto.png", "display/09-resolution-420x180.png", "display/10-ultrawide-0.png", "display/11-aspect_ratio-4x3.png",
+    "display/12-aspect_ratio-21x9.png", "display/13-resolution-320x240.png", "display/14-aspect_ratio-auto.png", "display/15-aspect_ratio-16x9.png", "display/16-aspect_ratio-4x3.png",
+]
+
+pub struct DisplayRows { pub mode: str, pub rows: u64, pub commands: Vec<str>, pub boxes: Vec<str> }
+
+pub fn the_display_rows(place: live.place.Place, mut c: live.checks.Checks, wanted: DisplayRows) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let (mode, rows) = (wanted.mode.clone(), wanted.rows)
+    let scene = Scene.of(place, "rows-of-$mode")?
+    let ended = place.ended(scene.call(mode, []))?
+    let failed = [line.clone() for line in ended.stdout.lines() if line.starts_with("FAIL ") || line.starts_with("COULD NOT JUDGE ")]
+    c.that(ended.exit == 0 && ended.stdout.contains("VERDICT pass: $rows passed, 0 failed, 0 could not be judged"), "the display rows of $mode ended with ${ended.exit}, and not with $rows rows that pass: ${std.text.join(failed, "; ")} ${ended.stderr}")
+    let commands = commands_in(host.files.read_text("${scene.evidence()}/run.log")?)
+    c.equal("$mode: the panel commands", std.text.join(commands, " "), std.text.join(wanted.commands, " "))
+    let start = scene.record()?
+    let boxes = [picture.file.clone() for picture in start.pictures if picture.name.starts_with(core.display.BOX_PICTURE)]
+    c.equal("$mode: the pictures of the boxes", std.text.join(boxes, " "), std.text.join(wanted.boxes, " "))
+    for file in boxes { c.that(host.files.is_file("${scene.evidence()}/$file")?, "$mode: the evidence has no $file") }
+    c.that(!host.files.is_there("${scene.stage(mode)}/game.pid")?, "$mode: the pid of the game is left")
+}
+
+pub struct Mode { pub name: str, pub rows: u64, pub logs: Vec<str>, pub options: Vec<str> = [] }
+
+pub const MODES: Vec<Mode> = [
+    Mode { name: "pad", rows: 18, logs: ["run.log"] },
+    Mode { name: "firststart", rows: 12, logs: ["run.log", "second.log"] },
+    Mode { name: "interrupt", rows: 13, logs: ["run.log", "kill.log", "finish.log", "other-xbe.log"] },
+    Mode { name: "update", rows: 5, logs: ["run.log", "host.log", "header.log"] },
+    Mode { name: "ab", rows: 16, logs: ["run.log"], options: ["--still", "--uncapped", "--draws", "20", "--seconds", "1", "--windows", "1"] },
+    Mode { name: "verify", rows: 4, logs: ["run.log"] },
+]
+
+pub fn a_mode(place: live.place.Place, mut c: live.checks.Checks, mode: Mode) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, mode.name)?
+    let call = scene.call(mode.name, [])
+    call.words.append_cloned(mode.options)
+    let ended = place.ended(call)?
+    let other = [line.clone() for line in ended.stdout.lines() if !line.starts_with("PASS ")]
+    c.that(ended.exit == 0 && ended.stdout.contains("VERDICT pass: ${mode.rows} passed, 0 failed, 0 could not be judged"), "${mode.name} ended with ${ended.exit}, and not with ${mode.rows} rows that pass: ${std.text.join(other, "; ")} ${ended.stderr}")
+    let kept = [name.clone() for name in host.files.names(scene.evidence())? if name.ends_with(".log")]
+    let wanted = mode.logs.clone()
+    kept.sort()
+    wanted.sort()
+    c.equal("${mode.name}: the logs of its starts", std.text.join(kept, " "), std.text.join(wanted, " "))
+    for name in kept { c.that(!host.files.read_text("${scene.evidence()}/$name")?.contains(scene.folder), "${mode.name}: $name names the folder of the run") }
+    c.that(!host.files.is_there("${scene.stage(mode.name)}/game.pid")?, "${mode.name}: the pid of the game is left")
+}
+
+priv fn another_scene(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "another-scene")?
+    let call = scene.call("ab", [])
+    call.words.append_move(["--draws", "99"])
+    let other_scene = place.ended(call)?
+    c.that(other_scene.exit != 0 && has_line(other_scene, "The visit ended early: ", "the scene has 3 draws, and not the 99 of --draws"), "ab in another scene goes on: ${shown(other_scene)}")
+}
+
+pub struct Faulty { pub name: str, pub mode: str, pub fault: str, pub exit: u64, pub lines: Vec<(str, str)>, pub never: str = "" }
+
+pub const COMPILERS_THAT_STAY: Faulty = Faulty {
+    name: "compilers that stay", mode: "interrupt", fault: "leaves-its-compilers", exit: 1
+    lines: [("FAIL Game interrupt.quit_no_compiler: ", "after the quit 1 compilers still run"), ("COULD NOT JUDGE Game interrupt.finishes: ", "not reached: the visit ended when interrupt.quit_no_compiler did not hold")]
+}
+
+const NOT_REACHED: str = "not reached: the visit ended when firststart."
+
+const FAULTY: Vec<Faulty> = [
+    COMPILERS_THAT_STAY,
+    Faulty {
+        name: "a first build without its progress picture", mode: "firststart", fault: "writes-no-progress-picture", exit: 3, never: "buttons=a "
+        lines: [("COULD NOT JUDGE Game firststart.pictures: ", "`firststart-compiling`"), ("COULD NOT JUDGE Game firststart.renderer_first: ", NOT_REACHED), ("COULD NOT JUDGE Game firststart.walk: ", NOT_REACHED), ("COULD NOT JUDGE Game firststart.second_builds_nothing: ", NOT_REACHED)]
+    },
+    Faulty {
+        name: "a renderer before A", mode: "firststart", fault: "starts-without-a", exit: 1, never: "buttons=a "
+        lines: [("FAIL Game firststart.waits_for_a: ", "the log has the line `Vulkan device: made-up, Vulkan 1.3`"), ("COULD NOT JUDGE Game firststart.walk: ", NOT_REACHED)]
+    },
+    Faulty {
+        name: "a header build that fails", mode: "update", fault: "fails-in-the-header-build", exit: 1
+        lines: [("The visit ended early: ", ", and then the game exited with code 7"), ("FAIL Game update.header_all_files: ", "the log has no line `^Game code: ready`"), ("FAIL Game update.no_crash: ", "start header: the game exited with code 7"), ("PASS Game update.host_one_file: ", "")]
+    },
+    Faulty {
+        name: "a missed START", mode: "pad", fault: "misses-the-first-start", exit: 1
+        lines: [("PASS Game pad.start_taken: ", "at try 2: the game did not take the ones before"), ("PASS Game pad.menu: ", ""), ("FAIL Game pad.taken: ", "the game did not take the state ")]
+    },
+    Faulty {
+        name: "a compiler of the game in play", mode: "pad", fault: "compiles-in-play", exit: 3
+        lines: [("COULD NOT JUDGE Game pad.menu: ", "/out/check/pad/Game, started by ")]
+    },
+]
+
+pub fn a_faulty_game(place: live.place.Place, mut c: live.checks.Checks, faulty: Faulty) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, faulty.fault)?
+    let ended = place.ended(scene.call(faulty.mode, [("STAND_IN_FAULT", faulty.fault.clone())]))?
+    if !faulty.never.is_empty() { c.that(!host.files.read_text("${scene.evidence()}/run.log")?.contains(faulty.never), "${faulty.name}: the check went on, and the log has `${faulty.never}`") }
+    c.that(ended.exit == faulty.exit, "${faulty.name}: the check ended with ${ended.exit}, not ${faulty.exit}: ${shown(ended)}")
+    for (start, has) in faulty.lines { c.that(has_line(ended, start, has), "${faulty.name}: no line `$start` with `$has`: ${shown(ended)}") }
+}
+
+priv fn a_wrong_box(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "wrong-box")?
+    let ended = place.ended(scene.call("display", [("STAND_IN_FAULT", "stretches-4x3")]))?
+    c.that(ended.exit == 1 && ended.stdout.contains("VERDICT fail: 14 passed, 1 failed, 0 could not be judged"), "a game that stretches 4:3: the check ended with ${ended.exit}: ${shown(ended)}")
+    for name in ["box 03-aspect_ratio-4x3", "box 11-aspect_ratio-4x3", "box 16-aspect_ratio-4x3"] { c.that(has_line(ended, "FAIL Game display.boxes: ", "$name: aspect_ratio 4:3: "), "a game that stretches 4:3: the check does not name $name: ${shown(ended)}") }
+}
+
+/// The compiler runs before the start of the game, or it begins at the first press of the walk and lasts longer than the watch waits between two looks.
+priv fn beside_a_compiler(place: live.place.Place, scene: Scene, begins_in_the_walk: bool, more: Vec<(str, str)>) -> host.program.Ended needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let (program, compiler, log) = (live.cxx.program(place, "host"), "${scene.folder}/ninja", "${scene.stage("household")}/run.log")
+    host.files.copy(program, compiler)?
+    let words = if begins_in_the_walk { "'$program' until '$log' '$FIRST_PRESS' && exec '$compiler' sleeps" } else { "exec '$compiler' until '$log' '$FIRST_PRESS'" }
+    let beside = host.program.in_background(host.program.Call { words: ["sh", "-c", words] }, "${scene.folder}/ninja.log")?
     let ended = try place.ended(scene.call("household", more))
     beside.abort()
     ended?
@@ -112,14 +232,26 @@ priv fn beside_a_compiler_in_the_walk(place: live.place.Place, scene: Scene, mor
 
 priv fn a_compiler_beside_the_walk(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let scene = Scene.of(place, "beside")?
-    let ended = beside_a_compiler_in_the_walk(place, scene, [])?
-    let why = "a compiler or a game ran beside the measurement: ${scene.folder}/ninja at 0 s"
+    let ended = beside_a_compiler(place, scene, true, [])?
+    let why = "a compiler or a game ran beside the measurement: ${scene.folder}/ninja, started by "
     c.that(ended.exit == 3 && ended.stdout.contains("VERDICT could not judge: 0 passed, 0 failed, 23 could not be judged"), "a household beside a program named ninja ended with ${ended.exit}, not 3: ${shown(ended)}")
-    c.that(has_line(ended, "COULD NOT JUDGE Game household.walk: ", why), "a household beside a program named ninja does not name it: ${shown(ended)}")
-    let failing = Scene.of(place, "beside-and-ends")?
-    let failed = beside_a_compiler_in_the_walk(place, failing, [("STAND_IN_FAULT", "ends")])?
-    c.that(failed.exit == 1 && has_line(failed, "FAIL Game household.no_crash: ", "the game exited with code 3"), "a game that ends beside a program named ninja: the check ended with ${failed.exit}, not 1: ${shown(failed)}")
-    c.that(has_line(failed, "COULD NOT JUDGE Game household.bridge: ", "a compiler or a game ran beside the measurement"), "a game that ends beside a program named ninja: a pass of that run stays one: ${shown(failed)}")
+    c.that(has_line(ended, "COULD NOT JUDGE Game household.walk: ", why) && has_line(ended, "COULD NOT JUDGE Game household.walk: ", " s (pid "), "a household beside a program named ninja does not name it: ${shown(ended)}")
+}
+
+/// A counted walk is dear, and beside another program it proves nothing.
+priv fn no_walk_beside_a_compiler(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let cases: Vec<(str, str, str)> = [("beside-from-the-start", "", "the game did not start: "), ("beside-before-the-walk", "compiles-in-play", " was not taken: ")]
+    for (name, fault, why) in cases {
+        let scene = Scene.of(place, name)?
+        let walks = "${scene.folder}/walks.txt"
+        host.files.write(walks, "")?
+        let env: Vec<(str, str)> = [("GAME_WALKS", walks.clone()), ("STAND_IN_FAULT", fault.clone())]
+        let ended = if fault.is_empty() { beside_a_compiler(place, scene, false, env)? } else { place.ended(scene.call("household", env))? }
+        c.equal("$name: the counted walks", host.files.read_text(walks)?, "")
+        c.that((scene.record()?.walks ?? []).is_empty() && host.files.is_there("${scene.evidence()}/run.log")? != fault.is_empty(), "$name: the record has a walk, or the game started when it should not: ${shown(ended)}")
+        c.that(ended.exit == 3 && ended.stdout.contains("VERDICT could not judge: 0 passed, 0 failed, "), "$name: the check ended with ${ended.exit}, not 3: ${shown(ended)}")
+        c.that(has_line(ended, "The visit ended early: ", why) && has_line(ended, "COULD NOT JUDGE Game household.walk: ", " s (pid "), "$name: the check does not say what ran beside it: ${shown(ended)}")
+    }
 }
 
 priv fn a_game_that(place: live.place.Place, mut c: live.checks.Checks, fault: str, why: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -163,7 +295,7 @@ priv fn a_driver_that_gets_sigterm(place: live.place.Place, mut c: live.checks.C
     let driver = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail core.Problem { why: "the check does not start" } }
     let game = pid_in("${scene.stage("household")}/game.pid") catch { core.Problem { why } => { driver.abort(); fail core.Problem { why: why.clone() } } }
     std.sys.Clock.sleep(std.time.millis(500))
-    let is_told = (try std.sys.Process.kill(driver.pid().to_u64(), SIGTERM)).is_ok()
+    let is_told = (try host.signal.send(driver.pid().to_u64(), SIGTERM)).is_ok()
     let exit = driver.wait_within(WAIT_S * SECOND) ?? .None
     driver.abort()
     let is_left = live.made_up_game.lives(game)
@@ -174,6 +306,104 @@ priv fn a_driver_that_gets_sigterm(place: live.place.Place, mut c: live.checks.C
     c.that(!host.files.is_there("${scene.stage("household")}/game.pid")? && !host.files.is_there("${scene.evidence()}/${core.record.FILE}")?, "a check that gets SIGTERM in a walk leaves the pid of its game or a record")
 }
 
+const MADE_UP_XBE: str = "a made-up XBE"
+
+priv fn has_the_other_xbe(stage: str) -> bool needs { std.sys.Fs } { (try host.files.read("$stage/assets/default.xbe")) is .Ok(bytes) && !bytes.is_empty() && bytes != std.bytes.of_str(MADE_UP_XBE) }
+
+const SWITCH_FILES: Vec<str> = ["cap/no_state_dirty", "cap/no_draw_reuse"]
+
+/// The game runs, and the check has changed something that it must take back.
+priv fn is_in_the_middle(mode: str, stage: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    host.files.is_there("$stage/game.pid")? && if mode == "ab" { host.files.is_there("$stage/${SWITCH_FILES[0]}")? } else { has_the_other_xbe(stage) }
+}
+
+priv fn a_check_that_is_stopped_in_the_middle(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    for mode in ["ab", "interrupt"] {
+        let scene = Scene.of(place, "stopped-in-$mode")?
+        let stage = scene.stage(mode)
+        let command = host.program.command(scene.call(mode, []))?
+        let driver = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail core.Problem { why: "the check does not start" } }
+        let until = std.sys.Clock.now() + WAIT_S * SECOND
+        let was_in_the_middle = false
+        while !was_in_the_middle && std.sys.Clock.now() < until {
+            was_in_the_middle = is_in_the_middle(mode, stage) ?? false
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+        let is_told = (try host.signal.send(driver.pid().to_u64(), SIGTERM)).is_ok()
+        let exit = driver.wait_within(WAIT_S * SECOND) ?? .None
+        driver.abort()
+        c.that(was_in_the_middle && is_told && exit == .Some(.Code(143)), "$mode: the check did not end with 143 in the middle, so this shows nothing: in the middle $was_in_the_middle, told $is_told, exit ${if exit is .Some(.Code(code)) { "$code" } else { "none" }}")
+        if mode == "ab" {
+            for file in SWITCH_FILES { c.that(!host.files.is_there("$stage/$file")?, "ab that gets SIGTERM leaves the file of a switch: $file") }
+        } else {
+            c.that(!host.files.is_there(stage)?, "interrupt that gets SIGTERM leaves the stage with the changed XBE")
+        }
+    }
+}
+
+/// Nothing runs in a check after SIGKILL, so its stage keeps the changed XBE. The next check must not take anything from it.
+priv fn a_check_that_gets_sigkill(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "sigkill")?
+    let stage = scene.stage("interrupt")
+    let command = host.program.command(scene.call("interrupt", []))?
+    let driver = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail core.Problem { why: "the check does not start" } }
+    let until = std.sys.Clock.now() + WAIT_S * SECOND
+    while !has_the_other_xbe(stage) && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(10)) }
+    let game = pid_in("$stage/game.pid") catch { core.Problem { why } => { driver.abort(); fail core.Problem { why: why.clone() } } }
+    let is_told = (try host.signal.send(driver.pid().to_u64(), SIGKILL)).is_ok()
+    let _ = driver.wait_within(WAIT_S * SECOND) ?? .None
+    driver.abort()
+    c.that(is_told && has_the_other_xbe(stage) && host.files.is_file("$stage/unfinished.txt")?, "a check that got SIGKILL left no changed XBE, so this shows nothing")
+    c.that(!host.files.is_there("${scene.evidence()}/${core.record.FILE}")?, "a check that got SIGKILL left a record")
+    live.made_up_game.kill(game)
+    while live.made_up_game.lives(game) && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(10)) }
+    let next = place.ended(scene.call("interrupt", []))?
+    c.that(next.exit == 0 && next.stdout.contains("VERDICT pass: 13 passed"), "the check after one that got SIGKILL ended with ${next.exit}: ${shown(next)}")
+    c.that(!host.files.is_there(stage)?, "the stage with the changed XBE is still there: $stage")
+}
+
+const LIBRARY_OF_THE_PACKAGE: str = "lib/libSPIRV-Tools.so"
+
+priv fn Scene.package(s: Scene, place: live.place.Place) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let package = "${s.folder}/package/Game-linux-x64"
+    host.files.copy(live.cxx.program(place, "host"), "$package/Game")?
+    host.files.write("$package/compiler/xbe_recomp", "a translator")?
+    host.files.write("$package/$LIBRARY_OF_THE_PACKAGE", "a library of the package")?
+    host.files.write("${s.checkout}/tools/release/linux-files.txt", "Game-linux-x64/\nGame-linux-x64/Game\nGame-linux-x64/lib/\nGame-linux-x64/$LIBRARY_OF_THE_PACKAGE\n")?
+    package
+}
+
+priv fn Scene.call_on(s: Scene, package: str, more: Vec<(str, str)>) -> host.program.Call {
+    let call = s.call("scene", more)
+    call.words.append_move(["--package", host.files.parent(package)])
+    call
+}
+
+priv fn a_package(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "package")?
+    let package = scene.package(place)?
+    let ended = place.ended(scene.call_on(package, []))?
+    c.that(ended.exit == 0 && ended.stdout.contains("VERDICT pass: 21 passed, 0 failed, 0 could not be judged, 1 not run"), "a package without its game code ended with ${ended.exit}, and not with 21 rows that pass: ${shown(ended)}")
+    c.that(host.files.is_there("${scene.stage("scene")}/$LIBRARY_OF_THE_PACKAGE")?, "a package runs without the libraries of its lib/")
+    let prepared = host.files.read_text("${scene.evidence()}/${host.run.PREPARED}") catch { core.Problem { .. } => "nothing" }
+    c.that(scene.record()?.prepared == .Some(host.run.PREPARED) && prepared.ends_with("progress 1.000 Ready to play\n"), "the record of a package does not hold what its setup step said: ${std.text.fmt_quoted(prepared)}")
+    host.files.write("$package/Game.so", "a library")?
+    let with_its_code = place.ended(scene.call_on(package, []))?
+    c.that(with_its_code.exit == 0 && scene.record()?.prepared.is_none(), "a package with its game code ended with ${with_its_code.exit}, or built that code again: ${shown(with_its_code)}")
+}
+
+priv fn a_package_that_does_not_start(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "package-on-a-full-drive")?
+    let package = scene.package(place)?
+    let full = place.ended(scene.call_on(package, [("STAND_IN_FAULT", "a-full-drive")]))?
+    c.that(full.exit != 0 && shown(full).contains("the app did not build its code: ") && shown(full).contains("(The drive of the game is full."), "a package on a full drive ended with ${full.exit}, and does not say why: ${shown(full)}")
+    let nothing = place.ended(scene.call_on(package, [("STAND_IN_FAULT", "builds-nothing")]))?
+    c.that(nothing.exit != 0 && shown(nothing).contains(" ended well, and there is no ${scene.stage("scene")}/Game.so"), "a setup step that builds nothing ended with ${nothing.exit}, and the check goes on: ${shown(nothing)}")
+    host.files.remove_file("$package/$LIBRARY_OF_THE_PACKAGE")?
+    let cut = place.ended(scene.call_on(package, []))?
+    c.that(cut.exit != 0 && shown(cut).contains("has no $LIBRARY_OF_THE_PACKAGE, which tools/release/linux-files.txt lists"), "a package without a library of its list ended with ${cut.exit}, and does not name it: ${shown(cut)}")
+}
+
 pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     if c.starts("household") { a_whole_visit(place, mut c, "household", 23)? }
     if c.starts("scene") { a_whole_visit(place, mut c, "scene", 22)? }
@@ -181,6 +411,16 @@ pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.C
     if c.starts("a game that crashes") { a_game_that(place, mut c, "crashes", "the game log reports a crash: guest trap at 0x00012340")? }
     if c.starts("a walk too many") { a_walk_too_many(place, mut c)? }
     if c.starts("a check that gets SIGTERM") { a_driver_that_gets_sigterm(place, mut c)? }
+    if c.starts("a check that is stopped in the middle") { a_check_that_is_stopped_in_the_middle(place, mut c)? }
+    if c.starts("a check that gets SIGKILL") { a_check_that_gets_sigkill(place, mut c)? }
     if c.starts("a compiler beside the walk") { a_compiler_beside_the_walk(place, mut c)? }
+    if c.starts("no walk beside a compiler") { no_walk_beside_a_compiler(place, mut c)? }
     if c.starts("a room that draws late") { a_room_that_draws_late(place, mut c)? }
+    if c.starts("the display rows") { the_display_rows(place, mut c, DisplayRows { mode: "display", rows: 15, commands: COMMANDS_OF_THE_DISPLAY_ROWS, boxes: BOXES })? }
+    if c.starts("a wrong box") { a_wrong_box(place, mut c)? }
+    for mode in MODES { if c.starts("the mode ${mode.name}") { a_mode(place, mut c, mode)? } }
+    if c.starts("ab in another scene") { another_scene(place, mut c)? }
+    for faulty in FAULTY { if c.starts(faulty.name) { a_faulty_game(place, mut c, faulty)? } }
+    if c.starts("a package") { a_package(place, mut c)? }
+    if c.starts("a package that does not start") { a_package_that_does_not_start(place, mut c)? }
 }

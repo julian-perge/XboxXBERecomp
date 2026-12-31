@@ -4,7 +4,7 @@ namespace core.measured
 pub enum Kind { Seconds, Milliseconds, Share, Number { digits: u64 }, Count { of: str } }
 
 @derive(Eq, Show)
-pub struct Measured { pub text: str, pub wrong: Vec<str> }
+pub struct Measured { pub text: str, pub wrong: Vec<str>, pub negative_times: Vec<str> = [] }
 
 const TENTH_DIGIT: f64 = 10000000000.0
 const HUNDREDTHS: u64 = 2
@@ -41,7 +41,7 @@ priv fn Kind.value(k: Kind, number: f64, limits: [values.Limit]) -> str {
 }
 
 pub fn wanted(limit: values.Limit, kind: Kind) -> str {
-    let words = match limit.direction { .AtLeast => "at least", .AtMost => "at most", .Below => "below", .Within => "within", .Exactly => "exactly" }
+    let words = match limit.direction { .AtLeast => "at least", .AtMost => "at most", .Above => "above", .Below => "below", .Within => "within", .Exactly => "exactly" }
     "$words ${kind.limit(limit)}${kind.unit_of_a_limit()}"
 }
 
@@ -51,14 +51,20 @@ pub fn each(these: Vec<(str, f64)>, kind: Kind, limits: [values.Limit]) -> Measu
     if these.is_empty() || limits.is_empty() { return Measured { text: "", wrong: [] } }
     let words = std.text.join([wanted(limit, kind) for limit in limits], ", ")
     let shown: Vec<str> = []
-    let wrong: Vec<str> = []
+    let (wrong, negative_times): (Vec<str>, Vec<str>) = ([], [])
     for (name, number) in these {
         let one = named(name, "${kind.value(number, limits)}${kind.unit()}")
-        for limit in limits { if !limit.allows(number) { wrong.push("$one ($words)"); break } }
+        let is_a_negative_time = core.clock.runs_backwards(number) && (kind is .Seconds || kind is .Milliseconds)
+        if is_a_negative_time {
+            negative_times.push(one.clone())
+            wrong.push("$one ($words)")
+        } else {
+            for limit in limits { if !limit.allows(number) { wrong.push("$one ($words)"); break } }
+        }
         shown.push(one)
     }
     let each = if these.len() > 1 { "each " } else { "" }
-    Measured { text: "${std.text.join(shown, ", ")} ($each$words)", wrong }
+    Measured { text: "${std.text.join(shown, ", ")} ($each$words)", wrong, negative_times }
 }
 
 pub fn one(number: f64, kind: Kind, limits: [values.Limit]) -> Measured { each([("", number)], kind, limits) }
@@ -67,4 +73,7 @@ pub fn Measured.holds(m: Measured) -> bool { m.wrong.is_empty() }
 
 pub fn Measured.count(m: Measured) -> u64 { if m.text.is_empty() { 0 } else { 1 } }
 
-pub fn Measured.or(m: Measured, why: str) -> core.Verdict { if m.holds() { core.Verdict.passed(m.count()).saw(m.text) } else { .Fail(why.clone()) } }
+pub fn Measured.or(m: Measured, why: str) -> core.Verdict {
+    if !m.negative_times.is_empty() { return .CouldNotJudge("a time runs backwards: ${std.text.join(m.negative_times, ", ")}") }
+    if m.holds() { core.Verdict.passed(m.count()).saw(m.text) } else { .Fail(why.clone()) }
+}

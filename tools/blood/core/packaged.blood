@@ -1,0 +1,97 @@
+namespace core.packaged
+
+const SCRIPT: str = "launcher-script: "
+const EXPECT: str = "expect "
+const PASSED: str = "PASS "
+const FAILED: str = "FAIL "
+const FINISHED: str = "finished with 0 failures"
+
+pub fn steps_before_the_start(mode: values.Mode) -> Vec<values.ReleaseStep> {
+    match mode { .Tools => [.Release, .Unpack], .Package => [.Release, .Unpack, .ReleaseCheck], _ => [] }
+}
+
+pub fn steps_after_the_play(mode: values.Mode) -> Vec<values.ReleaseStep> { if mode is .Package { [.Signature] } else { [] } }
+
+pub fn name(step: values.ReleaseStep) -> str {
+    match step { .Release => "recomp release pack macos", .Unpack => "the zip", .ReleaseCheck => "the release check of the zip", .Signature => "the signature of the app after the play" }
+}
+
+pub fn judge_step(record: core.record.Record, step: values.ReleaseStep) -> core.Verdict fails { core.evidence.Absent } {
+    let mine = [seen.exit for seen in core.record.needed(record.release, "the steps of the release")? if seen.step == step]
+    if mine.len() != 1 { fail core.evidence.Absent { field: "single exit code of ${name(step)}, but ${mine.len()}" } }
+    if mine[0] == 0 { core.Verdict.passed(1).saw("${name(step)}: exit code 0") } else { .Fail("${name(step)}: exit code ${mine[0]}") }
+}
+
+pub fn judge_hidden(record: core.record.Record, folders: Vec<str>) -> core.Verdict fails { core.evidence.Absent } {
+    let seen = core.record.needed(record.hidden, "the folders that are hidden from the app")?
+    let hidden: Vec<str> = []
+    for folder in folders {
+        let mine = [one.clone() for one in seen if one.path == folder]
+        if mine.len() != 1 { fail core.evidence.Absent { field: "single look at the hidden folder $folder, but ${mine.len()}" } }
+        if !mine[0].is_there { continue }
+        if mine[0].names_that_the_app_sees is .Some(count) { return .Fail("the app can read $folder, and it lists $count names there") }
+        let refusal = core.record.needed(mine[0].refusal, "the error of the look at $folder")?
+        if refusal != REFUSED_BY_THE_SANDBOX { return .Fail("the look at $folder ended with `$refusal`, and a sandbox that hides it says `$REFUSED_BY_THE_SANDBOX`") }
+        hidden.push(folder.clone())
+    }
+    if hidden.is_empty() { return .Fail("none of the folders to hide exists here: ${std.text.join(folders, ", ")}") }
+    core.Verdict.passed(hidden.len()).saw("the app cannot read ${std.text.join(hidden, ", ")}")
+}
+
+const REFUSED_BY_THE_SANDBOX: str = "Operation not permitted"
+const IN_NO_APP: str = "the game that ran lies in no app"
+const COMPILER: str ="Contents/Resources/compiler"
+const FRAMEWORKS: str = "Contents/Frameworks"
+const SHELLS: Vec<str> = ["/bin/sh", "/bin/bash", "/bin/dash", "/bin/zsh"]
+const NAMES_OF_VULKAN: [str; 2] = ["moltenvk", "vulkan"]
+
+priv fn seen_at(all: Option<Vec<core.record.FilesOfTheApp>>, when: str, what: str) -> core.record.FilesOfTheApp fails { core.evidence.Absent } {
+    let mine = [one.clone() for one in core.record.needed(all, what)? if one.when == when]
+    if mine.len() != 1 { fail core.evidence.Absent { field: "single look at $what $when, but ${mine.len()}" } }
+    mine[0].clone()
+}
+
+pub fn judge_compiler(start: core.record.Start, when: str) -> core.Verdict fails { core.evidence.Absent } {
+    let seen = seen_at(start.ran, when, "the programs that the game ran")?
+    if seen.app.is_empty() { return .Fail(IN_NO_APP) }
+    let ran = [file.clone() for file in seen.files if !SHELLS.contains(file)]
+    for file in ran { if !file.starts_with("${seen.app}/") { return .Fail("the game ran $file, which is not in ${seen.app}") } }
+    let compiler = "${seen.app}/$COMPILER/clang"
+    if !ran.contains(compiler) { return .Fail("the game did not run $compiler in ${seen.looks} looks: ${if ran.is_empty() { "it ran no program" } else { "it ran ${std.text.join(ran, ", ")}" }}") }
+    core.Verdict.passed(ran.len()).saw("the game ran ${std.text.join([file[seen.app.len() + 1..].clone() for file in ran], ", ")} of its app in ${seen.looks} looks")
+}
+
+pub fn judge_renderer(start: core.record.Start, when: str) -> core.Verdict fails { core.evidence.Absent } {
+    let seen = seen_at(start.loaded, when, "the libraries of the game")?
+    if seen.app.is_empty() { return .Fail(IN_NO_APP) }
+    let loaded = [file.clone() for file in seen.files if is_of_vulkan(file)]
+    for file in loaded { if !file.starts_with("${seen.app}/$FRAMEWORKS/") { return .Fail("the game loaded $file, which is not in ${seen.app}/$FRAMEWORKS") } }
+    if loaded.is_empty() { return .Fail("the game loaded no Vulkan library among ${seen.files.len()} files") }
+    core.Verdict.passed(loaded.len()).saw("the game loaded ${std.text.join([file[seen.app.len() + 1..].clone() for file in loaded], ", ")} of its app")
+}
+
+priv fn is_of_vulkan(file: str) -> bool {
+    let parts = std.text.lower(file).split("/")
+    let name = parts[parts.len() - 1].clone()
+    [name.contains(word) for word in NAMES_OF_VULKAN].contains(true)
+}
+
+pub fn judge_script(script: Vec<str>, log: [core.log.Line]) -> core.Verdict {
+    let wanted = [line.clone() for line in script if line.starts_with(EXPECT)]
+    let (asked, passed): (Vec<str>, u64) = ([], 0)
+    let has_finished = false
+    for line in log {
+        let said = std.text.strip_prefix(line.text, SCRIPT) catch { NotFound { .. } => continue }
+        if said.starts_with(FAILED) { return .Fail("the launcher says $said") }
+        if said.starts_with(EXPECT) { asked.push(said.trim()) }
+        if said.starts_with(PASSED) { passed += 1 }
+        if said.trim() == FINISHED { has_finished = true }
+    }
+    for i in 0..std.num.max(wanted.len(), asked.len()) {
+        let (want, got) = (wanted.get_cloned(i) ?? "nothing more", asked.get_cloned(i) ?? "nothing more")
+        if want != got { return .Fail("check ${i + 1} of the launcher script is `$got`, and not `$want`") }
+    }
+    if passed != wanted.len() { return .Fail("$passed of ${wanted.len()} checks of the launcher script passed") }
+    if !has_finished { return .Fail("the log does not say that the launcher script $FINISHED") }
+    core.Verdict.passed(wanted.len()).saw("each of the ${wanted.len()} checks of the launcher script passed")
+}

@@ -1,0 +1,198 @@
+namespace host.pad
+
+const SWITCH: str = "XBE_VIRTUAL_PAD"
+const SWITCH_OF_THE_SCRIPTED_PAD: str = "STEP"
+const NO_BUTTON: str = "NONE"
+const TAKEN_WITHIN: values.Seconds = values.Seconds { count: 5.0 }
+const HELD: values.Seconds = values.Seconds { count: 0.3 }
+const BETWEEN_TWO_LOOKS: values.Seconds = values.Seconds { count: 0.05 }
+const BETWEEN_TWO_DRAW_COUNTS: values.Seconds = values.Seconds { count: 0.5 }
+const BETWEEN_TWO_PRESSES: values.Seconds = values.Seconds { count: 3.0 }
+const PRESS: values.Frames = values.Frames { count: 8 }
+const BEHIND_A_PRESS: values.Frames = values.Frames { count: 90 }
+
+priv fn ns(time: values.Seconds) -> u64 { (time.count * 1000000000.0).to_u64() }
+
+priv fn file_of(visit: values.Visit, switch: str, stage: host.stage.Stage) -> Option<str> {
+    for (name, value) in visit.switches { if name == switch { return .Some(std.path.join(stage.data(), value)) } }
+    .None
+}
+
+priv fn line_of(seq: u64, state: values.PadState) -> str {
+    let axes = ["$name=$value" for (name, value) in [("lx", state.lx), ("ly", state.ly), ("rx", state.rx), ("ry", state.ry), ("lt", state.lt), ("rt", state.rt)]]
+    "seq=$seq buttons=${std.text.join(state.buttons, ",")} ${std.text.join(axes, " ")}\n"
+}
+
+/// The files of both pads, each without a button, before the game starts.
+pub fn lay_out(game: values.Game, visit: values.Visit, stage: host.stage.Stage) needs { std.sys.Fs } fails { core.Problem } {
+    if file_of(visit, SWITCH, stage) is .Some(file) { host.files.write(file, line_of(0, values.PadState {}))? }
+    if file_of(visit, "${game.env_prefix}$SWITCH_OF_THE_SCRIPTED_PAD", stage) is .Some(file) { host.files.write(file, "$NO_BUTTON\n")? }
+}
+
+priv fn file(setting: host.acts.Setting, switch: str, running: host.run.Running) -> str fails { core.Problem } {
+    let .Some(file) = file_of(setting.visit, switch, running.stage()) else { fail core.Problem { why: "the visit sets no $switch, so the game reads no such pad" } }
+    file
+}
+
+priv fn seq_in(line: str) -> u64 fails { core.Problem } {
+    let number = std.text.strip_prefix(line.split(" ")[0], "seq=") ?? ""
+    std.num.parse_u64(number) catch { _ => fail core.Problem { why: "the file of the virtual pad holds no number: $line" } }
+}
+
+/// True when the log says that the game took the state. The record keeps each state, also one that the game did not take.
+priv fn send(state: values.PadState, setting: host.acts.Setting, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let moment = running.moment()?
+    let (seq, taken_after) = write(state, setting, mut running)?
+    let sent = start.sent.clone() ?? []
+    sent.push(core.record.PadSent { seq, buttons: state.buttons.clone(), at: moment.at, log_line: moment.log_line, taken_after })
+    start.sent = .Some(sent)
+    taken_after.is_some()
+}
+
+priv fn write(state: values.PadState, setting: host.acts.Setting, mut running: host.run.Running) -> (u64, Option<f64>) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let file = file(setting, SWITCH, running)?
+    let seq = seq_in(host.files.read_text(file)?)? + 1
+    std.sys.Fs.write_atomic(file, line_of(seq, state)) catch { e => fail host.files.problem(e) }
+    let began = std.sys.Clock.now()
+    loop {
+        let after = std.sys.Clock.now() - began
+        if core.run.line_with(running.log()?, 0, "^input: virtual pad seq=$seq ")?.is_some() { return (seq, .Some(after.to_f64() / 1000000000.0)) }
+        if after >= ns(TAKEN_WITHIN) || running.wait_for_end(BETWEEN_TWO_LOOKS)? is .Ended(_) { return (seq, .None) }
+    }
+}
+
+priv fn must_send(state: values.PadState, setting: host.acts.Setting, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    if !send(state, setting, mut running, mut start)? { fail core.Problem { why: "the game did not take ${core.pad.text(state)} from the virtual pad" } }
+}
+
+priv fn button(name: str) -> values.PadState { values.PadState { buttons: [name.clone()] } }
+
+priv struct Rules { rule: values.PadRule, read: values.Limit }
+
+priv fn rules_of(check: values.Check) -> Rules fails { core.Problem } {
+    let (rule, read): (Option<values.PadRule>, Option<values.Limit>) = (.None, .None)
+    for judge in values.leaves_of(check.rows) {
+        if judge is .Pad(.States { rule: one, .. }) { rule = .Some(one.clone()) }
+        if judge is .Pad(.PortRead(within)) { read = .Some(within.clone()) }
+    }
+    let (.Some(rule), .Some(read)) = (rule, read) else { fail core.Problem { why: "no row of the mode ${check.mode.name()} says how the report of the pad follows its state" } }
+    Rules { rule, read }
+}
+
+priv fn port(log: [core.log.Line]) -> u64 fails { core.Problem } {
+    let (_, port) = core.pad.port_of_the_virtual_pad(log) catch {
+        core.evidence.Absent { .. } => fail core.Problem { why: "the game plugged no virtual pad in" },
+        core.Problem { why } => fail core.Problem { why: why.clone() },
+    }
+    port
+}
+
+priv fn newest(log: [core.log.Line], port: u64) -> Option<core.pad.Report> fails { core.Problem } {
+    let out: Option<core.pad.Report> = .None
+    for one in core.pad.reports(log)? { if one.port == port { out = .Some(one.clone()) } }
+    out
+}
+
+priv fn arrives(state: values.PadState, port: u64, rule: values.PadRule, setting: host.acts.Setting, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    if !send(state, setting, mut running, mut start)? { return false }
+    let until = std.sys.Clock.now() + ns(values.Seconds { count: rule.within.value })
+    loop {
+        let is_late = std.sys.Clock.now() >= until
+        if newest(running.log()?, port)? is .Some(report) && core.pad.matches(report, state, rule) { return true }
+        if is_late || running.wait_for_end(BETWEEN_TWO_LOOKS)? is .Ended(_) { return false }
+    }
+}
+
+priv fn states(all: Vec<values.PadState>, setting: host.acts.Setting, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let rules = rules_of(setting.check)?
+    let port = port(running.log()?)?
+    let until = std.sys.Clock.now() + ns(values.Seconds { count: rules.read.value })
+    while newest(running.log()?, port)?.is_none() {
+        if std.sys.Clock.now() >= until || running.wait_for_end(BETWEEN_TWO_LOOKS)? is .Ended(_) { fail core.Problem { why: "the game never read port $port" } }
+    }
+    for state in all {
+        if arrives(values.PadState {}, port, rules.rule, setting, mut running, mut start)? { let _ = arrives(state, port, rules.rule, setting, mut running, mut start)? }
+        if running.why_it_stopped()? is .Some(why) { fail core.Problem { why } }
+    }
+    let _ = arrives(values.PadState {}, port, rules.rule, setting, mut running, mut start)?
+}
+
+priv fn press(name: str, time: values.Seconds, setting: host.acts.Setting, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    must_send(button(name), setting, mut running, mut start)?
+    let _ = running.wait_for_end(time)?
+    must_send(values.PadState {}, setting, mut running, mut start)?
+}
+
+/// A press that the game does not take is no fault here: the next one follows, as long as the time of the picture lasts.
+priv fn try_to_press(name: str, setting: host.acts.Setting, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let _ = send(button(name), setting, mut running, mut start)?
+    let _ = running.wait_for_end(HELD)?
+    let _ = send(values.PadState {}, setting, mut running, mut start)?
+}
+
+pub fn press_the_scripted_pad(name: str, setting: host.acts.Setting, mut running: host.run.Running) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let file = file(setting, "${setting.game.env_prefix}$SWITCH_OF_THE_SCRIPTED_PAD", running)?
+    let .Some(times) = setting.run.step_pad else { fail core.Problem { why: "the values of the game name no times for its scripted pad" } }
+    host.walker.write_step(file, std.text.ascii_upper_str(name))?
+    let _ = running.wait_for_end(times.one)?
+    host.walker.write_step(file, NO_BUTTON)?
+    let _ = running.wait_for_end(times.rest)?
+}
+
+pub fn shows(draws: u64, limits: Vec<values.Limit>, none_of: Vec<values.Limit>) -> bool {
+    for limit in limits { if !limit.allows(draws.to_f64()) { return false } }
+    for limit in none_of { if limit.allows(draws.to_f64()) { return false } }
+    true
+}
+
+priv struct Until { picture: str, button: str, on: values.PressedOn, limits: Vec<values.Limit>, none_of: Vec<values.Limit> }
+
+priv fn press_until_draws(wanted: Until, setting: host.acts.Setting, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let within = core.criteria.deadline(setting.check, .Picture(wanted.picture.clone()))?
+    let began = std.sys.Clock.now()
+    let until = began + ns(values.Seconds { count: within.value })
+    let next_press = began
+    loop {
+        let is_last = std.sys.Clock.now() >= until || running.why_it_stopped()?.is_some()
+        if host.acts.newest_capture(setting, running)? is .Some(newest) {
+            let is_right = shows(host.captures.draws(newest)?, wanted.limits, wanted.none_of)
+            if is_last || is_right { host.acts.keep(newest, wanted.picture, .Some((std.sys.Clock.now() - began).to_f64() / 1000000000.0), setting.folder, running, mut start)?; return }
+        }
+        if is_last { return }
+        if std.sys.Clock.now() >= next_press {
+            match wanted.on {
+                .ScriptedPad => press_the_scripted_pad(wanted.button, setting, mut running)?,
+                .VirtualPad => try_to_press(wanted.button, setting, mut running, mut start)?,
+            }
+            next_press = std.sys.Clock.now() + ns(BETWEEN_TWO_PRESSES)
+        }
+        let _ = running.wait_for_end(BETWEEN_TWO_DRAW_COUNTS)?
+    }
+}
+
+pub fn act(act: values.PadAct, setting: host.acts.Setting, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    match act {
+        .States(all) => states(all, setting, mut running, mut start)?,
+        .Press { button, time } => press(button, time, setting, mut running, mut start)?,
+        .PressUntilDraws { picture, button, on, limits, none_of } => press_until_draws(Until { picture: picture.clone(), button: button.clone(), on, limits: limits.clone(), none_of: none_of.clone() }, setting, mut running, mut start)?,
+        .PressUntil { .. } => fail core.Problem { why: "this act of the pad needs the bridge" },
+    }
+}
+
+priv fn holds(state: str, time: values.Frames, hands: host.walker.Hands, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    match hands.ask(.Wait { until: state.clone(), time }, mut running, mut start)? {
+        .Answer(matched) => matched,
+        .Refused(why) | .Stopped(why) => fail core.Problem { why: why.clone() },
+        .Nothing | .Chosen(_) | .Drawn { .. } => false,
+    }
+}
+
+pub fn press_until(name: str, state: str, times: u64, setting: host.acts.Setting, hands: host.walker.Hands, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    for _ in 0..times {
+        must_send(button(name), setting, mut running, mut start)?
+        let held = holds(state, PRESS, hands, mut running, mut start)?
+        must_send(values.PadState {}, setting, mut running, mut start)?
+        if held || holds(state, BEHIND_A_PRESS, hands, mut running, mut start)? { return true }
+    }
+    false
+}

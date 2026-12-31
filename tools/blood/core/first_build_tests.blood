@@ -1,0 +1,119 @@
+namespace core.first_build
+
+priv fn limit(value: f64, direction: values.Direction) -> values.Limit { values.Limit { value, direction, accepted: .NotAccepted, limits: "a" } }
+
+const NOTHING: core.record.Start = core.record.Start.with_nothing("first")
+
+priv fn with_windows(windows: Vec<core.record.WindowsSeen>) -> core.record.Start { core.record.Start { windows: .Some(windows.clone()), ..NOTHING } }
+
+const SHOWN: core.record.WindowsSeen = core.record.WindowsSeen { when: "while it compiles", is_running: true, sizes: [values.Size { width: 520, height: 162 }] }
+
+test "the system lists a window of the running game" {
+    assert judge_window(with_windows([SHOWN]), "while it compiles")? == core.Verdict.passed(1).saw("a window while it compiles: 520x162")
+    assert judge_window(with_windows([core.record.WindowsSeen { sizes: [], ..SHOWN }]), "while it compiles")? == .Fail("the system lists no window of the game while it compiles")
+    assert judge_window(with_windows([core.record.WindowsSeen { is_running: false, ..SHOWN }]), "while it compiles")? == .Fail("the game did not run while it compiles")
+    assert (try judge_window(NOTHING, "while it compiles")) == .Err(core.evidence.Absent { field: "the windows of the game" })
+    assert (try judge_window(with_windows([SHOWN]), "later")) == .Err(core.evidence.Absent { field: "look at the windows of the game later" })
+    assert (try judge_window(with_windows([SHOWN, SHOWN]), "while it compiles")) == .Err(core.evidence.Absent { field: "single look at the windows of the game while it compiles, but 2" })
+}
+
+const BUILT: core.record.FilesSeen = core.record.FilesSeen { when: "after the build", library_bytes: .Some(9), has_stamp: true, objects: 66, half_written: [], has_work_folder: true }
+const EMPTY: core.record.FilesSeen = core.record.FilesSeen { when: "after the build", library_bytes: .None, has_stamp: false, objects: 0, half_written: ["a.o.tmp"], has_work_folder: false }
+
+priv fn files(seen: core.record.FilesSeen, facts: Vec<values.FileFact>) -> core.Verdict fails { core.evidence.Absent } { judge_files(core.record.Start { files: .Some([seen.clone()]), ..NOTHING }, "after the build", facts)? }
+
+test "each fact about the files passes for one stage and fails for the other" {
+    assert files(BUILT, [.HasLibrary, .HasStamp, .KeepsObjects, .NoHalfWrittenFile])? == core.Verdict.passed(4).saw("after the build: a library of 9 bytes, its stamp, 66 compiled files, no half written file")
+    assert files(EMPTY, [.NoLibrary, .NoWorkFolder])? == core.Verdict.passed(2).saw("after the build: no library, no folder for compiled files")
+    let wrong: Vec<(core.record.FilesSeen, values.FileFact, str)> = [
+        (EMPTY, .HasLibrary, "there is no library with the game code"), (core.record.FilesSeen { library_bytes: .Some(0), ..BUILT }, .HasLibrary, "there is no library with the game code"),
+        (BUILT, .NoLibrary, "there is a library with the game code"), (EMPTY, .HasStamp, "the library has no stamp"), (EMPTY, .KeepsObjects, "no compiled file is kept"),
+        (EMPTY, .NoHalfWrittenFile, "a file is half written: a.o.tmp"), (BUILT, .NoWorkFolder, "there is a folder for the compiled files"),
+    ]
+    for (seen, fact, why) in wrong { assert files(seen, [fact])? == .Fail("after the build: $why") }
+    assert files(EMPTY, [.HasLibrary, .NoWorkFolder, .HasStamp])? == .Fail("after the build: there is no library with the game code, and the library has no stamp")
+    assert files(BUILT, [])? == .Fail("it compared nothing")
+}
+
+test "a library of zero bytes is there, and it is none with the game code" {
+    let of_zero_bytes = core.record.FilesSeen { library_bytes: .Some(0), ..EMPTY }
+    assert files(EMPTY, [.NoLibrary])? == core.Verdict.passed(1).saw("after the build: no library")
+    assert files(of_zero_bytes, [.NoLibrary])? == .Fail("after the build: there is a library with the game code")
+    assert files(of_zero_bytes, [.HasLibrary])? == .Fail("after the build: there is no library with the game code")
+}
+
+test "files that nobody looked at cannot be judged" {
+    assert (try judge_files(NOTHING, "after the build", [.HasStamp])) == .Err(core.evidence.Absent { field: "the files of the stage" })
+    assert (try judge_files(core.record.Start { files: .Some([BUILT]), ..NOTHING }, "after the quit", [.HasStamp])) == .Err(core.evidence.Absent { field: "look at the files of the stage after the quit" })
+}
+
+const TEN: values.Limit = limit(10.0, .AtMost)
+
+priv fn compilers(after: f64, count: u64) -> core.Verdict fails { core.Problem, core.evidence.Absent } { judge_compilers(core.record.Start { compilers: .Some([core.record.CompilersSeen { when: "after the kill", after, count, looks: 3 }]), ..NOTHING }, "after the kill", .Some(TEN))? }
+
+priv fn at_once(count: u64, looks: u64) -> core.Verdict fails { core.Problem, core.evidence.Absent } { judge_compilers(core.record.Start { compilers: .Some([core.record.CompilersSeen { when: "after the quit", after: 0.1, count, looks }]), ..NOTHING }, "after the quit", .None)? }
+
+test "without a time the first look must find no compiler" {
+    assert at_once(0, 1)? == core.Verdict.passed(1).saw("no compiler after the quit, at the first look")
+    assert at_once(0, 2)? == .Fail("after the quit the first look found a compiler, and look 2 found none") && at_once(3, 1)? == .Fail("after the quit 3 compilers still run")
+}
+
+test "no compiler is left in time" {
+    assert compilers(10.0, 0)? == core.Verdict.passed(1).saw("10.00 s (at most 10 s)")
+    assert compilers(10.1, 0)? == .Fail("after the kill the compilers ended after 10.10 s (at most 10 s)")
+    assert compilers(10.0, 2)? == .Fail("after the kill 2 compilers still run after 10.00 s (at most 10 s)")
+    let not_judged: fn(f64) -> str = { after => try { compilers(after, 0)?.text() } catch { core.Problem { why } => why.clone(), core.evidence.Absent { field } => field.clone() } }
+    assert not_judged(-0.5) == "the clock runs backwards: the end of the game at 0.00 s, and the look for compilers after the kill at -0.50 s"
+    let nobody_looked = try { judge_compilers(NOTHING, "after the kill", .Some(TEN))?.text() } catch { core.Problem { why } => why.clone(), core.evidence.Absent { field } => field.clone() }
+    assert nobody_looked == "the compilers that still run"
+}
+
+test "the game ends in time after the signal" {
+    let asked: fn(Option<f64>) -> core.record.Start = { after => core.record.Start { signalled: .Some(core.record.Quit { after, code: .None }), ..NOTHING } }
+    assert judge_signal(asked(.Some(10.0)), TEN)? == core.Verdict.passed(1).saw("10.00 s (at most 10 s)")
+    assert judge_signal(asked(.Some(10.1)), TEN)? == .Fail("the game ended 10.10 s (at most 10 s) after the signal")
+    assert judge_signal(asked(.None), TEN)? == .Fail("the game did not end after the signal (at most 10 s)")
+    let not_judged: fn(core.record.Start) -> str = { start => try { judge_signal(start, TEN)?.text() } catch { core.Problem { why } => why.clone(), core.evidence.Absent { field } => field.clone() } }
+    assert not_judged(NOTHING) == "the signal that asks the game to end"
+    assert not_judged(asked(.Some(-1.0))) == "the clock runs backwards: the signal at 0.00 s, and the end of the game at -1.00 s"
+}
+
+priv fn compiling(count: u64) -> Vec<core.log.Line> { core.log.lines("[ 1.0] Game code: building a\n[ 2.0] Game code: compiling $count files, 7 at a time\n[ 3.0] Game code: compiled 6 of $count files\n") }
+
+test "a start compiles as many files as its rule says" {
+    let cases: Vec<(values.Compiled, u64, str)> = [
+        (.Exactly(1), 1, "PASS 1 files to compile (exactly 1)"), (.Exactly(1), 2, "FAIL the game has 2 files to compile (exactly 1)"),
+        (.FewerThan("quit"), 65, "PASS 65 files to compile (below the 66 of the start `quit`)"), (.FewerThan("quit"), 66, "FAIL the game has 66 files to compile (below the 66 of the start `quit`)"),
+        (.AsManyAs("quit"), 66, "PASS 66 files to compile (as many as the 66 of the start `quit`)"), (.AsManyAs("quit"), 65, "FAIL the game has 65 files to compile (as many as the 66 of the start `quit`)"),
+    ]
+    for (rule, count, wanted) in cases {
+        let got = judge_compiled(rule, compiling(count), .Some(compiling(66)))?
+        assert "${if got is .Pass(_) { "PASS" } else { "FAIL" }} ${got.text()}" == wanted
+    }
+    assert judge_compiled(.Exactly(1), core.log.lines("[ 1.0] Game code: building a\n"), .None)? == .Fail("the log does not say how many files the game compiles")
+}
+
+test "a start is not compared with one that said nothing" {
+    let field: fn(Option<Vec<core.log.Line>>) -> str = { other => try { judge_compiled(.FewerThan("quit"), compiling(5), other)?.text() } catch { core.evidence.Absent { field } => field.clone(), core.Problem { why } => why.clone() } }
+    assert field(.None) == "the log of the start `quit`" && field(.Some([])) == "the number of files that the start `quit` compiles"
+}
+
+priv fn painted(full: u64, empty: u64, text: u64, off: u8) -> image.Image {
+    let pixels: Vec<u8> = []
+    for i in 0..1000u64 {
+        let colour: (u8, u8, u8) = if i < full { (145 + off, 158, 130) } else if i < full + empty { (28, 33, 26 - off) } else if i < full + empty + text { (200, 200, 200) } else { (60, 60, 60) }
+        for channel in [colour.0, colour.1, colour.2, 255] { pixels.push(channel) }
+    }
+    image.Image { w: 100, h: 10, pixels: move pixels }
+}
+
+const BAR: values.BarRule = values.BarRule { full: limit(0.005, .Above), empty: limit(0.005, .Above), text_pixels: limit(200.0, .Above), colour_off: limit(3.0, .Within) }
+
+test "a bar is partly full, partly empty and has its text" {
+    assert judge_bar(painted(6, 6, 201, 3), BAR)? == core.Verdict.passed(1000).saw("full 0.006 (above 0.005), empty 0.006 (above 0.005), text 201 pixels (above 200)")
+    let cases: Vec<(image.Image, str)> = [
+        (painted(5, 6, 201, 0), "full 0.005 (above 0.005)"), (painted(6, 5, 201, 0), "empty 0.005 (above 0.005)"), (painted(6, 6, 200, 0), "text 200 pixels (above 200)"),
+        (painted(6, 6, 201, 4), "full 0.000 (above 0.005), empty 0.000 (above 0.005)"),
+    ]
+    for (picture, wrong) in cases { assert judge_bar(picture, BAR)? == .Fail("the picture shows no progress bar with its text: $wrong") }
+}

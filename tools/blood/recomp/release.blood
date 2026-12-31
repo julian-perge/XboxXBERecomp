@@ -1,0 +1,24 @@
+namespace recomp.release
+
+const WHY_AGAIN: str = "recomp release build runs tools, package and firststart for each release"
+
+priv fn passes(modes: Vec<values.Mode>) -> bool needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.run.Broken } {
+    try {
+        let report = recomp.check_all.run_modes(game.GAME, modes, recomp.check_mode.Options { replay: .None, again: .Some(WHY_AGAIN), evidence: .None, package: .None }, .UntilOneFails)?
+        recomp.print(report.text())?
+        report.exit_code() == 0
+    } catch {
+        core.Problem { why } => fail core.run.Broken.Problem(why),
+        core.run.Interrupted { signal } => fail core.run.Broken.Interrupted(signal),
+    }
+}
+
+pub fn run(command: host.release.Command) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem } {
+    try { provide { host.mac_app.Maker.Native } { host.release.run<core.run.Broken>(command, game.GAME, host.sdk.game_folder()?) { modes => passes(modes)? }? } } catch {
+        core.run.Broken.Problem(why) => fail core.Problem { why: "refused: $why" },
+        core.run.Broken.Interrupted(signal) => return .Ended(core.run.Interrupted { signal }.exit_code()),
+        core.run.Interrupted { signal } => return .Ended(core.run.Interrupted { signal }.exit_code()),
+        core.Problem { why } => fail core.Problem { why: why.clone() },
+    }
+    .Data
+}

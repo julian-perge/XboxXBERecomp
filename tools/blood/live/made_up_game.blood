@@ -2,7 +2,6 @@ namespace live.made_up_game
 
 const SECOND: u64 = 1000000000
 const WAIT_S: u64 = 20
-const SIGKILL: i32 = 9
 
 pub struct Scene { pub driver: str, pub checkout: str, pub program: str }
 
@@ -53,9 +52,9 @@ pub fn pid_of(said: str) -> u64 fails { core.Problem } {
     fail core.Problem { why: "the driver started no game: $said" }
 }
 
-pub fn lives(pid: u64) -> bool needs { std.sys.Process } { (try std.sys.Process.kill(pid, 0)).is_ok() }
+pub fn lives(pid: u64) -> bool needs { std.sys.Process } { host.signal.lives(pid) }
 
-pub fn kill(pid: u64) needs { std.sys.Process } { std.sys.Process.kill(pid, SIGKILL) ?? () }
+pub fn kill(pid: u64) needs { std.sys.Process } { host.signal.send(pid, host.signal.KILL) ?? () }
 
 pub fn ends_soon(pid: u64) -> bool needs { std.sys.Clock, std.sys.Process } {
     let until = std.sys.Clock.now() + WAIT_S * SECOND
@@ -84,7 +83,7 @@ pub fn Scene.begin(s: Scene, options: [str]) -> Driver needs { std.sys.Clock, st
 
 pub fn Driver.end(move d: Driver, signal: Option<i32>) -> Option<std.sys.Exit> needs { std.sys.Process } {
     let Driver { child, game: _ } = move d
-    if signal is .Some(number) { std.sys.Process.kill(child.pid().to_u64(), number) ?? () }
+    if signal is .Some(number) { host.signal.send(child.pid().to_u64(), number) ?? () }
     let exit = child.wait_within(WAIT_S * SECOND) ?? .None
     child.abort()
     exit

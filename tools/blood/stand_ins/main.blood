@@ -5,6 +5,17 @@ namespace stand_ins
 pub enum Command {
     /// Put the package of a release in a folder, then run a command
     Pack(stand_ins.pack.Options)
+    /// Run `recomp release` with the values of one of the two games
+    Release(stand_ins.release.Options)
+    /// Send SIGTERM to the release tool that wrote its pid into this file, and refuse any other program
+    StopRelease {
+        @cli.Command(positional: true)
+        pid_file: str
+    }
+    /// Run a release command in a made-up checkout of a game, with made-up builds and stand-ins for the programs that it calls
+    ReleaseScene(stand_ins.release_scene.Options)
+    /// Check the recomplauncher.json of a package, as `recomp launcher check-file`
+    CheckFile(stand_ins.release.CheckFileOptions)
     /// Run a command beside a launcher that gives answers from a list
     Launcher(stand_ins.launcher.Options)
     /// Run a server, ask it for some addresses, and stop it
@@ -17,6 +28,13 @@ pub enum Command {
         file: str
         @cli.Command(positional: true)
         after_the_delete_ms: u64
+    }
+    /// Wait for the end of the process that holds a lock, and detach each drive that it left below a folder, on macOS
+    DetachAfter {
+        @cli.Command(positional: true)
+        lock: str
+        @cli.Command(positional: true)
+        folder: str
     }
     /// Run a command as in a clean macOS guest, with stand-ins for limactl, hdiutil, pgrep and the launcher
     Guest(stand_ins.guest.Options)
@@ -32,15 +50,29 @@ pub enum Command {
     WalkScript(stand_ins.walk_script.Options)
     /// Follow the calls in the log of a real walk
     WalkLog(stand_ins.walk_script.LogOptions)
+    /// Run a command that packs an app beside a made-up build, compiler and MoltenVK, and list the app, on macOS
+    MacApp(stand_ins.mac_app.Options)
+    /// Run a command that builds the compiler of a macOS package, with stand-ins for curl and cmake, and list its calls
+    MacCompiler(stand_ins.mac_compiler.Options)
+    /// Say the windows of a program as a check sees them
+    Windows {
+        @cli.Command(positional: true)
+        pid: u64
+    }
 }
 
 priv fn run(command: Command) -> u8 needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem } {
     match command {
         .Pack(options) => stand_ins.pack.run(options)?,
+        .Release(options) => stand_ins.release.run(options)?,
+        .StopRelease(pid_file) => stand_ins.release.stop(pid_file)?,
+        .ReleaseScene(options) =>stand_ins.release_scene.run(options)?,
+        .CheckFile(options) => stand_ins.release.check_file(options)?,
         .Launcher(options) => stand_ins.launcher.run(options)?,
         .Visit(options) => stand_ins.visit.run(options)?,
         .Setup(options) => stand_ins.setup.run(options)?,
         .HoldOpen { file, after_the_delete_ms } => stand_ins.setup.hold_open(file, after_the_delete_ms)?,
+        .DetachAfter { lock, folder } => stand_ins.setup.detach_after(lock, folder)?,
         .Guest(options) => stand_ins.guest.run(options)?,
         .Drive(options) => stand_ins.drive.run(options)?,
         .Judge(options) => stand_ins.judge.run(options)?,
@@ -48,6 +80,19 @@ priv fn run(command: Command) -> u8 needs { host.system.System, std.sys.Clock, s
         .Walk(options) => stand_ins.walk.run(options)?,
         .WalkScript(options) => stand_ins.walk_script.run(options)?,
         .WalkLog(options) => stand_ins.walk_script.follow_log(options)?,
+        .MacApp(options) => stand_ins.mac_app.run(options)?,
+        .MacCompiler(options) => stand_ins.mac_compiler.run(options)?,
+        .Windows(pid) => say_windows(pid)?,
+    }
+}
+
+priv fn say_windows(pid: u64) -> u8 needs { host.system.System, std.sys.Stdio } fails { core.Problem } {
+    match host.system.System.windows(pid)? {
+        .Listed(windows) => {
+            for one in windows { say("${one.box.width}x${one.box.height} at ${one.box.x},${one.box.y}, ${if one.is_on_screen { "on the screen" } else { "not on the screen" }}\n")? }
+            0
+        }
+        .CannotTell(why) => fail core.Problem { why: why.clone() },
     }
 }
 
@@ -96,7 +141,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
         if stand_ins.guest.TOOLS.to_vec().contains(name) { return stand_ins.guest.tool(name)? }
         if name == stand_ins.game.NAME && !std.os.args().is_empty() { return provide { std.os.Libc } { stand_ins.game.prepare()? } }
         if stand_ins.guest.GAMES.to_vec().contains(name) { return stand_ins.guest.play()? }
-        provide { host.system.System.Native, host.windows.Api } { run(cli.parse_versioned<Command>("stand_ins", "", std.os.args())?)? }
+        provide { host.system.System.Native, host.macos.Api, host.windows.Api } { run(cli.parse_versioned<Command>("stand_ins", "", std.os.args())?)? }
     } catch {
         core.Problem { why } => { std.sys.Stdio.eprintln("the scene is broken: $why"); BROKEN_SCENE }
         usage => { let _ = cli.report(usage); BROKEN_SCENE }

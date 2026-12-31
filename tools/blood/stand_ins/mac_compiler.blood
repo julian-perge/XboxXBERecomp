@@ -1,0 +1,46 @@
+namespace stand_ins.mac_compiler
+
+@derive(cli.Command)
+pub struct Options {
+    /// The folder for the cache, curl and cmake
+    @cli.Command(positional: true)
+    folder: str
+    /// curl ends with this exit code and writes nothing
+    @cli.Command(value_name: "CODE")
+    curl_ends_with: Option<u64>
+    /// A file of the cache that is there before the command, once for each
+    @cli.Command(value_name: "NAME")
+    has: Vec<str>
+    /// Take this archive of the source of LLVM, and no download
+    @cli.Command(value_name: "FILE")
+    archive: Option<str>
+    @cli.Command(positional: true, trailing_var_arg: true)
+    command: Vec<str>
+}
+
+const CACHE: str = "cache/xbe-recomp"
+
+priv fn tool(folder: str, name: str, does: str) needs { std.sys.Fs } fails { core.Problem } {
+    host.files.write("$folder/bin/$name", "#!/bin/sh\necho \"$name $$*\" >> '$folder/calls'\necho \"$name says this on stdout\"\n$does\n")?
+    host.files.set_mode("$folder/bin/$name", 0o755)?
+}
+
+pub fn run(options: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    host.files.make_folder(options.folder)?
+    let folder = host.files.absolute(options.folder)?
+    host.files.write("$folder/calls", "")?
+    tool(folder, "curl", if options.curl_ends_with is .Some(code) { "exit $code" } else { "while [ \"$$1\" != -o ]; do shift; done\necho other > \"$$2\"" })?
+    tool(folder, "cmake", "[ \"$$1\" = --build ] && mkdir -p \"$$2/bin\" && echo 'a program' > \"$$2/bin/llvm\"\nexit 0")?
+    for name in options.has { host.files.write("$folder/$CACHE/$name", "from an earlier run\n")? }
+    if options.archive is .Some(file) { host.files.copy(file, "$folder/$CACHE/${host.files.name(file)}")? }
+    let env: Vec<(str, str)> = [("XDG_CACHE_HOME", "$folder/cache"), ("PATH", "$folder/bin:${std.sys.Env.var("PATH") ?? ""}")]
+    let ran = stand_ins.passed_on(host.program.Call { words: options.command.clone(), env }, { text => text.replace(folder, "{folder}") })?
+    let left = host.files.below("$folder/$CACHE")?
+    left.sort()
+    let text = "calls:\n${host.files.read_text("$folder/calls")?}in the cache:\n"
+    for name in left { if !name.contains(".tmp/") || name.ends_with("/llvm") { text.push("$name ${host.files.stat("$folder/$CACHE/$name")?.len}\n") } }
+    stand_ins.say(text.replace(folder, "{folder}"))?
+    for name in ["bin", "cache"] { host.files.remove("$folder/$name")? }
+    host.files.remove_file("$folder/calls")?
+    ran
+}

@@ -114,7 +114,8 @@ test "each start of an old run is found by the names of its files" {
         (.Household, ["evidence/household.log", "evidence/household-walk.log", "evidence/household-cursor.log", "stage/run.log", "evidence/build.log"], ["first evidence/household.log evidence/household-walk.log"]),
         (.Household, ["evidence/household-vulkan.log", "evidence/household-walk-vulkan.log", "evidence/household-d3d12.log", "evidence/household-walk-d3d12.log"], ["d3d12 evidence/household-d3d12.log evidence/household-walk-d3d12.log", "vulkan evidence/household-vulkan.log evidence/household-walk-vulkan.log"]),
         (.FirstStart, ["evidence/firststart.log", "evidence/firststart-walk.log", "evidence/firststart-second.log"], ["first evidence/firststart.log evidence/firststart-walk.log", "second evidence/firststart-second.log none"]),
-        (.Ab, ["evidence/ab-pin.log", "evidence/ab-pin-walk.log", "evidence/ab-pin.json"], ["first evidence/ab-pin.log evidence/ab-pin-walk.log"]),
+        (.Ab, ["evidence/ab-pin.log", "evidence/ab-pin-walk.log", "evidence/ab-pin.json", "printed/ab.log"], ["first evidence/ab-pin.log evidence/ab-pin-walk.log"]),
+        (.Package, ["evidence/package/launcher.log", "evidence/package/launcher-walk.log", "evidence/package/launcher-second.log"], ["first evidence/package/launcher.log evidence/package/launcher-walk.log", "second evidence/package/launcher-second.log none"]),
         (.Display, ["evidence/display/display.log", "evidence/display/display-walk.log"], ["first evidence/display/display.log evidence/display/display-walk.log"]),
         (.Household, ["deep/er/household.log", "household.log", "deep/household-walk.log"], ["first household.log deep/household-walk.log"]),
         (.Scene, ["stage/run.log", "stage/cap/a/final.bmp"], ["first stage/run.log none"]),
@@ -153,6 +154,53 @@ test "a folder becomes a record, and what it does not hold is absent" {
         assert first.picture("room")?.draw_count == .Some(2) && first.picture("scene")?.draw_count.is_none()
         assert first.quit.is_none() && first.cursor.is_none() && first.saved_settings.is_none() && first.panel.is_none() && first.marks.is_none() && first.walks.is_none() && first.states.is_none() && first.disturbed.is_none()
     }
+}
+
+test "a folder with display rows gives the window of each picture, the saved settings and a capture" {
+    let setting: fn(str, str) -> values.Setting = { key, value => values.Setting { key: key.clone(), value: value.clone() } }
+    let display = values.Display { at_start: [setting("aspect_ratio", "21:9"), setting("width", "1280"), setting("height", "720")], opens_with: [], panel_picture: "panel", changes: [], saved_as: "after" }
+    let log = "$OS[ 0.1] Settings:\n[ 0.1]   aspect_ratio = '21:9'\n[ 0.1]   height = 720\n[ 0.1]   width = 1280\n[ 9.0] overlay: panel command save\n"
+    let files: Vec<(str, str)> = [
+        ("evidence/scene.log", log.clone()), ("evidence/display/01-start.png", ""), ("evidence/display/02-panel.png", ""), ("stage/settings.toml", "fps_cap = 1"),
+        ("stage/cap/1/final.bmp", ""), ("stage/cap/1/frame.txt", "0001 draw a\n"), ("stage/cap/2/final.bmp", ""),
+    ]
+    let acts: Vec<values.Act> = [.Capture("room"), .DisplayRows(display)]
+    provide { Folder(files.clone()) } {
+        let first = record(game_of(acts), .Scene)?.start("first")?
+        assert first.picture("box 01-start")?.shown is .Some(shown) && shown.window == values.Size { width: 1280, height: 720 } && first.picture("panel")?.shown.is_none()
+        assert first.picture("room")?.draw_count == .Some(1) && first.saved_settings == .Some([core.record.SavedSettings { when: "after", text: "fps_cap = 1" }])
+    }
+    files[0] = ("evidence/scene.log", log.replace("command save", "command close"))
+    files.push(("evidence/room.png", ""))
+    provide { Folder(files) } {
+        let first = record(game_of(acts), .Scene)?.start("first")?
+        assert first.saved_settings.is_none() && first.picture("room")?.file == "evidence/room.png" && first.picture("room")?.draw_count.is_none()
+    }
+}
+
+test "a run of ab gives its options and the names of its frames" {
+    let kept = "{\"label\": \"pin\", \"seconds\": 5, \"uncapped\": false, \"paused\": true, \"windows\": [{\"code\": \"old\", \"samples\": []}, {\"code\": \"new\", \"samples\": []}, {\"code\": \"old\"}, {\"code\": \"new\"}]}"
+    let files: Vec<(str, str)> = [("evidence/ab-pin.log", OS), ("evidence/ab-pin.json", kept.clone()), ("evidence/ab-pin-walk.png", ""), ("evidence/ab-pin-frame-0.png", ""), ("evidence/ab-pin-frame-4.png", "")]
+    provide { Folder(files.clone()) } {
+        let got = record(game_of([]), .Ab)?
+        assert got.options == ["--seconds", "5", "--windows", "2", "--still"] && [one.name.clone() for one in got.start("first")?.pictures] == ["walk", "frame 0", "frame 4"]
+    }
+    files[1] = ("evidence/ab-pin.json", kept.replace("\"uncapped\": false, \"paused\": true", "\"uncapped\": true"))
+    provide { Folder(files) } { assert record(game_of([]), .Ab)?.options == ["--seconds", "5", "--windows", "2", "--uncapped"] }
+}
+
+test "a run of ab with one switch keeps its name, and the record names the options that nobody wrote down" {
+    let kept = "{\"seconds\": 5, \"uncapped\": false, \"switches\": [\"no_draw_reuse\"], \"windows\": []}"
+    let told: fn(str) -> (Vec<str>, Option<Vec<str>>) = { json =>
+        provide { Folder([("evidence/ab-pin.log", OS), ("evidence/ab-pin.json", json.clone())]) } {
+            let got = record(game_of([]), .Ab) catch { core.Problem { why } => return ([why.clone()], .None) }
+            (got.options.clone(), got.options_nobody_wrote_down.clone())
+        }
+    }
+    assert told(kept) == (["--seconds", "5", "--windows", "0", "--switch", "no_draw_reuse"], .Some(["--draws", "--still"]))
+    assert told(kept.replace("\"windows\"", "\"paused\": false, \"windows\"")) == (["--seconds", "5", "--windows", "0", "--switch", "no_draw_reuse"], .Some(["--draws"]))
+    assert told("no JSON") == ([], .Some(["--draws", "--still"]))
+    provide { Folder([("scene.log", OS)]) } { assert record(game_of([]), .Scene)?.options_nobody_wrote_down.is_none() }
 }
 
 test "a picture of a second start belongs to it" {
@@ -240,6 +288,55 @@ test "the clock of the game counts over the hour, and not over a message" {
     assert got.caps[0].hud is .Some(run) && run.minutes == 3.0 && std.text.fmt_f64_fixed(run.seconds, 2) == "4.50" && run.fault.is_none()
     assert got.caps[0].sound == .Some([core.record.Counted { at: 23.1, value: 100.0 }, core.record.Counted { at: 24.1, value: 160.0 }])
     assert got.caps[1].hud is .Some(run) && run.fault == .Some("the HUD clock ran for 0.0 s, and not for 4 s") && got.caps[1].sound.is_none()
+}
+
+test "a call that ends just before the panel command belongs to the limit before it" {
+    let minute: fn(str, str, u64) -> str = { at, words, now => entry(at, "wait --until u16@0x2$words", value(now)) }
+    let text = "$STATUS${minute("11.00", "<60 --frames 1", 7)}${minute("12.00", "!=7 --frames 60", 8)}${minute("29.90", "!=8 --frames 60", 9)}${minute("30.10", "<60 --frames 1", 9)}"
+    let .Some(got) = measured("${panel_at("10.0", "60")}${panel_at("30.0", "30")}[ 40.0] b", text, speed_at([60, 30])) else { assert false; return }
+    assert got.caps[0].hud is .Some(run) && run.minutes == 1.0 && std.text.fmt_f64_fixed(run.seconds, 1) == "17.9"
+    assert got.caps[1].hud is .Some(run) && run.minutes == 0.0
+}
+
+test "the clock and the sound of a limit count from the command that applied it, and not from the open panel" {
+    let minute: fn(str, str, u64) -> str = { at, words, now => entry(at, "wait --until u16@0x2$words", value(now)) }
+    let sound: fn(str, u64) -> str = { at, now => entry(at, "wait --until u16@0x3>=0 --frames 1", value(now)) }
+    let walk_log = "$STATUS${minute("9.00", "<60 --frames 1", 7)}${minute("10.20", "!=7 --frames 60", 8)}${sound("10.30", 5)}${minute("11.20", "<60 --frames 1", 8)}${minute("12.00", "!=8 --frames 60", 9)}${minute("14.40", "!=9 --frames 60", 10)}${sound("15.00", 60)}"
+    for keeps in ["apply", "save"] {
+        let log = "[ 10.0] overlay: panel command open\n[ 10.1] overlay: panel command fps_cap=60\n[ 10.9] overlay: panel command $keeps\n[ 11.0] overlay: panel command close\n[ 40.0] b"
+        let .Some(got) = measured(log, walk_log, speed_at([60])) else { assert false; return }
+        assert got.caps[0].hud is .Some(run) && run.minutes == 1.0 && std.text.fmt_f64_fixed(run.seconds, 1) == "2.4" && run.fault == .Some("the HUD clock ran for 2.4 s, and not for 4 s")
+        assert got.caps[0].sound is .Some(read) && [one.value for one in read] == [60.0]
+    }
+}
+
+priv fn hud_row(walk_log: str) -> str {
+    let log = "[ 10.0] overlay: panel command open\n[ 10.5] overlay: panel command fps_cap=60\n[ 10.9] overlay: panel command apply\n[ 11.0] overlay: panel command close\n[ 48.0] end"
+    let wanted = speed_at([60])
+    let start = core.record.Start { speed: measured(log, walk_log, wanted), ..core.record.Start.with_nothing("first") }
+    try {
+        let verdict = core.rates.judge(.HudClockRuns, wanted, start, core.log.lines(log))?
+        "${if verdict is .Pass(_) { "PASS" } else { "FAIL" }} ${verdict.text()}"
+    } catch { core.Problem { why } => "OPEN $why", core.evidence.Absent { field } => "OPEN no $field" }
+}
+
+priv fn minute(at: str, words: str, now: u64) -> str { entry(at, "wait --until u16@0x2$words", value(now)) }
+
+priv fn with_the_second_taking(took: str) -> str {
+    "$STATUS${minute("11.20", "<60 --frames 1", 7)}${minute("12.20", "!=7 --frames 60", 8).replace("(0.10 s", "($took s")}${minute("12.80", "!=8 --frames 60", 9)}${minute("18.30", "!=9 --frames 60", 10)}"
+}
+
+priv fn with_the_last_at(at: str) -> str { "$STATUS${minute("11.20", "<60 --frames 1", 7)}${minute("12.20", "!=7 --frames 60", 8)}${minute(at, "!=8 --frames 60", 9)}" }
+
+test "an interval of the HUD clock that runs backwards does not vanish in the sum, however short it is" {
+    assert hud_row(with_the_second_taking("0.60")) == "PASS 60: 2 minutes in 5.60 s"
+    assert hud_row(with_the_second_taking("1.10")) == "OPEN 60: the clock runs backwards: a read of the HUD clock at 13.30 s, and the next one at 12.90 s"
+    assert hud_row(with_the_second_taking("0.71")) == "OPEN 60: the clock runs backwards: a read of the HUD clock at 12.91 s, and the next one at 12.90 s"
+}
+
+test "a HUD clock that was watched for longer than the drive waits fails" {
+    assert hud_row(with_the_last_at("101.00")) == "PASS 60: 1 minutes in 88.80 s"
+    assert hud_row(with_the_last_at("112.30")) == "FAIL 60: the HUD clock was watched for 101.2 s, and the check gives up after 90 s"
 }
 
 test "a clock that went back in an old run is a fault with both values" {

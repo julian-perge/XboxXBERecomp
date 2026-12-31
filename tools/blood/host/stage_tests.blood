@@ -40,7 +40,7 @@ test "a stage lies inside out/check of the checkout" {
 const FILE_OF_THE_OWNER: str = "a file of the owner"
 
 test "a link in the way to a stage is refused by its name, and nothing behind it is read or deleted" {
-    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
         let dir = std.r#test.TempDir.new()?
         let path = dir.path().clone()
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -73,7 +73,7 @@ test "a link in the way to a stage is refused by its name, and nothing behind it
 }
 
 test "a stage holds the program, its library, the settings, the hard disk and the script" {
-    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
         let dir = std.r#test.TempDir.new()?
         let path = dir.path().clone()
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -85,7 +85,7 @@ test "a stage holds the program, its library, the settings, the hard disk and th
         stage.fill(Contents { settings: .Some("fps_cap = 60\n"), hard_disk: .Some("$root/save"), launcher_script: .Some("wait 1000\n"), ..contents.clone() }, .Cold)?
         let names = host.files.names(stage.folder())?
         names.sort()
-        let wanted: Vec<str> = [name_of_program(), library(), "assets", "cap", "hdd", "launcher.txt", "settings.toml"]
+        let wanted: Vec<str> = [name_of_program(), library(), "assets", "cap", "hdd", "launcher.txt", "settings.toml", "unfinished.txt"]
         wanted.sort()
         assert names == wanted
         assert stage.program() == "${stage.folder()}/${name_of_program()}" && stage.library() == "${stage.folder()}/${library()}"
@@ -97,11 +97,61 @@ test "a stage holds the program, its library, the settings, the hard disk and th
         assert stage.launcher_script() == .Some("${stage.folder()}/launcher.txt")
         assert host.files.read_text("${stage.game_files()}/default.xbe")? == "a made-up XBE"
         assert !stage.is_app() && !stage.builds_code_first()
+        assert stage.is_unfinished()?
+        stage.finish()?
+        assert !stage.is_unfinished()? && !host.files.names(stage.folder())?.contains("unfinished.txt")
+    }
+}
+
+test "a game that writes in its stage changes no save and no compiler behind a link" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let translator = if std.os.target() is .Windows { "xbe_recomp.exe" } else { "xbe_recomp" }
+        let contents = Contents { code: .Compiler, hard_disk: .Some("$root/save"), ..built(root)? }
+        host.files.write("$root/built/compiler/$translator", "a translator")?
+        for (name, text) in [("family/UDATA/house", "a house"), ("headers/cpu.h", "int a;\n")] { host.files.write("$root/$name", text)? }
+        host.system.System.link_folder("$root/save/E", "$root/family")?
+        host.system.System.link_folder("$root/built/compiler/include", "$root/headers")?
+        let stage = Stage.of("$root/checkout", "ab")?
+        assert (try stage.fill(contents, .Cold)).is_ok()
+        host.files.write("${stage.hard_disk()}/E/UDATA/house", "another house")?
+        stage.go_on(NextStart { changed: ["include/cpu.h"] })?
+        assert host.files.read_text("$root/family/UDATA/house")? == "a house" && host.files.read_text("$root/headers/cpu.h")? == "int a;\n"
+        assert host.files.read_text("${stage.folder()}/compiler/include/cpu.h")? == "int a;\n\n// changed by the update check\n"
+    }
+}
+
+layer LeavesASecondLink: host.system.System needs { host.system.System } {
+    fn link_folder(at: str, to: str) fails { core.Problem } {
+        host.system.System.link_folder(at, to)?
+        host.system.System.link_folder("$at-2", to)?
+    }
+    ..
+}
+
+test "a link that leads out of a stage stops the check, but for the two that it needs" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let contents = built(root)?
+        host.files.make_folder("$root/checkout/assets")?
+        let with_both = Stage.of("$root/checkout", "pad")?
+        with_both.fill(contents, .OfTheBuild)?
+        let stage = Stage.of("$root/checkout", "ab")?
+        provide { LeavesASecondLink } {
+            let filled = try stage.fill(contents, .Cold)
+            assert filled is .Err(core.Problem { why }) && why.contains("$root/checkout/out/check/ab/assets-2 is a link that leads out of ")
+        }
     }
 }
 
 test "a stage without a library gets the compiler, but not the work of an earlier start" {
-    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
         let dir = std.r#test.TempDir.new()?
         let path = dir.path().clone()
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -124,8 +174,51 @@ test "a stage without a library gets the compiler, but not the work of an earlie
     }
 }
 
+test "the next start of a stage keeps its game and its code, and nothing that the start before showed" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let translator = if std.os.target() is .Windows { "xbe_recomp.exe" } else { "xbe_recomp" }
+        let contents = Contents { code: .Compiler, launcher_script: .Some("play\n"), ..built(root)? }
+        for (name, text) in [(translator, "a translator"), ("Game_host.cpp", "int a;\n"), ("include/cpu/ops.h", "int b;\n")] { host.files.write("$root/built/compiler/$name", text)? }
+        let stage = Stage.of("$root/checkout", "update")?
+        assert (try stage.go_on(NextStart {})) == .Err(core.Problem { why: "${stage.folder()} holds no game of a start before" })
+        stage.fill(contents, .Cold)?
+        let folder = stage.folder()
+        for name in ["run.log", "launcher-play.png", "cap/frame_1/final.bmp", library(), "Game_built.txt"] { host.files.write("$folder/$name", "of the first start")? }
+        stage.go_on(NextStart { changed: ["Game_host.cpp"], old_logs: ["run.log", "prepare.log"] })?
+        assert host.files.names(stage.captures())?.is_empty()
+        for name in ["run.log", "launcher-play.png"] { assert !host.files.is_there("$folder/$name")? }
+        for name in [library(), "Game_built.txt"] { assert host.files.read_text("$folder/$name")? == "of the first start" }
+        assert host.files.read_text("$folder/compiler/Game_host.cpp")? == "int a;\n\n// changed by the update check\n"
+        assert host.files.stat("$folder/compiler/Game_host.cpp")?.modified.ns == 1577880000000000000
+        assert host.files.read_text("$folder/compiler/include/cpu/ops.h")? == "int b;\n" && host.files.read_text("$root/built/compiler/Game_host.cpp")? == "int a;\n"
+        assert stage.launcher_script().is_none()
+        stage.go_on(NextStart { launcher_script: .Some("disc {disc}\nexpect play on\n") })?
+        assert host.files.read_text(stage.launcher_script() ?? "")? == "disc ${stage.game_files()}\nexpect play on\n"
+        assert (try stage.go_on(NextStart { changed: ["other.h"] })) == .Err(core.Problem { why: "no $folder/compiler/other.h, which the next start needs with a change" })
+    }
+}
+
+test "an app keeps its library, its stamp and its compiled files in its data folder" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        host.files.write("$root/Game.app/Contents/MacOS/Game", "a program")?
+        host.files.make_folder("$root/checkout/assets")?
+        let stage = Stage.of("$root/checkout", "package")?
+        stage.fill(Contents { program: "$root/Game.app/Contents/MacOS/Game", code: .Compiler }, .Cold)?
+        let data = "${stage.folder()}/data"
+        assert stage.stamp() == "$data/build/Game_built.txt" && stage.work_folder() == "$data/cache/work/Game"
+    }
+}
+
 test "a program that is not built, or has no library, fills no stage" {
-    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
         let dir = std.r#test.TempDir.new()?
         let path = dir.path().clone()
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -141,7 +234,7 @@ test "a program that is not built, or has no library, fills no stage" {
 }
 
 test "a stage that is not empty is not filled, and a wipe that leaves something fails" {
-    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
         let dir = std.r#test.TempDir.new()?
         let path = dir.path().clone()
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -159,7 +252,7 @@ test "a stage that is not empty is not filled, and a wipe that leaves something 
 }
 
 test "a game that is left stops the wipe of every stage, and the same pid of another program does not" {
-    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
         let dir = std.r#test.TempDir.new()?
         let path = dir.path().clone()
         defer std.r#test.TempDir.close_quiet(move dir)
@@ -186,7 +279,7 @@ test "a game that is left stops the wipe of every stage, and the same pid of ano
 }
 
 test "a pid file that names no game stops a wipe" {
-    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
         let dir = std.r#test.TempDir.new()?
         let path = dir.path().clone()
         defer std.r#test.TempDir.close_quiet(move dir)

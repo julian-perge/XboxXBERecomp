@@ -91,6 +91,24 @@ test "a wanted difference of one line needs that line exactly once, and the rest
     }
 }
 
+test "a wanted difference of a line that stands twice needs it twice" {
+    let twice = Difference { part: .Stdout, old: "by old", new: "by new", why: "a reason", one_line: true, times: 2 }
+    let old = ran(0, "by old\nby old\n")
+    assert judged(a_case([twice.clone()]), record_of(old), did(old), did(ran(0, "by new\nby new\n"))) == .passed(3)
+    assert fails_with(judged(a_case([twice.clone()]), record_of(old), did(old), did(ran(0, "by new\nby old\n"))), "stdout: line 2 is `by old`, want `by new`")
+    let once = ran(0, "by old\n")
+    assert fails_with(judged(a_case([twice.clone()]), record_of(once), did(once), did(once)), "stands 1 times in stdout: `by old`")
+    let never = ran(0, "end\n")
+    assert fails_with(judged(a_case([Difference { times: 0, ..twice.clone() }]), record_of(never), did(never), did(never)), "stands 0 times in stdout: `by old`")
+}
+
+test "a wanted difference of one line without a new text takes the line away" {
+    let old = ran(0, "head\nby old\nend\n")
+    let want = a_case([Difference { part: .Stdout, old: "by old", new: "", why: "a reason", one_line: true }])
+    assert judged(want, record_of(old), did(old), did(ran(0, "head\nend\n"))) == .passed(3)
+    assert fails_with(judged(want, record_of(old), did(old), did(ran(0, "head\n\nend\n"))), "stdout: line 2 is ``, want `end`")
+}
+
 test "a written file that is compared as text names its first other line" {
     let old = Ran { written: [Written { path: "a.md", size: 0, sha256: "", text: "one\ntwo\n" }], ..ran(0, "a\n") }
     let new = Ran { written: [Written { path: "a.md", size: 0, sha256: "", text: "one\n2\n" }], ..ran(0, "a\n") }
@@ -114,6 +132,13 @@ test "a case for other systems may be not run, and a record names the words befo
     assert a_case([]).other_system(.Linux) == .None
     assert criterion(a_tool(), elsewhere).may_skip.is_some()
     assert Record.of(a_tool(), elsewhere, "input", ran(0, "")).command == "sh stage.sh old {game}"
+}
+
+test "a case without the program of its old tool is not run, and fails on GitHub" {
+    let packed = Case { program_of_the_old_tool: .Some("7z"), ..a_case([]) }
+    let why = "7z is not installed, and the old tool needs it"
+    assert criterion(a_tool(), packed).may_skip == .Some(why.clone()) && packed.without_its_program() == .Some(why.clone()) && a_case([]).without_its_program() == .None
+    assert without_a_program(why, false) == .NotRun(why.clone()) &&without_a_program(why, true) == .Fail("$why. GitHub must have it, so that the old tool runs there")
 }
 
 test "a case in which the old tool leaves no text and no file fails" {

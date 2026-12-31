@@ -1,0 +1,444 @@
+namespace core.release
+
+@derive(Copy, Eq, Show)
+pub enum System { Macos, Linux, Windows, Mingw }
+
+pub const LISTS: str = "tools/release"
+pub const PRIVATE_HEADERS: [str; 1] = ["--private-headers"]
+pub const SYMBOLS: [str; 2] = ["--syms", "--dynamic-syms"]
+pub const SUMS: str = "SHA256SUMS.txt"
+const LINUX_FLOOR: str = "Ubuntu 22.04"
+const GLIBC: str = "GLIBC"
+const FLOORS: [(str, str); 3] = [(GLIBC, "2.35"), ("GLIBCXX", "3.4.30"), ("CXXABI", "1.3.13")]
+const FLOORS_BY_NAME: [(str, str); 3] = [FLOORS[2], FLOORS[0], FLOORS[1]]
+const HOMEBREW: [str; 2] = ["/opt/homebrew", "/usr/local"]
+const LC_LOAD_DYLINKER: u32 = 0xE
+const SHT_GNU_VERNEED: u32 = 0x6FFFFFFE
+
+pub fn System.name(s: System) -> str { match s { .Macos => "macos", .Linux => "linux", .Windows => "windows", .Mingw => "mingw" } }
+
+pub fn System.of(package: str) -> System fails { core.Problem } {
+    let name = file_name(package)
+    if name.ends_with("-macos-arm64.zip") { return .Macos }
+    if name.ends_with(".tar.zst") { return .Linux }
+    if name.ends_with("-mingw.zip") { return .Mingw }
+    if name.ends_with(".zip") { return .Windows }
+    fail core.Problem { why: "$package is not a .zip or a .tar.zst package" }
+}
+
+pub fn System.package(s: System, exe: str, tag: str) -> str {
+    match s {
+        .Macos => "$exe-$tag-macos-arm64.zip",
+        .Linux => "$exe-$tag-linux-x64.tar.zst",
+        .Windows => "$exe-$tag-windows-x64.zip",
+        .Mingw => "$exe-win64-mingw.zip",
+    }
+}
+
+pub fn System.kind(s: System) -> str {
+    match s { .Macos => "a Mach-O arm64 executable", .Linux => "an ELF x86-64 executable", .Windows | .Mingw => "a PE32+ x86-64 executable" }
+}
+
+pub fn System.executable(s: System, exe: str, names: Vec<str>) -> Option<str> {
+    let wanted = match s {
+        .Macos => "$exe.app/Contents/MacOS/$exe",
+        .Linux => "$exe-linux-x64/$exe",
+        .Windows | .Mingw => return first_named(names, "$exe.exe"),
+    }
+    if names.contains(wanted) { .Some(wanted) } else { .None }
+}
+
+priv fn file_name(path: str) -> str {
+    let parts = path.replace("\\", "/").split("/")
+    parts[parts.len() - 1].clone()
+}
+
+pub fn first_named(names: Vec<str>, wanted: str) -> Option<str> {
+    for name in names { if name == wanted || name.ends_with("/$wanted") { return .Some(name.clone()) } }
+    .None
+}
+
+priv fn numbers_after(text: str, separators: [str]) -> bool {
+    let rest = text.clone()
+    for separator in separators {
+        let there = std.text.split_once(rest, separator) catch { NotFound { .. } => return false }
+        if !is_number(there.before) { return false }
+        rest = there.after.clone()
+    }
+    is_number(rest)
+}
+
+priv fn is_number(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }
+    !text.is_empty()
+}
+
+pub fn is_tag(tag: str) -> bool { tag.starts_with("v") && numbers_after(tag[1..], [".", ".", "-jp."]) }
+
+pub fn must_be_tag(tag: str) fails { core.Problem } {
+    if !is_tag(tag) { fail core.Problem { why: "tag $tag is not v<x>.<y>.<z>-jp.<n>" } }
+}
+
+pub fn game_files(names: Vec<str>, exe: str) -> Vec<str> { ["$name is a game file or game code" for name in names if is_game_file(name, exe)] }
+
+priv fn is_game_file(name: str, exe: str) -> bool {
+    let low = std.text.lower("/$name")
+    let library = std.text.lower("/$exe")
+    for ending in [".xbe", ".iso", "$library.dll", "$library.so", "$library.dylib"] { if low.ends_with(ending) { return true } }
+    for part in ["/generated/", "x86_recomp", "/work/"] { if low.contains(part) { return true } }
+    false
+}
+
+priv fn counted(names: Vec<str>) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    for name in names { out.insert(name.clone(), (out.lookup(name) ?? 0) + 1) }
+    out
+}
+
+priv fn more_in(more: Vec<str>, less: Vec<str>) -> Vec<str> {
+    let (a, b) = (counted(more), counted(less))
+    let out: Vec<str> = []
+    a.for_each { name, count => if count > (b.lookup(name) ?? 0) { out.push(name.clone()) } }
+    out.sort()
+    out
+}
+
+pub fn differences(got: Vec<str>, list: str, committed: Option<str>) -> Vec<str> {
+    let .Some(text) = committed else { return ["no $LISTS/$list yet: run with --record, review it and commit it"] }
+    let want = text.replace("\r\n", "\n").lines()
+    if got.is_empty() && want.is_empty() { return ["$LISTS/$list and the package hold no name, so nothing was compared"] }
+    let out = ["$name is not in $LISTS/$list" for name in more_in(got, want)]
+    for name in more_in(want, got) { out.push("$name of $LISTS/$list is missing") }
+    out
+}
+
+priv fn starts_with(bytes: [u8], at: u64, wanted: [u8]) -> bool { bytes.len() >= at + wanted.len() && bytes[at..at + wanted.len()].eq(wanted) }
+
+pub fn is_elf(bytes: [u8]) -> bool { starts_with(bytes, 0, b"\x7FELF") }
+
+pub fn is_mach_o(bytes: [u8]) -> bool { starts_with(bytes, 0, b"\xCF\xFA\xED\xFE") }
+
+pub fn kind_of(exe: [u8]) -> str {
+    if starts_with(exe, 0, b"\xCF\xFA\xED\xFE\x0C\x00\x00\x01") && starts_with(exe, 12, b"\x02") { return System.Macos.kind() }
+    if starts_with(exe, 0, b"\x7FELF\x02\x01") && (starts_with(exe, 16, b"\x02\x00\x3E\x00") || starts_with(exe, 16, b"\x03\x00\x3E\x00")) { return System.Linux.kind() }
+    if starts_with(exe, 0, b"MZ") && exe.len() >= 64 {
+        let pe = std.bytes.load_u32_le(exe, 60).to_u64()
+        if starts_with(exe, pe, b"PE\x00\x00\x64\x86") && starts_with(exe, pe + 24, b"\x0B\x02") { return System.Windows.kind() }
+    }
+    "a file of another kind"
+}
+
+pub fn holds(bytes: [u8], wanted: [u8]) -> bool { !wanted.is_empty() && std.bytes.find(bytes, 0, bytes.len(), wanted) < bytes.len() }
+
+pub fn missing_options(exe: [u8], manifest: std.json.Value) -> Vec<str> {
+    let options: Vec<str> = []
+    for step in ["start", "prepare"] {
+        for word in core.json.texts(core.json.field(core.json.field(manifest, step), "args")) {
+            let option = word.split("=")[0].clone()
+            if option.starts_with("--") && !options.contains(option) { options.push(option) }
+        }
+    }
+    options.sort()
+    if options.is_empty() { return ["recomplauncher.json passes no option to the executable, so nothing was compared"] }
+    ["the executable does not hold $option, which recomplauncher.json passes to it" for option in options if !holds(exe, std.bytes.of_str(option)) && !holds(exe, wide(option))]
+}
+
+priv fn wide(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..text.len() { out.push(text.byte(i)); out.push(0) }
+    out
+}
+
+pub fn made_for(exe: [u8], sha1: str) -> (str, Vec<str>) {
+    let made = "made for the XBE with SHA-1 $sha1"
+    ("the executable was $made", if holds(exe, std.bytes.of_str(sha1)) { [] } else { ["the executable was not $made"] })
+}
+
+priv fn is_game_function(line: str) -> bool {
+    let words = line.split(" ")
+    if words.len() < 2 { return false }
+    let name = std.text.strip_prefix(words[words.len() - 1], "_") ?? words[words.len() - 1].clone()
+    let plain = std.text.strip_prefix(name, "__imp__") ?? std.text.strip_prefix(words[words.len() - 1], "__imp__") ?? name
+    let address = std.text.strip_prefix(plain, "sub_") catch { NotFound { .. } => return false }
+    if address.len() != 8 { return false }
+    for i in 0..8 { if !std.text.is_ascii_hexdigit(address.byte(i)) { return false } }
+    true
+}
+
+pub fn game_functions(symbols: str) -> Vec<str> {
+    let functions = [true for line in symbols.lines() if is_game_function(line)].len()
+    if functions > 0 { ["the executable holds $functions sub_ symbols of the game's code"] } else { [] }
+}
+
+pub fn floors() -> str { "${std.text.join(["${family}_$version" for (family, version) in FLOORS], ", ")} of $LINUX_FLOOR" }
+
+pub fn too_new_to_build_on(told_by_getconf: str) -> Option<str> fails { core.Problem } {
+    let version = std.text.strip_prefix(told_by_getconf.trim(), "glibc ") ?? ""
+    if numbers(version).is_empty() { fail core.Problem { why: "getconf GNU_LIBC_VERSION says `${told_by_getconf.trim()}`, and that names no glibc" } }
+    let floor = FLOORS[0].1
+    if !is_newer(version, floor) { return .None }
+    .Some("this computer has glibc $version, and the package must start on $LINUX_FLOOR with glibc $floor: build it in the container of $LISTS/README.md and give it with --linux-tar")
+}
+
+priv fn numbers(version: str) -> Vec<u64> { binfmt.parse_version(version) ?? [] }
+
+priv fn is_newer(version: str, than: str) -> bool {
+    let (a, b) = (numbers(version), numbers(than))
+    for i in 0..std.num.min(a.len(), b.len()) { if a[i] != b[i] { return a[i] > b[i] } }
+    a.len() > b.len()
+}
+
+priv fn versions_of(family: str, headers: str) -> Vec<str> {
+    let after = std.text.split_once(headers, "Version References:") catch { NotFound { .. } => return [] }
+    let out: Vec<str> = []
+    for line in after.after.split("\n\n")[0].lines() {
+        let words = [word.clone() for word in line.trim().split(" ") if !word.is_empty()]
+        if words.len() != 4 { continue }
+        let version = std.text.strip_prefix(words[3], "${family}_") catch { NotFound { .. } => continue }
+        if !numbers(version).is_empty() { out.push(version) }
+    }
+    out
+}
+
+priv fn newest(versions: Vec<str>) -> Option<str> {
+    let out: Option<str> = .None
+    for version in versions { if out is .None || is_newer(version, out ?? "") { out = .Some(version.clone()) } }
+    out
+}
+
+priv fn glibc_versions(file: binfmt.Elf64File, bytes: [u8]) -> Option<Vec<str>> {
+    if ![section.sh_type == SHT_GNU_VERNEED for section in file.shdrs].contains(true) { return .Some([]) }
+    let needs = binfmt.glibc_needs(bytes, file)?
+    .Some(if needs.max.is_empty() { [] } else { [needs.max.clone()] })
+}
+
+pub fn above_floor(name: str, bytes: [u8], headers: str) -> Vec<str> {
+    let .Some(file) = binfmt.parse_elf64(bytes) else { return ["$name is an ELF file whose headers cannot be read"] }
+    let .Some(glibc) = glibc_versions(file, bytes) else { return ["$name has a list of library versions that cannot be read"] }
+    let out: Vec<str> = []
+    for (family, floor) in FLOORS_BY_NAME {
+        let asked = if family == GLIBC { newest(glibc) } else { newest(versions_of(family, headers)) }
+        if asked is .Some(version) && is_newer(version, floor) { out.push("$name asks for ${family}_$version, and $LINUX_FLOOR has ${family}_$floor") }
+    }
+    out
+}
+
+pub fn libraries_of_elf(bytes: [u8]) -> Option<Vec<str>> { once_each(binfmt.dynamic_info(bytes, binfmt.parse_elf64(bytes)?)?.needed) }
+
+pub fn libraries_of_pe(bytes: [u8]) -> Option<Vec<str>> {
+    let file = binfmt.parse_pe(bytes)?
+    let _ = binfmt.try_imported_dlls(bytes, file)?
+    once_each([wanted.dll.clone() for wanted in binfmt.parse_imports(bytes, file)])
+}
+
+priv fn once_each(names: Vec<str>) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    for name in names { if !out.contains(name) { out.push(name.clone()) } }
+    out.sort()
+    .Some(out)
+}
+
+pub struct Loads { pub libraries: Vec<str>, pub minos: Option<str> }
+
+pub fn Loads.of(bytes: [u8]) -> Option<Loads> {
+    let file = binfmt.parse_macho64(bytes)?
+    let libraries = [binfmt.dylib_name(file, dylib) for dylib in file.dylibs]
+    let commands = binfmt.load_commands(file)?.cursor()
+    while commands.next(bytes) is .Some(command) {
+        if command.cmd == LC_LOAD_DYLINKER { libraries.push(text_at(bytes, command.at + std.bytes.load_u32_le(bytes, command.at + 8).to_u64(), command.at + command.size.to_u64())) }
+    }
+    if !commands.done() { return .None }
+    let minos = file.build.map { move build => version_text(build.minos) }
+    .Some(Loads { libraries, minos })
+}
+
+priv fn text_at(bytes: [u8], from: u64, to: u64) -> str {
+    if from >= to || to > bytes.len() { return "" }
+    std.text.from_utf8_lossy(bytes[from..std.bytes.find_byte(bytes, from, to, 0)])
+}
+
+priv fn version_text(packed: u32) -> str {
+    let version = binfmt.decode_version(packed)
+    if version.patch == 0 { "${version.major}.${version.minor}" } else { "${version.major}.${version.minor}.${version.patch}" }
+}
+
+pub fn homebrew_libraries(name: str, loads: Option<Loads>) -> Vec<str> {
+    let .Some(own) = loads else { return ["$name is a Mach-O file whose headers cannot be read"] }
+    ["$name loads $library from Homebrew" for library in own.libraries if library.contains(HOMEBREW[0]) || library.contains(HOMEBREW[1])]
+}
+
+pub fn newer_macos(name: str, loads: Option<Loads>, floor: str) -> Vec<str> {
+    let .Some(own) = loads else { return ["$name is a Mach-O file whose headers cannot be read"] }
+    let .Some(asked) = own.minos else { return ["$name does not say which macOS it asks for"] }
+    if is_newer(asked, floor) { ["$name asks for macOS $asked, above $floor"] } else { [] }
+}
+
+pub fn app_version(exe: str, package: str, info_plist: [u8]) -> Vec<str> fails { core.Problem } {
+    let version = core.app.version(info_plist)?
+    if package == System.Macos.package(exe, "v$version") { return [] }
+    ["the app is version $version, which is not the tag in the name of the zip"]
+}
+
+pub fn sums(packages: Vec<(str, str)>) -> str { std.text.join(["$sha256  $name\n" for (name, sha256) in packages], "") }
+
+pub fn repo_of(origin: str) -> str {
+    let out = std.text.strip_suffix(origin, ".git") ?? origin.clone()
+    for start in ["git@github.com:", "https://github.com/"] { out = std.text.strip_prefix(out, start) ?? out }
+    out
+}
+
+pub fn quoted(word: str) -> str {
+    let plain = !word.is_empty()
+    for i in 0..word.len() { if !std.text.is_ascii_alnum(word.byte(i)) && !b"@%+=:,./-_".to_vec().contains(word.byte(i)) { plain = false } }
+    if plain { word.clone() } else { "'${word.replace("'", "'\"'\"'")}'" }
+}
+
+pub fn command_line(words: Vec<str>) -> str { std.text.join([quoted(word) for word in words], " ") }
+
+const BLOCK: u64 = 4096
+const UNITS: [str; 4] = ["K", "M", "G", "T"]
+
+pub fn disk_size(bytes: u64) -> str {
+    let size = rounded_up(bytes, BLOCK) * BLOCK
+    if size == 0 { return "0" }
+    let unit: u64 = 1024
+    let i: u64 = 0
+    while rounded_up(size, unit) >= 1024 && i + 1 < UNITS.len() { unit *= 1024; i += 1 }
+    let tenths = rounded_up(size * 10, unit)
+    if tenths < 100 { "${tenths / 10}.${tenths % 10}${UNITS[i]}" } else { "${rounded_up(size, unit)}${UNITS[i]}" }
+}
+
+priv fn rounded_up(size: u64, unit: u64) -> u64 { (size + unit - 1) / unit }
+
+const WINDOWS_HAS: [str; 24] = [
+    "advapi32.dll", "bcrypt.dll", "bcryptprimitives.dll", "crypt32.dll", "dbghelp.dll", "gdi32.dll", "imm32.dll", "iphlpapi.dll", "kernel32.dll", "msvcrt.dll", "ntdll.dll", "ole32.dll",
+    "oleaut32.dll", "psapi.dll", "rpcrt4.dll", "secur32.dll", "setupapi.dll", "shell32.dll", "shlwapi.dll", "ucrtbase.dll", "user32.dll", "version.dll", "winmm.dll", "ws2_32.dll",
+]
+const WINDOWS_HAS_SETS: [str; 2] = ["api-ms-win-", "ext-ms-"]
+
+priv fn windows_has(low: str) -> bool { WINDOWS_HAS.to_vec().contains(low) || low.starts_with(WINDOWS_HAS_SETS[0]) || low.starts_with(WINDOWS_HAS_SETS[1]) }
+
+pub struct Dlls { pub found: Vec<str>, pub refusals: Vec<str>, pub programs: u64 }
+
+pub fn Dlls.of(folder: Map<str, Vec<u8>>) -> Dlls {
+    let names: Map<str, str> = Map.new()
+    for name in folder.keys() { names.insert(std.text.lower(name), name.clone()) }
+    let to_read = [name.clone() for name in folder.keys() if std.text.lower(name).ends_with(".exe")]
+    to_read.sort()
+    let out = Dlls { found: [], refusals: [], programs: to_read.len() }
+    let at: u64 = 0
+    while at < to_read.len() {
+        let name = to_read[at].clone()
+        at += 1
+        let .Some(imports) = libraries_of_pe(folder.lookup(name) ?? []) else { out.refusals.push("$name has a list of libraries that cannot be read"); continue }
+        for import in imports {
+            let low = std.text.lower(import)
+            match names.lookup(low) {
+                .Some(dll) => if !to_read.contains(dll) { to_read.push(dll.clone()); out.found.push(dll.clone()) },
+                .None => if !windows_has(low) { out.refusals.push("$name loads $import, which is not beside it and not a part of Windows") },
+            }
+        }
+    }
+    out.found.sort()
+    if out.programs == 0 { out.refusals.push("the compiler folder holds no .exe, so no DLL was compared") }
+    out
+}
+
+const DLLS_OF_THE_CLANG_OF_VISUAL_STUDIO: [str; 2] = ["compiler/libLLVM.dll", "compiler/libclang-cpp.dll"]
+
+pub fn Dlls.accepted_beside_the_list(d: Dlls, names: Vec<str>, list: str) -> Vec<str> {
+    let named = list.replace("\r\n", "\n").lines()
+    [path.clone() for path in DLLS_OF_THE_CLANG_OF_VISUAL_STUDIO if names.contains(path) && d.found.contains(file_name(path)) && !named.contains(path)]
+}
+
+pub fn wrong_name(package: str, exe: str, system: System) -> Vec<str> {
+    let name = file_name(package)
+    let without_a_tag = match system { .Linux => "$exe-linux-x64.tar.zst", .Windows => "$exe.zip", .Mingw => system.package(exe, ""), .Macos => "" }
+    if name == without_a_tag { return [] }
+    let ending = system.package("", "")[1..].clone()
+    let tag = std.text.strip_suffix(std.text.strip_prefix(name, "$exe-") ?? "", ending) ?? ""
+    if is_tag(tag) { [] } else { ["$name has no tag v<x>.<y>.<z>-jp.<n> in its name, and `release pack` gives no package this name"] }
+}
+
+pub struct Entry { pub path: str, pub mode: u32, pub links_to: Option<str> = .None, pub is_folder: bool = false, pub kind: str = "" }
+
+const PROGRAMS_OF_THE_COMPILER: [str; 4] = ["clang", "ld.lld", "ld64.lld", "xbe_recomp"]
+
+pub fn is_program(path: str, exe: str) -> bool { file_name(path) == exe || path.contains("compiler/") && PROGRAMS_OF_THE_COMPILER.to_vec().contains(file_name(path)) }
+
+priv fn octal(mode: u32) -> str { "${if mode >> 9 == 0 { "" } else { "${mode >> 9 & 7}" }}${mode >> 6 & 7}${mode >> 3 & 7}${mode & 7}" }
+
+pub fn wrong_modes(entries: Vec<Entry>, exe: str) -> (u64, Vec<str>) {
+    let out: Vec<str> = []
+    let programs: u64 = 0
+    for entry in entries {
+        if entry.links_to.is_some() { continue }
+        let is_program = !entry.is_folder && is_program(entry.path, exe)
+        if is_program { programs += 1 }
+        let is_right = entry.mode == 0o755 || entry.mode == 0o644 && !is_program && !entry.is_folder
+        if !is_right { out.push("${entry.path} has the mode ${octal(entry.mode)}, ${if is_program || entry.is_folder { "not 755" } else { "not 644 or 755" }}") }
+    }
+    if programs == 0 { out.push("the package holds no program, so no mode was compared") }
+    (programs, out)
+}
+
+priv enum End { At { entry: Entry }, Nowhere { why: str } }
+
+priv fn end_of(entries: Vec<Entry>, first: Entry) -> End {
+    let at = first.clone()
+    let passed: Vec<str> = []
+    loop {
+        let .Some(to) = at.links_to else { return .At(at) }
+        passed.push(at.path.clone())
+        let place = place_of(at.path, to) ?? ""
+        let next = [entry.clone() for entry in entries if entry.path == place]
+        let fault = if place.is_empty() { "leads out of the package" } else if passed.contains(place) { "leads in a circle" } else if next.is_empty() { "is not in the package" } else { "" }
+        if !fault.is_empty() { return .Nowhere("${if at.path == first.path { "" } else { "${first.path} leads to a link: " }}${at.path} is a link to $to, which $fault") }
+        at = next[0].clone()
+    }
+}
+
+pub fn wrong_links(entries: Vec<Entry>) -> (u64, Vec<str>) {
+    let out: Vec<str> = []
+    let links: u64 = 0
+    for entry in entries {
+        if entry.links_to.is_none() { continue }
+        links += 1
+        if end_of(entries, entry) is .Nowhere(why) { out.push(why.clone()) }
+    }
+    (links, out)
+}
+
+priv fn is_command_of_the_compiler(path: str) -> bool {
+    let name = file_name(path)
+    (path == "compiler/$name" || path.ends_with("/compiler/$name")) && (PROGRAMS_OF_THE_COMPILER.to_vec().contains(name) || std.text.lower(name).ends_with(".exe"))
+}
+
+pub fn wrong_commands(entries: Vec<Entry>, system: System) -> (u64, Vec<str>) {
+    let out: Vec<str> = []
+    let commands: u64 = 0
+    for entry in entries {
+        if entry.is_folder || !is_command_of_the_compiler(entry.path) { continue }
+        commands += 1
+        let end = match end_of(entries, entry) { .At(end) => end.clone(), .Nowhere(why) => { out.push(why.clone()); continue } }
+        let named = if end.path == entry.path { entry.path.clone() } else { "${entry.path} leads to ${end.path}, which" }
+        if end.is_folder { out.push("$named is a folder, expected ${system.kind()}"); continue }
+        if end.kind != system.kind() { out.push("$named is ${if end.kind.is_empty() { "a file of another kind" } else { end.kind.clone() }}, expected ${system.kind()}") }
+        if system is .Macos | .Linux && end.mode & 0o111 != 0o111 { out.push("$named has the mode ${octal(end.mode)}, so nobody can start it") }
+    }
+    if commands == 0 { out.push("the package holds no command of a compiler, so none was compared") }
+    (commands, out)
+}
+
+priv fn place_of(link: str, to: str) -> Option<str> {
+    if to.is_empty() || to.starts_with("/") || to.contains("\\") { return .None }
+    let parts = link.split("/")
+    parts.truncate(parts.len() - 1)
+    for part in to.split("/") {
+        if part == ".." {
+            if parts.is_empty() { return .None }
+            parts.truncate(parts.len() - 1)
+        } else if part != "." && !part.is_empty() { parts.push(part.clone()) }
+    }
+    .Some(std.text.join(parts, "/"))
+}

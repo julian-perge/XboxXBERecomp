@@ -71,7 +71,7 @@ Run all four before you merge a change in one of the four scripts.
 blood run recomp.main -- compare [TOOL] [CASE]
 ```
 
-For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool and the new one on the same game folder. It compares the exit code, stdout, stderr and the written files. The old tool runs from a checkout of the last commit that has it, which `compare` fetches from GitHub into `out/compare`, so the file can be gone from the tree. It needs `uv` and `git`.
+For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool and the new one on the same game folder. It compares the exit code, stdout, stderr and the written files. The old tool runs from a checkout of the last commit that has it, which `compare` fetches from GitHub into `out/compare`, so the file can be gone from the tree. It needs `uv` and `git`. One call takes one tool, or all of them without a name. A second name is the name of a case.
 
 - The output of the old tool must be the record `tests/compare/<tool>/<case>.json`. The new tool must give that record too, except for the differences that the case lists with their old text, new text and reason.
 - `--record` writes the record of a case that has none. A record does not change after that: a changed one fails, because the old tool does not give it.
@@ -81,19 +81,42 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - A tool of a game names it in `game`. Its checkout is that game with the SDK that the commit pins in `sdk`.
 - `prepare` is a command of `recomp` that both sides run first in their folder, such as `xbe stand-in {game}`.
 - `texts` lists the written files that are compared as text, because they name the game folder. Its folder becomes `{game}` in them. On Windows, the line ends that Python puts into the text of the old tool do not count. The ones of the new tool count on every system.
-- A wanted difference with `one_line` names one line of the output, which must stand there exactly once. The rest must be equal.
+- A wanted difference with `one_line` names one line of the output, which must stand there exactly once, or as often as `times` says. An empty new text takes the line away. The rest must be equal.
 - `history` makes the game folder a Git repository, from commits that the case lists.
 - `.SymbolicLink` as the content of a file makes a symbolic link, also one to nothing. Its case names macOS and Linux in `systems`, because the tools make no link on Windows.
 - `site` lists the pages of a made-up site. Both sides reach it through the variable `http_proxy`, so a case with an `http` link needs no network.
 - `bridge` starts hosts of `tests/bridge` beside each side, for a client that needs a game that runs. The process of the host NAME is `{pid.NAME}` in the words and in the record.
 - The cases of all tools run beside each other, one for each processor and each in a folder of its own, so a case must not need a fixed port or folder that another one uses. The report keeps the order of the list. `--time` runs them one after the other.
-- `compare judge` starts no old tool. In the folder of a game, on Linux, it judges the kept runs of the old checks again with the tables of the game, one case for each mode. `RECOMP_RECORDS` holds the runs and their results in `old`. A row that contradicts its old result fails the case, and so does a replay that agrees with no result on the files of its own run. Without the variable, or without a table in the game, it is `not run`.
+- `compare judge` starts no old tool. In the folder of a game, on Linux or macOS, it judges the kept runs of the old checks again with the tables of the game for that system, one case for each mode. An old run that kept only the printed lines is `not run`. `RECOMP_RECORDS` holds the runs and their results in `old`. A row that contradicts its old result fails the case, and so does a replay that agrees with no result on the files of its own run. Without the variable, or without a table in the game, it is `not run`.
 - A PNG in the written files has the size and the hash of its pixels.
 - `through` puts a program before both commands, which sets the scene and then runs them. `{stand_ins}` in it is the program of `tools/blood/stand_ins`: it makes release packages, and it stands in for RecompLauncher, a game with only its setup step, `limactl`, `hdiutil` and `pgrep`.
 - `systems` names the systems that can run the case. On another one it is `not run`.
+- `program_of_the_old_tool` names a program that only the old tool needs, such as `7z`. Without it the case is `not run` with that reason. On GitHub it fails.
 - `walks_bustinout` and `walks_urbz` drive the walk functions of the old drivers and the new walk with the same list of answers and compare the calls to the bridge. The other cases of these tools read the calls of real walks, from `$RECOMP_RECORDS/walks/bustinout/{household,launcher,ab,speed}-walk.log` and `$RECOMP_RECORDS/walks/urbz/{scene,speed}-walk.log`.
 - A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
 - The x86 oracle and the stand-in shader test are no cases, because one run of both sides takes more than a minute. Before the old tests went, both sides gave the same texts and files with the seeds 1 and 7. The old tests are `tests/x86_oracle/run.py` and `tests/stand_in/run.py` in the commit 64442d3.
+
+- `release_bustinout` and `release_urbz` run in `stand_ins release-scene <game> <options> <command>`. It makes a Git checkout with made-up builds and packages, whose programs have real ELF, PE and Mach-O headers, and puts programs of its own before `cmake`, `ldd`, `ditto`, `podman`, `gh` and a part of `git` and `uv`. The command runs with the umask 022, and `7z` with 4 threads, so the record does not depend on the computer. After the command it prints the names, modes, links and content of each package, and the call of each such program. `--fault` puts one fault into the scene.
+
+## A release of a game
+
+```
+blood run recomp.main -- release pack [linux|windows|mingw|macos]
+blood run recomp.main -- release check <package>...
+blood run recomp.main -- release build <tag>
+blood run recomp.main -- release publish <tag>
+```
+
+These run in the folder of a game. `release` in `tools/game/values.blood` holds the text of `assets/PUT_YOUR_GAME_HERE.txt`, the largest executable and the oldest macOS.
+
+- `pack` packs a build into the package of its system. The files of a package have the time of the commit and one order, so two packs of one build are the same bytes. The macOS app is signed before it is packed, and a signature has a time of its own.
+- `check` compares the files of a package with `tools/release/<system>-files.txt` of the game, and the libraries of the program with `linux-needed.txt`, `windows-imports.txt` or `mingw-imports.txt`. `--record` writes these lists. It reads the oldest system that the programs ask for, the modes, the end of each link, the kind of each command of `compiler`, `recomplauncher.json` and the XBE that the program was built from. On Windows the programs of `compiler` must find each DLL beside them or in Windows. Only a Mac checks the signature.
+- `build` first runs the modes of `recomp check` that have no pass in the ledger for this commit, and always `tools`, `package` and `firststart`. It says which modes come from the ledger, and it ends at the first one that fails. It refuses while Blood does not judge each criterion of the modes of this system, and on a Linux with a newer glibc than the oldest system of the package. A signal ends the container and each program of the build, and one that ignores SIGTERM gets SIGKILL after 10 seconds. `out/dist/<tag>/commit.txt` is written last. It names the commit, and for each package its SHA-256 and whether it was built there or given. A folder without that file is emptied by the next `build`.
+- `publish` needs a HEAD that is `origin/master` without changes, and looks again directly before the upload. It does not see a new file that Git does not track. It builds nothing when `out/dist/<tag>` holds the packages of HEAD, and each package must have its SHA-256 of `commit.txt`. A package that was given must be named again with the same bytes. A line `NOT CHECKED` at the end of `build` and directly before the upload names each package that was given or built for another system, because no mode ran on it. `--dry-run` prints the commands of `gh` instead of the upload, and `--draft` leaves the release a draft.
+
+`test release` runs `build`, `check` and `publish --dry-run` in made-up checkouts of `stand_ins release-scene`: with a package that was given, a package for another system, packages of an older commit, a finished folder that was changed, a commit during `publish`, a signal during the build, a program that ignores it, a half-finished folder, a compiler that is a link to itself, and a newer glibc. It runs on Linux only, and `--emulated` gives it the way through `podman`.
+
+Each signal that the tools send goes through `tools/blood/host/signal.blood`. It refuses 0, 1 and each number that is no pid, because `kill -- -1` ends every program of the user. A unit test fails when another file sends one.
 
 ## The macOS status
 
@@ -181,6 +204,7 @@ why = "issue 97: only fclose saw that the disk was full"
 ```
 
 `check` is `test.<row of the table>`, `compare.<tool>.<case>`, `unit.<name that blood test prints>`, or the name of a line of another command, such as `rules.calls`. All six keys are needed.
+A fault must do no harm even when somebody changes its test, so the test of a guard asks the function that decides, and calls nothing that could act on a refused value, such as a signal to the pid 1.
 A seventh key, `case`, goes only with `check = "test.<row>"`. It names the one case of a Blood test that the fault starts, and the runner calls `recomp test <row> --case "<name>"` for the run without the fault and for the run with it. The test skips every other case, and a name that no case has fails. Without the key a fault starts the whole test. A test has cases when it asks `c.starts("<name>")` before each one, as `build_sh` does. A case behind `c.starts_only_by_its_name("<name>")` is a short form of another one: only a fault starts it, and the whole test leaves it out. `speed` has "a speed with two limits" beside "a whole speed", which has seven.
 The runner copies the tracked files into folders below `out/mutations`, one for each processor. It builds `recomp` once without a fault, and each folder starts with the store of that build, so `blood` compiles only what a fault changes. There it runs the check, which must pass. Faults of one check share that run. Then it writes the fault, runs the check again and takes the fault out. A test that runs alone in `recomp test` runs alone here too. The fault is caught when the named line is a `FAIL` with the text of `expect` in it, and no other line of the report changed.
 These are failures too: no fault file, a search text that does not stand exactly once, a file outside the copy, a fault that does not compile, whose line ends with the first errors and the last lines of the build, and a check that fails without the fault. A check that needs another system is `not run`. The row of the test or the case of `compare` names its systems, and a check that is `not run` on one of them fails the fault.
@@ -551,6 +575,20 @@ It takes walks of both games through the host of `tests/bridge`, with the start,
 - A walk over the number of the values does not begin.
 - The walks through the pages, the keyboard and the crowd reach the end of a made-up menu that is one press longer than the walk expects.
 - A walk with an unknown button and a limit in frames do not compile.
+
+## macOS apps
+
+```
+blood run recomp.main -- test mac_app mac_package mac_packed
+```
+
+The three tests run on macOS only and need no game. `mac_app` needs `cmake`, `ninja` and the network for its first build.
+
+- `mac_app` starts the runtime with a stand-in for the window, in an app and outside one. It checks which folders the game writes, which compiler and which Vulkan library it takes, and that an app never falls back to Apple's tools.
+- `mac_package` packs a made-up build with `recomp mac app`. It checks the files, modes, links, `Info.plist` and signatures of the app, and each build that is refused. It also checks that `recomp mac compiler` refuses a wrong download.
+- `mac_packed` runs `check tools` and `check package` on a made-up build, which `recomp release` packs and checks. The faults are a second PLAY that builds again, an app that writes into itself, a check of the launcher that fails, a package with a file that its list does not name, a release with another MoltenVK, and a game that runs a compiler and loads a MoltenVK outside of its app. `lsof` tells both paths from outside of the sandbox, because `ps` shows only the name that a program was started with. It also changes the app of a finished zip and expects `release check` to refuse its signature.
+
+`compare mac_app` and `compare mac_compiler` hold both commands to the old tools. The source of LLVM has 150 MB, so no case unpacks it.
 
 ## Speed, camera and rounds
 

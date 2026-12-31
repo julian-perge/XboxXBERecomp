@@ -1,0 +1,62 @@
+namespace core.old_pad
+
+const LIST: str = "frame.txt"
+
+priv struct Viewer { shots: Vec<core.old_captures.Shot>, log: Vec<core.log.Line>, next: u64 = 0, now: f64 = 0.0 }
+
+priv fn draws_of(shot: core.old_captures.Shot) -> Option<u64> needs { core.evidence.Evidence } {
+    let list = core.evidence.Evidence.text("${shot.folder}/$LIST") catch { core.evidence.Absent { .. } => return .None }
+    .Some(core.picture.draws_in(list))
+}
+
+priv fn picture(name: str, shot: core.old_captures.Shot, draws: Option<u64>, seen_after: Option<f64>) -> core.record.Picture {
+    core.record.Picture { name: name.clone(), file: "${shot.folder}/${core.old_captures.FINISHED}", taken_as: .Capture, draws: .Some("${shot.folder}/$LIST"), draw_count: draws, shown: .None, seen_after }
+}
+
+priv fn is_wanted(draws: u64, limits: Vec<values.Limit>, none_of: Vec<values.Limit>) -> bool {
+    for limit in limits { if !limit.allows(draws.to_f64()) { return false } }
+    for limit in none_of { if limit.allows(draws.to_f64()) { return false } }
+    true
+}
+
+priv fn Viewer.pressed(v: Viewer, button: str) -> f64 {
+    for one in (try core.pad.sent(v.log)).ok() ?? [] { if one.at is .Some(at) && at >= v.now && one.state.buttons.contains(button) { return at } }
+    v.now
+}
+
+priv fn Viewer.until_draws(mut v: Viewer, name: str, since: f64, limits: Vec<values.Limit>, none_of: Vec<values.Limit>) -> Option<core.record.Picture> needs { core.evidence.Evidence } {
+    for i in v.next..v.shots.len() {
+        if v.shots[i].at < since { continue }
+        let draws = draws_of(v.shots[i])
+        if draws is .Some(count) && is_wanted(count, limits, none_of) {
+            v.next = i
+            v.now = v.shots[i].at
+            return .Some(picture(name, v.shots[i], draws, .Some(v.now - since)))
+        }
+    }
+    .None
+}
+
+priv fn Viewer.newest(v: Viewer, name: str) -> Option<core.record.Picture> needs { core.evidence.Evidence } {
+    let newest: Option<core.old_captures.Shot> = .None
+    for shot in v.shots { if shot.at <= v.now { newest = .Some(shot.clone()) } }
+    let shot = newest?
+    .Some(picture(name, shot, draws_of(shot), .None))
+}
+
+pub fn pictures(acts: Vec<values.Act>, shots: Vec<core.old_captures.Shot>, log: Vec<core.log.Line>) -> Vec<core.record.Picture> needs { core.evidence.Evidence } {
+    let v = Viewer { shots: shots.clone(), log: log.clone() }
+    let out: Vec<core.record.Picture> = []
+    for act in acts {
+        match act {
+            .Pad(.PressUntilDraws { picture, button, on, limits, none_of }) => {
+                let .Some(seen) = v.until_draws(picture, if on is .VirtualPad { v.pressed(button) } else { v.now }, limits, none_of) else { return out }
+                out.push(seen)
+            }
+            .Stay(time) => { v.now += time.count }
+            .NewestCapture(name) => if v.newest(name) is .Some(seen) { out.push(seen) },
+            _ => {}
+        }
+    }
+    out
+}

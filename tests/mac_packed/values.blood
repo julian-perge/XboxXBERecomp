@@ -1,0 +1,81 @@
+namespace game
+
+const LINE_S: values.Limit = values.Limit { value: 20.0, direction: .AtMost, accepted: .NotAccepted, limits: "seconds until a line of the log" }
+const BYTES: values.Limit = values.Limit { value: 1000000.0, direction: .AtMost, accepted: .NotAccepted, limits: "bytes of the made-up program" }
+const MACOS: values.Limit = values.Limit { value: 12.0, direction: .AtMost, accepted: .NotAccepted, limits: "the oldest macOS of the made-up app" }
+const COMPILING: values.LogLine = values.LogLine { pattern: r"^Game code: compiling \d+ files", within: .Some(LINE_S) }
+const BUILT: values.LogLine = values.LogLine { pattern: "^Game code: ready", after: .Some("^Game code: compiling "), within: .Some(LINE_S) }
+const RENDERER: values.LogLine = values.LogLine { pattern: "^Vulkan device: ", after: .Some("^Game code: ready"), within: .Some(LINE_S) }
+const PLAY: values.LogLine = values.LogLine { pattern: "^launcher: PLAY$", within: .Some(LINE_S) }
+const RENDERER_AFTER_PLAY: values.LogLine = values.LogLine { after: .Some("^launcher: PLAY$"), ..RENDERER }
+const IN_THE_BUILD: str = "in the build"
+const IN_THE_PLAY: str = "in the play"
+const HIDDEN:Vec<str> = ["/Library/Developer", "/Applications/Xcode.app", "/opt/homebrew", "/usr/local"]
+const SCRIPT: Vec<str> = ["wait 10", "expect page home", "disc {disc}", "expect play on", "shot launcher-home", "pad start"]
+const PROGRAM: values.Judge = .All([.Program(.MachO), .Program(.ExecutableBit), .Program(.HoldsSha1), .Program(.NoHomebrew)])
+
+const TOOLS: values.Check = values.Check {
+    mode: .Tools
+    rows: [
+        row("tools.host", .Host),
+        row("tools.xbe_sha1", .Xbe),
+        row("tools.release", .All([.Released(.Release), .Released(.Unpack)])),
+        row("tools.program", PROGRAM),
+        row("tools.hidden", .HiddenFolders(HIDDEN)),
+        row("tools.prerequisites", .StageWithoutLibrary),
+        row("tools.builds", .All([.Logged(COMPILING), .Logged(BUILT)])),
+        row("tools.compiler", .CompilerOfTheApp(IN_THE_BUILD)),
+        row("tools.renderer", .Logged(RENDERER)),
+        row("tools.moltenvk", .RendererOfTheApp(IN_THE_PLAY)),
+    ]
+    visit: .Some(values.Visit {
+        settings: "fps_cap = 60\n", switches: [], code: .Compiler, hides: HIDDEN
+        acts: [.WaitForLine(COMPILING), .Build(.WatchCompilers { when: IN_THE_BUILD, until: BUILT }), .WaitForLine(RENDERER), .Build(.LookAtLibraries(IN_THE_PLAY))]
+    })
+}
+
+const PACKAGE: values.Check = values.Check {
+    mode: .Package
+    rows: [
+        row("package.release", .All([.Released(.Release), .Released(.Unpack)])),
+        row("package.release_check", .Released(.ReleaseCheck)),
+        row("package.program", PROGRAM),
+        row("package.prerequisites", .StageWithoutLibrary),
+        row("package.play_builds", .All([.Logged(COMPILING), .Logged(PLAY)])),
+        row("package.launcher_script", .LauncherScript(SCRIPT)),
+        row("package.launcher_pictures", .PictureExists("launcher-home")),
+        row("package.library", .Files { when: "after the build", facts: [.HasLibrary, .HasStamp] }),
+        row("package.compiler", .CompilerOfTheApp(IN_THE_BUILD)),
+        row("package.renderer", .Logged(RENDERER_AFTER_PLAY)),
+        row("package.moltenvk", .RendererOfTheApp(IN_THE_PLAY)),
+        values.Row { starts: ["second"], ..row("package.second_play", .All([.Logged(PLAY), .Logged(RENDERER_AFTER_PLAY), .NotLogged { pattern: "^launcher: the game code is built first", before: .None }])) },
+        row("package.signature", .Released(.Signature)),
+        values.Row { starts: [values.FIRST_START, "second"], ..row("package.no_crash", .NoCrash) },
+    ]
+    visit: .Some(values.Visit {
+        settings: "", switches: [], code: .Compiler, launcher_script: SCRIPT
+        acts: [
+            .WaitForLine(COMPILING), .Build(.WatchCompilers { when: IN_THE_BUILD, until: PLAY }), .KeepPicture { picture: "launcher-home", file: "launcher-home.bmp" }, .Build(.LookAtFiles("after the build")),
+            .WaitForLine(RENDERER_AFTER_PLAY), .Build(.LookAtLibraries(IN_THE_PLAY)),
+        ]
+    })
+    later: [values.Visit { settings: "", switches: [], start: "second", code: .OfTheStartBefore, launcher_script: ["wait 8", "expect play on", "pad start"], acts: [.WaitForLine(PLAY), .WaitForLine(RENDERER_AFTER_PLAY)] }]
+}
+
+pub const GAME: values.Game = values.Game {
+    program: "Game"
+    title: "Game"
+    repo: ""
+    app: values.App { name: "Game", identifier: "a.game" }
+    release: .Some(values.Release { assets_note: "", executable_bytes: BYTES, oldest_macos: MACOS })
+    xbe: values.Xbe { sha1: "509866399ae1623d7f363994627acf47ea60affc", also_accepted: [] }
+    env_prefix: "GAME_"
+    modes: values.PerSystem { macos: [], windows: [], linux: [] }
+    walks_per_round: values.PerSystem { macos: .None, windows: .None, linux: .None }
+    limits: []
+    places: []
+    run: .Some(game.walks.bustinout())
+    checks: values.PerSystem { macos: [TOOLS, PACKAGE], windows: [], linux: [] }
+}
+
+priv fn row(id: str, judge: values.Judge) -> values.Row { values.Row { id: id.clone(), judge: judge.clone() } }

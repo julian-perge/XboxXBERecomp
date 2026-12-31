@@ -1,0 +1,38 @@
+namespace host.sandbox
+
+test "a game without a folder to hide starts without a sandbox" { assert without([])? == [] }
+
+test "an empty folder that can be read has 0 names, and one that cannot be read has none" {
+    let looks: Vec<(host.program.Ended, Option<u64>, Option<str>)> = [
+        (host.program.Ended { exit: 0, stdout: "", stderr: "" }, .Some(0), .None),
+        (host.program.Ended { exit: 0, stdout: "a\n.b\n", stderr: "" }, .Some(2), .None),
+        (host.program.Ended { exit: 1, stdout: "", stderr: "ls: /a: Operation not permitted\n" }, .None, .Some("Operation not permitted")),
+        (host.program.Ended { exit: 71, stdout: "", stderr: "" }, .None, .Some("")),
+    ]
+    for (listed, names, refusal) in looks { assert seen("/a", true, listed) == core.record.HiddenFolder { path: "/a", is_there: true, names_that_the_app_sees: names, refusal: refusal.clone() } }
+}
+
+@target(os: "macos")
+test "a rule stands for each folder, and a name that ends the rule is refused" {
+    assert without(["/a", "/b c"])? == ["/usr/bin/sandbox-exec","-p", "(version 1)(allow default)(deny file-read* (subpath \"/a\"))(deny file-read* (subpath \"/b c\"))"]
+    for folder in ["a", "", "/a\")(allow file-read*", "/a\\"] { assert (try without([folder.clone()])) == .Err(core.Problem { why: "`$folder` is no folder that a sandbox can hide" }) }
+}
+
+@target(os: "macos")
+test "the look goes through the sandbox, and an empty folder that can be read is not hidden" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        host.files.write("$root/full/.a", "")?
+        host.files.make_folder("$root/empty")?
+        let folders: Vec<str> = ["$root/full", "$root/empty", "$root/none"]
+        let hidden: Option<str> = .Some("Operation not permitted")
+        assert [(one.is_there, one.names_that_the_app_sees, one.refusal.clone()) for one in look(folders)?] == [(true, .None, hidden.clone()), (true, .None, hidden), (false, .None, .Some("No such file or directory"))]
+        let _ = host.program.must(["chmod", "000", "$root/empty"], ".", [])?
+        let without_a_sandbox = [seen(folder, true, listed([], folder)?) for folder in folders]
+        let _ = host.program.must(["chmod", "755", "$root/empty"], ".", [])?
+        assert [(one.names_that_the_app_sees, one.refusal.clone()) for one in without_a_sandbox] == [(.Some(1), .None), (.None, .Some("Permission denied")), (.None, .Some("No such file or directory"))]
+    }
+}

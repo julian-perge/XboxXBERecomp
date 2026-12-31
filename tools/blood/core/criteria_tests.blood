@@ -113,6 +113,163 @@ test "what a criterion needs must come from the visit" {
     for (judge, what) in cases { assert faults_of(with_row(row("scene.new", judge))) == ["Linux scene: scene.new needs $what, and nothing in the visit gives it"] }
 }
 
+const DISPLAY: values.Display = values.Display { at_start: [], opens_with: [], panel_picture: "panel", changes: [], saved_as: "display" }
+
+test "the display rows need the rows with their times, and give what their criteria read" {
+    let check = values.Check {
+        mode: .Scene
+        rows: [
+            row("scene.boxes", .Boxes(values.BoxRule { offset: FRAMES, smaller: FRAMES })), row("scene.rows", .PanelRows { wanted: [], never: [], within: TIME }), row("scene.label", .PanelCapLabel("a")),
+            row("scene.saved", .SettingsSaved { when: "display", lines: "a = 1" }), row("scene.picture", .PictureExists("panel")),
+        ]
+        visit: .Some(values.Visit { settings: "", switches: [], acts: [.DisplayRows(DISPLAY)] })
+    }
+    assert faults_of(check) == ["Linux scene: no row limits the time of the panel commands", "Linux scene: no row limits the time of the picture `panel`"]
+    check.visit = .None
+    assert faults_of(check) == [
+        "Linux scene: scene.boxes needs the display rows, and nothing in the visit gives it", "Linux scene: scene.rows needs the display rows, and nothing in the visit gives it",
+        "Linux scene: scene.label needs the display rows, and nothing in the visit gives it", "Linux scene: scene.saved needs the settings saved as `display`, and nothing in the visit gives it",
+        "Linux scene: scene.picture needs the picture `panel`, and nothing in the visit gives it",
+    ]
+    assert [limit.limits.clone() for limit in limits(check)] == ["frames", "frames", "seconds"]
+}
+
+test "each part of a criterion counts as a criterion of its own does" {
+    let other = values.Limit { value: 700.0, ..DRAWS }
+    let parts: Vec<values.Judge> = [.Walk("city"), .All([.Draws { picture: "room", limits: [other] }, .Later("a box")]), .Logged(values.LogLine { pattern: "a", within: .Some(TIME) })]
+    let check = with_row(row("scene.parts", .All(parts)))
+    assert faults_of(check) == ["Linux scene: the limit of 700 draws is not in the list of limits of the game", "Linux scene: scene.parts needs the walk `city`, and nothing in the visit gives it"]
+    assert not_ported(check) == ["scene.parts"]
+    assert deadline(values.Check { rows: [row("scene.quit", .All([.Quit(.Code), .Quit(.Time(TIME))]))], ..scene() }, .Quit)?.value == 10.0
+}
+
+priv fn first_start(second: str) -> values.Check {
+    let look = values.Act.Build { act: .LookAtFiles("after") }
+    values.Check {
+        mode: .FirstStart
+        rows: [
+            row("firststart.files", .Files { when: "after", facts: [] }), values.Row { starts: ["second"], ..row("firststart.fewer", .Compiles(.FewerThan("first"))) },
+            values.Row { starts: ["second"], ..row("firststart.window", .WindowShown("open")) }, row("firststart.signal", .EndedOnSignal(TIME)),
+        ]
+        visit: .Some(values.Visit { settings: "", switches: [], acts: [look, .Build(.AskToEnd)] })
+        later: [values.Visit { settings: "", switches: [], start: second.clone(), code: .OfTheStartBefore, acts: [.Build(.LookAtWindows("open"))] }]
+    }
+}
+
+test "each start gives what its own criteria read" {
+    assert faults_of(first_start("second")) == []
+    let moved = first_start("second")
+    moved.rows[2].starts = ["first"]
+    assert faults_of(moved) == ["Linux firststart: firststart.window needs the look at the windows open, and nothing in the visit gives it"]
+    moved.rows[2] = row("firststart.other", .Compiles(.AsManyAs("third")))
+    assert faults_of(moved) == ["Linux firststart: firststart.other names the start third, and no visit has it"]
+    assert faults_of(first_start("other")) == ["Linux firststart: firststart.fewer names the start second, and no visit has it", "Linux firststart: firststart.window names the start second, and no visit has it"]
+    let twice = first_start("second")
+    twice.later.push(twice.later[0].clone())
+    assert faults_of(twice) == ["Linux firststart: the start second stands twice"]
+    let without = first_start("second")
+    without.rows.pop() catch { NotFound { .. } => { assert false; return } }
+    assert faults_of(without) == ["Linux firststart: no row limits the time of the signal to end"]
+}
+
+priv fn packed(mode: values.Mode, hides: Vec<str>) -> values.Check {
+    values.Check {
+        mode
+        rows: [row("${mode.name()}.release", .All([.Released(.Release), .Released(.Unpack)])), row("${mode.name()}.hidden", .HiddenFolders(["/a", "/b"]))]
+        visit: .Some(values.Visit { settings: "", switches: [], acts: [], hides: hides.clone() })
+    }
+}
+
+test "a folder that must be hidden stands in the visit" {
+    assert faults_of(packed(.Tools, ["/a", "/b"])) == []
+    assert faults_of(packed(.Tools, ["/a"])) == ["Linux tools: tools.hidden needs the folder /b hidden from the game, and nothing in the visit gives it"]
+}
+
+test "a row about the compiler or the renderer of the app needs the look at the same moment" {
+    let acts: Vec<values.Act> = [.Build(.WatchCompilers { when: "in the build", until: values.LogLine { pattern: "ready" } }), .Build(.LookAtLibraries("in the play"))]
+    let with_rows: fn(Vec<values.Act>, str) -> values.Check = { acts, when => values.Check {
+        mode: .Tools, rows: [row("tools.compiler", .CompilerOfTheApp("in the build")), row("tools.moltenvk", .RendererOfTheApp(when.clone()))]
+        visit: .Some(values.Visit { settings: "", switches: [], acts: acts.clone() })
+    } }
+    assert faults_of(with_rows(acts, "in the play")) == []
+    assert faults_of(with_rows(acts, "later")) == ["Linux tools: tools.moltenvk needs the look at the libraries of the game later, and nothing in the visit gives it"]
+    assert faults_of(with_rows(acts[1..].to_vec(), "in the play")) == ["Linux tools: tools.compiler needs the look at the programs of the game in the build, and nothing in the visit gives it"]
+    let limited = values.LogLine { pattern: "ready", within: .Some(TIME) }
+    assert limits(with_rows([.Build(.WatchCompilers { when: "in the build", until: limited })], "")) == [TIME]
+}
+
+test "a step of the release belongs to the modes that take it" {
+    let package = packed(.Package, ["/a", "/b"])
+    package.rows.append_move([row("package.check", .Released(.ReleaseCheck)), row("package.signature", .Released(.Signature))])
+    assert faults_of(package) == []
+    let tools = packed(.Tools, ["/a", "/b"])
+    tools.rows.push(row("tools.signature", .Released(.Signature)))
+    assert faults_of(tools) == ["Linux tools: tools.signature needs the exit code of the signature of the app after the play, and nothing in the visit gives it"]
+}
+
+test "a row has a partner only in a row with the same judge and the same limit" {
+    let one = values.Check { mode: .Scene, rows: [row("scene.icon", .Icon), row("scene.quit", .All([.Quit(.Time(TIME)), .Quit(.Code)])), row("scene.cursor", .Cursor(TIME))] }
+    let same = values.Check { mode: .Display, rows: [row("display.a", .Cursor(TIME)), row("display.b", .Quit(.Code)), row("display.c", .All([.Icon, .Quit(.Time(TIME))]))] }
+    assert one.without_a_partner(same) == []
+    let looser = values.Check { rows: [row("display.a", .Cursor(values.Limit { value: TIME.value + 1.0, ..TIME })), row("display.b", .Quit(.Code)), row("display.c", .Icon)], ..same }
+    assert one.without_a_partner(looser) == ["scene.quit", "scene.cursor"]
+}
+
+test "a visit stops only by a row of its own start" {
+    let stops: fn(Vec<str>) -> Vec<str> = { rows =>
+        let check = first_start("second")
+        check.later[0].acts.push(.MustHold(rows.clone()))
+        faults_of(check)
+    }
+    assert stops(["firststart.window"]) == [] && stops([]) == ["Linux firststart: the start second stops by no row"]
+    assert stops(["firststart.files"]) == ["Linux firststart: the start second stops by firststart.files, which is no row of that start"]
+}
+
+const OPEN: values.LogLine = values.LogLine { pattern: "^open", within: .Some(TIME) }
+
+priv fn walk_after_a_build(counts: bool, held: Vec<str>) -> Vec<str> {
+    let walk = values.Act.Walk { walk: values.Walk { name: "room", counts, steps: [] } }
+    let look = values.Act.Build { act: .LookAtFiles("after") }
+    let check = values.Check {
+        mode: .Package
+        rows: [
+            row("package.stage", .StageWithoutLibrary), row("package.open", .Logged(OPEN)), row("package.files", .All([.Logged(OPEN), .Files { when: "after", facts: [] }])), row("package.pictures", .PictureExists("page")),
+            row("package.script", .LauncherScript(["pad start"])), row("package.settings", .SettingsLoaded(["a = 1"])), row("package.waits", .NotLogged { pattern: "^renderer", before: .Some("^a") }), row("package.window", .WindowShown("open")),
+            row("package.crash", .NoCrash), row("package.walk", .Walk("room")), row("package.scene", .Files { when: "in the room", facts: [] }),
+        ]
+        visit: .Some(values.Visit {
+            settings: "", switches: [], code: .Compiler, launcher_script: ["pad start"]
+            acts: [
+                .WaitForLine(OPEN), .Build(.LookAtWindows("open")), .KeepPicture { picture: "page", file: "page.png" }, look, .Pad(.Press { button: "a", time: values.Seconds { count: 0.3 } }), .MustHold(held.clone()), walk, .Build(.LookAtFiles("in the room")),
+            ]
+        })
+    }
+    faults_of(check)
+}
+
+priv fn no_look_at(id: str) -> str { "Linux package: the start first takes a counted walk and does not look first if $id holds" }
+
+test "a visit takes no counted walk before it has looked at each row that may have failed by then" {
+    let known: Vec<str> = ["package.files", "package.pictures", "package.script", "package.settings", "package.waits", "package.window"]
+    assert walk_after_a_build(true, known) == []
+    assert walk_after_a_build(true, ["package.walk"]) == [no_look_at(id) for id in known]
+    for id in known { assert walk_after_a_build(true, [one.clone() for one in known if one != id]) == [no_look_at(id)] }
+    assert walk_after_a_build(false, ["package.walk"]) == []
+}
+
+test "a mode builds the code of its game when a start gets the compiler" {
+    assert !scene().builds_the_code()
+    let later = first_start("second")
+    assert !later.builds_the_code()
+    later.visit = .Some(values.Visit { settings: "", switches: [], code: .Compiler, acts: [] })
+    assert later.builds_the_code()
+}
+
+test "a mode without a visit has starts that nothing drives" {
+    assert not_driven(scene()) == [] && not_driven(first_start("second")) == []
+    assert not_driven(values.Check { visit: .None, ..scene() }) == ["its starts"] && not_driven(values.Check { visit: .None, mode: .Build, ..scene() }) == []
+}
+
 test "a camera that does not say when the pause menu is open is a fault" {
     let number = values.GuestNumber { kind: .U32, base: 0 }
     let camera = values.Camera {

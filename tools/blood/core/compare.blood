@@ -17,6 +17,7 @@ pub struct Case {
     pub start_in: Folder = .Sdk
     pub through: Vec<str> = []
     pub systems: Vec<std.os.Os> = []
+    pub program_of_the_old_tool: Option<str> = .None
     pub old: Vec<str>
     pub new: Vec<str>
     pub runs: u64 = 1
@@ -76,6 +77,7 @@ pub struct Difference {
     pub new: str
     pub why: str
     pub one_line: bool = false
+    pub times: u64 = 1
 }
 
 @derive(Eq, std.Json)
@@ -132,6 +134,10 @@ pub fn Case.other_system(c: Case, system: std.os.Os) -> Option<str> {
     if c.systems.is_empty() || c.systems.contains(system) { .None } else { .Some("it does not run on this system") }
 }
 
+pub fn Case.without_its_program(c: Case) -> Option<str> { if c.program_of_the_old_tool is .Some(name) { .Some("$name is not installed, and the old tool needs it") } else { .None } }
+
+pub fn without_a_program(why: str, is_on_github: bool) -> core.Verdict { if is_on_github { .Fail("$why. GitHub must have it, so that the old tool runs there") } else { .NotRun(why.clone()) } }
+
 pub fn Case.needs_stand_ins(c: Case) -> bool { c.through.contains(STAND_INS) || c.new.contains(STAND_INS) }
 
 pub const STAND_INS: str = "{stand_ins}"
@@ -150,7 +156,8 @@ pub fn id(tool: Tool, case: Case) -> str { "${tool.name}.${case.name}" }
 
 pub fn criterion(tool: Tool, case: Case) -> core.Criterion {
     let other = case.other_system(std.os.target())
-    let may_skip = if other.is_some() { other } else if case.needs_game() { Option.Some(NO_GAME) } else { case.disk.reason() }
+    let program = case.without_its_program()
+    let may_skip = if other.is_some() { other } else if case.needs_game() { Option.Some(NO_GAME) } else if program.is_some() { program } else { case.disk.reason() }
     core.Criterion { id: id(tool, case), may_skip }
 }
 
@@ -198,8 +205,9 @@ priv fn differences(want: Ran, got: Ran) -> Vec<str> {
 priv fn with_line(text: str, d: Difference) -> str fails { core.Problem } {
     let lines = text.split("\n")
     let count = [line.clone() for line in lines if line == d.old].len()
-    if count != 1 { fail core.Problem { why: "the old line of a wanted difference stands $count times in ${name_of(d.part)}: `${d.old}`" } }
-    std.text.join([if line == d.old { d.new.clone() } else { line.clone() } for line in lines], "\n")
+    if count == 0 || count != d.times { fail core.Problem { why: "the old line of a wanted difference stands $count times in ${name_of(d.part)}: `${d.old}`" } }
+    let goes = d.new.is_empty()
+    std.text.join([if line == d.old { d.new.clone() } else { line.clone() } for line in lines if !(goes && line == d.old)], "\n")
 }
 
 priv fn wanted(case: Case, record: Ran) -> Vec<str> fails { core.Problem } {

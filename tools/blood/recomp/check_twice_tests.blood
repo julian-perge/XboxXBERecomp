@@ -109,32 +109,65 @@ priv fn check(checkout: str) -> (u8, str) needs { host.system.System, std.sys.Cl
 priv fn check_with(checkout: str, again: Option<str>) -> (u8, str) needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted, std.Malformed } {
     provide { std.sys.Stdio.Capture } {
         let options = Options { again: again.clone(), ..with_package(.None) }
-        let exit = exit_of(run_in(checkout, built_game(), built_game().checks.on(.here())[0], options)?)
+        let exit = exit_of(run_in(checkout, built_game(), built_game().checks.on(.here())[0], options, [])?)
         (exit, std.sys.Stdio.Capture.stdout_text()?)
     }
 }
 
 test "the record of a build that passed passes again, and without its system it cannot be judged" {
-    provide { std.sys.Host, host.system.System.Native, host.windows.Api, ABuildScript, AMadeUpProgram } {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api, ABuildScript, AMadeUpProgram } {
         let temp = std.r#test.TempDir.with_prefix("recomp-twice")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = host.files.absolute(temp.path())?
         provide { std.sys.Env.Overlay(home_in(root)?), std.sys.Stdio.Capture } {
             let evidence = "$root/evidence"
             let options = Options { evidence: .Some(evidence.clone()), ..with_package(.None) }
-            assert exit_of(run_in(checkout_in(root)?, built_game(), built_game().checks.on(.here())[0], options)?) == 0
-            assert replay(built_game(), .Build, evidence)?.exit_code() == 0
+            assert exit_of(run_in(checkout_in(root)?, built_game(), built_game().checks.on(.here())[0], options, [])?) == 0
+            assert replay(built_game(), .Build, evidence, [])?.exit_code() == 0
             assert host.files.read_text("$evidence/build.log")? == "a build\nOS: ${host.system.System.os() ?? ""}\n"
             let .Some(kept) = host.evidence.load(evidence)? else { assert false; return }
             let .Some(build) = kept.build else { assert false; return }
             host.evidence.save(evidence, core.record.Record { build: .Some(core.record.Build { ran_on: .None, ..build.clone() }), ..kept.clone() })?
-            assert replay(built_game(), .Build, evidence)?.exit_code() == 3
+            assert replay(built_game(), .Build, evidence, [])?.exit_code() == 3
+        }
+    }
+}
+
+test "a replay never enters the ledger, and the verdict on a record of another system names both systems" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api, ABuildScript, AMadeUpProgram } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-twice")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = host.files.absolute(temp.path())?
+        let checkout = checkout_in(root)?
+        let evidence = "$root/evidence"
+        provide { std.sys.Env.Overlay(home_in("$root/one")?), std.sys.Stdio.Capture } {
+            let options = Options { evidence: .Some(evidence.clone()), ..with_package(.None) }
+            assert exit_of(run_in(checkout, built_game(), built_game().checks.on(.here())[0], options, [])?) == 0
+        }
+        let (other, its_name): (values.System, str) = if values.System.here() is .Linux { (.Windows, "Windows 11 Pro 25H2") } else { (.Linux, "Ubuntu 26.04 LTS") }
+        let here = values.System.here().name()
+        provide { std.sys.Env.Overlay(home_in("$root/two")?) } {
+            provide { std.sys.Stdio.Capture } {
+                let own = replay(built_game(), .Build, evidence, [])?
+                assert own.verdict_line() == "VERDICT pass: 3 passed, 0 failed, 0 could not be judged, 0 not run" && !std.sys.Stdio.Capture.stdout_text()?.contains("record of")
+                let .Some(kept) = host.evidence.load(evidence)? else { assert false; return }
+                let .Some(build) = kept.build else { assert false; return }
+                host.evidence.save(evidence, core.record.Record { system: other, build: .Some(core.record.Build { ran_on: .Some(its_name), ..build.clone() }), ..kept.clone() })?
+                std.sys.Stdio.Capture.clear_stdout()
+                let report = replay(built_game(), .Build, evidence, [])?
+                assert std.sys.Stdio.Capture.stdout_text()?.starts_with("This is a record of ${other.name()}, judged on $here. It says nothing about MyGame on $here\n")
+                assert report.exit_code() == 0 && report.verdict_line() == "VERDICT pass: 3 passed, 0 failed, 0 could not be judged, 0 not run (a record of ${other.name()}, judged on $here)"
+            }
+            let (after_two_replays, said) = check(checkout)?
+            assert after_two_replays == 0 && builds(checkout)? == 2 && !said.contains("from the ledger")
+            let (after_a_run, said) = check(checkout)?
+            assert after_a_run == 0 && builds(checkout)? == 2 && said.contains("from the ledger")
         }
     }
 }
 
 test "a build that fails again, or that cannot be judged, withdraws the pass, and the next plain start builds" {
-    provide { std.sys.Host, host.system.System.Native, host.windows.Api, ABuildScript, AMadeUpProgram } {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api, ABuildScript, AMadeUpProgram } {
         let temp = std.r#test.TempDir.with_prefix("recomp-twice")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = host.files.absolute(temp.path())?
@@ -182,7 +215,7 @@ test "a run with a program that a variable names neither gives a pass nor takes 
 }
 
 test "check build works with out on another disk, and its pass counts there" {
-    provide { std.sys.Host, host.system.System.Native, host.windows.Api, ABuildScript, AMadeUpProgram } {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api, ABuildScript, AMadeUpProgram } {
         let temp = std.r#test.TempDir.with_prefix("recomp-twice")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = host.files.absolute(temp.path())?
@@ -198,7 +231,7 @@ test "check build works with out on another disk, and its pass counts there" {
 }
 
 test "check build refuses the variable for another program as a wrong command line, and another mode takes it" {
-    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
         let temp = std.r#test.TempDir.with_prefix("recomp-twice")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let said = ""
@@ -212,7 +245,7 @@ test "check build refuses the variable for another program as a wrong command li
 }
 
 test "a mode that passed is told from the ledger and starts nothing, until a commit changes the game" {
-    provide { std.sys.Host, host.system.System.Native, host.windows.Api, ABuildScript, AMadeUpProgram } {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api, ABuildScript, AMadeUpProgram } {
         let temp = std.r#test.TempDir.with_prefix("recomp-twice")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = host.files.absolute(temp.path())?
@@ -233,7 +266,7 @@ test "a mode that passed is told from the ledger and starts nothing, until a com
 
 layer TheFirstEndsWhenTheTurnIsFree(move checkout: str): host.system.System needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
     fn processes() -> Vec<host.system.Process> fails { core.Problem } {
-        let first = in_turn(checkout, built_game(), built_game().checks.on(.here())[0], with_package(.None)) catch {
+        let first = in_turn(checkout, built_game(), built_game().checks.on(.here())[0], with_package(.None), []) catch {
             core.Problem { why } => fail core.Problem { why: why.clone() }
             core.run.Interrupted { .. } => fail core.Problem { why: "the first start got a signal" }
         }
@@ -244,7 +277,7 @@ layer TheFirstEndsWhenTheTurnIsFree(move checkout: str): host.system.System need
 }
 
 test "of two starts at once, the second waits and then takes the pass of the first" {
-    provide { std.sys.Host, host.system.System.Native, host.windows.Api, ABuildScript, AMadeUpProgram } {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api, ABuildScript, AMadeUpProgram } {
         let temp = std.r#test.TempDir.with_prefix("recomp-twice")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = host.files.absolute(temp.path())?

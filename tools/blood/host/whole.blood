@@ -1,0 +1,91 @@
+namespace host.whole
+
+/// A copy that no link leads out of, so nothing that writes into it reaches the source or a folder beside it.
+pub fn copy(from_path: str, to_path: str) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    let source = host.files.absolute(from_path)?
+    if host.files.is_folder(source)? { Walked.refuse_circles(mut Walked {}, source, source)? }
+    copy_below(source, to_path)?
+    refuse_links_that_lead_out(to_path, [])?
+}
+
+/// Each link below the folder ends below it. The names in `except` are links of the folder itself that may lead anywhere.
+pub fn refuse_links_that_lead_out(folder: str, except: Vec<str>) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    if host.files.is_folder(folder)? { stays_below(folder, host.files.absolute(folder)?, except)? }
+}
+
+priv fn stays_below(folder: str, root: str, except: Vec<str>) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    for name in host.files.names(folder)? {
+        let path = std.path.join(folder, name)
+        if except.contains(name) { continue }
+        if host.system.System.is_link(path)? {
+            let end = behind(path)?
+            if !is_in(end, root) { fail core.Problem { why: "$path is a link that leads out of $root, to $end" } }
+        } else if host.files.is_folder(path)? {
+            stays_below(path, root, [])?
+        }
+    }
+}
+
+priv fn is_in(path: str, folder: str) -> bool { path == folder || path.starts_with("$folder/") }
+
+priv fn behind(link: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    if !host.files.is_there(link)? { fail core.Problem { why: "$link is a link that leads to nothing" } }
+    host.files.absolute(link)?
+}
+
+priv struct Walked { priv open: Vec<str> = [], priv done: Set<str> = Set.new() }
+
+/// Who follows the links of the folder comes to an end.
+priv fn Walked.refuse_circles(mut w: Walked, folder: str, through: str) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    if w.done.contains(folder) { return }
+    for one in w.open { if is_in(one, folder) { fail core.Problem { why: "$through leads back to $folder, so a copy of it has no end" } } }
+    w.open.push(folder.clone())
+    for name in host.files.names(folder)? {
+        let inner = std.path.join(folder, name)
+        let end = if host.system.System.is_link(inner)? { behind(inner)? } else { inner.clone() }
+        if host.files.is_folder(end)? { w.refuse_circles(end, inner)? }
+    }
+    w.open.truncate(w.open.len() - 1)
+    let _ = w.done.insert(folder.clone())
+}
+
+priv fn copy_below(source: str, to: str) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    if !(std.os.target() is .MacOs) { copy_each(source, to)?; return }
+    host.system.System.clone(source, to)?
+    let to_root = host.files.absolute(to)?
+    while bring_home(Roots { from: source.clone(), to: to_root.clone() }, source, to)? {}
+}
+
+priv fn copy_each(source: str, to: str) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    if !host.files.is_folder(source)? { host.files.copy_with_time(source, to)?; return }
+    host.files.make_folder(to)?
+    for name in host.files.names(source)? {
+        let (inner, target) = (std.path.join(source, name), std.path.join(to, name))
+        copy_each(if host.system.System.is_link(inner)? { behind(inner)? } else { inner.clone() }, target)?
+    }
+}
+
+priv struct Roots { from: str, to: str }
+
+/// The signature of an app holds its links, so a link of the copy stays when it ends at the copy of what the link of the source means.
+priv fn Roots.is_the_same(r: Roots, link: str, copied: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    let meant = behind(link)?
+    is_in(meant, r.from) && host.files.is_there(copied)? && host.files.absolute(copied)? == "${r.to}${meant[r.from.len()..]}"
+}
+
+/// One link that turns into what it leads to can change where another one ends, so the caller looks again until nothing changes.
+priv fn bring_home(roots: Roots, source: str, to: str) -> bool needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    if !host.files.is_folder(source)? { return false }
+    let changed = false
+    for name in host.files.names(source)? {
+        let (inner, target) = (std.path.join(source, name), std.path.join(to, name))
+        if !host.system.System.is_link(inner)? {
+            if bring_home(roots, inner, target)? { changed = true }
+        } else if host.system.System.is_link(target)? && !roots.is_the_same(inner, target)? {
+            host.system.System.remove_link(target)?
+            copy_below(behind(inner)?, target)?
+            changed = true
+        }
+    }
+    changed
+}

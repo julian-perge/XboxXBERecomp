@@ -76,8 +76,20 @@ test "the line ends of a written text count, but for the ones that Python writes
     assert as_written_elsewhere(.NewBlood, .Windows, "a\r\nb\n") == "a\r\nb\n"
 }
 
+test "a missing program of the old tool is named before a case starts, and only GitHub fails without it" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Test, std.sys.Process.Test, std.sys.Net.Live, std.tasks.Tasks.Deterministic } {
+        let tool = recomp.cases.release_bustinout()
+        let packed = [case.clone() for case in tool.cases if case.program_of_the_old_tool == .Some("7z")]
+        assert packed.len() == recomp.cases.PACKED_WITH_7Z.len()
+        let case = core.compare.Case { systems: [], ..packed[0].clone() }
+        assert verdict(tool, case, in_sdk(), false)? == .NotRun("7z is not installed, and the old tool needs it")
+        let on_github = provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("GITHUB_ACTIONS", "true")?) } { verdict(tool, case, in_sdk(), false)? }
+        assert on_github is .Fail(_)
+    }
+}
+
 test "a commit that cannot be fetched fails each case of its tool, and the report ends with the verdict" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test, NoFetch, std.sys.Net.Live, std.tasks.Tasks.Deterministic, host.windows.Api, host.system.System.Native } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Process.Test, NoFetch, std.sys.Net.Live, std.tasks.Tasks.Deterministic, host.macos.Api, host.windows.Api, host.system.System.Native } {
         host.files.write("xdk/5849/signatures.toml", "")?
         let report = run(Options { tool: .Some("stand_in_xbe"), case: .None, record: false, time: false })?
         let text = report.text()
