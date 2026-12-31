@@ -73,9 +73,7 @@ priv fn unit_outcomes(json: str, exit: u64) -> core.mutations.Run fails { std.js
     while choices.next_elem()? is .Some(choice) {
         let refusal = choice.field("refusal")?.as_str()?
         if !refusal.is_empty() { return .DoesNotCompile(first_line(refusal)) }
-        let seen = choice.field("observation")?
-        let word = if seen.field("stop")?.as_str()? == "Complete" { "PASS" } else { "FAIL" }
-        outcomes.push(core.Outcome { criterion: choice.field("name")?.as_str()?, word, text: seen.field("detail")?.as_str()?.replace("\n", " ") })
+        outcomes.push(outcome(choice)?)
     }
     let all_pass = ![outcome.word == "PASS" for outcome in outcomes].contains(false)
     if all_pass != (exit == 0) { return .NoReport("blood test ended with $exit, and its tests say another thing") }
@@ -89,18 +87,26 @@ priv fn unit_tests(names: Vec<str>, copy: Copy, built: str) -> core.mutations.Ru
     let quick = blood_test("vm", names, copy, built)?
     let refused = refused_by_the_vm(quick.stdout) catch { std.json.Bad { .. } => [] }
     if refused.is_empty() { return outcomes_of(quick) }
-    let others = [name.clone() for name in names if !refused.contains(name)]
     let native = outcomes_of(blood_test("native", refused, copy, built)?)
-    if others.is_empty() { return native }
-    match (outcomes_of(blood_test("vm", others, copy, built)?), native) {
-        (.Ended(a), .Ended(b)) => {
-            let all = a.clone()
-            all.append_cloned(b)
-            .Ended(all)
-        }
-        (.Ended(_), failed) => failed.clone(),
-        (failed, _) => failed.clone(),
+    with_native(quick.stdout, refused, native) catch { std.json.Bad { .. } => .NoReport("blood test gives no JSON: ${first_line(quick.stderr)}") }
+}
+
+/// The other tests keep the outcome of their one run in the VM. Beside builds a second run there can take too long.
+priv fn with_native(json: str, refused: Vec<str>, native: core.mutations.Run) -> core.mutations.Run fails { std.json.Bad } {
+    let .Ended(outcomes) = native else { return native.clone() }
+    let all: Vec<core.Outcome> = []
+    let choices = std.json.Cursor.new(json).field("choices")?
+    while choices.next_elem()? is .Some(choice) {
+        if !refused.contains(choice.field("name")?.as_str()?) { all.push(outcome(choice)?) }
     }
+    all.append_cloned(outcomes)
+    .Ended(all)
+}
+
+priv fn outcome(choice: std.json.Cursor) -> core.Outcome fails { std.json.Bad } {
+    let seen = choice.field("observation")?
+    let word = if seen.field("stop")?.as_str()? == "Complete" { "PASS" } else { "FAIL" }
+    core.Outcome { criterion: choice.field("name")?.as_str()?, word, text: seen.field("detail")?.as_str()?.replace("\n", " ") }
 }
 
 priv fn refused_by_the_vm(json: str) -> Vec<str> fails { std.json.Bad } {
