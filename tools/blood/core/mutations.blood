@@ -156,19 +156,31 @@ pub fn Mutation.runs(m: Mutation, command: str) -> bool { if m.check is .Command
 
 pub fn Mutation.checks_row(m: Mutation, row: str) -> bool { m.runs("test") && m.criterion() == row }
 
-/// Faults that share the run without a fault, so they stay in one part, and the seconds that they add to it.
-pub struct Block { pub faults: Vec<Mutation>, pub seconds: u64 }
+/// The build of a test, which each part makes once for all its faults of that test.
+pub struct Build { pub name: str, pub seconds: u64 }
 
-/// The longest block goes first, each into the part that has the least to do.
+/// Faults that share the run without a fault, so they stay in one part, and the seconds that they add to it.
+pub struct Block { pub faults: Vec<Mutation>, pub seconds: u64, pub build: Option<Build> = .None }
+
+priv struct Load { seconds: u64 = 0, builds: Vec<str> = [] }
+
+priv fn Load.with(l: Load, block: Block) -> u64 {
+    let build = if block.build is .Some(build) && !l.builds.contains(build.name) { build.seconds } else { 0 }
+    l.seconds + block.seconds + build
+}
+
+/// The longest block goes first, each into the part that ends first with it. A part that has its build already pays nothing for it.
 pub fn share(part: core.part.Part, blocks: Vec<Block>) -> Vec<Mutation> {
     let sorted = blocks.clone()
-    sorted.sort_by() { (a: Block, b: Block) -> std.Ordering => if a.seconds == b.seconds { a.faults[0].name.cmp(b.faults[0].name) } else { b.seconds.cmp(a.seconds) } }
-    let seconds: Vec<u64> = Vec.filled(part.count(), 0)
+    let none = Load {}
+    sorted.sort_by() { (a: Block, b: Block) -> std.Ordering => if none.with(a) == none.with(b) { a.faults[0].name.cmp(b.faults[0].name) } else { none.with(b).cmp(none.with(a)) } }
+    let loads: Vec<Load> = Vec.filled(part.count(), Load {})
     let out: Vec<Mutation> = []
     for block in sorted {
         let least: u64 = 0
-        for i in 1..seconds.len() { if seconds[i] < seconds[least] { least = i } }
-        seconds[least] += block.seconds
+        for i in 1..loads.len() { if loads[i].with(block) < loads[least].with(block) { least = i } }
+        loads[least].seconds = loads[least].with(block)
+        if block.build is .Some(build) { loads[least].builds.push(build.name.clone()) }
         if part.holds(least) { out.append_cloned(block.faults) }
     }
     out

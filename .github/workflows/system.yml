@@ -5,6 +5,10 @@ on:
       runner:
         required: true
         type: string
+      game-parts:
+        description: The jobs of each game, as a list of the values of `part` in the action build-game.
+        required: true
+        type: string
       test-parts:
         description: The jobs of `recomp test`, as a list of the numbers from 1 on.
         required: true
@@ -17,11 +21,12 @@ permissions:
   contents: read
 jobs:
   game:
-    name: ${{ matrix.game }}
+    name: ${{ matrix.game }} ${{ matrix.part }}
     strategy:
       fail-fast: false
       matrix:
         game: [bustinout-recomp, urbz-recomp, templates/game]
+        part: ${{ fromJSON(inputs.game-parts) }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 25
     steps:
@@ -39,6 +44,7 @@ jobs:
       - uses: ./sdk/.github/actions/build-game
         with:
           changes-in: sdk
+          part: ${{ matrix.part }}
   tests:
     name: tests ${{ matrix.part }}
     strategy:
@@ -57,8 +63,8 @@ jobs:
       - uses: ./.github/actions/blood
       - uses: ./.github/actions/compilers
       - run: blood --frozen run recomp.main -- test --part ${{ matrix.part }}/${{ strategy.job-total }}
-  compare:
-    name: compare
+  checks:
+    name: checks
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 25
     steps:
@@ -77,6 +83,19 @@ jobs:
       - run: blood --frozen run recomp.main -- rules
       - run: blood --frozen run recomp.main -- facts --check
       - run: blood --frozen run recomp.main -- pins
+  compare:
+    name: compare
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - uses: ./.github/actions/blood
+      - uses: ./.github/actions/compilers
       - run: blood --frozen run recomp.main -- compare
   mutations:
     name: mutations ${{ matrix.part }}

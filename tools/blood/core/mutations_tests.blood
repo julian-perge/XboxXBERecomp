@@ -161,6 +161,21 @@ test "the parts of any number of faults together hold each fault once, and no pa
     }
 }
 
+priv fn visit_block(m: Mutation, seconds: u64) -> Block { Block { faults: [m.clone()], seconds, build: .Some(Build { name: "visit", seconds: 50 }) } }
+
+priv fn names_in(part: str, blocks: Vec<Block>) -> Vec<str> fails { core.Problem } { [m.name.clone() for m in share(core.part.Part.parse(part)?, blocks)] }
+
+test "a part that has the build of a test takes the next case of it, until another part ends earlier even with that build" {
+    let all = numbered(6)?
+    let of_another_test = Block { faults: [all[5].clone()], seconds: 100 }
+    let blocks: Vec<Block> = [of_another_test, visit_block(all[0], 10), visit_block(all[1], 9), visit_block(all[2], 8), visit_block(all[3], 7)]
+    assert names_in("1/2", blocks)? == ["fault-5"] && names_in("2/2", blocks)? == ["fault-0", "fault-1", "fault-2", "fault-3"]
+    blocks.push(visit_block(all[4], 49))
+    assert names_in("1/2", blocks)? == ["fault-5"] && names_in("2/2", blocks)? == ["fault-4", "fault-0", "fault-1", "fault-2", "fault-3"]
+    blocks[0].seconds = 60
+    assert names_in("1/2", blocks)? == ["fault-4", "fault-1", "fault-2", "fault-3"] && names_in("2/2", blocks)? == ["fault-0", "fault-5"]
+}
+
 test "a check that needs another system is not run, and one that must run here fails when it does not" {
     let clean = report(["NOT RUN Game rules.calls: needs Windows"])
     assert mutation()?.not_run(clean, false) == .Some(.NotRun("needs Windows"))

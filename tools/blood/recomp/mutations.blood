@@ -377,10 +377,10 @@ priv fn build_row(sdk: str, row: live.Test, case: Option<str>) -> Option<core.Pr
 }
 
 /// `elsewhere` has the reason of each test and case that does not run on the asked system.
-pub struct Systems { priv of_rows: Map<str, Vec<std.os.Os>>, priv of_cases: Map<str, Vec<std.os.Os>>, priv rows_elsewhere: Map<str, str>, priv cases_elsewhere: Map<str, str> }
+pub struct Systems { priv here: std.os.Os, priv shares_with_github: bool, priv of_rows: Map<str, Vec<std.os.Os>>, priv of_cases: Map<str, Vec<std.os.Os>>, priv rows_elsewhere: Map<str, str>, priv cases_elsewhere: Map<str, str> }
 
 pub fn Systems.known(here: std.os.Os) -> Systems {
-    let out = Systems { of_rows: Map.new(), of_cases: Map.new(), rows_elsewhere: Map.new(), cases_elsewhere: Map.new() }
+    let out = Systems { here, shares_with_github: false, of_rows: Map.new(), of_cases: Map.new(), rows_elsewhere: Map.new(), cases_elsewhere: Map.new() }
     for row in live.table() {
         out.of_rows.insert(row.name.clone(), row.runs_on())
         if row.why_not_on(here) is .Some(why) { out.rows_elsewhere.insert(row.name.clone(), why) }
@@ -395,29 +395,51 @@ pub fn Systems.known(here: std.os.Os) -> Systems {
     out
 }
 
+/// The parts of GitHub, where one system is enough for a fault whose check cannot see the system.
+pub fn Systems.on_github(here: std.os.Os) -> Systems { Systems { shares_with_github: true, ..Systems.known(here) } }
+
+const PLANTS_THE_PURE_ONES: std.os.Os = .Linux
+const PURE: str = "tools/blood/core/"
+const CORE_THAT_SEES_THE_SYSTEM: Vec<str> = ["compare", "docs", "old_evidence"]
+
+/// The package `core` has no capability, so its unit tests give the same on every system. Three of its files ask for the name of the system or join paths in its way.
+priv fn sees_no_system(m: core.mutations.Mutation) -> bool {
+    let .UnitTest(name) = m.check else { return false }
+    if !name.starts_with("core.") || !m.file.starts_with(PURE) { return false }
+    ![name.starts_with("core.$module.") || m.file == "$PURE$module.blood" for module in CORE_THAT_SEES_THE_SYSTEM].contains(true)
+}
+
 pub fn Systems.elsewhere(s: Systems, m: core.mutations.Mutation) -> Option<str> {
+    if s.shares_with_github && s.here != PLANTS_THE_PURE_ONES && sees_no_system(m) { return .Some("its check cannot see the system, so ${live.name_of(PLANTS_THE_PURE_ONES)} plants it") }
     if m.runs("test") { s.rows_elsewhere.lookup(m.criterion()) } else if m.runs("compare") { s.cases_elsewhere.lookup(m.criterion()) } else { .None }
 }
 
 priv fn that_start(mutations: Vec<core.mutations.Mutation>, systems: Systems) -> Vec<core.mutations.Mutation> { [m.clone() for m in mutations if systems.elsewhere(m).is_none()] }
 
 const PROCESSORS_ON_GITHUB: u64 = 4
-const SECONDS_OF_A_BUILD: u64 = 10
-const SECONDS_OF_A_UNIT_TEST: u64 = 5
+
+/// Seconds of one processor of GitHub for one fault, measured there in the run 53021645794.
+@derive(Copy)
+priv struct Costs { build: u64, compare: u64, unit_test: u64, unit_test_of_core: u64 }
+
+priv fn costs_on(system: std.os.Os) -> Costs {
+    if system is .Windows { Costs { build: 25, compare: 33, unit_test: 20, unit_test_of_core: 8 } } else { Costs { build: 25, compare: 20, unit_test: 7, unit_test_of_core: 3 } }
+}
 
 priv fn blocks(mutations: Vec<core.mutations.Mutation>, systems: Systems) -> Vec<core.mutations.Block> {
     let out: Vec<core.mutations.Block> = []
+    let costs = costs_on(systems.here)
     for row in live.table() {
         for case in cases_of(row, mutations) {
             let faults = [m.clone() for m in mutations if m.checks_row(row.name) && m.case == case]
             let runs = row.seconds_of(case) * (faults.len() + 1) * if row.turn is .Alone(_) { PROCESSORS_ON_GITHUB } else { 1 }
-            let seconds = if systems.elsewhere(faults[0]).is_some() { 0 } else { faults.len() * SECONDS_OF_A_BUILD + runs }
-            out.push(core.mutations.Block { faults, seconds })
+            if systems.elsewhere(faults[0]).is_some() { out.push(core.mutations.Block { faults, seconds: 0 }); continue }
+            out.push(core.mutations.Block { faults, seconds: faults.len() * costs.build + runs, build: .Some(core.mutations.Build { name: row.name.clone(), seconds: row.build_seconds }) })
         }
     }
     for m in mutations {
         if m.runs("test") { continue }
-        let seconds = if systems.elsewhere(m).is_some() { 0 } else if m.check is .UnitTest(_) { SECONDS_OF_A_UNIT_TEST } else { SECONDS_OF_A_BUILD }
+        let seconds = if systems.elsewhere(m).is_some() { 0 } else if m.check is .UnitTest(name) { if name.starts_with("core.") { costs.unit_test_of_core } else { costs.unit_test } } else { costs.compare }
         out.push(core.mutations.Block { faults: [m.clone()], seconds })
     }
     out
@@ -450,7 +472,7 @@ priv fn prepare(w: Workspace, old_tools: Vec<str>, is_the_store: bool) -> Option
 pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
     let sdk = host.sdk.folder()?
     let all = read_all(sdk)?
-    let systems = Systems.known(std.os.target())
+    let systems = if options.part.is_some() { Systems.on_github(std.os.target()) } else { Systems.known(std.os.target()) }
     let mutations = chosen(options, all, systems)?
     let here = that_start(mutations, systems)
     let vars = std.sys.Env.snapshot()

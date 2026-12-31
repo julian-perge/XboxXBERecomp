@@ -29,6 +29,31 @@ test "nothing is built for a fault whose test or case does not run on this syste
     }
 }
 
+const ASKS_FOR_THE_SYSTEM: Vec<str> = ["std.os.", "System.here(", "std.path.join(", "std.path.parent(", "std.path.normalize(", "std.path.is_under("]
+
+test "a fault of core has one system on GitHub, because core has no capability, and each file of it that asks for the system is named" {
+    provide { std.sys.Host } {
+        let sdk = host.sdk.folder()?
+        assert host.files.read_text("$sdk/${PURE}package.blood")?.contains("    caps: []\n")
+        let asking: Vec<str> = []
+        for file in host.files.below("$sdk/$PURE")? {
+            let text = host.files.read_text("$sdk/$PURE$file")?
+            let module = file.replace("_tests.blood", "").replace(".blood", "")
+            let uses_one = [text.contains("core.$other.") for other in CORE_THAT_SEES_THE_SYSTEM if other != module].contains(true)
+            let calls_the_system = [text.replace("std.os.Os", "").contains(word) for word in ASKS_FOR_THE_SYSTEM].contains(true)
+            if (uses_one || calls_the_system) && !asking.contains(module) { asking.push(module) }
+        }
+        asking.sort()
+        assert asking == CORE_THAT_SEES_THE_SYSTEM
+        let all = read_all(sdk)?
+        let (on_windows, on_linux, alone) = (Systems.on_github(.Windows), Systems.on_github(.Linux), Systems.known(.Windows))
+        let pure = [m.clone() for m in all if sees_no_system(m)]
+        assert pure.len() > 100 && pure.len() < all.len() / 2
+        for m in pure { assert on_windows.elsewhere(m).is_some() && on_linux.elsewhere(m).is_none() && alone.elsewhere(m).is_none() }
+        for m in all { if !sees_no_system(m) { assert on_windows.elsewhere(m) == alone.elsewhere(m) } }
+    }
+}
+
 test "the faults of one case stay together, and those of two cases of a test can go into two parts" {
     provide { std.sys.Host } {
         let all = read_all(host.sdk.folder()?)?

@@ -6,6 +6,11 @@ inputs:
   changes-in:
     description: The checkout whose pull request this is. One that changes only documents skips the build.
     default: .
+  part:
+    description: >-
+      `build` builds the game and starts it, `tools` runs the tests of the tools with the values of the game, and `all`
+      does both. Two jobs of the SDK share a game on Windows.
+    default: all
 runs:
   using: composite
   steps:
@@ -14,10 +19,10 @@ runs:
       run: sdk/.github/docs_only.sh "${{ inputs.changes-in }}" | tee -a "$GITHUB_OUTPUT"
     # A game that does not call build.bat of the SDK yet prefers this LLVM 20 to the clang of Visual Studio, whose C++
     # library needs Clang 22: https://github.com/julian-perge/XboxXBERecomp/issues/204
-    - if: steps.changes.outputs.docs_only != 'true' && runner.os == 'Windows'
+    - if: steps.changes.outputs.docs_only != 'true' && inputs.part != 'tools' && runner.os == 'Windows'
       shell: pwsh
       run: if (Select-String -Quiet -SimpleMatch "%ProgramFiles%\LLVM" build.bat) { Rename-Item "$env:ProgramFiles\LLVM" LLVM-unused }
-    - if: steps.changes.outputs.docs_only != 'true' && runner.os == 'Linux'
+    - if: steps.changes.outputs.docs_only != 'true' && inputs.part != 'tools' && runner.os == 'Linux'
       shell: bash
       run: >-
         sudo apt-get update && sudo apt-get install --yes --no-install-recommends clang lld ninja-build zstd
@@ -41,14 +46,14 @@ runs:
       run: blood --frozen run recomp.main -- xbe stand-in ..
     # A failed build starts once more and goes on where it stopped, because one failed download of a
     # dependency fails the configure step: https://github.com/julian-perge/bustinout-recomp/issues/187
-    - if: steps.changes.outputs.docs_only != 'true' && runner.os == 'Windows'
+    - if: steps.changes.outputs.docs_only != 'true' && inputs.part != 'tools' && runner.os == 'Windows'
       shell: cmd
       run: call .\build.bat || call .\build.bat
-    - if: steps.changes.outputs.docs_only != 'true' && runner.os != 'Windows'
+    - if: steps.changes.outputs.docs_only != 'true' && inputs.part != 'tools' && runner.os != 'Windows'
       shell: bash
       run: bash build.sh || bash build.sh
     # In a pull request of the SDK the game is another repository, whose lock can lack a package of this SDK.
-    - if: steps.changes.outputs.docs_only != 'true'
+    - if: steps.changes.outputs.docs_only != 'true' && inputs.part != 'build'
       shell: bash
       run: |
         if [ "${{ inputs.changes-in }}" = sdk ]; then
@@ -62,7 +67,7 @@ runs:
           blood --frozen run recomp.main -- rules
         fi
     # The starts end before the program runs any code of the XBE.
-    - if: steps.changes.outputs.docs_only != 'true'
+    - if: steps.changes.outputs.docs_only != 'true' && inputs.part != 'tools'
       shell: bash
       run: |
         name=$(sed -n 's/^GAME_EXE="\(.*\)"$/\1/p' build.sh)
