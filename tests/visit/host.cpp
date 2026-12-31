@@ -346,7 +346,7 @@ std::string Report(const Pad& pad) {
 void VirtualPad(const std::string file) {
     Log("input: virtual pad attached, states come from " + (fs::current_path() / file).string());
     Log("input: controller 1 plugged in: XBE virtual pad");
-    std::string taken, reported;
+    std::string taken, reported, missed;
     for (int packet = 1;; std::this_thread::sleep_for(std::chrono::milliseconds(10))) {
         std::ifstream in(file);
         std::string line;
@@ -359,6 +359,10 @@ void VirtualPad(const std::string file) {
             if (key == "buttons") pad.buttons = value;
             for (auto& [name, axis] : std::initializer_list<std::pair<const char*, int&>>{{"lx", pad.lx}, {"ly", pad.ly}, {"rx", pad.rx}, {"ry", pad.ry}, {"lt", pad.lt}, {"rt", pad.rt}})
                 if (key == name) axis = std::stoi(value);
+        }
+        if (g_fault == "misses-the-first-start" && g_scene == 1 && pad.buttons == "start" && (missed.empty() || missed == line)) {
+            missed = line;
+            continue;
         }
         if (line != taken) {
             Log("input: virtual pad " + line);
@@ -436,6 +440,7 @@ void BuildTheMissingCode(const std::string& program) {
     for (const auto& [name, text] : code.wanted)
         if (!fs::exists(code.work / name) || TextOf(code.work / name) != text) jobs.push_back(name);
     Log("Game code: compiling " + std::to_string(jobs.size()) + " files, 1 at a time");
+    if (g_fault == "fails-in-the-header-build" && jobs.size() > 1 && fs::exists(code.Library())) _exit(7);
     for (size_t done = 0; done < jobs.size(); done++) {
         const fs::path object = fs::absolute(code.work / jobs[done]), text = fs::absolute(code.work / "source.txt");
         fs::remove(object);
@@ -449,7 +454,7 @@ void BuildTheMissingCode(const std::string& program) {
             Leave(0);
         }
         Log("Game code: compiled " + std::to_string(done + 1) + " of " + std::to_string(jobs.size()) + " files");
-        if (done == jobs.size() / 2) WritePage("compiling_half");
+        if (done == jobs.size() / 2 && g_fault != "writes-no-progress-picture") WritePage("compiling_half");
     }
     Log("Game code: linking");
     std::ofstream(code.Library()) << "a library";
@@ -460,6 +465,8 @@ void BuildTheMissingCode(const std::string& program) {
         return;
     }
     Log("Game code: ready, the window asks whether to start the game");
+    g_builds = false;
+    if (g_fault == "starts-without-a") Log("Vulkan device: made-up, Vulkan 1.3");
     while (!g_a_pressed) std::this_thread::sleep_for(std::chrono::milliseconds(5));
     g_presses = 1;
 }
@@ -496,6 +503,10 @@ int BuildTheCode(const std::string& program, const std::string& game) {
 
 int main(int count, char** words) {
     if (count == 4 && std::string(words[1]) == "until") return RunUntilTheLogSays(words[2], words[3]);
+    if (count >= 2 && std::string(words[1]) == "sleeps") {
+        std::this_thread::sleep_for(std::chrono::seconds(3));
+        return 0;
+    }
     if (const char* fault = std::getenv("STAND_IN_FAULT")) g_fault = fault;
     const std::string kGame = "--game=";
     if (count == 3 && std::string(words[1]) == "--prepare" && std::string(words[2]).rfind(kGame, 0) == 0) return BuildTheCode(words[0], words[2] + kGame.size());
@@ -522,6 +533,7 @@ int main(int count, char** words) {
         fs::remove(std::string(words[0]) + kLibrary);
     }
     Log("Vulkan device: made-up, Vulkan 1.3");
+    if (g_fault == "compiles-in-play") popen(("exec '" + std::string(words[0]) + "' sleeps").c_str(), "w");
     std::string panel;
     for (const char* name : {"SIMSBO_PANEL", "URBZ_PANEL"})
         if (const char* file = std::getenv(name)) panel = file;

@@ -93,6 +93,53 @@ test "the virtual pad alone opens the menu" {
     assert judged(.Opens { button: "start", state: "menu", from: "other", presses: limit(2.0, .AtMost) }, START, after_the_mark(menu)) == "absent: mark `other`"
 }
 
+test "a neutral report has its own time, and one that was there already needs none" {
+    let slow = "$START$A${RELEASED.replace("[ 3.1]", "[ 8.1]")}${UP.replace("[ 4.0]", "[ 9.0]").replace("[ 4.2]", "[ 9.2]")}"
+    assert states(slow) == "FAIL 1 faults in 2 states of the pad: the slowest state took 5.10 s (at most 5 s)"
+    assert states(slow.replace("[ 8.1]", "[ 8.0]")) == "PASS 2 states reached the report, each behind a neutral one, the slowest after 5.00 s (at most 5 s)"
+    assert states("$START$A$RELEASED$UP".replace("[ 1.0]", "[ 7.0]").replace("[ 0.9]", "[ 0.6]")).starts_with("PASS ")
+}
+
+priv fn sent_state(seq: u64, buttons: Vec<str>, at: f64, taken_after: Option<f64>) -> core.record.PadSent { core.record.PadSent { seq, buttons: buttons.clone(), at, log_line: at.to_u64(), taken_after } }
+
+test "each state is taken in time" {
+    let taken: fn(Vec<core.record.PadSent>) -> str = { sent => judged(.Taken(limit(5.0, .AtMost)), START, core.record.Start { sent: .Some(sent.clone()), ..core.record.Start.with_nothing("first") }) }
+    assert taken([sent_state(1, [], 1.0, .Some(0.1)), sent_state(2, ["a"], 2.0, .Some(5.0))]) == "PASS 2 states taken, the slowest after 5.00 s (at most 5 s)"
+    assert taken([sent_state(1, [], 1.0, .Some(5.1))]) == "FAIL the game took a state only after 5.10 s (at most 5 s)" && taken([sent_state(1, [], 1.0, .Some(0.1)), sent_state(2, ["a"], 2.0, .None)]) == "FAIL the game did not take the state 2 (a)"
+    assert taken([]) == "FAIL the check sent no state"
+    assert judged(.Taken(limit(5.0, .AtMost)), START, core.record.Start.with_nothing("first")) == "absent: the states that the check wrote for the virtual pad"
+}
+
+priv fn picture(name: str, at: f64) -> core.record.Picture {
+    core.record.Picture { name: name.clone(), file: "", taken_as: .Capture, draws: .None, draw_count: .Some(20), shown: .None, looked: .Some(core.record.Look { at, log_line: at.to_u64() }) }
+}
+
+const LOOKS: Vec<str> = ["after 1 s", "after 9 s"]
+
+priv fn with_looks(sent: Vec<core.record.PadSent>) -> core.record.Start {
+    core.record.Start { sent: .Some(sent.clone()), pictures: [picture("title", 10.0), picture(LOOKS[0], 18.0), picture(LOOKS[1], 26.0)], ..core.record.Start.with_nothing("first") }
+}
+
+test "a look proves how long the check waited for it" {
+    let after: fn(f64) -> str = { seconds => judged(.LookedAfter { picture: "after 1 s", from: "title", time: limit(seconds, .AtLeast) }, START, with_looks([])) }
+    assert after(8.0) == "PASS 8.00 s (at least 8 s)" && after(8.1) == "FAIL the look at `after 1 s` came 8.00 s (at least 8.10 s) after `title`"
+    let without = with_looks([])
+    without.pictures[1].looked = .None
+    assert judged(.LookedAfter { picture: "after 1 s", from: "title", time: limit(8.0, .AtLeast) }, START, without) == "absent: the time of the look at the picture `after 1 s`"
+}
+
+test "START counts only when the check pressed it after both looks and the game took it in time" {
+    let quiet = std.text.join(["[ $second.0] a line\n" for second in 1..=26], "")
+    let press = "[ 27.0] input: virtual pad seq=9 buttons=start lx=0 ly=0 rx=0 ry=0 lt=0 rt=0\n"
+    let pressed: fn(str, Vec<core.record.PadSent>) -> str = { text, sent => judged(.PressedAfter { button: "start", pictures: LOOKS, within: limit(5.0, .AtMost) }, text, with_looks(sent)) }
+    assert pressed("$quiet$press", [sent_state(9, ["start"], 27.0, .Some(0.1))]) == "PASS start taken after 0.10 s (at most 5 s)"
+    assert pressed("$quiet$press", [sent_state(8, ["start"], 27.0, .None), sent_state(9, ["start"], 35.0, .Some(0.1))]) == "PASS start taken after 0.10 s (at most 5 s), at try 2: the game did not take the ones before"
+    assert pressed("$press$quiet", [sent_state(9, ["start"], 27.0, .Some(0.1))]) == "FAIL the game took start before the check had looked at after 1 s and after 9 s"
+    assert pressed("$quiet$press", [sent_state(9, ["start"], 20.0, .Some(0.1))]) == "FAIL the check pressed start before it had looked at after 1 s and after 9 s"
+    assert pressed(quiet, [sent_state(9, ["start"], 27.0, .None)]) == "FAIL the game took none of 1 presses of start (at most 5 s)" && pressed("$quiet$press", [sent_state(9, ["start"], 27.0, .Some(5.1))]).starts_with("FAIL the game took none ")
+    assert pressed(quiet, [sent_state(9, ["start"], 27.0, .Some(0.1))]).starts_with("FAIL ") && pressed(quiet, []).starts_with("FAIL the game took none of 0 ")
+}
+
 test "a button of another port spoils the test, and a report from before the mark does not" {
     let other: fn(str) -> str = { text => judged(.NoOtherButton("test"), text, after_the_mark([])) }
     let mine = report("6.0", 0, PRESSED_A)
