@@ -2,7 +2,6 @@
 /// of the runtime with a stand-in for the build of the game code, so it needs no game. The discs are made here.
 namespace live.own.setup
 
-const SECTOR: u64 = 2048
 const READY: str = "progress 1.000 Ready to play"
 const CHOOSE: str = "Choose the Xbox disc of Test Game."
 
@@ -12,40 +11,9 @@ priv fn game() -> Vec<u8> { xbe("Test Game") }
 
 priv fn other_release() -> Vec<u8> { xbe("Test Game, another release") }
 
-/// Fills up to a multiple of `size`.
-priv fn pad(mut b: std.bytes.Bytes, size: u64, byte: u8) { while b.len() % size != 0 { b.push_byte(byte) } }
-
-/// An Xbox disc image with these files in its root, in this order.
+/// An Xbox disc image with these files in its root.
 priv fn disc_image(files: Vec<(str, Vec<u8>)>) -> Vec<u8> {
-    let magic = "MICROSOFT*XBOX*MEDIA"
-    let table = std.bytes.Bytes.new()
-    let data = std.bytes.Bytes.new()
-    for i in 0..files.len() {
-        let (name, content) = files[i]
-        let size = (14 + name.len() + 3) / 4 * 4
-        let right = if i + 1 == files.len() { 0 } else { (table.len() + size) / 4 }
-        table.push_u16_le(0)
-        table.push_u16_le(right.to_u16())
-        table.push_u32_le((34 + data.len() / SECTOR).to_u32())
-        table.push_u32_le(content.len().to_u32())
-        table.push_byte(0x80)
-        table.push_byte(name.len().to_u8())
-        table.push_str(name)
-        pad(mut table, 4, 0xFF)
-        data.push_bytes(content)
-        pad(mut data, SECTOR, 0)
-    }
-    let volume = std.bytes.Bytes.from_vec(Vec.filled(SECTOR, 0))
-    volume.copy_from_slice(0, magic, 0, magic.len())
-    volume.put_u32_le(0x14, 33)
-    volume.put_u32_le(0x18, table.len().to_u32())
-    volume.copy_from_slice(0x7EC, magic, 0, magic.len())
-    pad(mut table, SECTOR, 0xFF)
-    let out = std.bytes.Bytes.from_vec(Vec.filled(32 * SECTOR, 0))
-    out.push_bytes(volume)
-    out.push_bytes(table)
-    out.push_bytes(data)
-    out.into_vec()
+    core.disc_write.build([core.disc_write.Item.File { name: name.clone(), bytes: bytes.clone() } for (name, bytes) in files], 0)
 }
 
 pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -79,7 +47,7 @@ priv fn setup(place: live.place.Place, group: str) -> Setup needs { std.sys.Fs }
     let whole = disc_image(files)
     let discs: Vec<(str, Vec<u8>)> = [
         ("game.iso", whole.clone()),
-        ("cut.iso", whole.slice(0, whole.len() - SECTOR)),
+        ("cut.iso", whole.slice(0, whole.len() - core.disc.SECTOR)),
         ("empty.iso", []),
         ("release.iso", disc_image([("default.xbe", other_release()), ("sound.bin", sound.clone())])),
         ("other.iso", disc_image([("default.xbe", xbe("Another Game")), ("sound.bin", sound.clone())])),

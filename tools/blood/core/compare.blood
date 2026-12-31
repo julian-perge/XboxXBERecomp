@@ -12,7 +12,8 @@ pub struct Tool {
 }
 
 /// One call of the old tool with the call of the new one that must do the same. In each word, `{game}` is the folder with
-/// the input, `{sdk}` is the SDK beside the old tool, and `{repo}` is the root of the game at `Tool.commit`.
+/// the input, `{sdk}` is the SDK beside the old tool, `{repo}` is the root of the game at `Tool.commit`, and `{records}` is
+/// the folder that RECOMP_RECORDS names, for a file that is too large to copy.
 pub struct Case {
     pub name: str
     /// What the game folder holds before the first run. Each side has a copy.
@@ -33,7 +34,12 @@ pub struct Case {
     pub texts: Vec<str> = []
     /// Whether `compare --time` times it. Both sides must end with the same exit code.
     pub timed: bool = false
+    pub disk: Disk = .Any
 }
+
+@derive(Copy, Eq)
+/// The disk that a case is about: whether `a` and `A` are two names on it.
+pub enum Disk { Any, WithoutCase, WithCase }
 
 pub enum Input {
     Empty
@@ -116,14 +122,29 @@ pub fn Record.of(tool: Tool, case: Case, input_sha256: str, ran: Ran) -> Record 
 /// Whether the case has a file that comes from a game.
 pub fn Case.needs_game(c: Case) -> bool {
     for file in c.files { if file.content is .Kept(_) { return true } }
-    false
+    !c.kept_in_place().is_empty()
 }
+
+const KEPT: str = "{records}/"
+
+/// The files that the case uses where they are, as paths below RECOMP_RECORDS.
+pub fn Case.kept_in_place(c: Case) -> Vec<str> { [word[KEPT.len()..].clone() for word in c.old if word.starts_with(KEPT)] }
 
 /// A case with a file from a game does not run where RECOMP_RECORDS is not set.
 pub const NO_GAME: str = "needs the game, and RECOMP_RECORDS is not set"
 
+/// Why a case is not run on a disk of the other kind.
+pub fn Disk.reason(d: Disk) -> Option<str> {
+    match d {
+        .Any => .None,
+        .WithoutCase => .Some("needs a disk on which `a` and `A` are one name"),
+        .WithCase => .Some("needs a disk on which `a` and `A` are two names"),
+    }
+}
+
 pub fn criterion(tool: Tool, case: Case) -> core.Criterion {
-    core.Criterion { id: "${tool.name}.${case.name}", may_skip: if case.needs_game() { .Some(NO_GAME) } else { .None } }
+    let may_skip = if case.needs_game() { Option.Some(NO_GAME) } else { case.disk.reason() }
+    core.Criterion { id: "${tool.name}.${case.name}", may_skip }
 }
 
 priv fn text_of(ran: Ran, part: Part) -> str {
