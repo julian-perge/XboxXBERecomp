@@ -90,8 +90,15 @@ priv fn made(place: live.place.Place, case: Case) -> str needs { std.sys.Env, st
     program
 }
 
+priv fn a_program_without_any_symbol(place: live.place.Place, stand_ins: str, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let program = made(place, Case { name: "a program without any symbol", flags: ["-static", "-s"] })?
+    let judged = place.ended(host.program.Call { words: [stand_ins.clone(), "judge", "--build", host.files.parent(program), program, SHA1] })?
+    c.that(judged.exit != 0 && judged.stderr.contains("nm lists no symbol of it, so nobody can tell what it holds"), "a program without any symbol: the judge ended with ${judged.exit}: ${std.text.fmt_quoted("${judged.stdout}${judged.stderr}")}")
+}
+
 pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let stand_ins = live.stand_ins.program(place.sdk)?
+    if std.os.target() is .Linux { a_program_without_any_symbol(place, stand_ins, mut c)? }
     for case in cases() {
         let program = made(place, case)?
         let words: Vec<str> = [stand_ins.clone(), "judge", "--size", "${case.too_large_from}"]
@@ -105,6 +112,7 @@ pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.E
             let named = [line.clone() for line in failed if line.starts_with("FAIL Game $id: ") && line.contains(why)]
             c.that(named.len() == 1, "${case.name}: $id does not fail with `$why`: ${std.text.join(failed, "; ")}")
         }
+        c.that(judged.exit == if case.fails.is_empty() { 0 } else { 1 }, "${case.name}: the judge ended with ${judged.exit}")
         if case.is_package { c.that(lines.contains("NOT RUN Game no_game_objects: an unpacked package has no build files"), "${case.name}: ${judged.stdout}") }
     }
 }
