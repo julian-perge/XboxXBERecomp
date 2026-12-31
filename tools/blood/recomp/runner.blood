@@ -8,6 +8,9 @@ pub struct Options {
     /// Run only share K of N, such as 1/2. The N shares together run each test once
     @cli.Command(value_name: "K/N")
     part: Option<str>
+    /// Start only this case of the one named test
+    @cli.Command(value_name: "NAME")
+    case: Option<str>
 }
 
 const DATA: Vec<str> = ["compare", "mutations"]
@@ -97,6 +100,7 @@ pub fn chosen(options: Options, table: Vec<live.Test>) -> Vec<str> fails { cli.U
     for name in options.names {
         if !known.contains(name) { fail cli.refuse("no test `$name`. The tests are ${std.text.join(known, ", ")}") }
     }
+    if options.case.is_some() && (options.names.len() != 1 || options.part.is_some()) { fail cli.refuse("--case needs the name of one test") }
     let .Some(text) = options.part else { return if options.names.is_empty() { known } else { options.names.clone() } }
     if !options.names.is_empty() { fail cli.refuse("name tests or give --part, not both") }
     let part = core.part.Part.parse(text) catch { core.Problem { why } => fail cli.refuse(why.clone()) }
@@ -125,42 +129,42 @@ priv fn built(sdk: str, first: Start) -> Built needs { std.sys.Clock, std.sys.En
     Built { id: first.id.clone(), row, place, verdict: failed, build_ns: std.sys.Clock.now() - start }
 }
 
-priv fn ran(b: Built) -> (core.Line, str) needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
+priv fn ran(b: Built, case: Option<str>) -> (core.Line, str) needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
     let place = b.place.clone()
     let start = std.sys.Clock.now()
     let verdict = match b.verdict {
         .Some(failed) => failed.clone(),
-        .None => b.row.run(mut place) catch { core.Problem { why } => .Fail(why.clone()) },
+        .None => b.row.run(mut place, case) catch { core.Problem { why } => .Fail(why.clone()) },
     }
     let head = "== ${b.id}: built in ${seconds(b.build_ns)}, ran in ${seconds(std.sys.Clock.now() - start)}\n"
     (core.Line { criterion: b.id.clone(), verdict }, "$head${place.log}")
 }
 
-priv fn work(sdk: str, vars: std.sys.EnvMap, lane: Vec<Start>, screen: std.sync.Mutex<u64>) -> Vec<Step> needs { live.pipe.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+priv fn work(sdk: str, vars: std.sys.EnvMap, lane: Vec<Start>, case: Option<str>, screen: std.sync.Mutex<u64>) -> Vec<Step> needs { live.pipe.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let steps: Vec<Step> = []
     provide { std.sys.Env.Fixed(vars.clone()) } {
         for start in lane {
             let b = built(sdk, start)
             if start.row.turn is .Alone(_) { steps.push(.Waits(b)); continue }
-            let (line, text) = ran(b)
+            let (line, text) = ran(b, case)
             screen.with { mut _ => steps.push(.Done(printed(line, text))) }
         }
     }
     steps
 }
 
-priv fn drive(sdk: str, ready: Vec<Start>) -> Vec<core.Line> needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+priv fn drive(sdk: str, ready: Vec<Start>, case: Option<str>) -> Vec<core.Line> needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let lanes = lanes(ready)
     let vars = std.sys.Env.snapshot()
     let screen = std.sync.Mutex.new<u64>(0)
-    let done = std.tasks.for_n_bounded(lanes.len(), std.tasks.Tasks.width()) { i => work(sdk, vars, lanes[i], screen) }
+    let done = std.tasks.for_n_bounded(lanes.len(), std.tasks.Tasks.width()) { i => work(sdk, vars, lanes[i], case, screen) }
     let _ = std.sync.Mutex.into_inner<u64>(move screen)
     let lines: Vec<core.Line> = []
     for steps in done { for step in steps { if step is .Done(line) { lines.push(line.clone()) } } }
     for steps in done {
         for step in steps {
             let .Waits(b) = step else { continue }
-            let (line, text) = ran(b)
+            let (line, text) = ran(b, case)
             lines.push(printed(line, text))
         }
     }
@@ -185,7 +189,7 @@ pub fn run(options: Options) -> core.Report needs { live.pipe.Kernel, std.sys.Cl
     let found = Found { tests: host.files.below(std.path.join(sdk, "tests"))?, own: host.files.below(std.path.join(sdk, OWN))?, missing }
     let plan = plan(table, names, std.os.target(), found)
     let lines = plan.settled.clone()
-    lines.append_cloned(drive(sdk, plan.ready))
+    lines.append_cloned(drive(sdk, plan.ready, options.case))
     let report = core.Report.of(game.GAME.program, plan.criteria, lines)
-    if options.part is .Some(part) { report.with_share("part $part, ${names.len()} of ${table.len()} tests") } else { report }
+    if options.case is .Some(case) { report.with_share("only the case `$case`") } else if options.part is .Some(part) { report.with_share("part $part, ${names.len()} of ${table.len()} tests") } else { report }
 }
