@@ -1,0 +1,119 @@
+namespace core.walk
+
+priv fn s(count: f64) -> values.Seconds { values.Seconds { count } }
+
+priv fn all<T: std.Clone>(value: T) -> values.PerSystem<T> { values.PerSystem { macos: value.clone(), windows: value.clone(), linux: value.clone() } }
+
+priv fn run(step_pad: Option<values.StepPad>) -> values.Run {
+    values.Run {
+        stop: all(values.Stop.Terminate { wait: s(4.0) }), crash_words: all("guest trap"), taken_out: all(values.TakenOut.Names { names: [] }), shader_cache: all(values.ShaderCache.Cold),
+        kept_captures: all(values.KeptCaptures.All), log: all(values.LogFile.Output { file: "run.log" }), icon_lines: all(Vec.new<str>()), step_pad,
+        pace: values.Pace {
+            connect: s(120.0), press: values.Frames { count: 8 }, gap_after_tap: s(0.25), slice_after_press: values.Frames { count: 15 }, slice_in_wait: values.Frames { count: 30 },
+            cuts_last_slice_to_the_limit: true,
+        },
+    }
+}
+
+const PAD: values.StepPad = values.StepPad { one: s(0.6), many: s(0.3), each_of_many: s(0.45), rest: s(0.3) }
+
+priv fn walker(steps: Vec<values.Step>) -> Walker { Walker.of(values.Walk { name: "a_walk", steps: steps.clone() }, run(.Some(PAD))) }
+
+priv fn shown(next: Next) -> str {
+    match next {
+        .Ask(call) => std.text.join(call.words(), " "),
+        .Sleep(time) => "sleep ${time.count}",
+        .Mark(name) => "mark $name",
+        .Pulse { word, .. } => "pad $word",
+        .LookForControl { controls, captures, .. } => "look for ${controls.len()} in $captures",
+        .LookBack { captures, .. } => "look back $captures",
+        .Finished => "finished",
+        .Missed(missed) => "missed at ${missed.step}: ${missed.why}",
+    }
+}
+
+priv fn past_the_greeting(mut w: Walker, now: f64) -> str {
+    let _ = w.next(now, .Nothing)
+    shown(w.next(now, .Answer(false)))
+}
+
+const WAIT: values.Step = .Wait { until: "title", limit: s(10.0) }
+
+test "a bridge that refuses is asked again until the time of the values is over" {
+    let w = walker([WAIT])
+    assert shown(w.next(3.0, .Nothing)) == "status"
+    assert shown(w.next(3.1, .Refused("no game"))) == "status"
+    assert shown(w.next(122.9, .Refused("no game"))) == "status"
+    let late = w.clone()
+    assert shown(late.next(123.0, .Refused("no game"))) == "missed at 0: the bridge did not answer within 120 s: no game"
+    assert shown(w.next(122.9, .Answer(false))) == "wait --until title --frames 30"
+}
+
+test "a game that stops ends its walk, also before its bridge answers" {
+    let w = walker([WAIT])
+    let _ = w.next(0.0, .Nothing)
+    assert shown(w.next(0.1, .Stopped("the game exited with code 3"))) == "missed at 0: the game exited with code 3"
+}
+
+test "a call that the bridge refuses after the greeting ends the walk" {
+    let w = walker([WAIT])
+    let _ = past_the_greeting(mut w, 0.0)
+    assert shown(w.next(0.1, .Refused("no state title"))) == "missed at 0: no state title"
+}
+
+test "a state has the seconds of the values, however many frames the game draws in them" {
+    let w = walker([WAIT])
+    let next = past_the_greeting(mut w, 0.0)
+    for i in 1..800 {
+        assert next == "wait --until title --frames 30"
+        next = shown(w.next(i.to_f64() * 0.0125 - 0.5, .Answer(false)))
+    }
+    assert shown(w.next(9.6, .Answer(false))) == "wait --until title --frames 24"
+    assert shown(w.next(10.0, .Answer(false))) == "missed at 0: the state title did not hold within 10 s"
+}
+
+test "a walk through captures alone greets no bridge" {
+    let control = values.Control { name: "Next", box: values.Box { x: 0, y: 0, width: 1, height: 1 } }
+    let w = walker([.Mark("begin"), .Choose(values.Choice { control, button: .Down, presses: 2 })])
+    assert shown(w.next(0.0, .Nothing)) == "mark begin"
+    let said: Vec<str> = []
+    let got: Got = .Nothing
+    for _ in 0..14 {
+        let next = shown(w.next(1.0, got))
+        got = if next.starts_with("look") { .Chosen(.None) } else { .Nothing }
+        said.push(next)
+    }
+    assert said.len() == 14 && said[0] == "pad DOWNx2" && said[1] == "look for 1 in 4" && said[2] == "pad DOWN"
+    assert [line.clone() for line in said if line.starts_with("look")].len() == 6
+    assert said[12] == "pad DOWN"
+    assert said[13] == "missed at 1: the cursor did not reach Next"
+}
+
+test "a game without the times of a scripted pad cannot press through it" {
+    let choice = values.Choice { control: values.Control { name: "Next", box: values.Box { x: 0, y: 0, width: 1, height: 1 } }, button: .Down, presses: 2 }
+    let w = Walker.of(values.Walk { name: "a_walk", steps: [.Choose(choice)] }, run(.None))
+    assert shown(w.next(0.0, .Nothing)) == "missed at 0: the values of the game name no times for its scripted pad"
+}
+
+priv fn limit(value: f64, direction: values.Direction) -> values.Limit { values.Limit { value, direction, accepted: .NotAccepted, limits: "a test" } }
+
+test "a picture stands still when enough captures draw enough, alike and without bars" {
+    let still = values.Still { captures: 3, draws: limit(700.0, .AtLeast), spread: limit(0.02, .AtMost), bars: values.Bars { from_line: 30, to_line: 95, lit: limit(0.05, .Below) } }
+    assert stands_still(still, [700, 714, 705], false)
+    assert !stands_still(still, [700, 714, 705], true)
+    assert !stands_still(still, [700, 715, 705], false)
+    assert !stands_still(still, [699, 705, 705], false)
+    assert !stands_still(still, [705, 705], false)
+    assert !stands_still(values.Still { draws: limit(0.0, .AtLeast), ..still }, [0, 0, 0], false)
+}
+
+test "a number of the guest has the words of the bridge" {
+    let number = values.GuestNumber { kind: .U16, base: 0x3DCE94, offsets: [0x420] }
+    assert condition(number, .Equal(6)) == "u16@[0x3dce94]+0x420==6"
+    assert condition(values.GuestNumber { offsets: [0x8, 0x10], ..number }, .Not(0)) == "u16@[[0x3dce94]+0x8]+0x10!=0"
+}
+
+test "the states of a walk are those that it presses and waits for" {
+    let steps: Vec<values.Step> = [.Press { button: .A, until: "menu", again: s(1.0), limit: s(2.0) }, .Mark("m"), WAIT, .CloseMessages { message: "dialogue", until: [], limit: s(3.0) }]
+    assert states_of(values.Walk { name: "w", steps }) == ["menu", "title", "dialogue"]
+}

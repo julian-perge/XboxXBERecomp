@@ -1,0 +1,367 @@
+namespace recomp.cases
+
+const BUSTINOUT_WALKS: str = "fc276862fa595e21b26fb2fbf60e5c4d8b5b99fe"
+const URBZ_WALKS: str = "c9c00ad45f930f6b4667f8bbfde45de7016f4e12"
+
+const A_BRIDGE_WITH_A_SCRIPT: str = """
+    import contextlib, importlib, io, json, os, sys, time
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    sys.path.insert(0, "tools")
+    drive = importlib.import_module("macos_drive")
+    module = importlib.import_module(sys.argv[1])
+    clock = SimpleNamespace(now=0.0, last_ended=0.0, mark="")
+
+    def look_at_the_clock():
+        clock.now += 1e-7
+        return clock.now
+
+    def sleep(seconds):
+        clock.now += seconds
+
+    time.monotonic = time.time = look_at_the_clock
+    time.sleep = sleep
+
+    def answers(path):
+        for line in Path(path).read_text().splitlines():
+            took, *what = line.split(" ")
+            times = int(what.pop()[1:]) if what[-1].startswith("*") else 1
+            for _ in range(times):
+                yield float(took), " ".join(what)
+        while True:
+            yield float(took), " ".join(what)
+
+    script = answers(sys.argv[3])
+
+    def say(what):
+        print(f"+{clock.now - clock.last_ended:.2f} {what}{clock.mark}", file=sys.__stdout__)
+        clock.mark = ""
+        clock.last_ended = clock.now
+
+    def ask(what):
+        say(what)
+        took, answer = next(script)
+        clock.now += took
+        clock.last_ended = clock.now
+        return answer
+
+    def run(bridge, *words):
+        answer = ask("frame" if words[0] == "frame" else " ".join(words))
+        if answer == "stopped":
+            bridge.stopped = lambda: "the game stopped"
+        if answer in ("refused", "stopped"):
+            return 1, answer
+        return 0, json.dumps({"matched": answer == "yes"})
+
+    module.Bridge.run = run
+    nothing = Path(os.devnull)
+    game = SimpleNamespace(proc=SimpleNamespace(pid=1, poll=lambda: None), alive=lambda: True, trapped=lambda: None, text=lambda: "", stage=Path("."))
+    """
+
+const OLD_WALKS_OF_BUSTINOUT: str = """
+    import tempfile
+
+    def mark(step):
+        if step == module.TO_HOUSEHOLD:
+            clock.mark = " at load"
+        if step == module.CLOSE_MESSAGE[0]:
+            clock.mark = " at closed"
+
+    drive.load = lambda path: None
+    drive.picture_verdict = lambda picture: (True, "")
+
+    def speed():
+        module.NEW_GAME = tuple(module.NEW_GAME)
+        walk = module.walk
+        module.walk = lambda bridge, steps: walk(bridge, steps, mark)
+        module.check_rates = module.check_trip = lambda *_: True
+        with tempfile.TemporaryDirectory() as evidence:
+            return module.speed(1, Path(evidence), Path(evidence), list, print, lambda: None) == 0
+
+    def trip():
+        with open(os.devnull, "w") as log:
+            bridge = module.Bridge(1, log, lambda: None)
+            try:
+                module.walk(bridge, module.TO_TRIP)
+                module.walk(bridge, module.TO_DESTINATION)
+            except module.WalkError:
+                return False
+        return True
+
+    walks = {
+        "new-family": lambda: drive.walk_household(game, nothing, nothing, False, True, mark),
+        "saved-family": lambda: drive.walk_household(game, nothing, nothing, True, False, mark),
+        "speed": speed,
+        "trip": trip,
+    }
+    """
+
+const OLD_WALKS_OF_URBZ: str = """
+    class Pictures(drive.Walker):
+        def __init__(self):
+            self.game = game
+            self.step = SimpleNamespace(write_text=lambda word: say(f"pad {word.strip()}"))
+            self.cap = SimpleNamespace(iterdir=lambda: [])
+            self.started = 0.0
+
+        def draws(self, last=1):
+            seen = ask(f"look back {last}").removeprefix("drawn ")
+            self.bars = seen.endswith(" bars")
+            return [int(count) for count in seen.removesuffix(" bars").split(",")]
+
+        def frame(self):
+            return Path("final.bmp")
+
+    pictures = Pictures()
+
+    def look(walker, controls, frames=4):
+        name = ask(f"look for {', '.join(controls)} in {frames} captures").removeprefix("chosen ")
+        return name if name in controls else None
+
+    drive.look = look
+    drive.load = lambda path: None
+    drive.cutscene = lambda picture: pictures.bars
+    drive.shutil = SimpleNamespace(copy2=lambda *_: None)
+
+    walks = {
+        "room": lambda: module.walk_to_room(1, nothing, lambda: None, nothing),
+        "city": lambda: drive.walk_to_city(pictures, nothing) is not None,
+    }
+    """
+
+const TAKE_THE_WALK: str = """
+    with contextlib.redirect_stdout(io.StringIO()):
+        has_arrived = walks[sys.argv[2]]()
+    say_end = "arrived" if has_arrived else "missed"
+    print(say_end)
+    """
+
+const CALLS_OF_A_LOG: str = """
+    import importlib, re, sys
+
+    sys.path.insert(0, "tools")
+    pattern = re.compile(r"\\[\\s*([\\d.]+) s\\] xbe-drive (.*)  \\(([\\d.]+) s, exit \\w+\\)")
+    with open(sys.argv[1], encoding="utf-8") as log:
+        calls = [found[2].split()[0] for line in log if (found := pattern.match(line))]
+    if sys.argv[2:]:
+        calls = calls[: calls.index("frame") + 1]
+    print(f"{len(calls)} calls")
+    """
+
+const WITH_THE_OLD_MODULES: Vec<str> = ["uv", "run", "--quiet", "--no-project", "--python", "3.15", "--with", "numpy", "--with", "pillow", "python", "-c"]
+
+priv struct Old { module: str, walks: str }
+
+const OLD_BUSTINOUT: Old = Old { module: "household_walk", walks: OLD_WALKS_OF_BUSTINOUT }
+const OLD_URBZ: Old = Old { module: "scene_walk", walks: OLD_WALKS_OF_URBZ }
+
+priv fn old_words(text: str, more: Vec<str>) -> Vec<str> {
+    let words = WITH_THE_OLD_MODULES.clone()
+    words.push(text.clone())
+    words.append_cloned(more)
+    words
+}
+
+priv fn walk_case(name: str, old: Old, visit: str, script: str) -> core.compare.Case {
+    let text = "$A_BRIDGE_WITH_A_SCRIPT\n${old.walks}\n$TAKE_THE_WALK"
+    let file = "{game}/script.txt"
+    core.compare.Case {
+        name: name.clone(), input: .Empty, files: [core.compare.File { path: "script.txt", content: .Text("$script\n") }]
+        old: old_words(text, [old.module.clone(), visit.clone(), file.clone()])
+        new: [core.compare.STAND_INS, "walk-script", visit.clone(), file]
+    }
+}
+
+priv fn log_case(name: str, visit: str, log: str, to_frame: bool) -> core.compare.Case {
+    let file = "{records}/walks/$log"
+    let (old, new): (Vec<str>, Vec<str>) = ([file.clone()], [core.compare.STAND_INS, "walk-log", visit.clone(), file.clone()])
+    if to_frame { old.push("to-frame"); new.push("--to-frame") }
+    core.compare.Case { name: name.clone(), input: .Empty, old: old_words(CALLS_OF_A_LOG, old), new }
+}
+
+const TITLE_AND_MENU: str = """
+    0.04 refused *3
+    0.04 yes
+    0.15 no
+    0.38 no
+    0.15 no
+    0.31 yes
+    0.15 no
+    1.01 no
+    0.51 no
+    0.15 no
+    0.08 yes
+    """
+const FAMILY_IS_MADE: str = """
+    0.10 yes
+    0.15 no
+    1.01 no *2
+    0.50 no
+    0.15 no
+    0.38 yes
+    0.15 yes
+    1.01 no
+    0.91 yes
+    0.15 yes *3
+    0.03 yes
+    0.15 no
+    1.01 no *2
+    0.50 no
+    0.15 no
+    0.26 yes
+    1.01 no
+    0.60 yes
+    1.01 no *40
+    0.08 yes
+    """
+const MESSAGE_IS_CLOSED: str = """
+    0.31 yes
+    0.04 refused
+    0.04 yes
+    0.15 yes
+    20.01 no
+    0.03 no
+    """
+const SIX_MESSAGES_TO_THE_MORNING: str = """
+    1.01 no *3
+    0.21 yes
+    0.03 no
+    0.15 yes
+    0.03 yes
+    0.03 no
+    0.15 yes
+    1.01 no *60
+    0.03 yes
+    0.03 yes
+    0.31 yes
+    """
+const TITLE_AND_MENU_OF_URBZ: str = """
+    0.05 refused *2
+    0.05 yes
+    0.15 no
+    0.26 no *2
+    0.15 no
+    0.16 yes
+    0.15 no
+    0.26 no *6
+    0.15 no
+    0.03 yes
+    0.15 no
+    0.05 yes
+    0.15 no
+    0.26 no *6
+    0.15 yes
+    0.15 yes *5
+    0.15 no
+    0.26 no *19
+    0.15 no
+    0.26 no *4
+    0.03 yes
+    """
+const ROOM_IS_THERE: str = """
+    0.15 no
+    0.26 no *6
+    0.15 yes
+    0.51 no *7
+    0.16 yes
+    0.15 no
+    0.26 no *9
+    0.13 yes
+    """
+const PAGES_ARE_LEFT: str = """
+    1.20 chosen Next Menu
+    0.01 drawn 528
+    0.01 drawn 451
+    0.01 drawn 449
+    1.20 nothing *3
+    1.20 chosen Next Menu
+    4.40 chosen first name
+    """
+const NAMES_ARE_GIVEN: str = """
+    1.20 nothing *13
+    1.20 chosen Backspace
+    1.20 chosen Enter
+    1.20 chosen last name
+    1.20 chosen first name
+    1.20 chosen Yes
+    """
+const CITY_IS_THERE: str = """
+    0.01 drawn 5,6,700,701,702
+    0.01 drawn 700,900 *3
+    0.01 drawn 699,700,701,702,703
+    0.01 drawn 800,801,802,803,817
+    0.01 drawn 800,801,802,803,804 bars *4
+    0.01 drawn 800,801,802,803,816
+    """
+const TRIP_OF_THE_VEHICLE: str = """
+    0.04 yes
+    0.08 yes
+    0.15 yes
+    0.15 no
+    1.01 no *2
+    0.50 no
+    0.15 no
+    0.40 yes
+    0.15 no
+    1.01 no *29
+    0.60 no
+    0.15 no
+    0.13 yes
+    0.15 yes *2
+    0.15 no
+    1.01 no *2
+    0.05 yes
+    0.15 no
+    1.01 no *9
+    0.80 no
+    0.15 no
+    0.33 yes
+    0.04 yes
+    0.15 no
+    0.31 yes
+    """
+
+priv fn text(parts: [str]) -> str { std.text.join([part.trim() for part in parts], "\n") }
+
+pub fn walks_bustinout() -> core.compare.Tool {
+    let family = text([TITLE_AND_MENU, FAMILY_IS_MADE])
+    let cases: Vec<core.compare.Case> = [
+        walk_case("new_family", OLD_BUSTINOUT, "new-family", text([family.clone(), MESSAGE_IS_CLOSED])),
+        walk_case("saved_family", OLD_BUSTINOUT, "saved-family", text([TITLE_AND_MENU, "0.15 no\n1.01 no *2\n0.50 no\n0.15 yes\n0.40 yes\n1.01 no\n0.30 yes\n0.31 yes"])),
+        walk_case("morning", OLD_BUSTINOUT, "speed", text([family.clone(), SIX_MESSAGES_TO_THE_MORNING])),
+        walk_case("trip", OLD_BUSTINOUT, "trip", TRIP_OF_THE_VEHICLE.trim()),
+        walk_case("a_loading_screen_that_stays", OLD_BUSTINOUT, "saved-family", text([TITLE_AND_MENU, "0.15 yes\n1.01 no"])),
+        walk_case("a_title_that_never_comes", OLD_BUSTINOUT, "new-family", "0.04 yes\n0.13 no"),
+        walk_case("a_morning_that_never_comes", OLD_BUSTINOUT, "speed", text([family.clone(), "1.01 no"])),
+        walk_case("a_bridge_that_never_answers", OLD_BUSTINOUT, "new-family", "7.30 refused"),
+        walk_case("a_refused_press", OLD_BUSTINOUT, "new-family", text([TITLE_AND_MENU, "0.15 refused"])),
+        walk_case("a_game_that_stops", OLD_BUSTINOUT, "new-family", text([family, "0.31 yes\n0.04 yes\n0.15 stopped"])),
+        walk_case("a_game_that_stops_before_its_bridge_answers", OLD_BUSTINOUT, "saved-family", "0.04 refused *4\n0.04 stopped"),
+        log_case("recorded_new_family", "new-family", "bustinout/household-walk.log", false),
+        log_case("recorded_new_family_with_its_message", "new-family-with-its-message", "bustinout/launcher-walk.log", false),
+        log_case("recorded_saved_family", "saved-family", "bustinout/ab-walk.log", false),
+        log_case("recorded_speed", "speed", "bustinout/speed-walk.log", true),
+    ]
+    core.compare.Tool { name: "walks_bustinout", game: .Some("bustinout-recomp"), commit: BUSTINOUT_WALKS, cases }
+}
+
+pub fn walks_urbz() -> core.compare.Tool {
+    let room = text([TITLE_AND_MENU_OF_URBZ, ROOM_IS_THERE])
+    let keyboard = text([room.clone(), PAGES_ARE_LEFT])
+    let page_stays = keyboard.replace("4.40 chosen first name", "4.40 nothing\n1.20 chosen Next Menu\n4.40 nothing\n1.20 chosen Next Menu\n4.40 nothing")
+    let cases: Vec<core.compare.Case> = [
+        walk_case("room", OLD_URBZ, "room", text([room.clone(), "0.31 yes"])),
+        walk_case("city", OLD_URBZ, "city", text([keyboard.clone(), NAMES_ARE_GIVEN, CITY_IS_THERE])),
+        walk_case("a_page_that_is_left_at_the_third_try", OLD_URBZ, "city", text([room, "1.20 chosen Next Menu\n0.01 drawn 528 *16\n1.20 nothing\n1.20 chosen Next Menu\n0.01 drawn 528 *16", PAGES_ARE_LEFT, NAMES_ARE_GIVEN, CITY_IS_THERE])),
+        walk_case("a_page_that_stays", OLD_URBZ, "city", page_stays),
+        walk_case("a_cursor_that_does_not_arrive", OLD_URBZ, "city", text([keyboard.clone(), "1.20 nothing"])),
+        walk_case("a_keyboard_that_is_gone", OLD_URBZ, "city", text([keyboard.clone(), "1.20 chosen Backspace\n1.20 chosen Enter\n1.20 chosen last name\n4.80 nothing"])),
+        walk_case("a_question_that_never_comes", OLD_URBZ, "city", text([keyboard, "1.20 chosen Backspace\n1.20 chosen Enter\n1.20 chosen last name"])),
+        walk_case("a_loading_screen_that_stays", OLD_URBZ, "room", text([TITLE_AND_MENU_OF_URBZ, "0.15 yes\n0.51 no"])),
+        walk_case("a_game_that_stops", OLD_URBZ, "room", text([TITLE_AND_MENU_OF_URBZ, "0.15 yes\n0.51 no *2\n0.20 stopped"])),
+        log_case("recorded_room", "room", "urbz/scene-walk.log", false),
+        log_case("recorded_room_of_the_city", "room-alone", "urbz/speed-walk.log", false),
+    ]
+    core.compare.Tool { name: "walks_urbz", game: .Some("urbz-recomp"), commit: URBZ_WALKS, cases }
+}

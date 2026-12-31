@@ -77,9 +77,11 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - `site` lists the pages of a made-up site. Both sides reach it through the variable `http_proxy`, so a case with an `http` link needs no network.
 - `bridge` starts hosts of `tests/bridge` beside each side, for a client that needs a game that runs. The process of the host NAME is `{pid.NAME}` in the words and in the record.
 - The cases of a tool run beside each other, each in a folder of its own, so a case must not need a fixed port or folder that another one uses. `--time` runs them one after the other.
+- `compare judge` starts no old tool. In the folder of a game, on Linux, it judges the kept runs of the old checks again with the tables of the game, one case for each mode. `RECOMP_RECORDS` holds the runs and their results in `old`. A row that contradicts its old result fails the case, and so does a replay that agrees with no result on the files of its own run. Without the variable, or without a table in the game, it is `not run`.
 - A PNG in the written files has the size and the hash of its pixels.
 - `through` puts a program before both commands, which sets the scene and then runs them. `{stand_ins}` in it is the program of `tools/blood/stand_ins`: it makes release packages, and it stands in for RecompLauncher, a game with only its setup step, `limactl`, `hdiutil` and `pgrep`.
 - `systems` names the systems that can run the case. On another one it is `not run`.
+- `walks_bustinout` and `walks_urbz` drive the walk functions of the old drivers and the new walk with the same list of answers and compare the calls to the bridge. The other cases of these tools read the calls of real walks, from `$RECOMP_RECORDS/walks/bustinout/{household,launcher,ab,speed}-walk.log` and `$RECOMP_RECORDS/walks/urbz/{scene,speed}-walk.log`.
 - A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
 
 ## The macOS status
@@ -492,8 +494,24 @@ When `bridge::FrameWanted` is true, the same thread gives the bridge a 3 x 2 BGR
 The memory holds a pointer chain: the u32 at 0x14000 is 0x14100, the u32 at 0x14104 is 0x14200 and the u32 at 0x14208 is 42. The u32 at 0x14010 is 0, the u32 at 0x14020 points outside the memory and the u32 at 0x14030 points to itself.
 On each frame that A is held, `a_frames` counts up, and at 7 the fake game sets the byte at 0x12000 to 1.
 The commands for the fake guest are `frames on` and `frames off`, `frame us N` (the microseconds between two frames), `reset` (memory, pointer chain, counts and the byte at 0x12000), `poke ADDRESS HEX`, and `seen`, which prints the pad and the number of frames it was held.
+With a file as its third argument, the host reads the commands from there and stays when the file ends. For such a file there are also `sleep MS`, `log TEXT`, `exit CODE` and `menu FOLDER`, which moves through the pictures of a made-up menu with the scripted pad and writes them as frame captures.
 The test sets `HOME` (`LOCALAPPDATA` on Windows) to a new temporary folder, so the hosts and the client see no session file of a game that runs on this computer.
 
 ### Result
 
 `PASS` and exit code 0 mean that every check passed. `FAIL` and exit code 1 mean that a check failed: the script prints each one with what it got.
+
+## Walks
+
+```
+blood run recomp.main -- test walk
+```
+
+It takes walks of both games through the host of `tests/bridge`, with the start, the stage, the bridge client, the scripted pad and the frame captures that a check uses. It needs `blood` and `clang++` on PATH (MSYS2 UCRT64 on Windows) and takes about 10 seconds. No other test runs beside it, because it measures the time until a dead game is seen.
+
+- The walk of The Urbz to the first room passes at about 2,400 frames per second with a loading screen that stays longer than 600 frames ([#104 of urbz-recomp](https://github.com/julian-perge/urbz-recomp/issues/104)).
+- A walk ends in less than 2 seconds with a failure when its game ends, and when its game hangs after a crash.
+- A game that ends before its bridge answers is named with its exit code.
+- A walk over the number of the values does not begin.
+- The walks through the pages, the keyboard and the crowd reach the end of a made-up menu that is one press longer than the walk expects.
+- A walk with an unknown button and a limit in frames do not compile.

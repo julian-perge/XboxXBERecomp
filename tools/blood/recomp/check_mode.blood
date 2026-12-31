@@ -30,7 +30,13 @@ pub fn check_of(game: values.Game, mode: values.Mode) -> values.Check fails { cl
 pub fn run(game: values.Game, mode: values.Mode, options: Options) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, core.Problem, core.run.Interrupted } {
     let check = check_of(game, mode)?
     if options.replay is .Some(folder) { return .Judged(replay(game, mode, folder)?) }
+    refuse_another_program(game, mode)?
     run_in(host.sdk.game_folder()?, game, check, options)?
+}
+
+priv fn refuse_another_program(game: values.Game, mode: values.Mode) needs { std.sys.Env } fails { cli.Usage } {
+    let other = "${game.env_prefix}BIN"
+    if mode is .Build && std.sys.Env.var_non_empty(other).is_some() { fail cli.refuse("$other names another program, and check build judges the one that it builds: unset $other") }
 }
 
 priv fn run_in(checkout: str, game: values.Game, check: values.Check, options: Options) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
@@ -58,13 +64,34 @@ priv fn from_the_ledger(pass: core.ledger.Pass) -> recomp.Done needs { std.sys.S
 priv fn in_turn(checkout: str, game: values.Game, check: values.Check, options: Options) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
     if ask_the_ledger(checkout, game, check, options)? is .Proven(pass_of_the_run_before) { return from_the_ledger(pass_of_the_run_before)? }
     let place = place(game, check, checkout, options)?
+    let ran: Result<core.Report, core.run.Broken> = try { .Ok(drive_and_judge(check, place, options)?) } catch {
+        core.Problem { why } => .Err(.Problem(why)),
+        core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
+    }
+    if why_it_did_not_pass(ran) is .Some(why) {
+        host.ledger.withdraw(checkout, game.program, place.program, check.mode, words_of(options), place.folder, why, options.again) catch {
+            core.Problem { why } => recomp.say("The ledger still holds an older pass of ${check.mode.name()}: $why")?
+        }
+    }
+    match move ran { .Ok(report) => .Judged(report), .Err(broken) => broken.raise()? }
+}
+
+priv fn why_it_did_not_pass(ran: Result<core.Report, core.run.Broken>) -> Option<str> {
+    match ran {
+        .Ok(report) => if report.exit_code() == 0 { .None } else { .Some(report.verdict_line()) },
+        .Err(.Problem(why)) => .Some(why.clone()),
+        .Err(.Interrupted(_)) => .None,
+    }
+}
+
+priv fn drive_and_judge(check: values.Check, place: Place, options: Options) -> core.Report needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
     let record = drive(check, place, options)?
     host.evidence.save(place.folder, record)?
-    let report = replay(game, check.mode, place.folder)?
+    let report = replay(place.game, check.mode, place.folder)?
     if record.made is .Some(made) {
         if host.ledger.note(made, record, place.folder, report, options.again)? is .Some(why) { recomp.say("The ledger does not hold this pass: $why")? }
     }
-    .Judged(report)
+    report
 }
 
 pub fn replay(game: values.Game, mode: values.Mode, folder: str) -> core.Report needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {

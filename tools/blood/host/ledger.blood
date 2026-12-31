@@ -35,12 +35,11 @@ priv fn is_same_folder(one: str, other: str) -> bool needs { std.sys.Fs } fails 
 priv fn program_at(checkout: str, program: str) -> core.ledger.Program needs { std.sys.Fs } fails { core.Problem } {
     let is_in_build_folder = is_same_folder(host.files.parent(program), build_folder(checkout))?
     let note = std.path.join(host.files.parent(program), core.ledger.NOTE)
-    if !host.files.is_file(note)? { return core.ledger.Program { is_in_build_folder, note: .None, not_of_its_build: [] } }
-    let written = host.files.stat(note)?.modified
+    if !host.files.is_file(note)? { return core.ledger.Program { is_in_build_folder, note: .None, files: [] } }
     core.ledger.Program {
         is_in_build_folder
         note: .Some(core.ledger.Note.parse(host.files.read_text(note)?)),
-        not_of_its_build: [host.files.name(path) for path in [program.clone(), library_of(program)] if !host.files.is_file(path)? || host.files.stat(path)?.modified > written],
+        files: [core.ledger.FileOnDisk { name: host.files.name(path), sha256: if host.files.is_file(path)? { .Some(host.files.sha256(path)?) } else { .None } } for path in [program.clone(), library_of(program)]],
     }
 }
 
@@ -71,21 +70,21 @@ pub fn made(checkout: str, program: str) -> core.record.Made needs { std.sys.Clo
     }
 }
 
-pub fn read() -> Vec<core.ledger.Pass> needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+pub fn read() -> Vec<core.ledger.Entry> needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
     let file = file()?
     if host.files.is_there(file)? { core.ledger.read(host.files.read_text(file)?, file)? } else { [] }
 }
 
-pub fn add(pass: core.ledger.Pass) needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
+pub fn add(entry: core.ledger.Entry) needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
     let file = file()?
     host.files.make_folder(host.files.parent(file))?
     let lock = std.sys.Fs.lock_path_within(file, std.time.seconds(10)) catch { e => fail host.files.problem(e) }
     defer std.sys.Fs.Lock.release(move lock)
     let _ = read()?
-    host.files.append(file, "${pass.line()}\n")?
+    host.files.append(file, "${entry.line()}\n")?
 }
 
-priv fn now(checkout: str, game: str, program: str, modes: Vec<values.Mode>, options: Vec<str>, passes: Vec<core.ledger.Pass>) -> core.ledger.Now needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+priv fn now(checkout: str, game: str, program: str, modes: Vec<values.Mode>, options: Vec<str>, passes: Vec<core.ledger.Entry>) -> core.ledger.Now needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let now = core.ledger.Now { game: game.clone(), options: options.clone(), system: .here(), made: made(checkout, program)?, same_but_for_documents: [] }
     let commits: Vec<str> = []
     for mode in modes { commits.append_cloned(core.ledger.commits(passes, now.key(mode))) }
@@ -105,6 +104,11 @@ pub fn of_a_release(checkout: str, game: str, program: str, modes: Vec<values.Mo
 }
 
 pub fn note(made: core.record.Made, record: core.record.Record, folder: str, report: core.Report, again: Option<str>) -> Option<str> needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
-    if core.ledger.Pass.of(made, record, folder, report, again) is .Some(pass) { add(pass)?; return .None }
+    if core.ledger.Pass.of(made, record, folder, report, again) is .Some(pass) { add(.Passed(pass))?; return .None }
     if report.exit_code() == 0 { core.ledger.unproven(made) } else { .None }
+}
+
+pub fn withdraw(checkout: str, game: str, program: str, mode: values.Mode, options: Vec<str>, folder: str, why: str, again: Option<str>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let entries = read()?
+    if core.ledger.withdrawal(entries, now(checkout, game, program, [mode], options, entries)?, mode, folder, why, again) is .Some(withdrawal) { add(.Withdrawn(withdrawal))? }
 }

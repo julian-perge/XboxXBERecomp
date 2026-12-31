@@ -2,13 +2,14 @@ namespace recomp.check_mode
 
 const TEXT_OF_THE_XBE: str = "a made-up XBE"
 const BUILDS: str = "out/builds.txt"
+const BUILD_FAILS: str = "out/the-build-fails"
 
 layer ABuildScript: std.sys.Process needs { std.sys.Fs, std.sys.Process } {
     fn run_status(command: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
         if command.program != "./build.sh" { return std.sys.Process.run_status(command)? }
-        let is_built = try build(command.cwd)
+        let is_built = command.args.is_empty() && !(host.files.is_there("${command.cwd}/$BUILD_FAILS") ?? true) && (try build(command.cwd)).is_ok()
         if command.stdout is .File { path, .. } { std.sys.Fs.write(path, std.bytes.of_str("a build"))? }
-        std.sys.Output { status: .Code(if is_built.is_ok() { 0 } else { 1 }), stdout: "", stderr: "" }
+        std.sys.Output { status: .Code(if is_built { 0 } else { 1 }), stdout: "", stderr: "" }
     }
     ..
 }
@@ -23,8 +24,12 @@ priv fn head_of(folder: str) -> str needs { std.sys.Process } fails { core.Probl
 
 priv fn build(checkout: str) needs { std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let folder = host.ledger.build_folder(checkout)
-    for name in ["MyGame", "MyGame.dll", "MyGame.dylib", "MyGame.exe", "MyGame.so"] { host.files.write("$folder/$name", "a program")? }
-    host.files.write("$folder/${core.ledger.NOTE}", "a compiler\nbuilt from commit ${head_of(checkout)?} with sdk ${head_of("$checkout/sdk")?}\nbuilt from a checkout without changes\n")?
+    let note = "a compiler\nbuilt from commit ${head_of(checkout)?} with sdk ${head_of("$checkout/sdk")?}\nbuilt from a checkout without changes\n"
+    for name in ["MyGame", "MyGame.dll", "MyGame.dylib", "MyGame.exe", "MyGame.so"] {
+        host.files.write("$folder/$name", "a program")?
+        note.push("built ${host.files.sha256("$folder/$name")?} $name\n")
+    }
+    host.files.write("$folder/${core.ledger.NOTE}", note)?
     host.files.append("$checkout/$BUILDS", "a build\n")?
 }
 
@@ -75,7 +80,7 @@ priv fn checkout_in(root: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.P
         let _ = git(folder, ["init", "--quiet", "--initial-branch", "main", "."])?
     }
     commit("$checkout/sdk", "sdk.cpp", "the sdk")?
-    host.files.write("$checkout/.gitignore", "/out/\n")?
+    host.files.write("$checkout/.gitignore", "/assets/\n/out/\n")?
     host.files.write("$checkout/assets/default.xbe", TEXT_OF_THE_XBE)?
     commit(checkout, "game.cpp", "first")?
     checkout
@@ -91,10 +96,52 @@ priv fn exit_of(done: recomp.Done) -> u8 {
     match done { .Judged(report) => report.exit_code(), .Ended(exit) => exit, .Data => 0, .No => 1 }
 }
 
-priv fn check(checkout: str) -> (u8, str) needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted, std.Malformed } {
+priv fn check(checkout: str) -> (u8, str) needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted, std.Malformed } { check_with(checkout, .None)? }
+
+priv fn check_with(checkout: str, again: Option<str>) -> (u8, str) needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted, std.Malformed } {
     provide { std.sys.Stdio.Capture } {
-        let exit = exit_of(run_in(checkout, built_game(), built_game().checks.on(.here())[0], with_package(.None))?)
+        let options = Options { again: again.clone(), ..with_package(.None) }
+        let exit = exit_of(run_in(checkout, built_game(), built_game().checks.on(.here())[0], options)?)
         (exit, std.sys.Stdio.Capture.stdout_text()?)
+    }
+}
+
+test "a build that fails again, or that cannot be judged, withdraws the pass, and the next plain start builds" {
+    provide { std.sys.Host, host.system.System.Native, host.windows.Api, ABuildScript, AMadeUpProgram } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-twice")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = host.files.absolute(temp.path())?
+        provide { std.sys.Env.Overlay(home_in(root)?) } {
+            let checkout = checkout_in(root)?
+            let (first, _) = check(checkout)?
+            host.files.write("$checkout/$BUILD_FAILS", "")?
+            let (again, _) = check_with(checkout, .Some("a doubt"))?
+            host.files.remove_file("$checkout/$BUILD_FAILS")?
+            let (after_a_failure, said) = check(checkout)?
+            assert first == 0 && again == 1 && after_a_failure == 0 && builds(checkout)? == 2
+            assert said.starts_with("The ledger cannot skip build: the last run of it did not pass: VERDICT fail: 2 passed, 1 failed")
+            host.files.remove("$checkout/assets")?
+            let without_an_xbe: Option<(u8, str)> = try check_with(checkout, .Some("a doubt"))
+            assert without_an_xbe is .None
+            host.files.write("$checkout/assets/default.xbe", TEXT_OF_THE_XBE)?
+            let (after_a_problem, said) = check(checkout)?
+            assert after_a_problem == 0 && builds(checkout)? == 3
+            assert said.starts_with("The ledger cannot skip build: the last run of it did not pass: $checkout/assets/default.xbe is missing")
+        }
+    }
+}
+
+test "check build refuses the variable for another program as a wrong command line, and another mode takes it" {
+    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-twice")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let said = ""
+        provide { std.sys.Env.Overlay(home_in(host.files.absolute(temp.path())?)?.set("MYGAME_BIN", "/another/program")?) } {
+            let _ = run(built_game(), .Build, with_package(.None)) catch { cli.Usage { message, code, .. } => { said = "$code: $message"; recomp.Done.Data }, core.Problem { .. } | core.run.Interrupted { .. } => recomp.Done.No }
+            assert (try refuse_another_program(built_game(), .Speed)).is_ok()
+        }
+        assert said == "2: MYGAME_BIN names another program, and check build judges the one that it builds: unset MYGAME_BIN"
+        assert (try refuse_another_program(built_game(), .Build)).is_ok()
     }
 }
 

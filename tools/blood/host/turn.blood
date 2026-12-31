@@ -2,6 +2,7 @@ namespace host.turn
 
 pub const OWNER: str = "RECOMP_TURN"
 pub const FILE: str = "turn"
+const STEPS: str = "steps"
 const HOLDER: str = "turn.json"
 const SECOND_NS: u64 = 1000000000
 
@@ -28,7 +29,7 @@ pub fn state_folder() -> str needs { std.sys.Env } fails { core.Problem } {
 @derive(Eq, Show, std.Json)
 pub struct Holder { pub id: str, pub what: str }
 
-pub linear struct Turn { priv lock: Option<std.sys.Fs.Lock>, priv id: str }
+pub linear struct Turn { priv lock: std.sys.Fs.Lock, priv id: str, priv is_borrowed: bool }
 
 pub fn take(what: str, checkout: str) -> Turn needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let turn = wait_for_turn(what)?
@@ -47,18 +48,29 @@ pub fn wait_for_turn(what: str) -> Turn needs { std.sys.Clock, std.sys.Env, std.
     let free = std.sys.Fs.try_lock_path(path) catch { e => fail host.files.problem(e) }
     match move free {
         .Some(lock) => own(move lock, what, folder)?,
-        .None => {
-            let owner = std.sys.Env.var_non_empty(OWNER)
-            if owner is .Some(id) && noted_holder(folder)? is .Some(holder) && holder.id == id { return Turn { lock: .None, id } }
-            own(std.sys.Fs.lock_path(path) catch { e => fail host.files.problem(e) }, what, folder)?
-        }
+        .None => match borrow(folder)? {
+            .Some(turn) => turn,
+            .None => own(std.sys.Fs.lock_path(path) catch { e => fail host.files.problem(e) }, what, folder)?,
+        },
     }
+}
+
+priv fn borrow(folder: str) -> Option<Turn> needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let .Some(id) = std.sys.Env.var_non_empty(OWNER) else { return .None }
+    let step = std.sys.Fs.lock_path(std.path.join(folder, STEPS), .Shared) catch { e => fail host.files.problem(e) }
+    let holder = noted_holder(folder) catch { e => { step.release(); fail e } }
+    if holder is .Some(holder) && holder.id == id { return .Some(Turn { lock: move step, id, is_borrowed: true }) }
+    step.release()
+    .None
 }
 
 priv fn own(move lock: std.sys.Fs.Lock, what: str, folder: str) -> Turn needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let id = "${std.sys.Process.pid()}-${std.sys.Clock.wall().ns}"
-    host.files.write(std.path.join(folder, HOLDER), std.json.encode(Holder { id: id.clone(), what: what.clone() })) catch { e => { lock.release(); fail e } }
-    Turn { lock: .Some(move lock), id }
+    let no_step_of_an_owner_before_runs = std.sys.Fs.lock_path(std.path.join(folder, STEPS)) catch { e => { lock.release(); fail host.files.problem(e) } }
+    let noted = try host.files.write(std.path.join(folder, HOLDER), std.json.encode(Holder { id: id.clone(), what: what.clone() }))
+    no_step_of_an_owner_before_runs.release()
+    if noted is .Err(problem) { lock.release(); fail problem.clone() }
+    Turn { lock: move lock, id, is_borrowed: false }
 }
 
 priv fn noted_holder(folder: str) -> Option<Holder> needs { std.sys.Fs } fails { core.Problem } {
@@ -73,13 +85,13 @@ pub fn holder() -> Option<Holder> needs { std.sys.Env, std.sys.Fs } fails { core
     match move free { .Some(lock) => { lock.release(); .None }, .None => noted_holder(folder)? }
 }
 
-pub fn Turn.is_borrowed(t: Turn) -> bool { t.lock is .None }
+pub fn Turn.is_borrowed(t: Turn) -> bool { t.is_borrowed }
 
 pub fn Turn.id(t: Turn) -> str { t.id.clone() }
 
 pub fn Turn.release(move t: Turn) needs { std.sys.Fs } {
-    let Turn { lock, id: _ } = move t
-    if move lock is .Some(held) { held.release() }
+    let Turn { lock, id: _, is_borrowed: _ } = move t
+    lock.release()
 }
 
 const COMPILERS: [str; 20] = ["ar", "c++", "cc", "cc1", "cc1plus", "cl", "clang", "clang++", "clang-cl", "cmake", "g++", "gcc", "ld", "ld.lld", "link", "lld-link", "make", "ninja", "rustc", "xbe_recomp"]

@@ -95,9 +95,23 @@ priv fn id_after(s: Scene, line: str) -> str needs { std.sys.Clock, std.sys.Fs }
 
 priv fn a_foreign_id(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let s = Scene.of(place, "a foreign id")?
+    let earlier = s.start(["earlier"], "")?
+    let id_of_the_earlier = id_after(s, "earlier begins") catch { e => { earlier.abort(); fail e } }
+    c.that(ended(move earlier), "a run with the id of an earlier owner: the earlier owner does not end with 0")
     let owner = s.start(["owner", "--holds", "1000"], "")?
     s.wait_for("owner begins") catch { e => { owner.abort(); fail e } }
-    let other = s.start(["other"], "the id of an older round") catch { e => { owner.abort(); fail e } }
-    c.that(both_end(move owner, move other), "a run with the id of an older round: one of the two does not end with 0")
-    c.equal("a run with the id of an older round", std.text.join(s.lines()?, ", "), "owner begins, owner ends, other begins, other ends")
+    let other = s.start(["other"], id_of_the_earlier) catch { e => { owner.abort(); fail e } }
+    c.that(both_end(move owner, move other), "a run with the id of an earlier owner: one of the two does not end with 0")
+    c.equal("a run with the id of an earlier owner", std.text.join(s.lines()?, ", "), "earlier begins, earlier ends, owner begins, owner ends, other begins, other ends")
+}
+
+pub fn a_step_that_outlives_its_owner(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let s = Scene.of(place, "a step without its owner")?
+    let round = s.start(["round", "--steps", "1", "--holds", "1500"], "")?
+    s.wait_for("round-1 begins in a borrowed turn") catch { e => { round.abort(); fail e } }
+    live.made_up_game.kill(round.pid().to_u64())
+    let exit = try round.wait()
+    c.that(exit is .Ok(.Signal(_)), "the owner of a borrowed turn was not killed, so this shows nothing")
+    c.that(ended(s.start(["other", "--holds", "10"], "")?), "after a step without its owner, the next run does not end with 0")
+    c.equal("a step that outlives its owner", std.text.join(s.lines()?, ", "), "round begins, round-1 begins in a borrowed turn, round-1 ends, other begins, other ends")
 }

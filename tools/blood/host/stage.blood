@@ -35,15 +35,33 @@ const COMPILER: str = "compiler"
 const WORK_OF_AN_EARLIER_START: str = "work"
 const LONGEST_NAME: u64 = 2
 
-priv fn all_stages(checkout: str) -> str needs { std.sys.Fs } fails { core.Problem } { host.files.absolute(std.path.join(checkout, ALLOWED))? }
+priv fn refuse_links(checkout: str, below: str) needs { std.sys.Fs } fails { core.Problem } {
+    let path = checkout.clone()
+    for part in below.split("/") {
+        path = "$path/$part"
+        if host.posix.is_link(path)? { fail core.Problem { why: "$path is a link. A check wipes its stage, so it would delete what is behind the link: put a real folder there" } }
+    }
+}
+
+priv fn all_stages(checkout: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let root = host.files.absolute(checkout)?
+    refuse_links(root, ALLOWED)?
+    "$root/$ALLOWED"
+}
+
+priv fn stays_inside(part: str) -> bool { !part.is_empty() && part != "." && part != ".." && !part.contains("\\") && !part.contains(":") }
 
 pub fn Stage.of(checkout: str, name: str) -> Stage needs { std.sys.Fs } fails { core.Problem } {
-    let allowed = all_stages(checkout)?
-    let folder = host.files.absolute(std.path.join(allowed, name))?
-    let below = std.text.strip_prefix(folder, "$allowed/") catch { NotFound { .. } => fail core.Problem { why: "a stage is wiped, so it must be a folder inside $allowed, and $folder is not" } }
-    if below.split("/").len() > LONGEST_NAME { fail core.Problem { why: "the stage $below lies too deep in $ALLOWED: nobody would find a game that is left there" } }
-    Stage { checkout: host.files.absolute(checkout)?, folder: folder.clone(), data: folder, program: "", library: "", launcher_script: .None, builds_code_first: false }
+    let root = host.files.absolute(checkout)?
+    let parts = name.split("/")
+    for part in parts { if !stays_inside(part) { fail core.Problem { why: "a stage is wiped, so it must be a folder inside $root/$ALLOWED, and `$name` is not" } } }
+    if parts.len() > LONGEST_NAME { fail core.Problem { why: "the stage $name lies too deep in $ALLOWED: nobody would find a game that is left there" } }
+    let folder = "$root/$ALLOWED/$name"
+    refuse_links(root, "$ALLOWED/$name")?
+    Stage { checkout: root, folder: folder.clone(), data: folder, program: "", library: "", launcher_script: .None, builds_code_first: false }
 }
+
+priv fn Stage.refuse_a_link_that_came_later(s: Stage) needs { std.sys.Fs } fails { core.Problem } { refuse_links(s.checkout, s.folder[s.checkout.len() + 1..].clone())? }
 
 pub fn Stage.folder(s: Stage) -> str { s.folder.clone() }
 
@@ -95,6 +113,7 @@ pub fn Stage.refuse_games_left(s: Stage) needs { host.system.System, std.sys.Fs 
 }
 
 pub fn Stage.wipe(s: Stage) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    s.refuse_a_link_that_came_later()?
     s.refuse_games_left()?
     for name in [ASSETS, SHADER_CACHE] {
         let path = std.path.join(s.folder, name)
@@ -155,6 +174,7 @@ priv fn Stage.add_compiler(s: Stage, program: str) needs { host.system.System, s
 
 pub fn Stage.fill(mut s: Stage, given: Contents, cache: values.ShaderCache) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
     let contents = Contents { program: host.files.absolute(given.program)?, ..given.clone() }
+    s.refuse_a_link_that_came_later()?
     let old = host.files.names(s.folder)?
     if !old.is_empty() { fail core.Problem { why: "${s.folder} still holds ${std.text.join(old, ", ")}: a stage is wiped before it is filled" } }
     if !host.files.is_file(contents.program)? { fail core.Problem { why: "no built program at ${contents.program}: build the game first" } }
