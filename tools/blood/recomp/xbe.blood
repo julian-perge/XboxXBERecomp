@@ -60,13 +60,12 @@ pub fn run(command: Command) -> recomp.Done needs { std.sys.Fs, std.sys.Stdio } 
     if is_yes { .Data } else { .No }
 }
 
-/// Whether the XBE is what the command asks for. Only `verify` asks something.
 priv fn read_only(command: Command) -> bool needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
     match command {
         .StandIn { .. } => true,
         .ToPe { config, pe } => { to_pe(config, pe)?; true }
         .Info { xbe, sdk, json, markdown, quiet } => {
-            let report = core.xbe_info.Report.of(read(xbe)?, host.files.full(xbe)?, known(sdk_of(sdk))?)?
+            let report = core.xbe_info.Report.of(read(xbe)?, host.files.absolute_without_following_links(xbe)?, known(sdk_of(sdk))?)?
             if !quiet { recomp.print(report.text())? }
             if json is .Some(path) && !path.is_empty() { host.files.write(path, report.json())? }
             if markdown is .Some(path) && !path.is_empty() { host.files.write(path, report.markdown(host.files.name(xbe)))? }
@@ -93,12 +92,10 @@ priv fn read_only(command: Command) -> bool needs { std.sys.Fs, std.sys.Stdio } 
 
 priv fn read(path: str) -> core.xbe.Xbe needs { std.sys.Fs } fails { core.Problem } { core.xbe.read(path, host.files.read(path)?)? }
 
-/// The SDK that the command line names, or the one of this folder.
 priv fn sdk_of(named: Option<str>) -> str needs { std.sys.Fs } {
     if named is .Some(folder) { folder.clone() } else { host.sdk.folder() catch { core.Problem { .. } => "sdk" } }
 }
 
-/// The names of the kernel exports by ordinal. An SDK without the table knows none.
 priv fn names(sdk: str) -> Map<u64, str> needs { std.sys.Fs } fails { core.Problem } {
     let path = std.path.join(sdk, "runtime/kernel/ordinals.cpp")
     if !host.files.is_there(path)? { return Map.new() }
@@ -154,9 +151,8 @@ pub fn read_named_by(config: core.xbe_config.Config, path: str) -> core.xbe.Xbe 
     read(std.path.join(game_folder_of(path)?, xbe))?
 }
 
-priv fn game_folder_of(config: str) -> str needs { std.sys.Fs } fails { core.Problem } { host.files.parent(host.files.parent(host.files.full(config)?)) }
+priv fn game_folder_of(config: str) -> str needs { std.sys.Fs } fails { core.Problem } { host.files.parent(host.files.parent(host.files.absolute_without_following_links(config)?)) }
 
-/// The newest XDK build with signatures.
 priv fn newest(xdk: str) -> u64 needs { std.sys.Fs } fails { core.Problem } {
     let out: u64 = 0
     for name in host.files.names(xdk)? {
@@ -175,7 +171,6 @@ priv fn stand_in(game: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Pro
         if path.ends_with(".cpp") || path.ends_with(".h") { sources.push(host.files.read_text(std.path.join(src, path))?) }
     }
     let folder = std.path.normalize(std.path.join(game, "config"))
-    // Every config is read before the first file is written, so a broken one leaves nothing behind.
     let xbes: Vec<(str, core.xbe_config.Config)> = []
     for name in host.files.names(folder)? {
         if !name.ends_with(".toml") { continue }

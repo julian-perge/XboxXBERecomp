@@ -1,21 +1,15 @@
-/// A host of tests/bridge: a made-up game with the real bridge of the runtime in it, which reads commands on its standard
-/// input.
 namespace live.bridge_host
 
 const SECOND: u64 = 1000000000
 const WAIT_S: u64 = 10
 
 pub struct Start {
-    /// The built host.
     pub program: str
     pub game: str
-    /// `on`, `off` or `native`, which has no memory of the game.
     pub mode: str = "on"
-    /// The folder above the session files.
     pub home: str
 }
 
-/// A host that runs. A caller cannot forget to end it.
 pub linear struct Running { priv child: std.sys.IoChild, pub pid: u32, priv said: std.bytes.Bytes }
 
 pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -24,10 +18,8 @@ pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.s
     live.cxx.compile(mut place, "host", flags, ["tests/bridge/host.cpp", "runtime/bridge/bridge.cpp"])?
 }
 
-/// The variable that names the folder above the session files, with this folder in it.
 pub fn home(folder: str) -> (str, str) { (if std.os.target() is .Windows { "LOCALAPPDATA" } else { "HOME" }, live.place.native(folder)) }
 
-/// Where the hosts and the client keep the session files.
 pub fn sessions(above: str) -> str { "$above/${if std.os.target() is .Windows { "xbe-drive" } else { ".xbe-drive" }}/sessions" }
 
 pub fn start(s: Start) -> Running needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
@@ -42,7 +34,6 @@ pub fn start(s: Start) -> Running needs { std.sys.Env, std.sys.Process } fails {
     fail core.Problem { why: "the bridge host ${s.game} did not say that it is ready" }
 }
 
-/// The next line that the host says.
 priv fn Running.line(mut r: Running) -> str fails { core.Problem } {
     loop {
         let text = std.text.from_utf8_lossy(r.said)
@@ -57,7 +48,6 @@ priv fn Running.line(mut r: Running) -> str fails { core.Problem } {
     }
 }
 
-/// Gives the host a command and waits until it is done. The text is what it says before that.
 pub fn Running.tell(mut r: Running, command: str) -> str fails { core.Problem } {
     r.child.write_all("$command\n") catch { std.sys.IoError { .. } => fail core.Problem { why: "the bridge host ${r.pid} does not read `$command`" } }
     let said = ""
@@ -68,7 +58,6 @@ pub fn Running.tell(mut r: Running, command: str) -> str fails { core.Problem } 
     }
 }
 
-/// Ends the input of the host, which ends it. Gives its exit code, or `.None` when it had to be killed.
 pub fn Running.end(move r: Running) -> Option<u8> needs { std.sys.Process } {
     let Running { child, pid: _, said: _ } = move r
     child.close_stdin()

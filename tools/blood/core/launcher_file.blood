@@ -1,5 +1,3 @@
-/// The rules for the recomplauncher.json in a release package. RecompLauncher skips a file that it cannot read, and the
-/// game then loses its setup page.
 namespace core.launcher_file
 
 pub const MANIFEST: str = "recomplauncher.json"
@@ -15,14 +13,11 @@ const CRITERIA: [str; 13] = [
 pub enum Entry { Folder, File { bytes: Vec<u8>, mode: u32 } }
 
 pub struct Package {
-    /// Every path in the package, with `/`.
     pub entries: Map<str, Entry>
     pub name: str
-    /// The names of all files in its folder, which must be the files of one release.
     pub release: Vec<str>
 }
 
-/// A path as the package may write it: `./a//b/` is `a/b`.
 pub fn plain_path(path: str) -> str { std.text.join([part.clone() for part in path.split("/") if !part.is_empty() && part != "."], "/") }
 
 pub fn criteria() -> Vec<core.Criterion> {
@@ -33,7 +28,6 @@ priv fn may_skip(id: str) -> Option<str> {
     match id { "settings" => .Some(NO_SETTINGS), "saves" | "config" | "folders" | "exit_codes" => .Some(NONE_NAMED), _ => .None }
 }
 
-/// What the check found for each criterion so far.
 priv struct Findings { compared: Map<str, u64>, wrong: Map<str, Vec<str>>, open: Map<str, str> }
 
 priv fn Findings.compare(mut f: Findings, id: str, ok: bool, wrong: str) {
@@ -52,7 +46,6 @@ priv fn Findings.verdict(f: Findings, id: str, otherwise: str) -> core.Verdict {
     match may_skip(id) { .Some(why) => .NotRun(why.clone()), .None => .passed(0) }
 }
 
-/// A line for each criterion. `otherwise` says why the ones without a finding stay open.
 priv fn Findings.lines(f: Findings, otherwise: str) -> Vec<core.Line> {
     [core.Line { criterion: id.clone(), verdict: f.verdict(id, otherwise) } for id in CRITERIA]
 }
@@ -61,7 +54,6 @@ priv fn parent(path: str) -> str { let at = std.text.rsplit_once(path, "/") catc
 
 priv fn file_name(path: str) -> str { let parts = path.split("/"); parts[parts.len() - 1].clone() }
 
-/// The paths after the install: the launcher removes a folder that holds the whole package.
 priv fn installed(entries: Map<str, Entry>) -> Map<str, Entry> {
     let now = entries.clone()
     loop {
@@ -83,7 +75,6 @@ const FILE_TYPE: u32 = 0o170000
 const REGULAR: u32 = 0o100000
 const OWNER_MAY_RUN: u32 = 0o100
 
-/// The name of the program in an app of the package.
 priv fn check_app(entries: Map<str, Entry>, app: str) -> str fails { core.Problem } {
     if entries.lookup(app) is .Some(.File { .. }) { fail core.Problem { why: "$app is not a folder" } }
     let plist = "$app/Contents/Info.plist"
@@ -115,7 +106,6 @@ priv fn written_paths(manifest: std.json.Value, mut f: Findings) {
     }
 }
 
-/// Every key of settings.toml that the manifest sets or reads, sorted.
 priv fn setting_keys(manifest: std.json.Value) -> Vec<str> {
     let keys: Set<str> = Set.new()
     for config in core.json.items(core.json.field(manifest, "config")) {
@@ -143,7 +133,6 @@ priv fn check_release(package: Package, system: core.release_file.System, mut f:
     f.compare(RELEASE_FILE, found == [package.name.clone()], "for ${system.name()} the launcher takes $taken")
 }
 
-/// The program that a step starts must be in the package.
 priv fn check_step(package: Package, entries: Map<str, Entry>, name: str, step: std.json.Value, mut f: Findings) fails { core.Problem } {
     f.compare("$name.args", core.json.texts(core.json.field(step, "args")).contains(DISC), "$DISC is not there as one word")
     let after = if name == "start" { RELEASE_FILE } else { "prepare.done" }
@@ -175,13 +164,11 @@ priv fn check_step(package: Package, entries: Map<str, Entry>, name: str, step: 
     f.compare("prepare.done", core.json.texts(core.json.field(step, "done")).contains(stamp), "it does not name $stamp")
 }
 
-/// A crash can come in as 3, 5 or 9, and a signal or a cut code as more than 125.
 priv fn is_exit_code(code: str) -> bool {
     let number = std.num.parse_u64(code) catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }
     "$number" == code && number >= 1 && number <= 125 && number != 3 && number != 5 && number != 9
 }
 
-/// The manifest as JSON. The launcher reads UTF-8 only, with or without a byte order mark.
 priv fn read(package: Package, entries: Map<str, Entry>) -> std.json.Value fails { core.Problem } {
     let .Some(.File { bytes, .. }) = entries.lookup(MANIFEST) else {
         let elsewhere = [path.clone() for path in package.entries.keys() if file_name(path) == MANIFEST]
@@ -193,7 +180,6 @@ priv fn read(package: Package, entries: Map<str, Entry>) -> std.json.Value fails
     std.json.Value.parse(text) catch { std.json.Bad { at, expected, .. } => fail core.Problem { why: "it is not JSON in UTF-8: at byte $at it needs $expected" } }
 }
 
-/// `settings` is a settings.toml that the game saved.
 pub fn judge(package: Package, schema: std.json.Value, settings: Option<toml.Value>) -> Vec<core.Line> fails { core.Problem } {
     let f = Findings { compared: Map.new(), wrong: Map.new(), open: Map.new() }
     let entries = installed(package.entries)

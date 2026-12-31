@@ -1,11 +1,8 @@
-/// The test control of a running RecompLauncher, a server for MCP over HTTP on this computer
-/// (docs/TEST-CONTROL.md in the repository of the launcher).
 namespace host.test_control
 
 pub struct Launcher {
     port: u64
     token: str
-    /// The session that the server gave. The first call opens it.
     session: str
 }
 
@@ -22,11 +19,9 @@ const INITIALIZED: str = "{\"jsonrpc\": \"2.0\", \"method\": \"notifications/ini
 
 priv fn problem(why: str) -> core.Problem { core.Problem { why: "the launcher: $why" } }
 
-/// A text in quotes for a config file of curl.
 priv fn quoted(text: str) -> str { "\"${text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\"" }
 
-/// The request for curl. It goes in on stdin, so that the token is not in the list of processes.
-priv fn request(l: Launcher, body: str, limit_s: f64) -> str {
+priv fn request_that_keeps_the_token_off_the_command_line(l: Launcher, body: str, limit_s: f64) -> str {
     let headers: Vec<str> = ["Content-Type: application/json", "Accept: application/json, text/event-stream", "Authorization: Bearer ${l.token}", "Expect:"]
     if !l.session.is_empty() { headers.push("Mcp-Session-Id: ${l.session}") }
     let lines: Vec<str> = ["url = \"http://127.0.0.1:${l.port}/mcp\"", "silent", "show-error", "include", "noproxy = \"*\"", "max-time = ${std.text.fmt_f64_fixed(limit_s, 3)}"]
@@ -35,7 +30,6 @@ priv fn request(l: Launcher, body: str, limit_s: f64) -> str {
     "${std.text.join(lines, "\n")}\n"
 }
 
-/// The JSON of an answer, also when it comes as events. An answer without a body is null.
 priv fn body_of(text: str) -> std.json.Value fails { core.Problem } {
     let json = text.trim()
     if json.starts_with("event:") || json.starts_with("data:") {
@@ -46,8 +40,8 @@ priv fn body_of(text: str) -> std.json.Value fails { core.Problem } {
 }
 
 priv fn post(mut l: Launcher, body: str, limit_s: f64) -> std.json.Value needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
-    let done = match host.program.start(host.program.Call { words: ["curl", "--config", "-"], input: request(l, body, limit_s) })? {
-        .NotStarted(why) => fail core.Problem { why: why.clone() },
+    let done = match host.program.start(host.program.Call { words: ["curl", "--config", "-"], input: request_that_keeps_the_token_off_the_command_line(l, body, limit_s) })? {
+        .NoExitCode(why) => fail core.Problem { why: why.clone() },
         .Ended(ended) => ended.clone(),
     }
     match done.exit {
@@ -64,7 +58,6 @@ priv fn post(mut l: Launcher, body: str, limit_s: f64) -> std.json.Value needs {
     body_of(parts.after)?
 }
 
-/// Calls a tool of the test control. A tool that fails gives a problem with its own words.
 pub fn Launcher.call(mut l: Launcher, tool: str, arguments: std.json.Value, limit_s: f64) -> Answer needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     if l.session.is_empty() {
         let _ = post(mut l, INITIALIZE, HANDSHAKE_S)?
@@ -87,7 +80,6 @@ pub fn Launcher.call(mut l: Launcher, tool: str, arguments: std.json.Value, limi
     .Json(std.json.Value.parse(text) catch { std.json.Bad { .. } => .Str(text) })
 }
 
-/// The answer of a tool that gives data.
 pub fn Launcher.ask(mut l: Launcher, tool: str, arguments: std.json.Value, limit_s: f64) -> std.json.Value needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     match l.call(tool, arguments, limit_s)? { .Json(value) => value.clone(), .Picture(_) => fail problem("$tool gives a picture. Save it with `shot`") }
 }

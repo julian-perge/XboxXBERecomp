@@ -1,8 +1,5 @@
-/// tools/xbe_info.py, tools/kernel_coverage.py and tools/xbe_verify.py of the games, and `recomp xbe info`,
-/// `recomp xbe kernel` and `recomp xbe verify`. The first two were the same file in both games.
 namespace recomp.cases
 
-/// The place of the certificate, the section headers, their names and the libraries in the header of a made-up XBE.
 const CERTIFICATE: u64 = 0x200
 const SECTIONS: u64 = 0x400
 const LIBRARIES: u64 = 0x700
@@ -22,7 +19,6 @@ priv fn library(name: str, version: Vec<u64>) -> Vec<u8> {
     out.into_vec()
 }
 
-/// The header of a section, with the digest that the format wants for its bytes.
 priv fn section(words: Vec<u64>, bytes: [u8], with_length: bool) -> Vec<u8> {
     let sum = std.crypto.Sha1.new()
     if with_length { sum.update(u32s([bytes.len()])) }
@@ -34,14 +30,12 @@ priv fn section(words: Vec<u64>, bytes: [u8], with_length: bool) -> Vec<u8> {
 
 const CODE: Vec<u8> = b"\xc3\x90\xc3\x90"
 
-/// An XBE that has something in each field that the tools print. `more` is written over it.
 priv fn whole(more: Vec<(u64, Vec<u8>)>) -> Vec<u8> {
     let bytes = CODE.clone()
     bytes.append_cloned(b"data\x00\x01\x02\x03")
     let at = core.xbe_write.HEADER
     let base = core.xbe_write.BASE
     let header: Vec<(u64, Vec<u8>)> = [
-        // Times, flags, sizes and the debug names.
         (0x114, u32s([0x3FB35AF9])),
         (0x124, u32s([0x8000000D])),
         (0x12C, u32s([base + TLS, 0x10000, 0x100000, 0x1000, 0x10C20])),
@@ -50,26 +44,21 @@ priv fn whole(more: Vec<(u64, Vec<u8>)>) -> Vec<u8> {
         (0x680, b"a\\b\xe9.exe\x00\x00"),
         (0x68A, b"b.exe\x00"),
         (CERTIFICATE + 4, u32s([0x3FBBC50F, 0x4541E943])),
-        // The title: a letter outside ASCII, a pair of surrogates, a quote and a DEL.
         (CERTIFICATE + 12, b"\xc9\x00t\x00\x3d\xd8\x00\xde\"\x00\x7f\x00|\x00"),
         (CERTIFICATE + 0x5C, u32s([0, 0x45410001, 0, 0x45410002])),
         (CERTIFICATE + 0x9C, u32s([0xC00003FF, 0x80000007, 0xFFFFFFFF, 1, 0x100])),
-        // Four sections: code, one with zeros after its bytes, one whose digest leaves out the length, and one without
-        // bytes and with a name outside the file.
         (0x11C, u32s([4])),
         (SECTIONS, section([0x16, 0x11000, 4, at, 4, base + 0x600, 1, base + 0x6F0, base + 0x6F2], CODE, true)),
         (SECTIONS + 0x38, section([0x27, 0x12000, 0x100, at + 4, 4, base + 0x608, 2, 0, 0], b"data", true)),
         (SECTIONS + 0x70, section([0x8, 0x13000, 4, at + 8, 4, base + 0x610, 0, 0, 0], b"\x00\x01\x02\x03", false)),
         (SECTIONS + 0xA8, section([0, 0x14000, 0, 0, 0, 0x99999999, 0, 0, 0], b"", true)),
         (0x600, b".text\x00\x00\x00.data\x00\x00\x00a_long_name_$$\xe9\x00"),
-        // A library for each word of the approval.
         (0x160, u32s([4, base + LIBRARIES])),
         (LIBRARIES, library("XAPILIB", [1, 0, 5849, 0x4001])),
         (LIBRARIES + 16, library("D3D8LTCG", [1, 0, 5558, 0x2002])),
         (LIBRARIES + 32, library("A\0B", [65535, 1, 5849, 0x9FFF])),
         (LIBRARIES + 48, library("D3DX8", [1, 0, 5659, 0x6000])),
         (TLS, u32s([0x12000, 0x12004, 0x12008, 0, 16, 0x300000])),
-        // The imports 301, 1, 8, 1 again, two without a name in the SDK, and the end.
         (IMPORTS, u32s([0x8000012D, 0x80000001, 0x80000008, 0x80000001, 0x80000FFF, 0x800003E7, 0])),
     ]
     header.append_cloned(more)
@@ -92,7 +81,6 @@ priv fn new_name(tool: XbeTool) -> str { match tool { .Info => "info", .Kernel =
 
 const THE_XBE: str = "{game}/assets/default.xbe"
 
-/// One call with the same words for both tools.
 priv fn xbe_case(tool: XbeTool, name: str, files: Vec<core.compare.File>, words: Vec<str>) -> core.compare.Case {
     let old: Vec<str> = ["uv", "run", "--quiet", "--python", "3.15", "{repo}/tools/${old_name(tool)}"]
     old.append_cloned(words)
@@ -101,12 +89,10 @@ priv fn xbe_case(tool: XbeTool, name: str, files: Vec<core.compare.File>, words:
     core.compare.Case { name: "${new_name(tool)}_$name", input: .Empty, files: files.clone(), old, new }
 }
 
-/// A damaged XBE.
 priv fn damaged(tool: XbeTool, name: str, bytes: Vec<u8>, wanted: Vec<core.compare.Difference>) -> core.compare.Case {
     core.compare.Case { wanted: wanted.clone(), ..xbe_case(tool, name, xbe(bytes), [THE_XBE]) }
 }
 
-/// The stand-in XBE of a game.
 priv fn of_stand_in(tool: XbeTool, name: str, input: core.compare.Input, words: Vec<str>) -> core.compare.Case {
     core.compare.Case { input: input.clone(), prepare: ["xbe", "stand-in", "{game}"], ..xbe_case(tool, name, [], words) }
 }
@@ -116,7 +102,6 @@ const NO_NAME_OF_PYTHON: str = "a sentence, and not a traceback"
 const FILE_SENTENCE: str = "the sentence that every command says for a file"
 const FINDS_THE_SDK: str = "without --sdk the tool takes the SDK of the game folder that it is in, and not only a folder sdk in the start folder"
 const NEW_GENERATOR: str = "the report names the command that wrote it, because the script is gone"
-/// What `kernel` prints for one_import().
 const STDOUT_OF_KERNEL: str = "default.xbe: 1 kernel imports\n  implemented by the SDK runtime: 1\n  not implemented (traps if called): 0\n  SDK registers 270 exports in total\n"
 const NO_ABBREVIATION: str = "cli.Command takes no shortened option"
 
@@ -206,7 +191,6 @@ const NEW_VERIFY_HELP: str = """
 
 priv fn says(old: str, new: str, why: str) -> Vec<core.compare.Difference> { [differs(.Stderr, old, "error: $new\n", why)] }
 
-/// The file ends before `count` bytes at `at`. `old` is what the struct module of Python says about it.
 priv fn too_short(old: str, len: u64, count: u64, at: u64) -> Vec<core.compare.Difference> {
     says("$old: unpack_from requires a buffer of at least ${at + count} bytes for unpacking $count bytes at offset $at (actual buffer size is $len)\n", "the file has $len bytes, and the XBE needs $count bytes at $at", SAME_READER)
 }
@@ -232,7 +216,6 @@ priv fn with_reports(case: core.compare.Case) -> core.compare.Case {
     core.compare.Case { texts: ["out/i.json", "out/i.md"], wanted: [generator()], ..case.clone() }
 }
 
-/// The table of imports is after all sections and has 1280 entries without an end.
 priv fn endless_imports() -> Vec<u8> {
     let after = core.xbe_write.HEADER + 12
     let file = whole([(0x158, u32s([0x13000 ^ 0x5B6D40B6])), (SECTIONS + 0x70 + 12, u32s([after]))])
@@ -260,7 +243,6 @@ pub fn xbe_tools() -> core.compare.Tool {
         core.compare.Case { timed: true, ..with_reports(xbe_case(.Info, "every_field", xbe(whole([])), info_words())) },
         core.compare.Case { timed: true, ..xbe_case(.Kernel, "every_field", xbe(whole([])), [THE_XBE, "--markdown", "{game}/deep/er/k.md"]) },
         core.compare.Case { timed: true, ..damaged(.Verify, "every_field", whole([]), []) },
-        // The digest is right for the bytes that are there, and the header names more of them.
         damaged(.Verify, "fewer_bytes_than_the_header_says", whole([(SECTIONS + 0x70, section([0x8, 0x13000, 8, core.xbe_write.HEADER + 8, 8, core.xbe_write.BASE + 0x610, 0, 0, 0], b"\x00\x01\x02\x03", true))]), []),
         damaged(.Verify, "a_signature", whole([(4, [(i * 7 + 3).to_u8() for i in 0..36])]), []),
         damaged(.Verify, "a_signature_above_the_key", whole([(4, Vec.filled(256, 0xFF))]), []),

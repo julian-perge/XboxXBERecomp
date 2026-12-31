@@ -1,33 +1,22 @@
-/// Starts other programs.
 namespace host.program
 
 pub const RECORD_TO: str = "RECOMP_RECORD_TO"
 
-/// A program that ended by itself, also with another exit code than 0.
 pub struct Ended { pub exit: u64, pub stdout: str, pub stderr: str }
 
-/// `NotStarted` is also a program that a signal or its time limit stopped, because it has no exit code.
-pub enum Start { Ended { ended: Ended }, NotStarted { why: str } }
+pub enum Start { Ended { ended: Ended }, NoExitCode { why: str } }
 
 pub struct Call {
     pub words: Vec<str>
-    /// Where the program starts.
     pub folder: str = "."
-    /// Variables that replace the ones of this program.
     pub env: Vec<(str, str)> = []
-    /// Variables of this program that the other one does not get.
     pub unset: Vec<str> = []
-    /// Its standard input. It has none without a text.
     pub input: str = ""
-    /// 0 for no limit.
     pub limit_s: u64 = 0
-    /// Puts stderr into `stdout`, in the order of the writes.
-    pub merged: bool = false
+    pub stderr_into_stdout: bool = false
 }
 
-/// The program with its folder, its variables and its time limit.
 pub fn command(call: Call) -> std.sys.Command needs { std.sys.Env } fails { core.Problem } {
-    // std.sys.argv_command drops stdout.
     let command = std.sys.command(call.words[0])
     for word in call.words[1..] { std.sys.arg(mut command, word) }
     std.sys.in_dir(mut command, call.folder)
@@ -40,11 +29,10 @@ pub fn command(call: Call) -> std.sys.Command needs { std.sys.Env } fails { core
     provide { std.sys.Env.Overlay(move patch) } {
         command.env = .Some([ "$name=$value" for (name, value) in std.sys.Env.vars() if !name.is_empty() ])
     }
-    if call.merged { command.stderr = .MergeStdout }
+    if call.stderr_into_stdout { command.stderr = .MergeStdout }
     command
 }
 
-/// Runs the program, with its standard input when it has one.
 priv fn finish(command: std.sys.Command, input: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     if input.is_empty() { return std.sys.Process.run_status(command)? }
     let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: command.stdout.clone(), stderr: command.stderr.clone(), own_group: false, reset_sigpipe: true }
@@ -53,36 +41,32 @@ priv fn finish(command: std.sys.Command, input: str) -> std.sys.Output needs { s
     std.sys.IoChild.close(move child)?
 }
 
-/// Runs a program until it ends. Texts have `\n` at line ends.
 pub fn start(call: Call) -> Start needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     let program = call.words[0]
     let command = command(call)?
     let out = finish(command, call.input) catch {
-        std.sys.IoError { kind: .NotFound, .. } => return .NotStarted("$program is not on PATH"),
-        std.sys.IoError { kind: .TimedOut, .. } => return .NotStarted("$program still ran after ${call.limit_s} s"),
-        std.sys.IoError { .. } => return .NotStarted("$program does not start"),
+        std.sys.IoError { kind: .NotFound, .. } => return .NoExitCode("$program is not on PATH"),
+        std.sys.IoError { kind: .TimedOut, .. } => return .NoExitCode("$program still ran after ${call.limit_s} s"),
+        std.sys.IoError { .. } => return .NoExitCode("$program does not start"),
     }
-    let .Code(code) = out.status else { return .NotStarted("$program was stopped by a signal") }
+    let .Code(code) = out.status else { return .NoExitCode("$program was stopped by a signal") }
     let (stdout, stderr) = (out.stdout.replace("\r\n", "\n"), out.stderr.replace("\r\n", "\n"))
     .Ended(Ended { exit: code.to_u64(), stdout, stderr })
 }
 
-/// Runs a program in a folder until it ends. `env` replaces variables of this program.
 pub fn run(words: [str], folder: str, env: [(str, str)]) -> Start needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     start(Call { words: words.to_vec(), folder: folder.clone(), env: env.to_vec() })?
 }
 
-/// Runs a program that must end with 0.
 pub fn must(words: [str], folder: str, env: [(str, str)]) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     let line = std.text.join(words.to_vec(), " ")
     match run(words, folder, env)? {
-        .NotStarted(why) => fail core.Problem { why: "$line: $why" },
+        .NoExitCode(why) => fail core.Problem { why: "$line: $why" },
         .Ended(e) if e.exit != 0 => fail core.Problem { why: "$line ended with ${e.exit}: ${e.stderr.trim()}" },
         .Ended(e) => e.stdout.clone(),
     }
 }
 
-/// Starts a program that goes on after this one, with both its texts at the end of the file `output`.
 pub fn in_background(call: Call, output: str) -> std.sys.IoChild needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     let to_file = std.sys.Stream.File { path: output.clone(), append: true }
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: to_file.clone(), stderr: to_file, own_group: true, reset_sigpipe: true, detached: true }
@@ -90,18 +74,15 @@ pub fn in_background(call: Call, output: str) -> std.sys.IoChild needs { std.sys
     std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail core.Problem { why: "${call.words[0]} does not start" } }
 }
 
-/// The exit code of a program that ended, and 128 with the number of the signal that stopped it.
 pub fn ended_with(mut child: std.sys.IoChild) -> Option<u64> fails { core.Problem } {
     let ended = child.try_wait() catch { std.sys.IoError { .. } => fail core.Problem { why: "a program of this one is lost" } }
     match ended { .Some(.Code(code)) => .Some(code.to_u64()), .Some(.Signal(number)) => .Some(128 + number.to_u64()), .Some(.Unknown) => .Some(1), .None => .None }
 }
 
-/// Lets a program of `in_background` go on alone.
 pub fn leave(move child: std.sys.IoChild) needs { std.sys.Process } {
     match move std.sys.IoChild.detach(move child) { .Ok { .. } => {}, .Err { error } => { let std.sys.IoDetachError { child: stuck, .. } = move error; std.sys.IoChild.abort(move stuck) } }
 }
 
-/// Runs a program in place of this one, with its input and its texts, and gives its exit code.
 pub fn instead(words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Process } fails { core.Problem } { instead_in(words, ".")? }
 
 pub fn instead_in(words: Vec<str>, folder: str) -> u8 needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
@@ -114,8 +95,7 @@ pub fn instead_in(words: Vec<str>, folder: str) -> u8 needs { std.sys.Env, std.s
     match ended { .Code(code) => code, .Signal(number) => 128 + number, .Unknown => 1 }
 }
 
-/// Asks a program and the ones that it started to end. One that is gone already is no failure.
 pub fn stop_group(pid: u64) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     let words: Vec<str> = if std.os.target() is .Windows { ["taskkill", "/PID", "$pid", "/T", "/F"] } else { ["kill", "-TERM", "--", "-$pid"] }
-    if start(Call { words })? is .NotStarted(why) { fail core.Problem { why: why.clone() } }
+    if start(Call { words })? is .NoExitCode(why) { fail core.Problem { why: why.clone() } }
 }

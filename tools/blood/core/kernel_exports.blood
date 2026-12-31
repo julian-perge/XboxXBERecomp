@@ -1,20 +1,16 @@
-/// The kernel exports of the runtime, read from its source, beside the imports of an XBE.
 namespace core.kernel_exports
 
 pub struct Export { kind: str, name: str }
 
 const NAMES: str = r"(?s)kNames\[\]\s*=\s*\{(.*?)\n\};"
 const NAME: str = "nullptr|\"([^\"]*)\""
-/// KERNEL_EXPORT(ordinal, name, ...), KERNEL_FASTCALL and KERNEL_DATA.
 const REGISTRATION: str = r"\bKERNEL_(EXPORT|FASTCALL|DATA)\s*\(\s*(0x[0-9A-Fa-f]+|\d+)\s*,\s*([A-Za-z_][A-Za-z0-9_]*)"
-/// kernel::RegisterExport(ordinal, "name", ...). The bodies of the macros above have no number and no quoted name.
 const DIRECT: str = "\\bRegister(Export|Data)\\s*\\(\\s*(0x[0-9A-Fa-f]+|\\d+)\\s*,\\s*\"([^\"\\\\]+)\""
 
 priv fn pattern(text: str) -> regex.Matcher fails { core.Problem } {
     regex.Matcher.compile(text, regex.CompileOptions {}) catch { regex.Refused { .. } => fail core.Problem { why: "the pattern $text does not compile" } }
 }
 
-/// The names in the table kNames of runtime/kernel/ordinals.cpp by ordinal.
 pub fn names(source: str) -> Map<u64, str> fails { core.Problem } {
     let out: Map<u64, str> = Map.new()
     let .Some(table) = pattern(NAMES)?.captures(source) else { return out }
@@ -26,12 +22,10 @@ pub fn names(source: str) -> Map<u64, str> fails { core.Problem } {
 
 priv fn ordinal(text: str) -> u64 fails { core.Problem } { core.xbe_config.number(.Int(core.xbe_config.address(text)?), text)? }
 
-/// Adds what one source file registers. A macro replaces an earlier registration, and a direct call does not.
 pub fn add(mut found: Map<u64, Export>, source: str) fails { core.Problem } {
     for (text, macros) in [(REGISTRATION, true), (DIRECT, false)] {
         for call in pattern(text)?.captures_all(source) {
             let part: Vec<str> = [call.text(source, i) ?? "" for i in 1..=3]
-            // The definitions of the macros themselves.
             if macros && (part[2] == "ord" || part[2] == "name") { continue }
             let at = ordinal(part[1])?
             if macros || !found.contains(at) { found.insert(at, Export { kind: std.text.ascii_lower_str(part[0]), name: part[2].clone() }) }
@@ -41,7 +35,6 @@ pub fn add(mut found: Map<u64, Export>, source: str) fails { core.Problem } {
 
 priv struct Row { ordinal: u64, name: str, export: Option<Export> }
 
-/// The imports of one XBE in the order of their ordinals.
 pub struct Coverage { priv rows: Vec<Row>, priv registered: u64 }
 
 pub fn Coverage.of(x: core.xbe.Xbe, names: Map<u64, str>, exports: Map<u64, Export>) -> Coverage {
@@ -52,7 +45,6 @@ pub fn Coverage.of(x: core.xbe.Xbe, names: Map<u64, str>, exports: Map<u64, Expo
 
 priv fn missing(c: Coverage) -> Vec<Row> { [row.clone() for row in c.rows if row.export.is_none()] }
 
-/// `xbe` is the name of the file.
 pub fn Coverage.text(c: Coverage, xbe: str) -> str {
     let missing = missing(c)
     let out = """

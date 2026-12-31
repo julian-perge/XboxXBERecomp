@@ -1,38 +1,27 @@
-/// The tests that start real programs: C++ programs with a part of the runtime in them, and the tools of the SDK.
 namespace live
 
 pub struct Test {
-    /// Also the folder of its files in `tests`, and the one of its build in `out`.
     pub name: str
     pub how: How
-    /// The one system that can run it.
     pub only_on: Option<std.os.Os> = .None
     pub turn: Turn = .Beside
 }
 
 pub enum How {
-    /// A C++ program whose exit code is the result.
     Host { host: live.cxx.Host }
-    /// A test in this package, in own/<name>.blood.
     Blood { own: Own }
-    /// tests/<name>/run.py, which has no Blood port yet.
     Script
 }
 
-/// The tests with logic of their own.
 @derive(Copy)
 pub enum Own { Bridge, BuildBat, BuildSh, ExitCodes, GameCodeStamp, Launcher, Log, Settings, Setup, StandInXbe, TitleImage, Window, WindowsPaths, XbeSymbols }
 
-/// Which other tests run at the same time. Builds always run side by side.
 pub enum Turn {
     Beside
-    /// It uses the build of another test, so it starts after that one.
     After { name: str }
-    /// It has time limits that a busy computer breaks.
     Alone { why: str }
 }
 
-/// Every test, in the order of their starts. The two slowest stand first. A folder of `tests` without a row fails `recomp test`.
 pub fn table() -> Vec<Test> {
     [
         Test {
@@ -85,7 +74,6 @@ pub fn table() -> Vec<Test> {
 
 pub fn Test.runs_here(t: Test) -> bool { if t.only_on is .Some(system) { system == std.os.target() } else { true } }
 
-/// The files that a test must have, from the root of the SDK.
 pub fn Test.files(t: Test) -> Vec<str> {
     match t.how {
         .Script => ["tests/${t.name}/run.py"],
@@ -97,7 +85,6 @@ pub fn Test.files(t: Test) -> Vec<str> {
     }
 }
 
-/// Builds what the test runs. It runs beside the builds and the tests of others.
 pub fn Test.build(t: Test, mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     match t.how {
         .Script => {}
@@ -131,7 +118,6 @@ pub fn Test.run(t: Test, mut place: live.place.Place) -> core.Verdict needs { li
         }
         .Blood(own) => {
             let c = live.checks.Checks.new()
-            // A test that cannot go on fails, and keeps the checks that it made before.
             run_own(own, mut place, mut c) catch { core.Problem { why } => c.that(false, why) }
             c.verdict(mut place)
         }
@@ -157,12 +143,10 @@ priv fn run_own(own: Own, mut place: live.place.Place, mut c: live.checks.Checks
     }
 }
 
-/// The verdict of a program that judges by itself.
 pub fn judge(exit: u64) -> core.Verdict {
     if exit == 0 { .passed(1) } else { .Fail("it ended with $exit") }
 }
 
-/// The name of a system in a reason for `not run`.
 pub fn name_of(system: std.os.Os) -> str {
     match system { .MacOs => "macOS", .Windows => "Windows", .Linux => "Linux", .Wasm => "WebAssembly" }
 }

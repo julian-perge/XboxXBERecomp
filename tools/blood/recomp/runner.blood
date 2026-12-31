@@ -1,4 +1,3 @@
-/// Runs the tests of the table in `live`.
 namespace recomp.runner
 
 @derive(cli.Command)
@@ -8,26 +7,18 @@ pub struct Options {
     names: Vec<str>
 }
 
-/// Folders of `tests` that hold no test: the records of `recomp compare` and the faults of `recomp mutations`.
 const DATA: Vec<str> = ["compare", "mutations"]
-/// The Blood tests, one file for each.
 const OWN: str = "tools/blood/live/own"
 
-/// What stands on the disk, for the check that each test has a row and each row its files.
 pub struct Found {
-    /// The files below `tests`, relative to it.
     pub tests: Vec<str>
-    /// The files of OWN.
     pub own: Vec<str>
-    /// The files of the rows that are not there, from the root of the SDK.
     pub missing: Vec<str>
 }
 
 pub struct Plan {
     pub criteria: Vec<core.Criterion>
-    /// The lines that need no run.
     pub settled: Vec<core.Line>
-    /// The tests to run.
     pub ready: Vec<Start>
 }
 
@@ -39,13 +30,10 @@ priv fn ids(name: str, names: Vec<str>) -> Vec<str> {
 }
 
 
-/// The names of the tests that have files and no row. An old run.py beside a row of another kind is a test without a
-/// row too.
 priv fn strays(table: Vec<live.Test>, found: Found) -> Vec<str> {
     let folders: Vec<str> = []
     for path in found.tests {
         let parts = path.split("/")
-        // Python leaves __pycache__ in the folder of a deleted test.
         if parts.len() < 2 || parts.contains("__pycache__") || DATA.contains(parts[0]) || folders.contains(parts[0]) { continue }
         folders.push(parts[0].clone())
     }
@@ -60,8 +48,6 @@ priv fn strays(table: Vec<live.Test>, found: Found) -> Vec<str> {
     out
 }
 
-/// Decides which tests run on this system. Without names, all of them do. A name that no test has is the caller's to
-/// refuse.
 pub fn plan(table: Vec<live.Test>, names: Vec<str>, system: std.os.Os, found: Found) -> Plan {
     let plan = Plan { criteria: [], settled: [], ready: [] }
     for row in table {
@@ -95,8 +81,6 @@ priv fn into_lane_of(name: str, start: Start, mut lanes: Vec<Vec<Start>>) {
     lanes.push([start.clone()])
 }
 
-/// The tests as lanes. Lanes run side by side, and the tests of one lane run one after the other. All starts of a test
-/// share its folder, so they are in one lane.
 pub fn lanes(ready: Vec<Start>) -> Vec<Vec<Start>> {
     let lanes: Vec<Vec<Start>> = []
     for start in ready { if !(start.row.turn is .After(_)) { into_lane_of(start.row.name, start, mut lanes) } }
@@ -110,7 +94,6 @@ pub fn lanes(ready: Vec<Start>) -> Vec<Vec<Start>> {
 
 priv fn seconds(ns: u64) -> str { "${std.text.fmt_f64_fixed(ns.to_f64() / 1000000000.0, 1)} s" }
 
-/// A test between its build and its run.
 priv struct Built {
     id: str
     row: live.Test
@@ -127,7 +110,6 @@ priv fn built(sdk: str, first: Start) -> Built needs { std.sys.Clock, std.sys.En
     Built { id: first.id.clone(), row, place, verdict: failed, build_ns: std.sys.Clock.now() - start }
 }
 
-/// Runs a built test, and gives its line and the text to print.
 priv fn ran(b: Built) -> (core.Line, str) needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
     let place = b.place.clone()
     let start = std.sys.Clock.now()
@@ -139,8 +121,6 @@ priv fn ran(b: Built) -> (core.Line, str) needs { live.pipe.Kernel, std.sys.Cloc
     (core.Line { criterion: b.id.clone(), verdict }, "$head${place.log}")
 }
 
-/// Builds and runs the tests of one lane. A test that needs a quiet computer is only built. `vars` are the variables of
-/// this program, because std.sys.Env does not cross into a worker.
 priv fn work(sdk: str, vars: std.sys.EnvMap, lane: Vec<Start>, screen: std.sync.Mutex<u64>) -> Vec<Step> needs { live.pipe.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let steps: Vec<Step> = []
     provide { std.sys.Env.Fixed(vars.clone()) } {
@@ -154,7 +134,6 @@ priv fn work(sdk: str, vars: std.sys.EnvMap, lane: Vec<Start>, screen: std.sync.
     steps
 }
 
-/// First every build, and every test that may run beside others. Then the tests that need a quiet computer.
 priv fn drive(sdk: str, ready: Vec<Start>) -> Vec<core.Line> needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let lanes = lanes(ready)
     let vars = std.sys.Env.snapshot()
@@ -173,7 +152,6 @@ priv fn drive(sdk: str, ready: Vec<Start>) -> Vec<core.Line> needs { live.pipe.K
     lines
 }
 
-/// Prints the output of a test in one piece.
 priv fn printed(line: core.Line, text: str) -> core.Line needs { std.sys.Stdio } {
     std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return core.Line { criterion: line.criterion.clone(), verdict: .Fail("stdout cannot be written") } }
     line.clone()

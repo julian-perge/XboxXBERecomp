@@ -1,23 +1,18 @@
-/// Where a test works, and what it printed.
 namespace live.place
 
 pub const BUILT: str = "RECOMP_BUILT"
 
 pub struct Place {
-    /// The absolute path of the SDK, with `/`.
     pub sdk: str
-    /// The folder of its build, out/<name> of the SDK.
     pub out: str
-    /// The output of all programs that it started.
     pub log: str = ""
 }
 
 pub fn Place.of(sdk: str, name: str) -> Place { Place { sdk: sdk.clone(), out: std.path.join(sdk, "out/$name") } }
 
-/// Runs a program to its end, with its output in the log, and gives the exit code.
 pub fn Place.start(mut p: Place, call: host.program.Call) -> u64 needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
-    match host.program.start(host.program.Call { merged: true, ..call.clone() })? {
-        .NotStarted(why) => fail core.Problem { why: why.clone() },
+    match host.program.start(host.program.Call { stderr_into_stdout: true, ..call.clone() })? {
+        .NoExitCode(why) => fail core.Problem { why: why.clone() },
         .Ended(ended) => {
             p.log.push(ended.stdout)
             ended.exit
@@ -25,13 +20,11 @@ pub fn Place.start(mut p: Place, call: host.program.Call) -> u64 needs { std.sys
     }
 }
 
-/// Runs a program that must end with 0.
 pub fn Place.must(mut p: Place, call: host.program.Call) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     let exit = p.start(call)?
     if exit != 0 { fail core.Problem { why: "${std.text.join(call.words, " ")} ended with $exit" } }
 }
 
-/// A new empty folder in `out` of the test.
 pub fn Place.new_folder(p: Place, name: str) -> str needs { std.sys.Fs } fails { core.Problem } {
     let folder = std.path.join(p.out, name)
     host.files.remove(folder)?
@@ -39,18 +32,15 @@ pub fn Place.new_folder(p: Place, name: str) -> str needs { std.sys.Fs } fails {
     folder
 }
 
-/// Runs a program and gives its exit code with both texts apart. They are not in the log.
 pub fn Place.ended(p: Place, call: host.program.Call) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     match host.program.start(call)? {
-        .NotStarted(why) => fail core.Problem { why: why.clone() },
+        .NoExitCode(why) => fail core.Problem { why: why.clone() },
         .Ended(ended) => ended.clone(),
     }
 }
 
-/// This program, `recomp`, for a test that starts one of its commands.
 pub fn recomp() -> str needs { std.sys.Process } fails { core.Problem } {
     std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail core.Problem { why: "this program does not know its own path" } }
 }
 
-/// The path as a program of this system prints it.
 pub fn native(path: str) -> str { if std.os.target() is .Windows { path.replace("/", "\\") } else { path.clone() } }

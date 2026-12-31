@@ -1,13 +1,9 @@
-/// The exit codes that only the built program of a game can show, because they come after its disc check or before it.
-/// The host of the test `exit_codes` shows the ones of the disc check itself.
 namespace live.start
 
 const LIMIT_S: u64 = 60
 
-/// A start of the program and how it must end.
 priv struct Start {
     name: str
-    /// Why another system than this one cannot show it.
     only_on: Option<std.os.Os> = .None
     disc: str
     env: Vec<(str, str)> = []
@@ -16,10 +12,8 @@ priv struct Start {
     logged: str
 }
 
-/// `program` is the built one, and `assets` the folder with the XBE that it was built from.
 pub fn exit_codes(program: str, assets: str, mut place: live.place.Place) -> (Vec<core.Criterion>, Vec<core.Line>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let folder = place.new_folder("start")?
-    // Without the folder `compiler` beside it, the program has no game code and cannot make any. So the XBE never runs.
     let copy = "$folder/program/${std.path.file_name(program) ?? "program"}"
     let beside = host.files.parent(program)
     host.files.copy(program, copy)?
@@ -29,7 +23,6 @@ pub fn exit_codes(program: str, assets: str, mut place: live.place.Place) -> (Ve
     let discs = [name.clone() for name in host.files.names(assets)? if name.ends_with(".xbe")]
     if discs.is_empty() { fail core.Problem { why: "$assets has no XBE" } }
     for name in discs { host.files.copy(std.path.join(assets, name), "$folder/disc/$name")? }
-    // The disc check refuses a folder with nothing but the XBE.
     host.files.write("$folder/disc/readme.txt", "a made-up disc")?
 
     let dummy: Vec<(str, str)> = if std.os.target() is .Windows { [] } else { [("SDL_VIDEODRIVER", "dummy")] }
@@ -58,7 +51,6 @@ pub fn exit_codes(program: str, assets: str, mut place: live.place.Place) -> (Ve
     (criteria, lines)
 }
 
-/// Runs one start with a data folder of its own, and judges its exit code and its log.
 priv fn ended(start: Start, program: str, folder: str, mut place: live.place.Place) -> core.Verdict needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let data = "$folder/data-${start.name}"
     let words: Vec<str> = [program.clone(), "--game=${start.disc}", "--data=${live.place.native(data)}"]

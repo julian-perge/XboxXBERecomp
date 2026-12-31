@@ -1,15 +1,12 @@
-/// Reads an XBE: its header, certificate, sections, library versions, TLS directory and kernel imports.
-/// A damaged file ends in a `core.Problem`, whatever its fields say.
 namespace core.xbe
 
 @derive(Copy, Eq)
 pub enum BuildType { Retail, Debug, Chihiro, Unknown }
 
-/// The entry point and the address of the kernel imports are stored XOR a key. The key of the entry point that gives an
-/// address in the image names the type of the build.
 @derive(Copy)
 priv struct Keys { build: BuildType, entry: u64, imports: u64 }
 
+// An XBE stores the entry point and the address of the kernel imports XOR a key of its build: https://xboxdevwiki.net/Xbe
 const KEYS: [Keys; 3] = [
     Keys { build: .Retail, entry: 0xA8FC57AB, imports: 0x5B6D40B6 },
     Keys { build: .Debug, entry: 0x94859D4B, imports: 0xEFB1F152 },
@@ -23,7 +20,6 @@ pub struct Certificate {
     pub timestamp: u64
     pub title_id: u64
     pub title: str
-    /// The ones that are not 0.
     pub other_title_ids: Vec<u64>
     pub media: u64
     pub regions: u64
@@ -33,19 +29,16 @@ pub struct Certificate {
 }
 
 pub struct Section {
-    /// `<section3>` when the name of section 3 cannot be read.
     pub name: str
     pub name_at: u64
     pub flags: u64
     pub at: u64
     pub size: u64
-    /// The place in the file.
     pub raw_at: u64
     pub raw_size: u64
     pub name_uses: u64
     pub head_uses_at: u64
     pub tail_uses_at: u64
-    /// The SHA-1 in the header of the section.
     pub digest: Vec<u8>
 }
 
@@ -57,7 +50,6 @@ pub struct Tls { pub data_start: u64, pub data_end: u64, pub index_at: u64, pub 
 @derive(Copy)
 pub struct Import { pub ordinal: u64, pub at: u64 }
 
-/// Addresses are the ones in memory.
 pub struct Xbe {
     pub data: Vec<u8>
     pub base: u64
@@ -74,22 +66,18 @@ pub struct Xbe {
     pub heap_commit: u64
     pub pe_base: u64
     pub pe_timestamp: u64
-    /// The path of the executable at its build, or its name alone. Empty when neither can be read.
     pub debug_path: str
     pub debug_name: str
     pub imports_at: u64
     pub logo_size: u64
     pub certificate: Certificate
     pub sections: Vec<Section>
-    /// `.None` when the header names no table of libraries.
     pub libraries: Option<Vec<Library>>
     pub tls: Option<Tls>
     pub imports: Vec<Import>
-    /// Why `imports` is not the whole table.
     pub imports_note: Option<str>
 }
 
-/// The bytes that are there of `count` bytes at `at`.
 pub fn Xbe.bytes(x: Xbe, at: u64, count: u64) -> [u8] { there(x.data, at, count) }
 
 priv fn there(data: [u8], at: u64, count: u64) -> [u8] {
@@ -101,7 +89,6 @@ priv fn need(data: [u8], at: u64, count: u64) fails { core.Problem } {
     if at + count > data.len() { fail core.Problem { why: "the file has ${data.len()} bytes, and the XBE needs $count bytes at $at" } }
 }
 
-/// `count` numbers of 32 bits.
 priv fn words(data: [u8], at: u64, count: u64) -> Vec<u64> fails { core.Problem } {
     need(data, at, 4 * count)?
     [std.bytes.load_u32_le(data, at + 4 * i).to_u64() for i in 0..count]
@@ -109,10 +96,8 @@ priv fn words(data: [u8], at: u64, count: u64) -> Vec<u64> fails { core.Problem 
 
 priv fn word(data: [u8], at: u64) -> u64 fails { core.Problem } { words(data, at, 1)?[0] }
 
-/// Each byte is a letter of Latin-1.
 priv fn latin1(bytes: [u8]) -> str { std.utf16.utf16_to_utf8_lossy([b.to_u16() for b in bytes]) }
 
-/// The letters of a number of 32 bits, from its highest byte.
 pub fn letters(number: u64, count: u64) -> str { latin1([(number >> (24 - 8 * i) & 0xFF).to_u8() for i in 0..count]) }
 
 priv fn without_zeros(text: str) -> str {
@@ -123,7 +108,6 @@ priv fn without_zeros(text: str) -> str {
 
 pub fn hex(number: u64) -> str { "0x${std.text.fmt_hex_u64_upper(number, 8)}" }
 
-/// Where addresses are in the file.
 priv struct Places { base: u64, headers_size: u64, sections: Vec<Section> }
 
 priv fn Places.in_file(p: Places, at: u64) -> u64 fails { core.Problem } {
@@ -138,7 +122,6 @@ priv fn Places.in_file(p: Places, at: u64) -> u64 fails { core.Problem } {
     fail core.Problem { why: "virtual address ${hex(at)} is outside every section" }
 }
 
-/// A text that ends with a zero byte. `.None` when its place or its end is not in the file.
 priv fn Places.text(p: Places, data: [u8], at: u64) -> Option<str> {
     let start = p.in_file(at) catch { core.Problem { .. } => return .None }
     if start >= data.len() { return .None }
@@ -146,7 +129,6 @@ priv fn Places.text(p: Places, data: [u8], at: u64) -> Option<str> {
     if end == data.len() { .None } else { .Some(latin1(data[start..end])) }
 }
 
-/// The first bytes of a file as Python shows them.
 priv fn shown(bytes: [u8]) -> str {
     let quote: u8 = if bytes.to_vec().contains('\'') && !bytes.to_vec().contains('"') { '"' } else { '\'' }
     let out = std.bytes.Bytes.from_vec(b"b")
@@ -191,7 +173,6 @@ priv fn library(data: [u8], at: u64) -> Library fails { core.Problem } {
     Library { name: without_zeros(latin1(there(data, at, 8))), major: number[0], minor: number[1], build: number[2], flags: number[3] }
 }
 
-/// The imports, and why they are not the whole table.
 priv fn imports(data: [u8], places: Places, table: u64) -> (Vec<Import>, Option<str>) fails { core.Problem } {
     let out: Vec<Import> = []
     if table == 0 { return (out, .Some("no kernel thunk table")) }
@@ -214,14 +195,11 @@ priv fn keys_of(stored_entry: u64, base: u64, image_size: u64) -> Keys {
     Keys { build: .Unknown, entry: 0, imports: 0 }
 }
 
-/// The place of the first number in the header.
 const HEADER: u64 = 0x104
 priv struct Header { words: Vec<u64> }
 
-/// The number at a place in the file.
 priv fn Header.at(h: Header, place: u64) -> u64 { h.words[(place - HEADER) / 4] }
 
-/// `path` names the file in the problem of one that is no XBE.
 pub fn read(path: str, data: Vec<u8>) -> Xbe fails { core.Problem } {
     if there(data, 0, 4).to_vec() != b"XBEH" { fail core.Problem { why: "$path: not an XBE (magic ${shown(there(data, 0, 4))})" } }
     let header = Header { words: [word(data, HEADER + 4 * i)? for i in 0..29] }

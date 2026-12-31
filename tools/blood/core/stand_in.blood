@@ -1,9 +1,5 @@
-/// A stand-in for a game's XBE. Each address that the config or the source of the game names holds a function of a
-/// few bytes, and the entry point holds one of each instruction in SAMPLE, so that the translated code calls the
-/// runtime as a game does. The file has no byte of the game.
 namespace core.stand_in
 
-/// cmake/XbeRecomp.cmake looks for it at 0xF00, so that an executable made from the file runs no other XBE.
 const MARK: str = "STAND-IN XBE, NOT THE GAME"
 const BASE: u64 = core.xbe_write.BASE
 const HEADER: u64 = core.xbe_write.HEADER
@@ -21,13 +17,11 @@ const SAMPLE: str = """
     c1c003 0f94c0 0f44c1 0fb6c1 0fbec1 60 61 9c 9d ffd0 648925 00000000
     """
 
-/// Whether the file at the place of the XBE is a stand-in, which may be replaced.
 pub fn is_stand_in(file: [u8]) -> bool {
     let end = std.num.min(file.len(), HEADER)
     std.bytes.find(file, 0, end, MARK) < end
 }
 
-/// The addresses in the names `sub_<address>` and `__imp__sub_<address>` of a source file.
 priv fn named(source: str, names: regex.Matcher, mut code: Map<i64, Vec<u8>>) fails { core.Problem } {
     for found in names.captures_all(source) {
         if found.text(source, 1) is .Some(digits) { code.insert(core.xbe_config.address("0x$digits")?, RET.clone()) }
@@ -82,7 +76,6 @@ priv fn sample_code(at: u64) -> Vec<u8> fails { core.Problem } {
 
 priv fn put_bytes(mut b: std.bytes.Bytes, at: u64, bytes: [u8]) { b.copy_from_slice(at, bytes, 0, bytes.len()) }
 
-/// The jump from the entry point to the sample behind the last function. Its distance is a signed number of 32 bits.
 priv fn jump(entry: u64, sample: u64) -> Vec<u8> fails { core.Problem } {
     let distance = sample - entry - 5
     if distance > 0x7FFFFFFF {
@@ -93,7 +86,6 @@ priv fn jump(entry: u64, sample: u64) -> Vec<u8> fails { core.Problem } {
     out.into_vec()
 }
 
-/// `newest` is the build of the XDK for a config that names none.
 pub fn build(c: core.xbe_config.Config, sources: [str], newest: u64) -> Vec<u8> fails { core.Problem } {
     let code = code_of(c, sources)?
     let given = if c.xbe("entry") is .Some(v) { core.xbe_config.place(v, "entry in [xbe]")? } else { 0 }
@@ -134,6 +126,5 @@ pub fn build(c: core.xbe_config.Config, sources: [str], newest: u64) -> Vec<u8> 
         title_id: if c.xbe("title") is .Some(v) { core.xbe_config.number(v, "title in [xbe]")? } else { 0 },
         xdk: .Some(if c.xbe("xdk") is .Some(v) { core.xbe_config.number(v, "xdk in [xbe]")? } else { newest }),
     }
-    // One import, the first of the kernel.
     core.xbe_write.build(image, [(THUNK - BASE, b"\x01\x00\x00\x80"), (0xF00, std.bytes.of_str(MARK))])
 }

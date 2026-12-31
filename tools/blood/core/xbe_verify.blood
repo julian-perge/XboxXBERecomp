@@ -1,9 +1,6 @@
-/// Checks an XBE against its own header: the SHA-1 digest of every section and the RSA-2048 signature of the header.
-/// The method and the public key come from XboxDev/xbedump (xboxlib.c: shax, VerifySignaturex, Verifyhash and
-/// xboxPublicKeyData).
 namespace core.xbe_verify
 
-/// The modulus of the retail key of Microsoft, from its lowest byte. The exponent is 65537.
+// It is xboxPublicKeyData, from its lowest byte: https://github.com/XboxDev/xbedump/blob/master/xboxlib.c
 const RETAIL_MODULUS: str = """
     d3d74ee5663dd7e6c2d4a3a1f21736d42e52f6d20210f5649c347bffef7fc2ee
     bd058bde79b4778e5b8c1499e3aec6737273b5fb015b58466dfc8ad695daed1b
@@ -18,14 +15,11 @@ const BLOCK: u64 = 256
 const SIGNATURE: u64 = 4
 const SIGNED: u64 = SIGNATURE + BLOCK
 
-/// The two forms of the SHA-1 DigestInfo that may follow the digest in the block, from the last byte to the first.
-/// The block may also have none.
 const DIGEST_INFOS: [Vec<u8>; 2] = [
     b"\x14\x04\x00\x05\x1a\x02\x03\x0e\x2b\x05\x06\x09\x30\x21\x30",
     b"\x14\x04\x1a\x02\x03\x0e\x2b\x05\x06\x07\x30\x1f\x30",
 ]
 
-/// The digest rule of the XBE: SHA-1 over the length in 32 bits, then the bytes.
 priv fn sha1(bytes: [u8]) -> Vec<u8> {
     let sum = std.crypto.Sha1.new()
     let length = std.bytes.Bytes.new()
@@ -37,10 +31,8 @@ priv fn sha1(bytes: [u8]) -> Vec<u8> {
 
 priv fn reversed(bytes: [u8]) -> Vec<u8> { [bytes[bytes.len() - 1 - i] for i in 0..bytes.len()] }
 
-/// The number whose lowest byte comes first.
 priv fn number(bytes: [u8]) -> std.bigint.BigInt fails { std.Malformed } { std.bigint.BigInt.parse_radix(std.enc.hex_str(reversed(bytes)), 16)? }
 
-/// The signature to the power of 65537 modulo the key: 16 squarings and one more factor. The lowest byte comes first.
 priv fn opened(signature: [u8]) -> Vec<u8> fails { core.Problem } {
     try {
         let modulus = number(std.text.from_hex(RETAIL_MODULUS.replace("\n", ""))?)?
@@ -54,7 +46,6 @@ priv fn opened(signature: [u8]) -> Vec<u8> fails { core.Problem } {
     } catch { std.Malformed { .. } | std.DivByZero => fail core.Problem { why: "the key in this program is no number" } }
 }
 
-/// After the digest: a DigestInfo or none, a zero, FF bytes, 01 and a zero.
 priv fn padding_is_valid(block: [u8]) -> bool {
     let at: u64 = 20
     for info in DIGEST_INFOS { if at == 20 && block[20..].starts_with(info) { at += info.len() } }
@@ -62,7 +53,6 @@ priv fn padding_is_valid(block: [u8]) -> bool {
     block[at] == 0 && block[254] == 1 && block[255] == 0
 }
 
-/// `result` is `match`, or what is wrong with the digest of the section.
 priv fn section_result(x: core.xbe.Xbe, s: core.xbe.Section) -> str {
     let bytes = x.bytes(s.raw_at, s.raw_size)
     let computed = sha1(bytes)
@@ -70,7 +60,6 @@ priv fn section_result(x: core.xbe.Xbe, s: core.xbe.Section) -> str {
     if std.crypto.sha1(bytes).to_vec() == s.digest { "MISMATCH (matches the plain SHA-1 only)" } else { "MISMATCH (computed ${std.enc.hex_str(computed)})" }
 }
 
-/// The parts of the file that neither the signature nor the digest of a section covers.
 priv fn uncovered(x: core.xbe.Xbe) -> Vec<(u64, u64)> {
     let covered = [(s.raw_at, s.raw_at + s.raw_size) for s in x.sections if s.raw_size > 0]
     covered.push((0, x.headers_size))
@@ -85,7 +74,6 @@ priv fn uncovered(x: core.xbe.Xbe) -> Vec<(u64, u64)> {
     gaps
 }
 
-/// `text` is the whole output, and `is_signed` says whether every digest and the signature are right.
 pub struct Result { pub text: str, pub is_signed: bool }
 
 pub fn verify(x: core.xbe.Xbe, path: str) -> Result fails { core.Problem } {

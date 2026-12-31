@@ -1,5 +1,3 @@
-/// What a launcher sees of the setup step: --prepare, --game and --data. The program is the setup step and the disc check
-/// of the runtime with a stand-in for the build of the game code, so it needs no game. The discs are made here.
 namespace live.own.setup
 
 const READY: str = "progress 1.000 Ready to play"
@@ -11,7 +9,6 @@ priv fn game() -> Vec<u8> { xbe("Test Game") }
 
 priv fn other_release() -> Vec<u8> { xbe("Test Game, another release") }
 
-/// An Xbox disc image with these files in its root.
 priv fn disc_image(files: Vec<(str, Vec<u8>)>) -> Vec<u8> {
     core.disc_write.build([core.disc_write.Item.File { name: name.clone(), bytes: bytes.clone() } for (name, bytes) in files], 0)
 }
@@ -31,8 +28,6 @@ pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.s
     live.cxx.compile(mut place, "stand_in_host", flags, sources)?
 }
 
-/// A folder with the discs, in which the setup step runs. Paths are as this system writes them, because the program
-/// prints them.
 priv struct Setup {
     program: str
     root: str
@@ -67,7 +62,6 @@ priv fn setup(place: live.place.Place, group: str) -> Setup needs { std.sys.Fs }
 
 priv fn path(folder: str, name: str) -> str { live.place.native("$folder/$name") }
 
-/// The files and folders below the root, but not the data folder.
 priv fn outside(s: Setup, folder: str) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
     let out: Vec<str> = []
     for name in host.files.names(folder)? {
@@ -82,21 +76,18 @@ priv fn outside(s: Setup, folder: str) -> Vec<str> needs { std.sys.Fs } fails { 
 priv struct Step {
     name: str
     exit: u64
-    /// The last line of the output.
     last: str
     args: Vec<str>
-    /// The lines that are no progress.
     log: u64 = 0
     env: Vec<(str, str)> = []
 }
 
-/// Runs the step and checks its exit code, its last line and what it wrote. Gives its lines.
 priv fn step(s: Setup, mut c: live.checks.Checks, w: Step) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let before = outside(s, s.root)?
     let words: Vec<str> = [s.program.clone(), "--prepare"]
     words.append_cloned(w.args)
     let done = match host.program.start(host.program.Call { words, folder: s.root.clone(), env: w.env.clone(), unset: ["RECOMPLAUNCHER_DATA"], limit_s: 30 })? {
-        .NotStarted(why) => fail core.Problem { why: "${w.name}: $why" },
+        .NoExitCode(why) => fail core.Problem { why: "${w.name}: $why" },
         .Ended(ended) => ended.clone(),
     }
     let lines = done.stdout.lines()
@@ -112,7 +103,6 @@ priv fn step(s: Setup, mut c: live.checks.Checks, w: Step) -> Vec<str> needs { s
     lines
 }
 
-/// The built game code, which the stand-in for the build writes.
 priv fn forget_code(s: Setup) needs { std.sys.Fs } fails { core.Problem } { host.files.remove(path(s.data, "build/game_code"))? }
 
 priv fn disc(s: Setup, name: str) -> Vec<str> { ["--game", path(s.root, name), "--data", s.data.clone()] }

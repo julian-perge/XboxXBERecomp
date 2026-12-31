@@ -1,4 +1,3 @@
-/// A clean macOS guest without a guest: a home folder, the shared folder, and stand-ins for limactl, hdiutil and pgrep.
 namespace stand_ins.guest
 
 @derive(cli.Command)
@@ -40,7 +39,6 @@ priv fn variable(name: str) -> str needs { std.sys.Env } { std.sys.Env.var_non_e
 
 priv fn number(text: str) -> u64 fails { core.Problem } { std.num.parse_u64(text) catch { std.Malformed { .. } => fail problem("$text is no number"), std.Overflow { .. } => fail problem("$text is too large") } }
 
-/// One of TOOLS: writes down its words, and does what the tools under test need of it.
 pub fn tool(name: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let words = std.os.args()
     host.files.append(variable(CALLS), "$name ${std.text.join([std.json.encode(word) for word in words], " ")}\n")?
@@ -54,7 +52,6 @@ pub fn tool(name: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process } 
     }
 }
 
-/// `attach` shows the launcher at the mount point, and `detach` takes it away.
 priv fn disk(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let last = words[words.len() - 1]
     if words[0] == "detach" { host.files.remove("$last/RecompLauncher.app")?; return 0 }
@@ -65,7 +62,6 @@ priv fn disk(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Process } fails 
     0
 }
 
-/// A game with a virtual controller. It writes down each state of `pad.txt`, and quits when the button A is let go.
 pub fn play() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
     let (last, buttons): (i64, str) = (0, "")
     for _ in 0..12000 {
@@ -83,7 +79,6 @@ pub fn play() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { cor
     0
 }
 
-/// The old lab.sh in the shared folder, with the tools that it starts and the Python that its README puts there.
 priv fn old_lab(script: str, share: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let python = host.program.must(["uv", "python", "find", "3.15"], ".", [])?.trim()
     host.files.write("$share/python/bin/python3", "#!/bin/sh\nexec '$python' \"$$@\"\n")?
@@ -109,7 +104,6 @@ priv fn words(options: Options, share: str) -> Vec<str> needs { std.sys.Env, std
     out
 }
 
-/// The programs of a Mac without Homebrew.
 const CLEAN_PATH: str = "/usr/bin:/bin:/usr/sbin:/sbin"
 const RECOMPDATA: str = "home/lab/library/local-urbz-recomp/recompdata"
 const OTHER_DATA: str = "home/lab/library/local-bustinout-recomp/recompdata"
@@ -126,7 +120,6 @@ priv fn lay_out(options: Options, folder: str) needs { std.sys.Fs, std.sys.Proce
     host.files.make_folder("$folder/$OTHER_DATA")?
 }
 
-/// Starts a game from the place where the launcher installs it.
 priv fn start_game(name: str, stuck: bool, folder: str) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let data = "$folder/${if name == "Urbz" { RECOMPDATA } else { OTHER_DATA }}"
     let program = "$folder/games/$name.app/Contents/MacOS/$name"
@@ -138,7 +131,6 @@ priv fn start_game(name: str, stuck: bool, folder: str) -> u64 needs { std.sys.E
     pid
 }
 
-/// The calls, without the same one twice in a row: the tools ask pgrep until the game is gone.
 priv fn calls(text: str) -> str {
     let out: Vec<str> = []
     for line in text.lines() { if out.is_empty() || out[out.len() - 1] != line { out.push(line.clone()) } }
@@ -151,7 +143,6 @@ priv fn shown(title: str, text: str, folder: str) needs { std.sys.Stdio } fails 
     if !text.is_empty() { stand_ins.say("--- $title\n${stand_ins.visit.plain(text.replace(folder, "{folder}"), "{no site}")}")? }
 }
 
-/// Runs the command in a group of its own, so that what it leaves behind can be stopped, and gives its exit code.
 priv fn followed(words: Vec<str>, folder: str, env: Vec<(str, str)>) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let (out, err) = ("$folder/stdout.txt", "$folder/stderr.txt")
     let command = host.program.command(host.program.Call { words: words.clone(), folder: folder.clone(), env: env.clone(), unset: ["GUEST"] })?
@@ -166,7 +157,6 @@ priv fn followed(words: Vec<str>, folder: str, env: Vec<(str, str)>) -> u8 needs
     }
     host.program.leave(move child)
     host.program.stop_group(pid)?
-    // curl says how often it asked before the site was there, which differs from run to run.
     let errors = std.text.join([line.clone() for line in host.files.read_text(err)?.replace(folder, "{folder}").split("\n") if !line.starts_with("curl: (7)") && !line.starts_with("Warning: ")], "\n")
     std.sys.Stdio.write_err_bytes(errors) catch { std.sys.IoError { .. } => fail problem("stderr cannot be written") }
     stand_ins.say(host.files.read_text(out)?.replace(folder, "{folder}"))?

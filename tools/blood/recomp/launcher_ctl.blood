@@ -95,7 +95,6 @@ pub struct Start {
     first_run: bool
 }
 
-/// What `start` leaves for the other commands.
 @derive(std.Json)
 priv struct Session { port: u64, token: str, pid: u64 }
 
@@ -111,13 +110,11 @@ priv fn session(state: str) -> Session needs { std.sys.Fs } fails { core.Problem
     std.json.decode<Session>(text) catch { std.json.Bad { at, .. } => fail core.Problem { why: "$path is broken at byte $at" } }
 }
 
-/// One line of the log.
 @derive(std.Json)
 priv struct Event {
     at: str = ""
     did: str
     what: str
-    /// The screen before a click, or the one with the text of a wait.
     screen: str = ""
     result: str = "done"
 }
@@ -139,15 +136,12 @@ priv fn snapshot(mut launcher: host.test_control.Launcher) -> std.json.Value nee
     launcher.ask("ui_snapshot", core.json.object([]), host.test_control.LIMIT_S)?
 }
 
-/// Clicks a control and logs it.
 priv fn press(mut launcher: host.test_control.Launcher, state: str, did: str, control: core.launcher_screen.Control, screen: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let done = try launcher.ask("ui_click", core.json.object([("ref", .Str(control.id.clone()))]), host.test_control.LIMIT_S)
     log(state, Event { did: did.clone(), what: control.label.clone(), screen: screen.clone(), result: match done { .Ok(_) => "done", .Err(problem) => problem.why.clone() } })?
     if done is .Err(problem) { fail core.Problem { why: problem.why.clone() } }
 }
 
-/// A click that changed nothing is a fault of the launcher or of the script. A second one on the same control would
-/// hide it, so it fails.
 priv fn click(mut launcher: host.test_control.Launcher, state: str, label: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let snapshot = snapshot(mut launcher)?
     let control = core.launcher_screen.to_click(snapshot, label) catch { core.Problem { why } => { log(state, Event { did: "click", what: label.clone(), result: why.clone() })?; fail core.Problem { why: why.clone() } } }
@@ -165,7 +159,6 @@ priv fn click(mut launcher: host.test_control.Launcher, state: str, label: str) 
     control.label.clone()
 }
 
-/// The first click may scroll the row into view and close the list.
 priv fn pick(mut launcher: host.test_control.Launcher, state: str, setting: str, choice: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     for _ in 0..3 {
         let before = snapshot(mut launcher)?
@@ -243,7 +236,6 @@ priv fn joined(first: str, others: Vec<str>) -> Vec<str> {
     out
 }
 
-/// `down*3` as the button and how often it is pressed.
 priv fn repeated(button: str) -> (str, u64) fails { core.Problem } {
     let two = std.text.split_once(button, "*") catch { NotFound { .. } => return (button.clone(), 1) }
     (two.before.clone(), std.num.parse_u64(two.after) catch { _ => fail core.Problem { why: "`$button` is not <button>*<times>" } })
@@ -261,7 +253,6 @@ priv fn free_port() -> u64 needs { std.sys.Net } fails { core.Problem } {
     } catch { std.sys.IoError { .. } => fail core.Problem { why: "this computer has no free port" } }
 }
 
-/// The variables of a home of its own. A new one gets a library, as at the second start of a player.
 priv fn at_home(options: Start) -> Vec<(str, str)> needs { std.sys.Fs } fails { core.Problem } {
     let .Some(given) = options.home else { return [] }
     host.files.make_folder(given)?
@@ -288,7 +279,6 @@ priv fn variables(options: Start, port: u64, token: str) -> Vec<(str, str)> need
     out
 }
 
-/// What the launcher says once its page is drawn.
 priv fn ready(mut launcher: host.test_control.Launcher, first_run: bool) -> Option<std.json.Value> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     let status = launcher.ask("launcher_status", core.json.object([]), 10.0)?
     let drawn = launcher.ask("ui_eval", core.json.object([("code", .Str("return (document.getElementById('main')||{dataset:{}}).dataset.v||''"))]), 25.0)?
