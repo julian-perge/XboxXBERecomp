@@ -1,0 +1,129 @@
+namespace core.pyrandom
+
+const N: u64 = 624
+const M: u64 = 397
+
+/// The numbers of CPython's `random.Random(seed)`, bit for bit: https://github.com/python/cpython/blob/3.15/Lib/random.py and https://github.com/python/cpython/blob/3.15/Modules/_randommodule.c
+pub struct PyRandom {
+    priv state: Vec<u32>
+    priv index: u64
+}
+
+@overflow(wrap)
+priv fn spread(word: u32, factor: u32) -> u32 { (word ^ (word >> 30)) * factor }
+
+@overflow(wrap)
+priv fn init_by_array(key: [u32]) -> Vec<u32> {
+    let state: Vec<u32> = [19650218u32]
+    for at in 1..N { state.push(spread(state[at - 1], 1812433253u32) + at.to_u32()) }
+    let i: u64 = 1
+    let j: u64 = 0
+    for _ in 0..std.num.max(N, key.len()) {
+        state[i] = (state[i] ^ spread(state[i - 1], 1664525u32)) + key[j] + j.to_u32()
+        i += 1
+        j += 1
+        if i >= N {
+            state[0] = state[N - 1]
+            i = 1
+        }
+        if j >= key.len() { j = 0 }
+    }
+    for _ in 1..N {
+        state[i] = (state[i] ^ spread(state[i - 1], 1566083941u32)) - i.to_u32()
+        i += 1
+        if i >= N {
+            state[0] = state[N - 1]
+            i = 1
+        }
+    }
+    state[0] = 0x80000000u32
+    state
+}
+
+priv fn twisted(high: u32, low: u32, far: u32) -> u32 {
+    let y = (high & 0x80000000u32) | (low & 0x7fffffffu32)
+    far ^ (y >> 1) ^ (if y & 1 == 1 { 0x9908b0dfu32 } else { 0u32 })
+}
+
+pub fn PyRandom.new(seed: i64) -> PyRandom {
+    let size = seed.unsigned_abs()
+    let low = (size & 0xffffffff).to_u32()
+    let high = (size >> 32).to_u32()
+    let key: Vec<u32> = if high == 0 { [low] } else { [low, high] }
+    PyRandom { state: init_by_array(key), index: N }
+}
+
+pub fn PyRandom.next_u32(mut rng: PyRandom) -> u32 {
+    if rng.index >= N {
+        for at in 0..N {
+            rng.state[at] = twisted(rng.state[at], rng.state[(at + 1) % N], rng.state[(at + M) % N])
+        }
+        rng.index = 0
+    }
+    let y = rng.state[rng.index]
+    rng.index += 1
+    y ^= y >> 11
+    y ^= (y << 7) & 0x9d2c5680u32
+    y ^= (y << 15) & 0xefc60000u32
+    y ^ (y >> 18)
+}
+
+pub fn PyRandom.random(mut rng: PyRandom) -> f64 {
+    let a = (rng.next_u32() >> 5).to_u64()
+    let b = (rng.next_u32() >> 6).to_u64()
+    (a * 67108864 + b).to_f64() / 9007199254740992.0
+}
+
+pub fn PyRandom.getrandbits(mut rng: PyRandom, k: u64) -> u64 requires k <= 64 {
+    if k == 0 { return 0 }
+    if k <= 32 { return (rng.next_u32() >> (32 - k.to_u32())).to_u64() }
+    let low = rng.next_u32().to_u64()
+    let high = (rng.next_u32() >> (64 - k.to_u32())).to_u64()
+    (high << 32) | low
+}
+
+pub fn PyRandom.below(mut rng: PyRandom, n: u64) -> u64 requires n > 0 {
+    let k = 64 - n.leading_zeros()
+    let r = rng.getrandbits(k)
+    while r >= n { r = rng.getrandbits(k) }
+    r
+}
+
+@overflow(wrap)
+pub fn PyRandom.randrange(mut rng: PyRandom, start: i64, stop: i64) -> i64 requires start < stop {
+    let width = stop.cast_unsigned() - start.cast_unsigned()
+    (start.cast_unsigned() + rng.below(width)).cast_signed()
+}
+
+@overflow(wrap)
+pub fn PyRandom.randrange_step(mut rng: PyRandom, start: i64, stop: i64, step: i64) -> i64 requires (step > 0 && start < stop) || (step < 0 && start > stop) {
+    let from = start.cast_unsigned()
+    let to = stop.cast_unsigned()
+    let by = step.cast_unsigned()
+    let count = if step > 0 { (to - from - 1) / by + 1 } else { (from - to - 1) / (0u64 - by) + 1 }
+    (from + by * rng.below(count)).cast_signed()
+}
+
+pub fn PyRandom.choice<T: std.Clone>(mut rng: PyRandom, items: [T]) -> T requires items.len() > 0 {
+    items[rng.below(items.len())].clone()
+}
+
+priv fn total(weights: [u64]) -> u64 {
+    let sum: u64 = 0
+    for weight in weights { sum += weight }
+    sum
+}
+
+pub fn PyRandom.place_by_weight(mut rng: PyRandom, weights: [u64]) -> u64 requires total(weights) > 0 {
+    let mark = rng.random() * total(weights).to_f64()
+    let sum: u64 = 0
+    for at in 0..weights.len() - 1 {
+        sum += weights[at]
+        if mark < sum.to_f64() { return at }
+    }
+    weights.len() - 1
+}
+
+pub fn PyRandom.place_by_random(mut rng: PyRandom, count: u64) -> u64 requires count > 0 {
+    (rng.random() * count.to_f64()).to_u64()
+}

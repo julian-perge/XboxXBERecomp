@@ -1,0 +1,148 @@
+namespace core.x86
+
+pub const IMAGE_BASE: u32 = 0x10000
+const STOP: u32 = 0x00F00000
+const HEADERS_SIZE: u64 = 0x1000
+
+const HOST_FLAGS: [(u32, u32); 6] = [(CF, 0), (ZF, 1), (SF, 2), (OF, 3), (PF, 4), (DF, 5)]
+
+@overflow(wrap)
+pub fn build_xbe(mut snippets: Vec<Snippet>) -> Vec<u8> {
+    let text = std.bytes.Bytes.new()
+    for i in 0..snippets.len() {
+        let va = TEXT + text.len().to_u32()
+        snippets[i].va = va
+        text.push_bytes(snippets[i].code)
+        text.push_byte(0xE9)
+        text.push_u32_le(STOP - (va + snippets[i].code.len().to_u32() + 5))
+        while text.len() % 16 != 0 { text.push_byte(0xCC) }
+    }
+    let out = std.bytes.Bytes.zeroed(HEADERS_SIZE)
+    let size = text.len().to_u32()
+    let words: Vec<(u64, u32)> = [
+        (0x000, 0x48454258), (0x104, IMAGE_BASE), (0x108, 0x1000), (0x10C, 0x1000 + size), (0x110, 0x178),
+        (0x118, IMAGE_BASE + 0x200), (0x11C, 1), (0x120, IMAGE_BASE + 0x400), (0x128, TEXT ^ 0xA8FC57AB), (0x158, (IMAGE_BASE + 0x800) ^ 0x5B6D40B6),
+        (0x200, 0x1D0), (0x208, 0x0AC1E000), (0x400, 6), (0x404, TEXT), (0x408, size), (0x40C, 0x1000), (0x410, size), (0x414, IMAGE_BASE + 0x600),
+        (0x600, 0x7865742E), (0x604, 0x74),
+    ]
+    for (at, word) in words { out.put_u32_le(at, word) }
+    out.push_bytes(text.view_of())
+    out.into_vec()
+}
+
+pub fn recomp_config(snippets: [Snippet], partitions: u64) -> str {
+    let functions = std.text.join(["\"${hex(s.va.to_u64())}\" = \"\"" for s in snippets], "\n")
+    """
+    [xbe]
+    path = "oracle.xbe"
+    library = "oracle.dll"
+    out = "generated"
+    code_sections = [".text"]
+    gap_fill = false
+    pointer_seeds = false
+    partitions = $partitions
+
+    [functions]
+    $functions
+
+    """
+}
+
+priv fn push_hex(mut out: std.bytes.Bytes, value: u64) {
+    out.push_byte(0x20)
+    out.push_hex(value, 0, .Upper)
+}
+
+priv fn push_patches(mut out: std.bytes.Bytes, patches: [Patch]) {
+    for patch in patches {
+        push_hex(mut out, patch.address.to_u64())
+        out.push_byte(0x20)
+        for byte in patch.bytes { out.push_hex(byte.to_u64(), 2, .Lower) }
+    }
+}
+
+priv fn host_flags(flags: u32) -> u32 {
+    let out = 0u32
+    for (flag, bit) in HOST_FLAGS { if flags & flag != 0 { out |= 1u32 << bit } }
+    out
+}
+
+pub fn runs_file(xbe: [u8], snippets: [Snippet]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let image_size = (xbe.len() + 0x3FFF) & ~0x3FFFu64
+    let (base, data, size) = (IMAGE_BASE.to_u64(), DATA.to_u64(), DATA_SIZE.to_u64())
+    out.push_str("M")
+    for value in [base, image_size] { push_hex(mut out, value) }
+    out.push_str("\nI")
+    push_patches(mut out, [Patch { address: IMAGE_BASE, bytes: xbe.to_vec() }])
+    for letter in ["M", "D"] {
+        out.push_str("\n$letter")
+        for value in [data, size] { push_hex(mut out, value) }
+    }
+    out.push_str("\nS")
+    push_hex(mut out, STOP.to_u64())
+    let fills: Set<u32> = Set.new()
+    for s in snippets { for run in s.runs { let _ = fills.insert(run.input.fill) } }
+    let seeds = fills.items()
+    seeds.sort()
+    for seed in seeds {
+        out.push_str("\nF")
+        for value in [seed.to_u64(), seed.to_u64()] { push_hex(mut out, value) }
+        push_patches(mut out, fill_patches(seed))
+    }
+    let id = 0u64
+    for s in snippets {
+        for run in s.runs {
+            let input = run.input.clone()
+            out.push_str("\nR")
+            for value in [id, s.va.to_u64(), input.fill.to_u64()] { push_hex(mut out, value) }
+            for word in input.regs.words() { push_hex(mut out, word.to_u64()) }
+            push_hex(mut out, host_flags(input.flags).to_u64())
+            push_hex(mut out, input.fcw.to_u64())
+            for value in input.mm { push_hex(mut out, value) }
+            for value in input.xmm { for lane in value.lanes { push_hex(mut out, lane.to_u64()) } }
+            push_hex(mut out, input.patches.len())
+            push_patches(mut out, input.patches)
+            id += 1
+        }
+    }
+    out.push_str("\n")
+    out.into_vec()
+}
+
+priv fn number(line: str, word: str) -> u64 fails { core.Problem } {
+    std.num.parse_u64_radix(word, 16) catch { _ => fail core.Problem { why: "the host wrote `$line`, and `$word` is no number" } }
+}
+
+const FIRST_DIRTY: u64 = 62
+
+@overflow(wrap)
+pub fn parse_answer(line: str, id: u64, va: u32) -> Got fails { core.Problem } {
+    let words = line.split(" ")
+    if words.len() < 2 || number(line, words[0])? != id { fail core.Problem { why: "the host wrote `$line` for run $id" } }
+    let status = words[1].clone()
+    if status.starts_with("trap:") {
+        let parts = status.splitn(":", 3)
+        if parts.len() != 3 { fail core.Problem { why: "the host wrote the trap `$status`" } }
+        let at = number(line, parts[1])?.to_u32() - va
+        return if parts[2].starts_with("unimplemented") { .Unimplemented(at) } else { .Trap { at, what: parts[2].clone() } }
+    }
+    if status != "ok" { return .Failed(status) }
+    if words.len() < FIRST_DIRTY { fail core.Problem { why: "the host wrote only ${words.len()} words for run $id" } }
+    let values: Vec<u64> = []
+    for word in words[2..FIRST_DIRTY] { values.push(number(line, word)?) }
+    let flags = 0u32
+    for (flag, bit) in HOST_FLAGS { if values[8] >> bit.to_u64() & 1 == 1 { flags |= flag } }
+    let dirty: Vec<(u32, u8)> = []
+    for word in words[FIRST_DIRTY..] {
+        let pair = word.split(":")
+        if pair.len() != 2 { fail core.Problem { why: "the host wrote the byte `$word`" } }
+        dirty.push((number(line, pair[0])?.to_u32(), number(line, pair[1])?.to_u8()))
+    }
+    let lane: fn(u64, u64) -> u64 = { i, lane => 28 + i * 4 + lane }
+    .Ended(State {
+        regs: Regs.of_words([v.to_u32() for v in values[..8]]), flags, top: values[9].to_u32(), condition: values[10].to_u32() & CONDITION_BITS,
+        st: [Option<u64>.Some(v) for v in values[12..20]], mm: values[20..28].to_vec(), dirty,
+        xmm: [Xmm { lanes: [values[lane(i, 0)].to_u32(), values[lane(i, 1)].to_u32(), values[lane(i, 2)].to_u32(), values[lane(i, 3)].to_u32()] } for i in 0..8],
+    })
+}

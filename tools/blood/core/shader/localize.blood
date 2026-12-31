@@ -1,0 +1,186 @@
+namespace core.shader
+
+pub struct Variant { pub name: str, pub text: str }
+
+/// Where a mismatch begins: the keys that known_mismatches.toml can name, and a sentence.
+@derive(Eq, Show)
+pub struct Place { pub keys: Vec<str>, pub found_at: str }
+
+const PROBED_COMBINER_REGISTERS: [(u32, str); 8] = [(12, "r0"), (13, "r1"), (4, "v0"), (5, "v1"), (8, "t0"), (9, "t1"), (10, "t2"), (11, "t3")]
+const SIGNED_MAPPINGS: [u32; 2] = [6, 7]
+const TEMP_PROBES: u32 = 3
+const FAILED: str = "error"
+
+priv fn stages_of(control: u32) -> u64 { std.num.min((control & 0xFF).to_u64(), STAGES) }
+
+pub fn Mismatch.variants(m: Mismatch, state: State, seed: str) -> Vec<Variant> fails { core.Problem } {
+    match m.kind { .Pixel => pixel_variants(state, seed)?, .Vertex => vertex_variants(state)? }
+}
+
+pub fn Mismatch.place(m: Mismatch, state: State, answers: [Answer], tolerance: f64) -> Place fails { core.Problem } {
+    let names = [variant.name.clone() for variant in m.variants(state, "")?]
+    let differs = [differing(answer, m, tolerance) for answer in answers]
+    match m.kind { .Pixel => pixel_place(state, names, differs)?, .Vertex => vertex_place(m, state, names, differs)? }
+}
+
+/// Whether the program writes none of the outputs that differ. Then the mismatch gets its keys here, and no variant can find more.
+pub fn Mismatch.is_unwritten(mut m: Mismatch, state: State) -> bool fails { core.Problem } {
+    if m.kind is .Pixel { return false }
+    let unwritten = unwritten_fields(state.program()?, m.fields)
+    if unwritten.len() < m.fields.len() { return false }
+    m.keys = ["vertex:unwritten $field" for field in unwritten]
+    m.found_at = "the program does not write these outputs"
+    true
+}
+
+priv fn differing(answer: Answer, m: Mismatch, tolerance: f64) -> Vec<str> {
+    match answer {
+        .Failed(_) => [FAILED.clone()],
+        .Skipped(_) => [],
+        .Compared { samples, .. } => {
+            for other in compared(m.case, m.kind, samples, tolerance).mismatches { if other.sample == m.sample { return other.fields.clone() } }
+            []
+        }
+    }
+}
+
+priv fn pixel_variants(state: State, seed: str) -> Vec<Variant> fails { core.Problem } {
+    let control = state.word("count", 0)?
+    let out: Vec<Variant> = []
+    for kept in 0..stages_of(control) + 1 {
+        for (register, name) in PROBED_COMBINER_REGISTERS {
+            for mapping in SIGNED_MAPPINGS {
+                let source = register | mapping << 5
+                let probe = state.with("count", [hex(control & 0xFFFFFF00 | kept.to_u32())])
+                probe.set("final", [hex(source), hex((source | 0x10) << 8)])
+                probe.set("sample_seed", std.text.split_whitespace(seed))
+                out.push(Variant { name: "${kept}_${name}_$mapping", text: probe.text() })
+            }
+        }
+    }
+    out
+}
+
+priv fn sorted_set(texts: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for text in texts { if !out.contains(text) { out.push(text.clone()) } }
+    out.sort()
+    out
+}
+
+priv fn writers(rgb_out: u32, a_out: u32, lanes: Vec<str>, mux: str) -> Vec<str> {
+    let (rgb_flags, a_flags) = (rgb_out >> 12, a_out >> 12)
+    let out: Vec<str> = []
+    if lanes.contains("r") || lanes.contains("g") || lanes.contains("b") {
+        out.push("rgb.${if rgb_flags & 4 != 0 { mux.clone() } else if rgb_flags & 3 != 0 { "dot" } else { "sum" }}")
+    }
+    if lanes.contains("a") { out.push("alpha.${if a_flags & 4 != 0 { mux.clone() } else { "sum" }}") }
+    out
+}
+
+priv fn pixel_place(state: State, names: Vec<str>, differs: Vec<Vec<str>>) -> Place fails { core.Problem } {
+    let control = state.word("count", 0)?
+    for kept in 0..stages_of(control) + 1 {
+        let registers: Vec<str> = []
+        let wrong: Vec<str> = []
+        for name in sorted_set([name.clone() for (_, name) in PROBED_COMBINER_REGISTERS]) {
+            let lanes: Vec<str> = []
+            for i in 0..names.len() { if names[i].starts_with("${kept}_${name}_") { lanes.append_cloned(differs[i]) } }
+            if lanes.is_empty() { continue }
+            registers.push("$name.${std.text.join(sorted_set(lanes), "")}")
+            wrong.append_move(lanes)
+        }
+        if registers.is_empty() { continue }
+        let list = std.text.join(registers, ", ")
+        if kept == 0 { return Place { keys: ["pixel:texture stages"], found_at: "the registers differ before the first combiner stage: $list" } }
+        let stage = kept - 1
+        let mux = if control & MUX_MSB != 0 { "mux_msb" } else { "mux_lsb" }
+        let keys = ["pixel:stage.$writer" for writer in writers(state.word("rgb_out", stage)?, state.word("a_out", stage)?, wrong, mux)]
+        if keys.is_empty() { keys.push("pixel:not localized") }
+        let words = std.text.join(["$name ${state.token(name, stage)?}" for name in ["rgb_in", "rgb_out", "a_in", "a_out"]], " ")
+        return Place { keys, found_at: "first difference after combiner stage $stage in $list ($words, count ${hex(control)})" }
+    }
+    Place { keys: ["pixel:final combiner"], found_at: "the registers agree after every stage: final ${std.text.join(state.tokens("final")?, " ")}" }
+}
+
+priv fn output_name(address: u32) -> Option<str> {
+    match address { 0 => .Some("oPos"), 3 => .Some("oD0"), 4 => .Some("oD1"), 5 => .Some("oFog"), 9 => .Some("oT0"), 10 => .Some("oT1"), 11 => .Some("oT2"), 12 => .Some("oT3"), _ => .None }
+}
+
+priv fn lanes_of(mask: u32) -> Vec<u64> { [lane for lane in 0..4u64 if (mask >> (3 - lane).to_u32()) & 1 == 1] }
+
+/// The fields that no instruction of the program writes. A write to oFog puts the first lanes of the result there, whatever its mask is.
+pub fn unwritten_fields(program: [Instruction], fields: Vec<str>) -> Vec<str> {
+    let written: Vec<str> = []
+    for instruction in program {
+        let .Some(output) = instruction.output() else { continue }
+        let .Some(name) = output_name(output.address) else { continue }
+        for lane in lanes_of(if output.address == FOG_ADDRESS { FOG_MASK } else { output.mask }) {
+            for letters in ["xyzw", "rgba"] { written.push("$name.${letters[lane..lane + 1]}") }
+        }
+    }
+    [field.clone() for field in fields if !written.contains(field)]
+}
+
+priv fn probe_instruction(temp: u32, output: u32, is_last: bool) -> Instruction {
+    encoded(Fields { mac: MOV, a: Operand { mux: MUX_TEMP, register: temp }, out_mask: 0xF, out_address: output, last: if is_last { 1 } else { 0 } })
+}
+
+priv fn vertex_variants(state: State) -> Vec<Variant> fails { core.Problem } {
+    let program = state.program()?
+    let out: Vec<Variant> = []
+    for kept in 1..program.len() + 1 {
+        let prefix = [instruction.with_last(false) for instruction in program[..kept]]
+        let plain = prefix.clone()
+        plain[kept - 1] = plain[kept - 1].with_last(true)
+        let sets: Vec<Vec<Instruction>> = [plain]
+        for probe in 0..TEMP_PROBES {
+            let one = prefix.clone()
+            for lane in 0..4u32 { one.push(probe_instruction(probe * 4 + lane, 9 + lane, lane == 3)) }
+            sets.push(one)
+        }
+        for probe in 0..sets.len() {
+            let words: Vec<u32> = []
+            for instruction in sets[probe] { words.append_move(instruction.words.to_vec()) }
+            out.push(Variant { name: "${kept}_$probe", text: state.with("program", hex_words(words)).text() })
+        }
+    }
+    out
+}
+
+priv fn temps(probe: u64, fields: Vec<str>) -> Vec<str> {
+    ["R${(probe - 1) * 4 + (field.byte(2) - 0x30).to_u64()}.${field[4..5]}" for field in fields if field.starts_with("oT")]
+}
+
+priv fn vertex_place(m: Mismatch, state: State, names: Vec<str>, differs: Vec<Vec<str>>) -> Place fails { core.Problem } {
+    let program = state.program()?
+    let keys = ["vertex:unwritten $field" for field in unwritten_fields(program, m.fields)]
+    for kept in 1..program.len() + 1 {
+        let outputs: Vec<str> = []
+        let registers: Vec<str> = []
+        for i in 0..names.len() {
+            for probe in 0..TEMP_PROBES.to_u64() + 1 {
+                if names[i] != "${kept}_$probe" { continue }
+                if probe == 0 { outputs.append_move(unwritten_fields_left_out(program[..kept], differs[i])) } else { registers.append_move(temps(probe, differs[i])) }
+            }
+        }
+        if outputs.is_empty() && registers.is_empty() { continue }
+        let instruction = program[kept - 1]
+        let target = "temp"
+        if instruction.output() is .Some(output) && !outputs.is_empty() {
+            target = output_name(output.address) ?? "o${output.address}"
+            if output.address == FOG_ADDRESS { target.push(".${std.text.join(["xyzw"[lane..lane + 1].clone() for lane in lanes_of(output.mask)], "")}") }
+        }
+        let words = std.text.join([std.text.fmt_hex_u64_upper(word.to_u64(), 8) for word in instruction.words], " ")
+        outputs.append_move(registers)
+        keys.push("vertex:${instruction.ops()} to $target")
+        return Place { keys, found_at: "first difference after instruction ${kept - 1} (${instruction.ops()}, words $words) in ${std.text.join(outputs, ", ")}" }
+    }
+    keys.push("vertex:not localized")
+    Place { keys, found_at: "every prefix of the program agrees" }
+}
+
+priv fn unwritten_fields_left_out(program: [Instruction], fields: Vec<str>) -> Vec<str> {
+    let unwritten = unwritten_fields(program, [field.clone() for field in fields if field != FAILED])
+    [field.clone() for field in fields if !unwritten.contains(field)]
+}

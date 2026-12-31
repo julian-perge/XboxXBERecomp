@@ -1,0 +1,115 @@
+namespace live.own.x86_oracle
+
+pub const COUNT: str = "3449 snippets, 15990 runs"
+const EVERY_RUN: str = "every run of seed 1"
+const PLANTED: str = "a planted wrong answer"
+const TOOLS: str = "out/x86_oracle/host-tools"
+const HOST: str = "tests/x86_oracle/host.cpp"
+const LEDGER: str = "tests/x86_oracle/known_mismatches.toml"
+const CASE: str = "tests/x86_oracle/cases/x87_round_down_fistp.json"
+const CALL: str = "func->second(ctx, base);"
+const WRONG_ANSWER: str = "$CALL ctx.ecx ^= 1;"
+
+/// It links Unicorn, which `recomp` does not.
+priv fn program() -> live.blood_program.Program {
+    let files = [(path.clone(), path.clone()) for path in ["package.lock", "workspace.blood", "tools/blood", "templates/game/tools"]]
+    live.blood_program.Program { entry: "oracle.main", name: "oracle", folder: "out/x86_oracle/program", files }
+}
+
+@derive(Copy)
+priv enum Part { Recompiler, Oracle }
+
+priv fn built(part: Part, there: live.place.Place, vars: std.sys.EnvMap) -> Result<str, core.Problem> needs { std.sys.Fs, std.sys.Process } {
+    let place = there.clone()
+    provide { std.sys.Env.Fixed(vars.clone()) } {
+        try {
+            match part {
+                .Recompiler => live.cxx.host_tool(mut place, "xbe_recomp", std.path.join(place.sdk, TOOLS))?,
+                .Oracle => program().build(place.sdk)?,
+            }
+            place.log.clone()
+        }
+    }
+}
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+    let (parts, vars, there) = ([Part.Recompiler, Part.Oracle], std.sys.Env.snapshot(), live.place.Place { log: "", ..place.clone() })
+    let ended = std.tasks.for_n_bounded(parts.len(), parts.len()) { i => built(parts[i], there, vars) }
+    for one in ended { place.log.push(one.clone()?) }
+}
+
+priv fn oracle(place: live.place.Place, folder: str, words: Vec<str>) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let all: Vec<str> = [program().path(place.sdk), "--recomp", std.path.join(place.sdk, "$TOOLS/${live.cxx.file_name("xbe_recomp")}")]
+    all.append_cloned(words)
+    place.ended(host.program.Call { words: all, folder: folder.clone() })?
+}
+
+priv fn first_new_mismatch(output: str) -> str {
+    let last = "it says nothing"
+    for line in output.trim().lines() {
+        if line.starts_with("NEW MISMATCH") { return line.clone() }
+        last = line.clone()
+    }
+    last
+}
+
+pub fn wrong_in_the_whole_run(exit: u64, output: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if exit != 0 { out.push("the oracle ended with $exit: ${first_new_mismatch(output)}") }
+    if !output.starts_with("x86 oracle: $COUNT ") { out.push("it did not compare $COUNT, but says: ${output.lines().get(0) ?? "nothing"}") }
+    out
+}
+
+priv fn one_case_with(place: live.place.Place, name: str, source: str, vars: std.sys.EnvMap) -> Result<host.program.Ended, core.Problem> needs { std.sys.Fs, std.sys.Process } {
+    provide { std.sys.Env.Fixed(vars.clone()) } {
+        try {
+            let sdk = place.new_folder(name)?
+            host.files.copy_folder(std.path.join(place.sdk, "runtime/cpu"), "$sdk/runtime/cpu", "")?
+            host.files.copy(std.path.join(place.sdk, LEDGER), "$sdk/$LEDGER")?
+            host.files.write("$sdk/xdk/none", "")?
+            host.files.write("$sdk/$HOST", source)?
+            oracle(place, sdk, ["--case", std.path.join(place.sdk, CASE), "--work", "$sdk/out"])?
+        }
+    }
+}
+
+priv fn a_planted_wrong_answer(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+    let source = host.files.read_text(std.path.join(place.sdk, HOST))?
+    c.that(std.text.count(source, CALL) == 1, "$HOST does not call the translated code once with `$CALL`")
+    let hosts = [("right", source.clone()), ("planted", source.replace(CALL, WRONG_ANSWER))]
+    let vars = std.sys.Env.snapshot()
+    let ended = std.tasks.for_n_bounded(hosts.len(), hosts.len()) { i => one_case_with(place, hosts[i].0, hosts[i].1, vars) }
+    let (right, wrong) = (ended[0].clone()?, ended[1].clone()?)
+    c.that(right.exit == 0 && right.stdout.contains("PASS: 1 runs, 0 of them mismatch"), "a right answer: the oracle ended with ${right.exit}, not 0: ${right.stdout}${right.stderr}")
+    c.that(wrong.exit == 1, "a planted wrong answer: the oracle ended with ${wrong.exit}, not 1")
+    c.that(wrong.stdout.contains(":ecx: 1 runs\n") && wrong.stdout.contains("\nFAIL: "), "a planted wrong answer: the oracle does not name ecx: ${wrong.stdout}${wrong.stderr}")
+}
+
+priv fn every_run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let whole = oracle(place, place.sdk, ["--work", place.out.clone()])?
+    place.log.push("${whole.stdout}${whole.stderr}")
+    let wrong = wrong_in_the_whole_run(whole.exit, whole.stdout)
+    c.that(wrong.is_empty(), std.text.join(wrong, ", and "))
+}
+
+priv struct Done { checks: live.checks.Checks, log: str }
+
+priv fn checked(case: str, there: live.place.Place, vars: std.sys.EnvMap) -> Done needs { std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let (place, c) = (there.clone(), live.checks.Checks.new())
+    provide { std.sys.Env.Fixed(vars.clone()) } {
+        let ended = try { if case == EVERY_RUN { every_run(mut place, mut c)? } else { a_planted_wrong_answer(place, mut c)? } }
+        if ended is .Err(problem) { c.that(false, "$case: ${problem.why}") }
+    }
+    Done { checks: c, log: place.log }
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let cases = [case.clone() for case in [EVERY_RUN, PLANTED] if c.starts(case)]
+    if cases.is_empty() { return }
+    let (vars, there) = (std.sys.Env.snapshot(), live.place.Place { log: "", ..place.clone() })
+    let done = std.tasks.for_n_bounded(cases.len(), cases.len()) { i => checked(cases[i], there, vars) }
+    for i in 0..cases.len() {
+        place.log.push(done[i].log)
+        c.add_to(cases[i], done[i].checks)
+    }
+}

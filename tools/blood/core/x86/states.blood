@@ -1,0 +1,28 @@
+namespace core.x86
+
+priv fn hex_list(values: [u64]) -> str { std.text.join([std.text.fmt_hex_u64(value, 0) for value in values], ",") }
+
+priv fn state_text(s: State) -> str {
+    let st = std.text.join([match value { .Some(bits) => std.text.fmt_hex_u64(bits, 0), .None => "-" } for value in s.st], ",")
+    let xmm = std.text.join([bare_xmm(x) for x in s.xmm], ",")
+    let dirty = std.text.join(["${std.text.fmt_hex_u64(at.to_u64(), 0)}:${std.text.fmt_hex_u64(byte.to_u64(), 0)}" for (at, byte) in s.dirty], ",")
+    "regs=${hex_list([word.to_u64() for word in s.regs.words()])} flags=${std.text.fmt_hex_u64(s.flags.to_u64(), 0)} top=${s.top} condition=${std.text.fmt_hex_u64(s.condition.to_u64(), 0)} st=$st mm=${hex_list(s.mm)} xmm=$xmm dirty=$dirty"
+}
+
+priv fn place_text(at: Option<u32>) -> str { if at is .Some(offset) { " at=${hex(offset.to_u64())}" } else { "" } }
+
+pub fn states(snippets: [Snippet]) -> str {
+    let out = std.bytes.Bytes.new()
+    for s in snippets {
+        for run in s.runs {
+            out.push_str("${s.name} [${run.input.label}] ${std.enc.hex_str(s.code)}\n")
+            out.push_str(match run.expect {
+                .Ended { state, defined, condition_defined } => "oracle ok ${state_text(state)} defined=${std.text.fmt_hex_u64(defined.to_u64(), 0)},${std.text.fmt_hex_u64(condition_defined.to_u64(), 0)}\n",
+                .DivideError(at) => "oracle divide-error${place_text(.Some(at))}\n",
+                other => "oracle ${other.status()}\n",
+            })
+            out.push_str(match run.got { .Ended(state) => "recomp ok ${state_text(state)}\n", other => "recomp ${other.status()}${place_text(other.at())}\n" })
+        }
+    }
+    out.into_str_lossy()
+}

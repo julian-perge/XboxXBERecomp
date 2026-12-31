@@ -1,0 +1,39 @@
+namespace core.x86
+
+/// The operations of https://github.com/sp00nznet/xboxrecomp/blob/37b61d5/tools/diff/fuzz.py, in the same order.
+const OPS: str = "01d8 11d8 29d8 19d8 39d8 85d8 40 48 d1e0 d1e8 d1f8 d1d0 d1d8 b001 b401 0fb6c0 0fbec0 0fb7c0 0fbfc0 0f94c0 0f45c3 f7e3 0fafc3 f7f3 f7fb 50 58 d1d0 d1d8 f3a4 f3ab f3a6 f3ae c8000000 c9 d9e8 d9fa 0f57c0 0f58c1"
+const INSTRUCTIONS: u64 = 16
+
+pub const MODELLED_FLAGS: u32 = CF | PF | ZF | SF | DF | OF
+
+pub fn bytes_of_hex(text: str) -> Vec<u8> fails { core.Problem } {
+    let out = std.bytes.Bytes.new()
+    let _ = try { out.push_hex_decoded(text)? } catch { _ => fail core.Problem { why: "`$text` is not hexadecimal" } }
+    out.into_vec()
+}
+
+priv fn reference_case(seed: i64) -> Case fails { core.Problem } {
+    let rng = core.pyrandom.PyRandom.new(seed)
+    let ops = OPS.split(" ")
+    let code = std.text.join([rng.choice(ops) for _ in 0..INSTRUCTIONS], "")
+    let drawn = [rng.getrandbits(32).to_u32() for _ in ["eax", "ebx", "ecx", "edx", "esi", "edi", "ebp", "esp", "eflags"]]
+    let regs = Regs { eax: drawn[0], ecx: 4, edx: drawn[3], ebx: 3, esp: 0x8FF0, ebp: 0x8F00, esi: 0x8100, edi: 0x8200 }
+    Case {
+        name: "reference-fuzz/x86-semantics-$seed", source: .ReferenceFuzz, code: bytes_of_hex(code)?,
+        inputs: [Input { label: "state of the case", regs, flags: drawn[8] & MODELLED_FLAGS }],
+    }
+}
+
+pub fn reference_cases(seed: i64, count: u64) -> Vec<Case> fails { core.Problem } {
+    let out: Vec<Case> = []
+    for at in 0..count { out.push(reference_case(seed + at.to_i64())?) }
+    out
+}
+
+pub fn generated_cases(seed: i64, from_reference: u64, wide: u64) -> Vec<Case> fails { core.Problem } {
+    let out = conformance_cases()?
+    out.append_move(local_cases())
+    out.append_move(reference_cases(seed, from_reference)?)
+    out.append_move(wide_cases(seed, wide))
+    out
+}
