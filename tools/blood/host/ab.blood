@@ -1,0 +1,134 @@
+namespace host.ab
+
+const BETWEEN_TWO_LOOKS_AT_THE_SWITCHES: values.Seconds = values.Seconds { count: 0.2 }
+const BETWEEN_TWO_LOOKS_AT_THE_SECONDS: values.Seconds = values.Seconds { count: 0.5 }
+const A_CAPTURE_WITHIN: values.Seconds = values.Seconds { count: 30.0 }
+const A_NEW_FRAME_WITHIN: values.Seconds = values.Seconds { count: 10.0 }
+const BEFORE_THE_MENU: values.Seconds = values.Seconds { count: 3.0 }
+const BEHIND_THE_MENU: values.Seconds = values.Seconds { count: 2.0 }
+const TRIES_TO_PAUSE: u64 = 20
+const SPARE_S: u64 = 10
+
+priv fn seconds_since(from: u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - from).to_f64() / 1000000000.0 }
+
+/// The game logs a second a little late, so a turn may take three times its seconds.
+priv fn longest_turn(seconds: u64) -> f64 { (3 * (seconds + 1) + SPARE_S).to_f64() }
+
+priv fn turn_the_code(turns: values.Turns, is_old: bool, folder: str) needs { std.sys.Fs } fails { core.Problem } {
+    for name in turns.switches {
+        let file = std.path.join(folder, name)
+        if is_old { host.files.write(file, "")? } else { host.files.remove_file(file)? }
+    }
+}
+
+priv fn wait_for_the_switches(turns: values.Turns, is_old: bool, from_line: u64, within: values.Limit, mut running: host.run.Running) -> u64 needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let began = std.sys.Clock.now()
+    loop {
+        let is_late = seconds_since(began) > within.value
+        let stopped = running.why_it_stopped()?
+        if core.ab.line_of_turn(running.log()?, from_line, turns, is_old)? is .Some(line) { return line }
+        if stopped is .Some(why) { fail core.Problem { why } }
+        if is_late { fail core.Problem { why: "the log did not name the switches of the ${if is_old { "old" } else { "new" }} code within ${within.text()} s" } }
+        let _ = running.wait_for_end(BETWEEN_TWO_LOOKS_AT_THE_SWITCHES)?
+    }
+}
+
+priv fn wait_for_the_seconds(wanted: u64, from_line: u64, mut running: host.run.Running) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let began = std.sys.Clock.now()
+    loop {
+        let is_late = seconds_since(began) > longest_turn(wanted)
+        if running.why_it_stopped()? is .Some(why) { fail core.Problem { why } }
+        let log = running.log()?
+        let found = core.ab.samples(log[from_line..])?.len()
+        if found > wanted { return }
+        if is_late { fail core.Problem { why: "the game logged $found of ${wanted + 1} seconds in a turn" } }
+        let _ = running.wait_for_end(BETWEEN_TWO_LOOKS_AT_THE_SECONDS)?
+    }
+}
+
+priv fn refuse_another_scene(setting: host.acts.Setting, start: core.record.Start) fails { core.Problem } {
+    let .Some(wanted) = core.ab.option_number(setting.options, core.ab.WANTED_DRAWS) else { return }
+    for judge in values.leaves_of(setting.check.rows) {
+        let .Ab(.DrawsWanted(off)) = judge else { continue }
+        for picture in start.pictures {
+            if picture.name != "${core.ab.FRAMES}0" { continue }
+            let draws = picture.draw_count ?? 0
+            let part = std.f64.abs(draws.to_f64() - wanted.to_f64()) / wanted.to_f64()
+            if !off.allows(part) { fail core.Problem { why: "the scene has $draws draws, and not the $wanted of ${core.ab.WANTED_DRAWS}: start the run again" } }
+        }
+    }
+}
+
+priv fn limit_of_the_switches(check: values.Check) -> values.Limit fails { core.Problem } {
+    for judge in values.leaves_of(check.rows) { if judge is .Ab(.SwitchedInTime(within)) { return within.clone() } }
+    fail core.Problem { why: "no row of the mode ${check.mode.name()} limits the time until the log names the switches" }
+}
+
+pub fn turns(of_the_table: values.Turns, setting: host.acts.Setting, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let turns = core.ab.with_options(of_the_table, setting.options)
+    let within = limit_of_the_switches(setting.check)?
+    let folder = running.stage().captures()
+    refuse_another_scene(setting, start)?
+    start.turns = .Some([])
+    for number in 1..=core.ab.TURNS_OF_A_WINDOW * turns.windows {
+        let is_old = number % core.ab.TURNS_OF_A_WINDOW == 1
+        let from_line = running.log()?.len()
+        let changed = std.sys.Clock.now()
+        turn_the_code(turns, is_old, folder)?
+        let line = wait_for_the_switches(turns, is_old, from_line, within, mut running)?
+        let all = start.turns.clone() ?? []
+        all.push(core.record.TurnSeen { logged_after: seconds_since(changed) })
+        start.turns = .Some(all)
+        wait_for_the_seconds(turns.seconds, line, mut running)?
+        let .Some(capture) = host.captures.take_now(mut running, A_CAPTURE_WITHIN)? else { fail core.Problem { why: "the game wrote no capture after turn $number" } }
+        host.acts.keep(capture, "${core.ab.FRAMES}$number", .None, setting.folder, mut start)?
+    }
+    turn_the_code(turns, false, folder)?
+}
+
+priv struct Menu { draws: values.Limit, pixels: values.Limit, bars: values.Bars }
+
+priv fn menu_of(check: values.Check, names: (str, str)) -> Menu fails { core.Problem } {
+    for judge in values.leaves_of(check.rows) {
+        match judge {
+            .HoldsStill { first, then, draws, pixels, bars } => if first == names.0 && then == names.1 { return Menu { draws: draws.clone(), pixels: pixels.clone(), bars: bars.clone() } },
+            _ => {}
+        }
+    }
+    fail core.Problem { why: "no row of the mode ${check.mode.name()} says when the pause menu holds still" }
+}
+
+priv fn holds_still(tried: core.record.Start, names: (str, str), menu: Menu, folder: str) -> bool needs { std.sys.Fs } fails { core.Problem } {
+    let root = folder.clone()
+    let judged = provide { host.evidence.Folder(move root) } { try core.ab.judge_still(tried, names, menu.draws, menu.pixels, menu.bars) }
+    match judged { .Ok(verdict) => verdict is .Pass(_), .Err(missing) => fail core.Problem { why: "the record has no ${missing.field}" } }
+}
+
+/// The menu opens only when the game takes START there, so each try closes what else the button opened.
+pub fn open_pause_menu(names: (str, str), setting: host.acts.Setting, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    if !setting.options.contains(core.ab.STILL) { return }
+    let menu = menu_of(setting.check, names)?
+    host.pad.press_the_scripted_pad("a", setting, mut running)?
+    let last: Vec<core.record.Picture> = []
+    for _ in 0..TRIES_TO_PAUSE {
+        let _ = running.wait_for_end(BEFORE_THE_MENU)?
+        host.pad.press_the_scripted_pad("start", setting, mut running)?
+        let _ = running.wait_for_end(BEHIND_THE_MENU)?
+        let tried = core.record.Start.with_nothing(start.name)
+        for name in [names.0.clone(), names.1.clone()] {
+            let seen = host.captures.finished(running.stage().captures(), .All)?
+            let .Some(capture) = host.captures.next(mut running, seen, A_NEW_FRAME_WITHIN)? else {
+                fail core.Problem { why: running.why_it_stopped()? ?? "the game wrote no new capture of its pause menu" }
+            }
+            host.acts.keep(capture, name, .None, setting.folder, mut tried)?
+        }
+        last = tried.pictures.clone()
+        if holds_still(tried, names, menu, setting.folder)? {
+            start.pictures.append_move(last)
+            return
+        }
+        host.pad.press_the_scripted_pad("a", setting, mut running)?
+    }
+    start.pictures.append_move(last)
+    fail core.Problem { why: "the pause menu did not open in $TRIES_TO_PAUSE tries" }
+}

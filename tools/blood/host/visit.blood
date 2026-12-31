@@ -57,7 +57,7 @@ priv fn keep_log(from_path: str, to_path: str, stage: host.stage.Stage) needs { 
     host.files.write(to_path, without_private_folders(std.text.from_utf8_lossy(host.files.read(from_path)?), stage.checkout(), home))?
 }
 
-pub fn drive(game: values.Game, check: values.Check, visit: values.Visit, staging: Staging, mut stage: host.stage.Stage, round: host.walker.Round, folder: str) -> Driven needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+pub fn drive(game: values.Game, check: values.Check, visit: values.Visit, staging: Staging, mut stage: host.stage.Stage, round: host.walker.Round, folder: str, options: Vec<str>) -> Driven needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let .Some(run) = game.run else { fail core.Problem { why: "the values of ${game.program} do not say how a check runs it" } }
     let states = states(game)?
     set_up(mut stage, staging, run)?
@@ -68,7 +68,7 @@ pub fn drive(game: values.Game, check: values.Check, visit: values.Visit, stagin
     let running = host.run.start(game, stage, host.run.Start { switches: visit.switches.clone(), skips_launcher: !visit.settings.contains(SETTING_OF_THE_LAUNCHER), kind: host.turn.kind(check.mode) })?
     let did_all_acts = false
     let ended: Option<core.run.Broken> = try {
-        did_all_acts = visit_it(game, check, run, visit, states, round, folder, mut running, mut start)?
+        did_all_acts = visit_it(host.acts.Setting { game: game.clone(), check: check.clone(), run: run.clone(), visit: visit.clone(), folder: folder.clone(), options: options.clone() }, states, round, mut running, mut start)?
         .None
     } catch {
         core.Problem { why } => .Some(.Problem(why)),
@@ -96,16 +96,16 @@ priv fn how_it_ended(stopped: core.run.Stopped, quit: Option<core.record.Quit>) 
     if stopped is .Gone(code) && quit is .Some(asked) && asked.code == .Some(code) { .Closed(code) } else { stopped.clone() }
 }
 
-priv fn visit_it(game: values.Game, check: values.Check, run: values.Run, visit: values.Visit, states: str, round: host.walker.Round, folder: str, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
-    let setting = host.acts.Setting { game: game.clone(), check: check.clone(), run: run.clone(), visit: visit.clone(), folder: folder.clone() }
+priv fn visit_it(setting: host.acts.Setting, states: str, round: host.walker.Round, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let acts = setting.visit.acts.clone()
     let done: u64 = 0
-    while done < visit.acts.len() && !host.acts.needs_the_bridge(visit.acts[done]) {
-        host.acts.act(visit.acts[done], setting, mut running, mut start)?
+    while done < acts.len() && !host.acts.needs_the_bridge(acts[done]) {
+        host.acts.act(acts[done], setting, mut running, mut start)?
         done += 1
     }
-    if done == visit.acts.len() { return true }
+    if done == acts.len() { return true }
     let asked = std.sys.Clock.now()
-    let hands = host.walker.connect(mut running, run, states) catch {
+    let hands = host.walker.connect(mut running, setting.run, states) catch {
         core.Problem { why } => {
             let took = (std.sys.Clock.now() - asked).to_f64() / 1000000000.0
             start.calls = .Some([core.record.Call { at: 0.0, took, words: ["status"], reply: why.clone(), is_answer: false }])
@@ -114,8 +114,8 @@ priv fn visit_it(game: values.Game, check: values.Check, run: values.Run, visit:
         core.run.Interrupted { signal } => fail core.run.Interrupted { signal },
     }
     let panel = host.panel.Panel.of(running.stage(), hands)
-    let tools = Tools { game: game.clone(), check: check.clone(), run: run.clone(), folder: folder.clone(), hands, panel, round: round.clone(), setting }
-    for one in visit.acts[done..] { if !act(one, mut tools, mut running, mut start)? { return false } }
+    let tools = Tools { game: setting.game.clone(), check: setting.check.clone(), run: setting.run.clone(), folder: setting.folder.clone(), hands, panel, round: round.clone(), setting: setting.clone() }
+    for one in acts[done..] { if !act(one, mut tools, mut running, mut start)? { return false } }
     true
 }
 

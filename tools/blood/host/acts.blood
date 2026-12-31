@@ -1,7 +1,7 @@
 namespace host.acts
 
 /// What an act without the bridge reads.
-pub struct Setting { pub game: values.Game, pub check: values.Check, pub run: values.Run, pub visit: values.Visit, pub folder: str }
+pub struct Setting { pub game: values.Game, pub check: values.Check, pub run: values.Run, pub visit: values.Visit, pub folder: str, pub options: Vec<str> }
 
 const BETWEEN_TWO_LOOKS: values.Seconds = values.Seconds { count: 0.2 }
 const BETWEEN_TWO_LOOKS_AT_THE_COMPILERS: values.Seconds = values.Seconds { count: 0.5 }
@@ -11,7 +11,7 @@ const DRAW_LIST: str = "frame.txt"
 
 pub fn needs_the_bridge(act: values.Act) -> bool {
     match act {
-        .WaitForLine(_) | .KeepPicture { .. } | .Stay(_) | .NewestCapture(_) | .Build(_) => false,
+        .WaitForLine(_) | .KeepPicture { .. } | .Stay(_) | .NewestCapture(_) | .Build(_) | .Turns(_) | .OpenPauseMenu { .. } => false,
         .Pad(pad) => pad is .PressUntil { .. },
         _ => true,
     }
@@ -25,7 +25,9 @@ pub fn act(act: values.Act, setting: Setting, mut running: host.run.Running, mut
         .NewestCapture(picture) => if newest_capture(setting, running)? is .Some(newest) { keep(newest, picture, .None, setting.folder, mut start)? },
         .Build(one) => build(one, setting, mut running, mut start)?,
         .Pad(one) => host.pad.act(one, setting, mut running, mut start)?,
-        _ => fail core.Problem { why: "nothing drives this act yet" },
+        .Turns(turns) => host.ab.turns(turns, setting, mut running, mut start)?,
+        .OpenPauseMenu { first, then } => host.ab.open_pause_menu((first.clone(), then.clone()), setting, mut running, mut start)?,
+        _ => fail core.Problem { why: "this act needs the bridge" },
     }
 }
 

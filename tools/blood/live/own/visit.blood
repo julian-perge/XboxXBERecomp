@@ -135,18 +135,22 @@ pub fn the_display_rows(place: live.place.Place, mut c: live.checks.Checks, want
     c.that(!host.files.is_there("${scene.stage(mode)}/game.pid")?, "$mode: the pid of the game is left")
 }
 
-pub struct Mode { pub name: str, pub rows: u64, pub logs: Vec<str> }
+pub struct Mode { pub name: str, pub rows: u64, pub logs: Vec<str>, pub options: Vec<str> = [] }
 
 pub const MODES: Vec<Mode> = [
     Mode { name: "pad", rows: 16, logs: ["run.log"] },
     Mode { name: "firststart", rows: 12, logs: ["run.log", "second.log"] },
     Mode { name: "interrupt", rows: 13, logs: ["run.log", "kill.log", "finish.log", "other-xbe.log"] },
     Mode { name: "update", rows: 4, logs: ["run.log", "host.log", "header.log"] },
+    Mode { name: "ab", rows: 16, logs: ["run.log"], options: ["--still", "--uncapped", "--draws", "20", "--seconds", "1", "--windows", "1"] },
+    Mode { name: "verify", rows: 4, logs: ["run.log"] },
 ]
 
 pub fn a_mode(place: live.place.Place, mut c: live.checks.Checks, mode: Mode) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let scene = Scene.of(place, mode.name)?
-    let ended = place.ended(scene.call(mode.name, []))?
+    let call = scene.call(mode.name, [])
+    call.words.append_cloned(mode.options)
+    let ended = place.ended(call)?
     let other = [line.clone() for line in ended.stdout.lines() if !line.starts_with("PASS ")]
     c.that(ended.exit == 0 && ended.stdout.contains("VERDICT pass: ${mode.rows} passed, 0 failed, 0 could not be judged"), "${mode.name} ended with ${ended.exit}, and not with ${mode.rows} rows that pass: ${std.text.join(other, "; ")} ${ended.stderr}")
     let kept = [name.clone() for name in host.files.names(scene.evidence())? if name.ends_with(".log")]
@@ -156,6 +160,14 @@ pub fn a_mode(place: live.place.Place, mut c: live.checks.Checks, mode: Mode) ne
     c.equal("${mode.name}: the logs of its starts", std.text.join(kept, " "), std.text.join(wanted, " "))
     for name in kept { c.that(!host.files.read_text("${scene.evidence()}/$name")?.contains(scene.folder), "${mode.name}: $name names the folder of the run") }
     c.that(!host.files.is_there("${scene.stage(mode.name)}/game.pid")?, "${mode.name}: the pid of the game is left")
+}
+
+priv fn another_scene(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "another-scene")?
+    let call = scene.call("ab", [])
+    call.words.append_move(["--draws", "99"])
+    let other_scene = place.ended(call)?
+    c.that(other_scene.exit != 0 && has_line(other_scene, "The visit ended early: ", "the scene has 3 draws, and not the 99 of --draws"), "ab in another scene goes on: ${shown(other_scene)}")
 }
 
 priv fn compilers_that_stay(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -299,6 +311,7 @@ pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.C
     if c.starts("the display rows") { the_display_rows(place, mut c, DisplayRows { mode: "display", rows: 15, commands: COMMANDS_OF_THE_DISPLAY_ROWS, boxes: BOXES })? }
     if c.starts("a wrong box") { a_wrong_box(place, mut c)? }
     for mode in MODES { if c.starts("the mode ${mode.name}") { a_mode(place, mut c, mode)? } }
+    if c.starts("ab in another scene") { another_scene(place, mut c)? }
     if c.starts("compilers that stay") { compilers_that_stay(place, mut c)? }
     if c.starts("a package") { a_package(place, mut c)? }
     if c.starts("a package that does not start") { a_package_that_does_not_start(place, mut c)? }

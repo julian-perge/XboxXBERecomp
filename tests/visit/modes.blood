@@ -132,6 +132,54 @@ const INTERRUPT: values.Check = values.Check {
     ]
 }
 
+const SCENE_DRAWS: values.Limit = limit(20.0, .AtLeast, "draws of the scene")
+const STILL_SHARE: values.Limit = limit(0.02, .AtMost, "of the pixels or draws that change")
+const NO_BARS: values.Bars = values.Bars { from_line: 30, to_line: 95, lit: limit(0.05, .Below, "of the lines of a bar that are lit") }
+const STEADY_MS: values.Limit = limit(0.2, .AtMost, "ms between two turns of one code")
+const STEADY_SHARE: values.Limit = limit(0.15, .AtMost, "of a time between two turns of one code")
+
+const AB: values.Check = values.Check {
+    mode: .Ab
+    rows: [
+        row("ab.prerequisites", .StageReady),
+        row("ab.pause_menu", .OnlyWith { option: "--still", of: [.HoldsStill { first: "pause 1", then: "pause 2", draws: SCENE_DRAWS, pixels: STILL_SHARE, bars: NO_BARS }] }),
+        row("ab.switches", .Ab(.Switched)),
+        row("ab.switches_in_time", .Ab(.SwitchedInTime(limit(5.0, .AtMost, "seconds until the log names the switches")))),
+        row("ab.seconds", .Ab(.Seconds)),
+        row("ab.uncapped_logged", .OnlyWith { option: "--uncapped", of: [.SettingsLoaded(["fps_cap = 0", "vsync = false"])] }),
+        row("ab.draws_hold", .Ab(.DrawsHold { least: SCENE_DRAWS, change: STILL_SHARE })),
+        row("ab.draws_wanted", .OnlyWith { option: "--draws", of: [.Ab(.DrawsWanted(STILL_SHARE))] }),
+        row("ab.no_shader_built", .Ab(.NoShaderBuilt)),
+        row("ab.no_capture", .Ab(.NoCapture)),
+        row("ab.steady", .Ab(.Steady { ms: STEADY_MS, share: STEADY_SHARE })),
+        row("ab.last_frame", .Ab(.LastFrame { rule: EVERY_PIXEL, screen: .None })),
+        row("ab.last_frame_draws", .Ab(.LastFrameDraws(SCENE_DRAWS))),
+        row("ab.still_pixels", .Ab(.StillPixels(STILL_SHARE))),
+        row("ab.still_draw_lines", .Ab(.StillDrawLines)),
+        row("ab.no_crash", .NoCrash),
+    ]
+    visit: .Some(values.Visit {
+        settings: "fps_cap = 60\nvsync = true\n"
+        switches: [("GAME_STEP", "step.txt"), ("XBE_BRIDGE", "1"), ("XBE_PERF", "1")]
+        acts: [
+            .OpenPauseMenu { first: "pause 1", then: "pause 2" },
+            .Capture("frame 0"),
+            .Turns(values.Turns { switches: ["no_state_dirty", "no_draw_reuse"], seconds: 15, windows: 2 }),
+        ]
+    })
+}
+
+const VERIFY: values.Check = values.Check {
+    mode: .Verify
+    rows: [
+        row("verify.prerequisites", .StageReady),
+        row("verify.stays", .Stayed(limit(0.5, .AtLeast, "seconds in the scene"))),
+        row("verify.no_crash", .NoCrash),
+        row("verify.state_marks", .StateMarks),
+    ]
+    visit: .Some(values.Visit { settings: "fps_cap = 60\n", switches: [("XBE_STATE_VERIFY", "1")], acts: [.WaitForLine(RENDERER), .Stay(values.Seconds { count: 0.6 })] })
+}
+
 const UPDATE: values.Check = values.Check {
     mode: .Update
     rows: [

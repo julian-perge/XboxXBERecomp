@@ -109,7 +109,7 @@ priv fn check(checkout: str) -> (u8, str) needs { host.system.System, std.sys.Cl
 priv fn check_with(checkout: str, again: Option<str>) -> (u8, str) needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted, std.Malformed } {
     provide { std.sys.Stdio.Capture } {
         let options = Options { again: again.clone(), ..with_package(.None) }
-        let exit = exit_of(run_in(checkout, built_game(), built_game().checks.on(.here())[0], options)?)
+        let exit = exit_of(run_in(checkout, built_game(), built_game().checks.on(.here())[0], options, [])?)
         (exit, std.sys.Stdio.Capture.stdout_text()?)
     }
 }
@@ -122,7 +122,7 @@ test "the record of a build that passed passes again, and without its system it 
         provide { std.sys.Env.Overlay(home_in(root)?), std.sys.Stdio.Capture } {
             let evidence = "$root/evidence"
             let options = Options { evidence: .Some(evidence.clone()), ..with_package(.None) }
-            assert exit_of(run_in(checkout_in(root)?, built_game(), built_game().checks.on(.here())[0], options)?) == 0
+            assert exit_of(run_in(checkout_in(root)?, built_game(), built_game().checks.on(.here())[0], options, [])?) == 0
             assert replay(built_game(), .Build, evidence)?.exit_code() == 0
             assert host.files.read_text("$evidence/build.log")? == "a build\nOS: ${host.system.System.os() ?? ""}\n"
             let .Some(kept) = host.evidence.load(evidence)? else { assert false; return }
@@ -233,7 +233,7 @@ test "a mode that passed is told from the ledger and starts nothing, until a com
 
 layer TheFirstEndsWhenTheTurnIsFree(move checkout: str): host.system.System needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
     fn processes() -> Vec<host.system.Process> fails { core.Problem } {
-        let first = in_turn(checkout, built_game(), built_game().checks.on(.here())[0], with_package(.None)) catch {
+        let first = in_turn(checkout, built_game(), built_game().checks.on(.here())[0], with_package(.None), []) catch {
             core.Problem { why } => fail core.Problem { why: why.clone() }
             core.run.Interrupted { .. } => fail core.Problem { why: "the first start got a signal" }
         }
