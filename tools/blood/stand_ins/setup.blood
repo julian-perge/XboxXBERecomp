@@ -7,10 +7,12 @@ pub struct Options {
     folder: str
     /// Make an app, not a program with its compiler folder
     app: bool
-    /// A fault of the game: wrong-code, noisy, stderr, leaves-a-process, no-stamp, to-the-player or unfinished
+    /// A fault of the game: wrong-code, noisy, stderr, leaves-a-process, no-stamp, to-the-player, unfinished or needs-room-at-once
     fault: Option<str>
-    /// Make an empty drive of 20 MB in `drive`, on macOS
+    /// Make an empty drive of 20 MB in `drive`, on macOS. Another process has the file open that fills it
     drive: bool
+    /// How long that process has the file open after it is deleted, in milliseconds (default: 500)
+    held_ms: Option<u64>
     @cli.Command(positional: true, trailing_var_arg: true)
     /// The command. `{folder}` is the folder as an absolute path
     command: Vec<str>
@@ -61,13 +63,13 @@ priv fn wait_for_the_process_that_stays(lock: str) needs { std.sys.Fs } fails { 
     std.sys.Fs.Lock.release(std.sys.Fs.lock_path(lock) catch { std.sys.IoError { .. } => fail core.Problem { why: "no lock at $lock" } })
 }
 
-pub fn hold_open(file: str) -> u8 needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+pub fn hold_open(file: str, after_the_delete_ms: u64) -> u8 needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
     for _ in 0..HOLDER_WAITS_S * 200 {
         std.sys.Clock.sleep(std.time.millis(5))
         let held = std.sys.Fs.open(file, .Read) catch { std.sys.IoError { .. } => continue }
         defer std.sys.Fs.close_quiet(move held)
         while host.files.is_there(file)? { std.sys.Clock.sleep(std.time.millis(5)) }
-        std.sys.Clock.sleep(std.time.millis(500))
+        std.sys.Clock.sleep(std.time.millis(after_the_delete_ms.to_i64()))
         return 0
     }
     1
@@ -88,7 +90,7 @@ pub fn run(options: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Proc
     host.files.write("$folder/disc.iso", "a disc")?
     host.files.write("$folder/other.iso", "another disc")?
     if options.drive { let _ = host.program.must(["hdiutil", "create", "-size", "20m", "-fs", "HFS+", "-type", "SPARSE", "-volname", "stand-in", "-quiet", "$folder/drive.sparseimage"], ".", [])?; let _ = host.program.must(["hdiutil", "attach", "$folder/drive.sparseimage", "-nobrowse", "-quiet", "-mountpoint", "$folder/drive"], ".", [])? }
-    if options.drive { stand_ins.start_again(["hold-open", "$folder/drive/${stand_ins.game.FILLER}"])? }
+    if options.drive { stand_ins.start_again(["hold-open", "$folder/drive/${stand_ins.game.FILLER}", "${options.held_ms ?? 500}"])? }
     let fault = match options.fault { .Some(name) => name.clone(), .None => "" }
     let lock = "$folder/stays"
     let env: Vec<(str, str)> = [(stand_ins.game.FAULT, fault), (stand_ins.game.LOCK_WHILE_IT_STAYS, lock.clone())]

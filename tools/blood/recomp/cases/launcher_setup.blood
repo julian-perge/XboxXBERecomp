@@ -114,6 +114,18 @@ priv fn faulty(fault: str, out: Vec<Rehearsed>) -> core.compare.Case {
     rehearsal(Rehearsal { name: "a_game_with_the_fault_$fault".replace("-", "_"), scene: ["--fault=$fault"], words: [c.name.clone() for c in out], out: out.clone() })
 }
 
+const FULL: str = "     full drive: exit 5, {time} s, The drive of the game is full. Free 1 GB, then set the game up again.\n"
+const OLD_STARTS_TOO_EARLY: str = "the old tool starts the game before the drive has the space of the deleted file back, and calls that a fault of the game"
+
+priv fn filler_held(name: str, held_ms: u64, exit: str, out: str) -> core.compare.Case {
+    let data = "{folder}/drive/data"
+    let old = "$FULL     run with room again: exit 6, {time} s, The game cannot write to its folder: $data\nFAIL full-drive\n     run with room again: exit code 6, not 0\n     run with room again: it did not finish\n     run with room again: no stamp in $data/build\nFAIL: 0 of 1 cases passed\n"
+    let wanted: Vec<core.compare.Difference> = [differs(.Exit, "1", exit, OLD_STARTS_TOO_EARLY), differs(.Stdout, old, "$FULL$out", OLD_STARTS_TOO_EARLY)]
+    core.compare.Case { wanted, ..rehearsal(Rehearsal {
+        name: name.clone(), scene: ["--drive", "--fault=needs-room-at-once", "--held-ms=$held_ms"], words: ["--small-drive", "{folder}/drive", "full-drive"], systems: [.MacOs], out: [],
+    }) }
+}
+
 priv fn first_with(last: str, old: Vec<str>, new: str) -> Vec<Rehearsed> { [Rehearsed { name: "first", runs: [ended("first setup", 0, last)], compared: 0, old_faults: old.clone(), new_faults: new.clone() }] }
 
 priv fn wrong_code(r: Rehearsed) -> Rehearsed {
@@ -136,6 +148,8 @@ pub fn launcher_setup() -> core.compare.Tool {
         rehearsal(Rehearsal { name: "an_app_in_every_case", scene: ["--app"], game: "Urbz.app", words: [], systems: [.MacOs], out: on_mac }),
         rehearsal(Rehearsal { name: "read_only", words: ["read-only"], systems: [.MacOs, .Linux], out: [read_only()] }),
         rehearsal(Rehearsal { name: "full_drive_of_the_caller", scene: ["--drive"], words: ["--small-drive", "{folder}/drive", "full-drive"], systems: [.MacOs], out: [full_drive()] }),
+        filler_held("full_drive_whose_filler_is_open_for_a_moment", 500, "0", "     run with room again: exit 0, {time} s, progress 1.000 Ready to play\nPASS Game full-drive: 12 compared\nVERDICT pass: 1 passed, 0 failed, 0 could not be judged, 0 not run\n"),
+        filler_held("full_drive_whose_filler_stays_open", 30000, "3", "COULD NOT JUDGE Game full-drive: the drive took no byte within 10 s after the file that filled it was deleted, so the run with room again did not start: {folder}/drive/room: error 28 of the system\nVERDICT could not judge: 0 passed, 0 failed, 1 could not be judged, 0 not run\n"),
         rehearsal(Rehearsal {
             name: "full_drive_without_a_drive", words: ["full-drive"], systems: [.Linux, .Windows],
             out: [Rehearsed { name: "full-drive", runs: [], compared: 0, old_faults: ["it needs --small-drive"], new_faults: "it needs --small-drive" }],
