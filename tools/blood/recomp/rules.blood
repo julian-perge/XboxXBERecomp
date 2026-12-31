@@ -9,6 +9,7 @@ pub struct Options {
 }
 
 const NO_COMMITS: str = "the branch has no commit of its own"
+const OF_THE_SDK: str = "a rule of the SDK, and this repository is a game"
 const NO_RUNTIME: str = "this repository has no runtime"
 const NO_LIMITS: str = "this repository has no limit and no judge of one"
 const TABLE: str = "tools/blood/live/table.blood"
@@ -51,16 +52,18 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Fs, std.sys.Stdio } 
     let root = host.files.absolute(options.root ?? ".")?
     let branch = host.history.branch(root, options.base)?
     let sources = sources(root)?
-    let no_commits: Option<str> = if branch.commits_without_merges.is_empty() { .Some(NO_COMMITS) } else { .None }
+    let is_game = host.files.is_there(std.path.join(root, "tools/game/values.blood"))?
+    let no_commits: Option<str> = if is_game { .Some(OF_THE_SDK) } else if branch.commits_without_merges.is_empty() { .Some(NO_COMMITS) } else { .None }
     let no_runtime: Option<str> = if host.files.is_there(std.path.join(root, "runtime"))? { .None } else { .Some(NO_RUNTIME) }
     let is_sdk = host.files.is_there(std.path.join(root, TABLE))?
     let no_table: Option<str> = if is_sdk { .None } else { .Some(NO_TABLE) }
     let rows = if is_sdk { [row.name.clone() for row in live.table() if !(row.how is .Script)] } else { Vec.new<str>() }
     let limits = limits(root, branch)?
+    let nothing = core.rules.Found { wrong: [], count: 0 }
     let rules: Vec<(str, Option<str>, core.rules.Found)> = [
         ("calls", no_runtime, core.rules.calls(sources)?),
-        ("fixes", no_commits.clone(), core.rules.fixes(branch)?),
-        ("scripts", no_commits, core.rules.scripts(branch)),
+        ("fixes", no_commits.clone(), if is_game { nothing.clone() } else { core.rules.fixes(branch)? }),
+        ("scripts", no_commits, if is_game { nothing } else { core.rules.scripts(branch) }),
         ("faults", no_table, core.rules.faults(rows, recomp.mutations.read_all(root)?)),
         ("fixtures", .None, fixtures(root)?),
         ("limits", if limits.count == 0 { .Some(NO_LIMITS) } else { .None }, limits.clone()),

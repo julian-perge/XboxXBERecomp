@@ -57,6 +57,8 @@ blood run recomp.main -- rules
 It searches the source and the commits of the branch for what `AGENTS.md` forbids, and each finding names what to use instead. It needs the history of the branch, so it fails in a shallow clone.
 `--root <checkout>` checks another checkout, and `--base <commit>` names the commit that the branch started from (default: the merge base with `origin/main` or `origin/master`).
 
+A game has only the last two rules, because the others are for the source of the SDK.
+
 - `rules.calls`: a message box, `std::_Exit` or a wait on an atomic in `runtime`, outside the one file that may have it.
 - `rules.fixes`: a commit that fixes an issue needs a new line in a test of its branch, or a line `Untested: ...`. A test is a file in `tests`, a file in `tools/blood/live/own` or a `*_tests.blood`. A line that only moved to another test does not count.
 - `rules.scripts`: no commit adds a `.py`, `.sh`, `.bat` or `.ps1` file under `tools` or `tests`.
@@ -68,6 +70,21 @@ It searches the source and the commits of the branch for what `AGENTS.md` forbid
 file = "tests/compare/<tool>/<name>"
 command = "<the command that made the file>"
 ```
+
+- `rules.limits`: a commit that changes or removes a `values.Limit` in `tools/game` needs a new quote in the record, and a line `Accepted: <place>, <date>` in its message that names the quote. A limit is a `pub const` of its own with its acceptance in it. Code that takes a `values.Limit` compares with no bare number but 0 and 1.
+
+## The values of a game
+
+`tools/game` of a game holds its names, its hashes, its modes, its limits and the places that repeat one of them. In this repository, `templates/game` stands in for the game.
+
+```
+blood run recomp.main -- facts --check
+blood run recomp.main -- pins
+```
+
+- `facts --check` fails when a place says something else, when a place is gone, and when the game lists no place. `--write` puts the values into the places first. With the real XBE in `assets`, it also takes the hashes from the file.
+- `pins` fails when `workspace.blood` or `package.lock` of the game is not the one of its SDK. A game that moves its `sdk` pin copies `sdk/templates/game/workspace.blood` and `sdk/package.lock`. In this repository it compares the workspace of the template with the one in the root, so a new grant goes into both.
+- `pins --copy <game folder>` gives a game the two files of this SDK. The action `build-game` and `tools/post_macos.py` do that with the default branch of each game, because its files can be older than the SDK of the pull request.
 
 ## Planted faults
 

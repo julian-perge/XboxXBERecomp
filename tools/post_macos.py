@@ -43,6 +43,8 @@ STEPS = {
     "blood-test": ["blood", "--frozen", "test"],
     "blood-build": ["blood", "--frozen", "build", "recomp.main", "-o", "out/recomp"],
     "rules": ["blood", "--frozen", "run", "recomp.main", "--", "rules"],
+    "facts": ["blood", "--frozen", "run", "recomp.main", "--", "facts", "--check"],
+    "pins": ["blood", "--frozen", "run", "recomp.main", "--", "pins"],
     "compare": ["blood", "--frozen", "run", "recomp.main", "--", "compare"],
     "tests": ["blood", "--frozen", "run", "recomp.main", "--", "test"],
     "mutations": ["blood", "--frozen", "run", "recomp.main", "--", "mutations"],
