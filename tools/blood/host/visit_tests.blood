@@ -1,0 +1,77 @@
+namespace host.visit
+
+const GAME_THAT_BUILDS_ONCE: str = """
+    #!/bin/sh
+    if [ -f Game_built.txt ]; then
+      echo "Vulkan device: made-up"
+    else
+      echo "Game code: compiling 2 files"
+      mkdir -p compiler/work/Game
+      touch compiler/work/Game/a.o Game_built.txt
+      echo "$$PWD/Game $$HOME/pad.txt"
+      echo "Game code: ready"
+    fi
+    exec sleep 20
+
+    """
+const SOON: values.Limit = values.Limit { value: 10.0, direction: .AtMost, accepted: .NotAccepted, limits: "seconds" }
+const COMPILING: values.LogLine = values.LogLine { pattern: "^Game code: compiling ", within: .Some(SOON) }
+const READY: values.LogLine = values.LogLine { pattern: "^Game code: ready", after: .Some("^Game code: compiling "), within: .Some(SOON) }
+const RENDERER: values.LogLine = values.LogLine { pattern: "^Vulkan device: ", within: .Some(SOON) }
+
+priv fn visit(start: str, acts: Vec<values.Act>) -> values.Visit { values.Visit { settings: "", switches: [], start: start.clone(), acts: acts.clone(), code: if start == values.FIRST_START { .Library } else { .OfTheStartBefore } } }
+
+priv fn seen(root: str, visits: Vec<values.Visit>) -> Vec<Driven> needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let check = values.Check { mode: .FirstStart, rows: [], visit: .Some(visits[0].clone()), later: visits[1..].to_vec() }
+    let stage = host.stage.Stage.of("$root/checkout", "firststart")?
+    let out: Vec<Driven> = []
+    for one in visits {
+        let staging: Staging = if one.code is .Library { .Filled(host.stage.Contents { program: "$root/built/Game" }) } else { .GoesOn { changed: [], launcher_script: .None } }
+        out.push(drive(host.run.game(.Names([])), check, one, staging, mut stage, host.walker.Round.of(.None, "$root/walks.txt"), "$root/evidence")?)
+    }
+    out
+}
+
+priv fn built_in(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.write("$root/built/Game", GAME_THAT_BUILDS_ONCE)?
+    host.program.must(["chmod", "+x", "$root/built/Game"], ".", [])?
+    host.files.write("$root/built/${if std.os.target() is .MacOs { "Game.dylib" } else { "Game.so" }}", "a library")?
+    host.files.write("$root/states.toml", "")?
+    host.files.make_folder("$root/checkout/assets")?
+}
+
+priv fn two_starts_and_a_line_that_does_not_come() needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted, std.Malformed, std.sys.IoError } {
+    let dir = std.r#test.TempDir.new()?
+    let path = dir.path().clone()
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let root = host.files.absolute(path)?
+    built_in(root)?
+    provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("GAME_STATES", "$root/states.toml")?.set("HOME", "/home/a")?) } {
+        let all = seen(root, [visit("first", [.WaitForLine(COMPILING), .WaitForLine(READY), .Build(.LookAtFiles("after the build"))]), visit("second", [.WaitForLine(RENDERER)])])?
+        assert [one.did_all_acts for one in all] == [true, true] && [one.ended_early.clone() for one in all] == [.None, .None]
+        assert ["${one.start.name} ${one.start.log ?? ""}" for one in all] == ["first run.log", "second second.log"]
+        assert (all[0].start.files ?? [])[0].objects == 1 && (all[0].start.files ?? [])[0].has_stamp
+        assert host.files.read_text("$root/evidence/run.log")? == "Game code: compiling 2 files\nout/check/firststart/Game ~/pad.txt\nGame code: ready\n"
+        assert host.files.read_text("$root/evidence/second.log")? == "Vulkan device: made-up\n"
+        let late = values.LogLine { within: .Some(values.Limit { value: 0.5, ..SOON }), ..RENDERER }
+        let cut = seen(root, [visit("first", [.WaitForLine(COMPILING), .WaitForLine(late), .Build(.LookAtFiles("after the build"))])])?
+        assert !cut[0].did_all_acts && cut[0].start.files.is_none()
+        assert cut[0].ended_early == .Some("the log has no line `^Vulkan device: ` after a wait of 0.5 s")
+    }
+}
+
+@target(os: "linux")
+test "on Linux, a second start goes on in the stage of the first, and a line that does not come ends a visit" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } { two_starts_and_a_line_that_does_not_come()? }
+}
+
+@target(os: "macos")
+test "on macOS, a second start goes on in the stage of the first, and a line that does not come ends a visit" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } { two_starts_and_a_line_that_does_not_come()? }
+}
+
+test "a kept log names no private folder" {
+    let log = "a /home/a/game/out/check/pad/vpad.txt\nb /home/a/game\nc /home/a/.local\n"
+    assert without_private_folders(log, "/home/a/game", .Some("/home/a")) == "a out/check/pad/vpad.txt\nb .\nc ~/.local\n"
+    assert without_private_folders("a /b/c", "/checkout", .Some("/")) == "a /b/c"
+}

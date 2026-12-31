@@ -1,0 +1,68 @@
+namespace host.acts
+
+const OBJECTS: Vec<str> = if std.os.target() is .Windows { ["a.obj", "b.obj"] } else { ["a.o", "b.o"] }
+
+priv fn filled(root: str) -> host.stage.Stage needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+    let library = match std.os.target() { .MacOs => "Game.dylib", .Windows => "Game.dll", _ => "Game.so" }
+    let program = "$root/built/${if std.os.target() is .Windows { "Game.exe" } else { "Game" }}"
+    host.files.write(program, "a program")?
+    host.files.write("$root/built/$library", "a library")?
+    host.files.make_folder("$root/checkout/assets")?
+    let stage = host.stage.Stage.of("$root/checkout", "firststart")?
+    stage.fill(host.stage.Contents { program }, .Cold)?
+    stage
+}
+
+test "a look at the files counts what the first build left" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let stage = filled(host.files.absolute(path)?)?
+        let start = core.record.Start.with_nothing("first")
+        look_at_files("before", stage, mut start)?
+        let work = "${stage.folder()}/compiler/work/Game"
+        for name in OBJECTS { host.files.write("$work/$name", "compiled")? }
+        host.files.write("$work/c${host.files.name(OBJECTS[0])}.tmp", "half")?
+        host.files.write("${stage.folder()}/Game_built.txt", "a stamp")?
+        look_at_files("after", stage, mut start)?
+        let half_written: Vec<str> = ["c${host.files.name(OBJECTS[0])}.tmp"]
+        assert start.files == .Some([
+            core.record.FilesSeen { when: "before", library_bytes: .Some(9), has_stamp: false, objects: 0, half_written: [], has_work_folder: false },
+            core.record.FilesSeen { when: "after", library_bytes: .Some(9), has_stamp: true, objects: 2, half_written, has_work_folder: true },
+        ])
+        host.files.remove_file(stage.library())?
+        look_at_files("without", stage, mut start)?
+        assert (start.files ?? [])[2].library_bytes is .None
+    }
+}
+
+test "a picture comes from the captures or from the shots of the launcher, and one that is not there is not kept" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let stage = filled(root)?
+        let start = core.record.Start.with_nothing("first")
+        let folder = "$root/evidence"
+        host.files.write("${stage.captures()}/page.png", "from the captures")?
+        host.files.write("${stage.folder()}/launcher.png", "from the launcher")?
+        for (name, file) in [("ready", "page.png"), ("shot", "launcher.png"), ("missing", "other.png")] { keep_picture(name, file, stage, folder, mut start)? }
+        assert ["${picture.name} ${picture.file}" for picture in start.pictures] == ["ready ready.png", "shot shot.png"]
+        assert start.pictures[0].taken_as == .Capture && start.pictures[1].taken_as == .Window
+        assert host.files.read_text("$folder/ready.png")? == "from the captures" && host.files.read_text("$folder/shot.png")? == "from the launcher"
+    }
+}
+
+test "a line counts only behind the line that it follows" {
+    let log = core.log.lines("ready\ncompiling 3 files\nready\n")
+    assert stands_there(values.LogLine { pattern: "^ready", after: .Some("^compiling ") }, log)?
+    assert !stands_there(values.LogLine { pattern: "^ready", after: .Some("^compiling ") }, core.log.lines("ready\ncompiling 3 files\n"))?
+    assert !stands_there(values.LogLine { pattern: "^ready", after: .Some("^linking") }, log)?
+}
+
+test "the first build, the log and the pictures of the game need no bridge" {
+    let needs = [needs_the_bridge(act) for act in [values.Act.WaitForLine(values.LogLine { pattern: "a" }), .KeepPicture { picture: "a", file: "a" }, .Build(.LookAtFiles("a")), .Frame("a"), .Quit]]
+    assert needs == [false, false, false, true, true]
+}

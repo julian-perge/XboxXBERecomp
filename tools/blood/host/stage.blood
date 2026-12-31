@@ -14,6 +14,8 @@ pub struct Contents {
     pub launcher_script: Option<str> = .None
 }
 
+pub struct NextStart { pub changed: Vec<str> = [], pub launcher_script: Option<str> = .None, pub old_logs: Vec<str> = [] }
+
 pub struct Stage {
     priv checkout: str
     priv folder: str
@@ -35,6 +37,9 @@ const COMPILER: str = "compiler"
 pub const LIBRARIES_OF_A_PACKAGE: str = "lib"
 const WORK_OF_AN_EARLIER_START: str = "work"
 const LONGEST_NAME: u64 = 2
+const HARD_DISK: str = "hdd"
+const CHANGE: str = "\n// changed by the update check\n"
+const NOON_OF_2020_01_01: i64 = 1577880000
 
 priv fn link_in_the_way(checkout: str, below: str) -> Option<str> needs { std.sys.Fs } fails { core.Problem } {
     let path = checkout.clone()
@@ -63,6 +68,8 @@ pub fn Stage.of(checkout: str, name: str) -> Stage needs { std.sys.Fs } fails { 
 
 priv fn Stage.refuse_a_link_that_came_later(s: Stage) needs { std.sys.Fs } fails { core.Problem } { refuse_links(s.checkout, s.folder[s.checkout.len() + 1..].clone())? }
 
+pub fn Stage.checkout(s: Stage) -> str { s.checkout.clone() }
+
 pub fn Stage.folder(s: Stage) -> str { s.folder.clone() }
 
 pub fn Stage.data(s: Stage) -> str { s.data.clone() }
@@ -70,6 +77,17 @@ pub fn Stage.data(s: Stage) -> str { s.data.clone() }
 pub fn Stage.program(s: Stage) -> str { s.program.clone() }
 
 pub fn Stage.library(s: Stage) -> str { s.library.clone() }
+
+priv fn Stage.name_of_code(s: Stage) -> str {
+    let name = host.files.name(s.program)
+    std.text.strip_suffix(name, ".exe") ?? name
+}
+
+pub fn Stage.stamp(s: Stage) -> str { std.path.join(host.files.parent(s.library), "${s.name_of_code()}_built.txt") }
+
+pub fn Stage.work_folder(s: Stage) -> str { "${s.data}/${if s.is_app() { "cache" } else { COMPILER }}/$WORK_OF_AN_EARLIER_START/${s.name_of_code()}" }
+
+pub fn Stage.hard_disk(s: Stage) -> str { std.path.join(s.data, HARD_DISK) }
 
 pub fn Stage.captures(s: Stage) -> str { std.path.join(s.data, "cap") }
 
@@ -213,14 +231,36 @@ pub fn Stage.fill(mut s: Stage, given: Contents, cache: values.ShaderCache) need
         .Bytes(bytes) => host.files.write(std.path.join(s.game_files(), "default.xbe"), bytes)?,
     }
     if contents.settings is .Some(text) { host.files.write(std.path.join(s.data, "settings.toml"), text)? }
-    if contents.hard_disk is .Some(folder) { host.system.System.clone(folder, std.path.join(s.data, "hdd"))? }
-    s.launcher_script = .None
-    if contents.launcher_script is .Some(text) {
-        let file = std.path.join(s.folder, "launcher.txt")
-        host.files.write(file, text)?
-        s.launcher_script = .Some(file)
-    }
+    if contents.hard_disk is .Some(folder) { host.system.System.clone(folder, s.hard_disk())? }
+    s.give_launcher_script(contents.launcher_script)?
     host.files.make_folder(s.captures())?
+}
+
+priv fn Stage.give_launcher_script(mut s: Stage, script: Option<str>) needs { std.sys.Fs } fails { core.Problem } {
+    s.launcher_script = .None
+    let .Some(text) = script else { return }
+    let file = std.path.join(s.folder, "launcher.txt")
+    host.files.write(file, text)?
+    s.launcher_script = .Some(file)
+}
+
+priv fn Stage.change(s: Stage, name: str) needs { std.sys.Fs } fails { core.Problem } {
+    let file = "${s.folder}/$COMPILER/$name"
+    if !host.files.is_file(file)? { fail core.Problem { why: "no $file, which the next start needs with a change" } }
+    host.files.append(file, CHANGE)?
+    host.files.set_modified(file, NOON_OF_2020_01_01)?
+}
+
+pub fn Stage.go_on(mut s: Stage, next: NextStart) needs { std.sys.Fs } fails { core.Problem } {
+    s.refuse_a_link_that_came_later()?
+    if s.program.is_empty() || !host.files.is_file(s.program)? { fail core.Problem { why: "${s.folder} holds no game of a start before" } }
+    for log in next.old_logs { host.files.remove_file(std.path.join(s.data, log))? }
+    host.files.remove(s.captures())?
+    host.files.make_folder(s.captures())?
+    for name in host.files.names(s.folder)? { if name.ends_with(".png") { host.files.remove_file(std.path.join(s.folder, name))? } }
+    for name in next.changed { s.change(name)? }
+    s.give_launcher_script(next.launcher_script)?
+    s.builds_code_first = false
 }
 
 pub fn Stage.note_pid(s: Stage, left: Left) needs { std.sys.Fs } fails { core.Problem } {
