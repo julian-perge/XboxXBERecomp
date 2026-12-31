@@ -184,8 +184,21 @@ priv fn wants(check: values.Check) -> Vec<Want> {
 }
 
 priv fn others_in(judge: values.Judge, id: str) -> Vec<Want> {
-    match judge { .Compiles(.FewerThan(start)) => [Want { id: id.clone(), start: start.clone(), what: .None }], .Compiles(.AsManyAs(start)) => [Want { id: id.clone(), start: start.clone(), what: .None }], _ => [] }
+    match judge {
+        .Compiles(.FewerThan(start)) => [want(id, start, .None)],
+        .Compiles(.AsManyAs(start)) => [want(id, start, .None)],
+        .LibrarySince { when, start, .. } => [want(id, start, .Some(files_seen(when)))],
+        .ObjectsSince { when, start, is: .Same } => [want(id, start, .Some(files_seen(when)))],
+        .ObjectsSince { when, start, is: .EachNew(first) } => [want(id, start, .Some(files_seen(when))), want(id, first, .Some(files_seen(when)))],
+        _ => [],
+    }
 }
+
+priv fn want(id: str, start: str, what: Option<str>) -> Want { Want { id: id.clone(), start: start.clone(), what: what.clone() } }
+
+priv fn files_seen(when: str) -> str { "the look at the files $when" }
+
+priv fn windows_seen(when: str) -> str { "the look at the windows $when" }
 
 priv fn after_the_looks(pictures: Vec<str>) -> Vec<str> {
     let out = [picture_named(picture) for picture in pictures]
@@ -256,8 +269,9 @@ priv fn needs_of(judge: values.Judge) -> Vec<str> {
         .DrawsWithItsRenderer => [A_RENDERER],
         .SettingsSaved { when, .. } => [settings_named(when)],
         .ProgressBar { picture, .. } => [picture_named(picture)],
-        .WindowShown(when) => ["the look at the windows $when"],
-        .Files { when, .. } => ["the look at the files $when"],
+        .WindowShown(when) => [windows_seen(when)],
+        .WindowOfClass { when, .. } => [windows_seen(when)],
+        .Files { when, .. } => [files_seen(when)],
         .NoCompilerLeft { when, .. } => [compilers_seen(when)],
         .EndedOnSignal { .. } => [THE_SIGNAL],
         .DrawsOutside { picture, .. } => [picture_named(picture)],
@@ -269,8 +283,9 @@ priv fn needs_of(judge: values.Judge) -> Vec<str> {
         .Perf(part) => if part is .EndFrame { picture, .. } { [THE_SECONDS, picture_named(picture)] } else { [THE_SECONDS] },
         .LooksOther { first, then, .. } => [picture_named(first), picture_named(then)],
         .SavedDisc(when) => [settings_named(when)],
-        .CompiledEach(when) => ["the look at the files $when"],
-        .LibrarySince { when, .. } => ["the look at the files $when"],
+        .CompiledEach(when) => [files_seen(when)],
+        .LibrarySince { when, .. } => [files_seen(when)],
+        .ObjectsSince { when, .. } => [files_seen(when)],
         .UncappedInTime { .. } | .NamesItsRun | .TwoLabels | .SkinFiles { .. } => [],
         .HiddenFolders(folders) => [hidden_folder(folder) for folder in folders],
         .CompilerOfTheApp(when) => [programs_seen(when)],
@@ -289,8 +304,9 @@ priv fn borders_of(borders: values.FrameBorders) -> Vec<str> {
 
 priv fn given_by_the_build(act: values.BuildAct) -> Vec<str> {
     match act {
-        .LookAtWindows(when) => ["the look at the windows $when"],
-        .LookAtFiles(when) => ["the look at the files $when"],
+        .LookAtWindows(when) => [windows_seen(when)],
+        .WatchWindows { when, .. } => [windows_seen(when)],
+        .LookAtFiles(when) => [files_seen(when)],
         .LookAtCompilers(when) => [compilers_seen(when)],
         .WatchCompilers { when, .. } => [programs_seen(when)],
         .LookAtLibraries(when) => [libraries_seen(when)],
@@ -383,6 +399,7 @@ pub fn limits(check: values.Check) -> Vec<values.Limit> {
             .WaitForLine(line) => if line.within is .Some(within) { out.push(within.clone()) },
             .WaitForBox { limits, rule, .. } => { out.append_cloned(limits); out.append_cloned([rule.offset.clone(), rule.smaller.clone()]) }
             .Build(.WatchCompilers { until, .. }) => if until.within is .Some(within) { out.push(within.clone()) },
+            .Build(.WatchWindows { until, .. }) => if until.within is .Some(within) { out.push(within.clone()) },
             .Pad(.PressUntilDraws { limits, none_of, .. }) => { out.append_cloned(limits); out.append_cloned(none_of) }
             .Measure(speed) => if speed.trip is .Some(trip) { out.append_move(limits_of_steps(trip.walk)); out.append_move(limits_of_steps(trip.destination)) },
             _ => {}
@@ -454,7 +471,7 @@ priv fn limits_of(judge: values.Judge) -> Vec<values.Limit> {
         },
         .UncappedInTime(within) => [within.clone()],
         .LooksOther { least, .. } => [least.clone()],
-        .NamesItsRun | .TwoLabels | .SkinFiles { .. } | .SavedDisc { .. } | .CompiledEach { .. } | .LibrarySince { .. } => [],
+        .NamesItsRun | .TwoLabels | .SkinFiles { .. } | .SavedDisc { .. } | .CompiledEach { .. } | .LibrarySince { .. } | .ObjectsSince { .. } | .WindowOfClass { .. } => [],
         .Box { rule, .. } => [rule.offset.clone(), rule.smaller.clone()],
         .HdrLogged(within) => [within.clone()],
         .HdrPictures(one_colour) => [one_colour.clone()],

@@ -12,6 +12,7 @@ pub shareable extern service Api {
     fn next_window(parent: u64, behind: u64, class_name: u64, title: u64) -> u64 = "FindWindowExW"
     fn owner_of(window: u64, mut pid: u32) -> u32 = "GetWindowThreadProcessId"
     fn is_visible(window: u64) -> i32 = "IsWindowVisible"
+    fn class_of(window: u64, @ptr mut name: [u16], most: i32) -> i32 = "GetClassNameW"
     fn box_of(window: u64, @ptr mut edges: [i32]) -> i32 = "GetWindowRect"
     fn post(window: u64, message: u32, wide: u64, long: i64) -> i32 = "PostMessageW"
     fn count_real_pixels(context: i64) -> i32 = "SetProcessDpiAwarenessContext"
@@ -56,12 +57,21 @@ pub fn windows(pid: u64) -> host.system.Windows needs { Api } {
             let edges: Vec<i32> = Vec.filled(4, 0)
             if Api.box_of(window, mut edges) != 0 {
                 let (left, top) = (edges[0].to_i64(), edges[1].to_i64())
-                out.push(host.system.Window { id: window, box: values.Box { x: left, y: top, width: edges[2].to_i64() - left, height: edges[3].to_i64() - top }, is_on_screen: true })
+                out.push(host.system.Window { id: window, box: values.Box { x: left, y: top, width: edges[2].to_i64() - left, height: edges[3].to_i64() - top }, is_on_screen: true, class: class_of(window) })
             }
         }
         window = Api.next_window(0, window, 0, 0)
     }
     host.system.Windows.Listed { windows: out }
+}
+
+const LONGEST_CLASS: u64 = 256
+
+priv fn class_of(window: u64) -> str needs { Api } {
+    let name: Vec<u16> = Vec.filled(LONGEST_CLASS, 0)
+    let length = Api.class_of(window, mut name, LONGEST_CLASS.to_i32())
+    if length <= 0 { return "" }
+    std.sys.utf16_to_utf8(name.slice(0, length.to_u64())) ?? ""
 }
 
 const ABOVE_ALL: i64 = -1

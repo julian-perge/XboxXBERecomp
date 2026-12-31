@@ -119,6 +119,21 @@ priv fn the_first_start(place: live.place.Place, mut c: live.checks.Checks) need
     c.equal("the starts of firststart", std.text.join([start.name.clone() for start in scene.record("firststart")?.starts], ", "), "first, again, program, header, both, new time, no compiler")
 }
 
+/// The log of this game says the right numbers of files, and its objects tell another story.
+priv fn a_first_start_with_faults(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "firststart-faults")?
+    let ended = scene.check(place, ["firststart"], "compiles-more-than-it-says keeps-a-stale-object")?
+    c.that(ended.exit == 1 && ended.stdout.contains("VERDICT fail: 7 passed, 3 failed, 0 could not be judged"), "a first start with other objects ended with ${ended.exit}: ${others(ended)}")
+    let whys: Vec<(str, str)> = [
+        ("firststart.program", "1 compiled files are not the ones of the start `again`: x86_recomp/x86_recomp.0.obj"), ("firststart.header", "1 compiled files are still the ones of the start `program`: x86_recomp/x86_recomp.0.obj"),
+        ("firststart.both", "1 compiled files are still the ones of the start `header`: x86_recomp/x86_recomp.0.obj"),
+    ]
+    for (row, why) in whys { fails_in(mut c, ended, row, why) }
+    let hidden = scene.check(place, ["firststart"], "builds-without-a-window")?
+    c.that(hidden.exit == 1 && hidden.stdout.contains("VERDICT fail: 6 passed, 4 failed, 0 could not be judged"), "a first start without the window of the build ended with ${hidden.exit}: ${others(hidden)}")
+    for row in ["firststart.window", "firststart.program", "firststart.header", "firststart.both"] { fails_in(mut c, hidden, row, "no window of the game while it builds has a class that ends in GameCode: made-up game of the visit") }
+}
+
 pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     if c.starts("the household") { the_household(place, mut c)? }
     if c.starts("a household with faults") { a_household_with_faults(place, mut c)? }
@@ -126,4 +141,5 @@ pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.E
     if c.starts("a cold start") { a_cold_start(place, mut c)? }
     if c.starts("the turns") { the_turns(place, mut c)? }
     if c.starts("the first start") { the_first_start(place, mut c)? }
+    if c.starts("a first start with faults") { a_first_start_with_faults(place, mut c)? }
 }

@@ -32,7 +32,7 @@ using Pixels = std::vector<unsigned char>;
 const uint32_t kPresses = 0x12000;
 const int kWidth = 160, kHeight = 120, kDraws = 585, kDrawsOfTheIntro = 20;
 const auto kCapture = std::chrono::milliseconds(60);
-const auto kUntilThePresent = std::chrono::milliseconds(20), kCompile = std::chrono::milliseconds(150);
+const auto kUntilThePresent = std::chrono::milliseconds(20), kCompile = std::chrono::milliseconds(150), kTranslate = std::chrono::milliseconds(600);
 const char g_made_from[] = "made from 509866399ae1623d7f363994627acf47ea60affc";
 const char kHeader[] = "compiler/include/cpu/x86_ops.h";
 const UINT kNewView = WM_APP + 1, kNewPicture = WM_APP + 2;
@@ -389,6 +389,17 @@ void TakeCommands(const std::string panel) {
     }
 }
 
+HWND WindowOfTheBuild() {
+    WNDCLASSW kind{};
+    kind.lpfnWndProc = DefWindowProcW;
+    kind.hInstance = GetModuleHandleW(nullptr);
+    kind.lpszClassName = L"MadeUpGameCode";
+    RegisterClassW(&kind);
+    const HWND window = CreateWindowExW(WS_EX_NOACTIVATE, kind.lpszClassName, L"made-up build", WS_OVERLAPPEDWINDOW, 40, 40, 200, 100, nullptr, nullptr, kind.hInstance, nullptr);
+    ShowWindow(window, SW_SHOWNOACTIVATE);
+    return window;
+}
+
 std::string Hash(const std::string& text) { return std::to_string(std::hash<std::string>()(text)); }
 
 void BuildTheMissingCode(const fs::path& program) {
@@ -397,21 +408,27 @@ void BuildTheMissingCode(const fs::path& program) {
     const fs::path library = program.parent_path() / (name + ".dll"), stamp_file = program.parent_path() / (name + "_built.txt"), work = fs::path("compiler/work") / name / "x86_recomp";
     if (fs::exists(library) && TextOf(stamp_file) == stamp) return;
     Log("Game code: building " + library.filename().string());
+    const HWND window = Has("builds-without-a-window") ? nullptr : WindowOfTheBuild();
+    std::this_thread::sleep_for(kTranslate);
     fs::create_directories(work);
     std::vector<fs::path> jobs;
     for (int i = 0; i < 4; i++) {
-        const fs::path object = work / (std::to_string(i) + ".obj");
-        if (TextOf(object) != source) jobs.push_back(object);
+        const std::string file = "x86_recomp." + std::to_string(i);
+        std::ofstream(work / (file + ".cpp"), std::ios::binary) << "a generated source";
+        if (TextOf(work / (file + ".obj")) != source) jobs.push_back(work / (file + ".obj"));
     }
     Log("Game code: compiling " + std::to_string(jobs.size()) + " files, 1 at a time");
+    const bool is_the_first = !fs::exists(library);
     for (size_t done = 0; done < jobs.size(); done++) {
         std::this_thread::sleep_for(kCompile);
-        std::ofstream(jobs[done], std::ios::binary) << source;
+        if (is_the_first || done > 0 || !Has("keeps-a-stale-object")) std::ofstream(jobs[done], std::ios::binary) << source;
         Log("Game code: compiled " + std::to_string(done + 1) + " of " + std::to_string(jobs.size()) + " files");
     }
+    if (jobs.empty() && Has("compiles-more-than-it-says")) std::ofstream(work / "x86_recomp.0.obj", std::ios::binary) << source;
     Log("Game code: linking");
     std::ofstream(library, std::ios::binary) << "a library";
     std::ofstream(stamp_file, std::ios::binary) << stamp;
+    if (window) DestroyWindow(window);
     Log("Game code: ready, starting the game");
 }
 

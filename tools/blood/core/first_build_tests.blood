@@ -17,7 +17,17 @@ test "the system lists a window of the running game" {
     assert (try judge_window(with_windows([SHOWN, SHOWN]), "while it compiles")) == .Err(core.evidence.Absent { field: "single look at the windows of the game while it compiles, but 2" })
 }
 
-const BUILT: core.record.FilesSeen = core.record.FilesSeen { when: "after the build", library_bytes: .Some(9), has_stamp: true, objects: 66, half_written: [], has_work_folder: true }
+test "a window of the build has the class of the old check, and the window of the game itself has another one" {
+    let with_classes: fn(Option<Vec<str>>) -> str = { classes =>
+        try { judge_class(with_windows([core.record.WindowsSeen { classes: classes.clone(), ..SHOWN }]), "while it compiles", "GameCode")?.text() } catch { core.evidence.Absent { field } => "absent: $field" }
+    }
+    assert with_classes(.Some(["SDL_app", "UrbzGameCode"])) == "a window of the class UrbzGameCode while it compiles"
+    assert with_classes(.Some(["SDL_app", "GameCodeOf"])) == "no window of the game while it compiles has a class that ends in GameCode: SDL_app, GameCodeOf"
+    assert with_classes(.Some([])) == "no window of the game while it compiles has a class that ends in GameCode: it has no window"
+    assert with_classes(.None) == "absent: the classes of the windows while it compiles"
+}
+
+const BUILT: core.record.FilesSeen =core.record.FilesSeen { when: "after the build", library_bytes: .Some(9), has_stamp: true, objects: 66, half_written: [], has_work_folder: true }
 const EMPTY: core.record.FilesSeen = core.record.FilesSeen { when: "after the build", library_bytes: .None, has_stamp: false, objects: 0, half_written: ["a.o.tmp"], has_work_folder: false }
 
 priv fn files(seen: core.record.FilesSeen, facts: Vec<values.FileFact>) -> core.Verdict fails { core.evidence.Absent } { judge_files(core.record.Start { files: .Some([seen.clone()]), ..NOTHING }, "after the build", facts)? }
@@ -35,14 +45,60 @@ test "each fact about the files passes for one stage and fails for the other" {
     assert files(BUILT, [])? == .Fail("it compared nothing")
 }
 
-priv fn each_compiled(objects: u64, log: str) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
-    judge_each_compiled(core.record.Start { files: .Some([core.record.FilesSeen { objects, ..BUILT }]), ..NOTHING }, "after the build", core.log.lines(log))?
+priv fn each_compiled(objects: u64, sources: Option<u64>, log: str) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    judge_each_compiled(core.record.Start { files: .Some([core.record.FilesSeen { objects, sources, ..BUILT }]), ..NOTHING }, "after the build", core.log.lines(log))?
 }
 
-test "the stage has one compiled file for each file that the log names" {
+test "the stage has one compiled file for each generated source, and the log names as many" {
     let log = "[ 1.0] Game code: compiling 66 files, 8 at a time\n"
-    assert each_compiled(66, log)? is .Pass(_) && each_compiled(65, log)? == .Fail("after the build there are 65 compiled files of 66") && each_compiled(67, log)? is .Fail(_)
-    assert each_compiled(0, log.replace("66", "0"))? == .Fail("the game compiles no file") && each_compiled(66, "")? == .Fail("the log does not say how many files the game compiles")
+    assert each_compiled(66, .Some(66), log)? == core.Verdict.passed(66).saw("66 compiled files of 66 sources")
+    assert each_compiled(65, .Some(66), log)? == .Fail("after the build there are 65 compiled files of 66 sources") && each_compiled(67, .Some(66), log)? is .Fail(_)
+    assert each_compiled(66, .Some(67), log)? is .Fail(_) && each_compiled(65, .Some(65), log)? == .Fail("the log names 66 files, and the stage has 65 sources")
+    assert each_compiled(0, .Some(66), log.replace("66", "0"))? == .Fail("the game compiles no file") && each_compiled(0, .Some(0), log)? == .Fail("the game compiles no file")
+    assert each_compiled(66, .Some(66), "")? == .Fail("the log does not say how many files the game compiles")
+    let without_a_count = try { each_compiled(66, .None, log)?.text() } catch { core.evidence.Absent { field } => field.clone(), core.Problem { why } => why.clone() }
+    assert without_a_count == "the number of generated sources"
+}
+
+const OLD_OBJECTS: Vec<(str, i64)> = [("a.obj", 1), ("b.obj", 1), ("c.obj", 1), ("d.obj", 1)]
+
+priv fn left(name: str, objects: Option<Vec<(str, i64)>>, sources: u64) -> core.record.Start {
+    let compiled: Option<Vec<core.record.ObjectSeen>> = if objects is .Some(all) { .Some([core.record.ObjectSeen { name: name.clone(), time } for (name, time) in all]) } else { .None }
+    core.record.Start { files: .Some([core.record.FilesSeen { compiled, sources: .Some(sources), ..BUILT }]), ..core.record.Start.with_nothing(name) }
+}
+
+priv fn objects_since(is: values.ObjectsSince, now: Option<Vec<(str, i64)>>, before: Option<Vec<(str, i64)>>) -> str {
+    try {
+        let got = judge_objects_since(is, "after the build", left("now", now, 9), left("before", before, 9), .Some(left("first", .None, 4)))?
+        "${if got is .Pass(_) { "pass: " } else { "" }}${got.text()}"
+    } catch { core.evidence.Absent { field } => "absent: $field" }
+}
+
+test "a start that compiles nothing leaves each compiled file as it was, whatever the log says" {
+    let changed: fn(u64, i64) -> Option<Vec<(str, i64)>> = { at, time =>
+        let all = OLD_OBJECTS.clone()
+        all[at] = (all[at].0.clone(), time)
+        .Some(all)
+    }
+    assert objects_since(.Same, .Some(OLD_OBJECTS), .Some(OLD_OBJECTS)) == "pass: the 4 compiled files of the start `before`"
+    for time in [0i64, 2] { assert objects_since(.Same, changed(1, time), .Some(OLD_OBJECTS)) == "1 compiled files are not the ones of the start `before`: b.obj" }
+    let one_more = OLD_OBJECTS.clone()
+    one_more.push(("e.obj", 1))
+    assert objects_since(.Same, .Some(one_more), .Some(OLD_OBJECTS)) == "1 compiled files are not the ones of the start `before`: e.obj"
+    assert objects_since(.Same, .Some(OLD_OBJECTS[1..].to_vec()), .Some(OLD_OBJECTS)) == "1 compiled files of the start `before` are gone"
+    assert objects_since(.Same, .Some([]), .Some([])) == "the start `before` left no compiled file"
+    assert objects_since(.Same, .None, .Some(OLD_OBJECTS)) == "absent: the compiled files of the start `now`, each with its time"
+}
+
+test "a start that compiles everything leaves no file of the start before, and as many as the first start has sources" {
+    let each: values.ObjectsSince = .EachNew("first")
+    let new: Vec<(str, i64)> = [(name.clone(), 2i64) for (name, _) in OLD_OBJECTS]
+    assert objects_since(each, .Some(new.clone()), .Some(OLD_OBJECTS)) == "pass: 4 files compiled since the start `before`"
+    let one_stale = new.clone()
+    one_stale[2] = OLD_OBJECTS[2].clone()
+    assert objects_since(each, .Some(one_stale), .Some(OLD_OBJECTS)) == "1 compiled files are still the ones of the start `before`: c.obj"
+    assert objects_since(each, .Some(OLD_OBJECTS), .Some(OLD_OBJECTS)) == "4 compiled files are still the ones of the start `before`: a.obj, b.obj, c.obj and 1 more"
+    assert objects_since(each, .Some(new[1..].to_vec()), .Some(OLD_OBJECTS)) == "the game compiled 3 files of 4 sources"
 }
 
 priv fn since(is: values.LibrarySince, time: Option<i64>, stamp: Option<str>) -> str {

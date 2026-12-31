@@ -161,33 +161,40 @@ const AT_THE_END: str = "at the end"
 
 priv fn library(start: str, is: values.LibrarySince) -> values.Judge { .LibrarySince { when: AT_THE_END, start: start.clone(), is } }
 
+const IN_THE_BUILD: str = "while it builds"
+const THE_WINDOW: values.Judge = .WindowOfClass { when: IN_THE_BUILD, ends_in: "GameCode" }
+
+priv fn objects(start: str, is: values.ObjectsSince) -> values.Judge { .ObjectsSince { when: AT_THE_END, start: start.clone(), is: is.clone() } }
+
 priv fn later(start: str) -> values.Visit { values.Visit { start: start.clone(), settings: "", switches: [], code: .OfTheStartBefore, acts: [.WaitForLine(DRAWS), .Build(.LookAtFiles(AT_THE_END))] } }
+
+const BUILDS: Vec<values.Act> = [.Build(.WatchWindows { when: IN_THE_BUILD, until: BUILT }), .WaitForLine(DRAWS), .Build(.LookAtFiles(AT_THE_END))]
 
 const FIRST_START: values.Check = values.Check {
     mode: .FirstStart
     rows: [
         row("firststart.prerequisites", .StageWithoutLibrary),
         row("firststart.builds", .All([.Logged(COMPILES), .Logged(BUILT), .Logged(DRAWS)])),
-        row("firststart.window", .WindowShown("while it compiles")),
+        row("firststart.window", THE_WINDOW),
         row("firststart.files", .All([.Files { when: AT_THE_END, facts: [.HasLibrary, .HasStamp, .NoHalfWrittenFile] }, .CompiledEach(AT_THE_END)])),
-        in_start("again", row("firststart.again", .All([BUILDS_NOTHING, library("first", .Same)]))),
-        in_start("program", row("firststart.program", .All([.Compiles(.Exactly(0)), .Logged(BUILT), library("again", .NewerWithANewStamp)]))),
-        in_start("header", row("firststart.header", .All([.Compiles(.AsManyAs("first")), .Logged(BUILT), library("program", .Newer)]))),
-        in_start("both", row("firststart.both", .All([.Compiles(.AsManyAs("first")), .Logged(BUILT), library("header", .NewerWithANewStamp)]))),
-        in_start("new time", row("firststart.new_time", .All([BUILDS_NOTHING, library("both", .Same)]))),
+        in_start("again", row("firststart.again", .All([BUILDS_NOTHING, objects("first", .Same), library("first", .Same)]))),
+        in_start("program", row("firststart.program", .All([.Compiles(.Exactly(0)), .Logged(BUILT), THE_WINDOW, objects("again", .Same), library("again", .NewerWithANewStamp)]))),
+        in_start("header", row("firststart.header", .All([.Compiles(.AsManyAs("first")), .Logged(BUILT), THE_WINDOW, objects("program", .EachNew("first")), library("program", .Newer)]))),
+        in_start("both", row("firststart.both", .All([.Compiles(.AsManyAs("first")), .Logged(BUILT), THE_WINDOW, objects("header", .EachNew("first")), library("header", .NewerWithANewStamp)]))),
+        in_start("new time", row("firststart.new_time", .All([BUILDS_NOTHING, objects("both", .Same), library("both", .Same)]))),
         in_start("no compiler", row("firststart.no_compiler", .All([BUILDS_NOTHING, library("new time", .Same)]))),
     ]
     visit: .Some(values.Visit {
         settings: "${SETTINGS}renderer = \"vulkan\"\nskip_launcher = true\n"
         switches: []
         code: .Compiler
-        acts: [.WaitForLine(COMPILES), .Build(.LookAtWindows("while it compiles")), .WaitForLine(BUILT), .WaitForLine(DRAWS), .Build(.LookAtFiles(AT_THE_END))]
+        acts: BUILDS
     })
     later: [
         later("again"),
-        values.Visit { has_changed_program: true, ..later("program") },
-        values.Visit { changed: ["include/cpu/x86_ops.h"], ..later("header") },
-        values.Visit { has_changed_program: true, changed: ["include/cpu/x86_ops.h"], ..later("both") },
+        values.Visit { has_changed_program: true, acts: BUILDS, ..later("program") },
+        values.Visit { changed: ["include/cpu/x86_ops.h"], acts: BUILDS, ..later("header") },
+        values.Visit { has_changed_program: true, changed: ["include/cpu/x86_ops.h"], acts: BUILDS, ..later("both") },
         values.Visit { has_new_program_time: true, ..later("new time") },
         values.Visit { lacks_compiler: true, ..later("no compiler") },
     ]
