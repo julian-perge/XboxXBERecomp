@@ -27,15 +27,21 @@ pub fn program(place: live.place.Place, name: str) -> str {
     std.path.join(place.out, if std.os.target() is .Windows { "$name.exe" } else { name.clone() })
 }
 
-/// Compiles and links the sources to `name`, from the root of the SDK.
-pub fn compile(mut place: live.place.Place, name: str, flags: [str], sources: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+/// Compiles and links the sources to `name`, from the root of the SDK. `more` follows the flags of every program.
+pub fn compile(mut place: live.place.Place, name: str, more: [str], sources: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    compile_with(mut place, name, more, sources, [])?
+}
+
+/// The same with other variables for the compiler.
+pub fn compile_with(mut place: live.place.Place, name: str, more: [str], sources: [str], env: Vec<(str, str)>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     host.files.make_folder(place.out)?
     let words: Vec<str> = ["clang++"]
-    for word in flags { words.push(word.clone()) }
+    for word in FLAGS { words.push(word.clone()) }
+    for word in more { words.push(word.clone()) }
     for word in sources { words.push(word.clone()) }
     words.push("-o")
     words.push(program(place, name))
-    place.must(host.program.Call { words, folder: place.sdk.clone() })?
+    place.must(host.program.Call { words, folder: place.sdk.clone(), env: env.clone() })?
 }
 
 /// Builds targets of tests/<name>/CMakeLists.txt. Without a target it builds all of them.
@@ -51,7 +57,7 @@ pub fn cmake(mut place: live.place.Place, name: str, targets: [str]) needs { std
 pub fn build(host: Host, name: str, mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     match host.build {
         .Clang(sources) => {
-            let flags = FLAGS.to_vec()
+            let flags: Vec<str> = []
             if host.address_sanitizer && !(std.os.target() is .Windows) { flags.push("-fsanitize=address") }
             compile(mut place, "host", flags, sources)?
         }

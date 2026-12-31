@@ -1,0 +1,69 @@
+/// A log file that nobody reads yet: a pipe with a name. A program that writes to it waits when it is full.
+namespace live.pipe
+
+pub shareable extern service Kernel {
+    fn create(@ptr name: [u16], access: u32, mode: u32, instances: u32, out_size: u32, in_size: u32, timeout: u32, security: u64) -> u64 = "CreateNamedPipeW"
+    fn peek(pipe: u64, into: u64, size: u32, read: u64, mut waiting: u32, left: u64) -> i32 = "PeekNamedPipe"
+    fn read(pipe: u64, @ptr mut into: [u8], size: u32, mut got: u32, overlapped: u64) -> i32 = "ReadFile"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+}
+
+const PIPE_ACCESS_DUPLEX: u32 = 3
+const SIZE: u32 = 4096
+
+/// The end that reads.
+pub linear enum Pipe {
+    /// A fifo, opened so that a read of it does not wait.
+    Fifo { fd: std.os.Fd }
+    /// A named pipe of Windows.
+    Named { handle: u64 }
+}
+
+/// What one read found.
+@derive(Copy)
+pub enum Part { Bytes, Nothing, End }
+
+/// Makes the pipe `<folder>/<file>`. On Windows all pipes are in one folder, so there `folder` must be below it.
+pub fn Pipe.make(folder: str, file: str) -> Pipe needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let path = live.place.native("$folder/$file")
+    if std.os.target() is .Windows {
+        let handle = Kernel.create(std.sys.utf8_to_utf16_nul(path), PIPE_ACCESS_DUPLEX, 0, 1, SIZE, SIZE, 0, 0)
+        if handle == std.u64.MAX { fail core.Problem { why: "$path: Windows makes no pipe" } }
+        return .Named { handle }
+    }
+    let _ = host.program.must(["mkfifo", path.clone()], ".", [])?
+    .Fifo { fd: std.sys.Fs.open(path, .ReadNonBlock) catch { _ => fail core.Problem { why: "$path cannot be opened" } } }
+}
+
+/// Adds what waits in the pipe to `into`.
+pub fn Pipe.read(p: Pipe, mut into: std.bytes.Bytes) -> Part needs { Kernel, std.sys.Fs } {
+    match p {
+        .Fifo(fd) => {
+            let got = std.sys.Fs.read_some(fd, mut into) catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => return .Nothing,
+                std.sys.IoError { .. } => return .End,
+            }
+            if got == 0 { .End } else { .Bytes }
+        }
+        .Named(handle) => {
+            // The calls link on Windows only.
+            if !(std.os.target() is .Windows) { return .End }
+            let waiting: u32 = 0
+            // It fails when the writer is gone and nothing is left.
+            if Kernel.peek(handle, 0, 0, 0, mut waiting, 0) == 0 { return .End }
+            if waiting == 0 { return .Nothing }
+            let part: Vec<u8> = Vec.filled(waiting.to_u64(), 0)
+            let got: u32 = 0
+            if Kernel.read(handle, mut part, waiting, mut got, 0) == 0 { return .End }
+            into.push_bytes(part.slice(0, got.to_u64()))
+            .Bytes
+        }
+    }
+}
+
+pub fn Pipe.close(move p: Pipe) needs { Kernel, std.sys.Fs } {
+    match move p {
+        .Fifo { fd } => std.sys.Fs.close_quiet(move fd),
+        .Named { handle } => { if std.os.target() is .Windows { let _ = Kernel.close(handle) } }
+    }
+}

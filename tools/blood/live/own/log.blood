@@ -1,0 +1,212 @@
+/// No log line is lost, however the program ends, and an output that nobody reads does not stop the thread that logs.
+namespace live.own.log
+
+const WAIT_S: u64 = 5
+const REPEATS: u64 = 10
+const LINES: u64 = 4000
+const SECOND: u64 = 1000000000
+const BRIDGE: (str, str) = ("XBE_BRIDGE", "1")
+
+/// One start of the program: which output stays unread, how the program ends, and the width of its lines.
+priv enum Job {
+    BlockedStderr { end: str }
+    BlockedFile { end: str }
+    FullQueue
+    LastLine { end: str }
+}
+
+priv fn jobs() -> Vec<Job> {
+    let ends: Vec<str> = ["return", "exit", "segv", "abort"]
+    if std.os.target() is .Windows { ends.push("heap"); ends.push("heap_in_bridge") }
+    let out: Vec<Job> = []
+    for end in ends { out.push(.BlockedStderr(end.clone())) }
+    for end in ends { out.push(.BlockedFile(end.clone())) }
+    out.push(.FullQueue)
+    for end in ends { out.push(.LastLine(end.clone())) }
+    out
+}
+
+/// The variables of a prompt of Visual Studio, because the program is built for its C++ library, as the games are.
+priv fn visual_studio() -> Vec<(str, str)> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let programs = std.sys.Env.var("ProgramFiles(x86)") ?? ""
+    let tools = "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
+    let found = host.program.must(["$programs\\Microsoft Visual Studio\\Installer\\vswhere.exe", "-latest", "-products", "*", "-requires", tools, "-property", "installationPath"], ".", [])?
+    let vcvars = "${found.trim()}\\VC\\Auxiliary\\Build\\vcvars64.bat"
+    let command = std.sys.Command.win_shell(std.sys.Env.var("ComSpec") ?? "cmd.exe", "\"$vcvars\" >nul && set")
+    let listed = std.sys.Process.run_status(command) catch { std.sys.IoError { .. } => fail core.Problem { why: "$vcvars does not start" } }
+    if listed.status != .Code(0) { fail core.Problem { why: "$vcvars failed: ${listed.stderr}" } }
+    let out: Vec<(str, str)> = []
+    for line in listed.stdout.replace("\r", "").lines() {
+        let at = line.find("=") ?? 0
+        if at > 0 { out.push((line[..at].clone(), line[at + 1..].clone())) }
+    }
+    out
+}
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let sources: Vec<str> = ["tests/log/host.cpp", "runtime/core/log.cpp"]
+    if std.os.target() is .Windows {
+        live.cxx.compile_with(mut place, "host", ["-DNDEBUG", "--target=x86_64-pc-windows-msvc", "-D_CRT_SECURE_NO_WARNINGS"], sources, visual_studio()?)?
+    } else {
+        live.cxx.compile(mut place, "host", ["-DNDEBUG", "-pthread"], sources)?
+    }
+}
+
+/// The numbers of the whole lines `line <n> xxx` with the full width.
+priv fn line_numbers(log: str, width: u64) -> Vec<u64> {
+    let full = "x".repeat(width)
+    let out: Vec<u64> = []
+    let lines = log.split("\n")
+    // What follows the last line end is no whole line.
+    for i in 1..lines.len() {
+        let line = lines[i - 1].replace("\r", "")
+        let at = line.find("] line ") catch { NotFound { .. } => continue }
+        let rest = line[at + 7..].clone()
+        let space = rest.find(" ") catch { NotFound { .. } => continue }
+        if rest[space + 1..] != full { continue }
+        out.push(std.num.parse_u64(rest[..space]) catch { std.Malformed { .. } | std.Overflow { .. } => continue })
+    }
+    out
+}
+
+/// Whether the numbers are 1 to `last`, in order.
+priv fn all_to(numbers: Vec<u64>, last: u64) -> bool {
+    if numbers.len() != last { return false }
+    for i in 0..last { if numbers[i] != i + 1 { return false } }
+    true
+}
+
+priv struct Blocked {
+    /// Whether the program had logged all lines while nobody read its output.
+    went_on: bool
+    log: str
+}
+
+/// A started program with one output that nobody reads.
+priv struct Unread { child: std.sys.IoChild, pipe: Option<live.pipe.Pipe>, said: str }
+
+/// Waits until the program says that it logged everything, lets it go on to its end, and reads the output then.
+priv fn watch(mut u: Unread, end: str) -> Blocked needs { live.pipe.Kernel, std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    let start = std.sys.Clock.now()
+    let went_on = loop {
+        if host.files.read_text(u.said)?.contains("written") { break true }
+        if std.sys.Clock.now() - start > WAIT_S * SECOND { break false }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    std.sys.Clock.sleep(std.time.millis(500))
+    let log = std.bytes.Bytes.new()
+    loop {
+        if std.sys.Clock.now() - start > 3 * WAIT_S * SECOND { fail core.Problem { why: "the program still ran after ${3 * WAIT_S} s" } }
+        let part: live.pipe.Part = if u.pipe is .Some(pipe) {
+            pipe.read(mut log)
+        } else {
+            let got = u.child.read_stderr_within(mut log, SECOND) catch {
+                std.sys.IoError { kind: .TimedOut, .. } => continue,
+                std.sys.IoError { .. } => fail core.Problem { why: "stderr of the program cannot be read" },
+            }
+            if got == 0 { .End } else { .Bytes }
+        }
+        match part {
+            .Bytes => {}
+            .Nothing => std.sys.Clock.sleep(std.time.millis(1)),
+            .End => break,
+        }
+    }
+    let ended = u.child.wait_within(WAIT_S * SECOND) catch { std.sys.IoError { .. } => .None }
+    if ended is .None { fail core.Problem { why: "the program still ran ${WAIT_S} s after its output was read" } }
+    Blocked { went_on, log: std.text.from_utf8_lossy(log) }
+}
+
+priv fn blocked(place: live.place.Place, id: str, end: str, width: u64, file: bool) -> Blocked needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = place.new_folder(id)?
+    let logs = if file && std.os.target() is .Windows { "\\\\.\\pipe\\recomp-${std.sys.Process.pid()}-$id" } else { folder.clone() }
+    let words: Vec<str> = [live.cxx.program(place, "host"), logs.clone(), end.clone(), "$LINES", "$width"]
+    let command = host.program.command(host.program.Call { words, env: [BRIDGE] })?
+    let said = "$folder/said.txt"
+    host.files.write(said, "")?
+    let stderr: std.sys.Stream = if file { .Null } else { .Capture }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: said.clone() }, stderr, own_group: false, reset_sigpipe: true }
+    let pipe: Option<live.pipe.Pipe> = if file { .Some(live.pipe.Pipe.make(logs, "test.log")?) } else { .None }
+    let child = std.sys.spawn_io(command, options) catch {
+        std.sys.IoError { .. } => {
+            if move pipe is .Some(p) { live.pipe.Pipe.close(move p) }
+            fail core.Problem { why: "the program does not start" }
+        }
+    }
+    let u = Unread { child, pipe, said }
+    let seen = try watch(mut u, end)
+    let Unread { child, pipe, said: _ } = move u
+    std.sys.IoChild.abort(move child)
+    if move pipe is .Some(p) { live.pipe.Pipe.close(move p) }
+    seen?
+}
+
+priv fn full_queue(place: live.place.Place) -> str needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let width: u64 = 4000
+    let seen = blocked(place, "full-queue", "return", width, false)?
+    let kept = line_numbers(seen.log, width)
+    let lost: u64 = 0
+    for line in seen.log.lines() {
+        let words = line.split(" ")
+        if words.len() >= 4 && words[0] == "log:" && words[2] == "lines" && words[3].starts_with("lost") { lost += std.num.parse_u64(words[1]) ?? 0 }
+    }
+    if !seen.went_on || lost == 0 || lost > LINES || !all_to(kept, LINES - lost) {
+        fail core.Problem { why: "${kept.len()} lines kept and $lost reported lost, of $LINES" }
+    }
+    "${kept.len()} lines kept, $lost reported lost, of $LINES"
+}
+
+/// The program ends right after its last line. Both outputs must have every line, in every run.
+priv fn last_line(place: live.place.Place, end: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let (in_file, in_stderr): (u64, u64) = (0, 0)
+    let crashes = end == "segv" || end == "abort"
+    for _ in 0..REPEATS {
+        let folder = place.new_folder("last-line-$end")?
+        let words: Vec<str> = [live.cxx.program(place, "host"), folder.clone(), end.clone(), "200", "180"]
+        let command = host.program.command(host.program.Call { words, env: [BRIDGE], limit_s: WAIT_S })?
+        let done = std.sys.Process.run_status(command) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => fail core.Problem { why: "the program still ran after $WAIT_S s" },
+            std.sys.IoError { .. } => fail core.Problem { why: "the program does not start" },
+        }
+        if (done.status == .Code(0)) != (end == "return" || end == "exit") { fail core.Problem { why: "the program ended with ${done.status}" } }
+        for (log, is_file) in [(host.files.read_text("$folder/test.log")?, true), (done.stderr.clone(), false)] {
+            let lines = log.lines()
+            let handled = !crashes || !lines.is_empty() && lines[lines.len() - 1].contains("error: signal")
+            if handled && all_to(line_numbers(log, 180), 200) { if is_file { in_file += 1 } else { in_stderr += 1 } }
+        }
+    }
+    if in_file != REPEATS || in_stderr != REPEATS { fail core.Problem { why: "only $in_file files and $in_stderr stderr of $REPEATS runs kept every line" } }
+    "file and stderr kept every line in $REPEATS of $REPEATS runs"
+}
+
+/// One output blocked: the thread goes on, and all lines arrive in order.
+priv fn nothing_lost(place: live.place.Place, id: str, end: str, file: bool) -> str needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let seen = blocked(place, id, end, 180, file)?
+    if !seen.went_on { fail core.Problem { why: "the logging thread still waited after $WAIT_S s" } }
+    let kept = line_numbers(seen.log, 180)
+    if !all_to(kept, LINES) { fail core.Problem { why: "the $LINES lines did not arrive complete and in order (${kept.len()} did)" } }
+    "the thread went on and $LINES of $LINES lines arrived"
+}
+
+/// The name of a job and what it showed. `vars` are the variables of this program.
+priv fn done(place: live.place.Place, vars: std.sys.EnvMap, job: Job) -> (str, Result<str, core.Problem>) needs { live.pipe.Kernel, std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    provide { std.sys.Env.Fixed(vars.clone()) } {
+        match job {
+            .BlockedStderr(end) => ("stderr blocked, then $end", try nothing_lost(place, "stderr-$end", end, false)),
+            .BlockedFile(end) => ("log file blocked, then $end", try nothing_lost(place, "file-$end", end, true)),
+            .FullQueue => ("full queue", try full_queue(place)),
+            .LastLine(end) => ("last line, then $end", try last_line(place, end)),
+        }
+    }
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } {
+    let (jobs, vars, at) = (jobs(), std.sys.Env.snapshot(), place.clone())
+    let results = std.tasks.for_n_bounded(jobs.len(), std.tasks.Tasks.width()) { i => done(at, vars, jobs[i]) }
+    for (name, result) in results {
+        match result {
+            .Ok(what) => { c.that(true, ""); place.log.push("ok   $name: $what\n") }
+            .Err(e) => c.that(false, "$name: ${e.why}"),
+        }
+    }
+}

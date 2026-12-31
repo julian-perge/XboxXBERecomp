@@ -1,0 +1,122 @@
+/// The decoder of the picture that an XBE holds for the Xbox menu: each format, and files that have no such picture.
+namespace live.own.title_image
+
+const DXT1: u64 = 0x0C
+const DXT3: u64 = 0x0E
+const DXT5: u64 = 0x0F
+const A8R8G8B8: u64 = 0x06
+const X8R8G8B8: u64 = 0x07
+
+const RED: u16 = 0xF800
+const GREEN: u16 = 0x07E0
+const BLUE: u16 = 0x001F
+const WHITE: u16 = 0xFFFF
+const EACH_COLOR_IN_A_ROW: Vec<u8> = b"\xe4\xe4\xe4\xe4"
+const FIRST_COLOR: Vec<u8> = b"\x00\x00\x00\x00"
+const ALPHA_0_TO_15: Vec<u8> = b"\x10\x32\x54\x76\x98\xba\xdc\xfe"
+const EACH_ALPHA_TWICE: Vec<u8> = b"\x88\xc6\xfa\x88\xc6\xfa"
+
+const FOUR_COLORS: str = "ff0000ff 0000ffff aa0055ff 5500aaff"
+const THREE_COLORS: str = "0000ffff ff0000ff 7f007fff 00000000"
+/// The rows of the DXT5 picture: alpha that falls beside alpha that rises.
+const DXT5_ROWS: str = """
+    ffffffff ffffff00 ffffffda ffffffb6 ffffff00 ffffffff ffffff33 ffffff66
+    ffffff91 ffffff6d ffffff48 ffffff24 ffffff99 ffffffcc ffffff00 ffffffff
+    """
+const GREEN_BY_ALPHA: str = """
+    00ff0000 00ff0011 00ff0022 00ff0033 00ff0044 00ff0055 00ff0066 00ff0077
+    00ff0088 00ff0099 00ff00aa 00ff00bb 00ff00cc 00ff00dd 00ff00ee 00ff00ff
+    """
+const UNSWIZZLED: [str; 8] = ["102000", "102001", "102004", "102005", "102002", "102003", "102006", "102007"]
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    live.cxx.compile(mut place, "host", [], ["tests/title_image/host.cpp", "runtime/app/title_image.cpp"])?
+}
+
+/// The data of a block: two colors and an index of 2 bits for each pixel.
+priv fn colors(first: u16, second: u16, indices: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_u16_le(first)
+    b.push_u16_le(second)
+    b.push_bytes(indices)
+    b.into_vec()
+}
+
+priv fn joined(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    for part in parts { b.push_bytes(part) }
+    b.into_vec()
+}
+
+/// A title image. `width_log` and `height_log` are the powers of two.
+priv fn picture(format: u64, width_log: u64, height_log: u64, pixels: Vec<u8>) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("XPR0")
+    let size = width_log * 0x100000 + height_log * 0x1000000
+    for word in [32 + pixels.len(), 32, 0x40001, 0, 0, format * 256 + size, 0] { b.push_u32_le(word.to_u32()) }
+    b.push_bytes(pixels)
+    b.into_vec()
+}
+
+priv fn xbe(name: str, data: Vec<u8>) -> Vec<u8> {
+    core.xbe_write.build(core.xbe_write.Image { section: .Some(core.xbe_write.Section { name: name.clone(), data: data.clone() }) }, [])
+}
+
+priv fn cut(data: Vec<u8>) -> Vec<u8> { data.slice(0, data.len() - 1) }
+
+priv struct Case { name: str, file: Vec<u8>, want: str }
+
+priv fn cases() -> Vec<Case> {
+    let dxt1 = joined([colors(RED, BLUE, EACH_COLOR_IN_A_ROW), colors(BLUE, RED, EACH_COLOR_IN_A_ROW)])
+    let dxt3 = joined([ALPHA_0_TO_15, colors(GREEN, 0, FIRST_COLOR)])
+    let white = colors(WHITE, 0, FIRST_COLOR)
+    let dxt5 = joined([b"\xff\x00", EACH_ALPHA_TWICE, white.clone(), b"\x00\xff", EACH_ALPHA_TWICE, white])
+    let swizzled = std.bytes.Bytes.new()
+    for n in 0..8 { swizzled.push_u32_le((0x80102000 + n).to_u32()) }
+    let swizzled = swizzled.into_vec()
+    let whole = picture(DXT1, 3, 2, dxt1)
+    let title = "$$$$XTIMAGE"
+    let rows = "$FOUR_COLORS $THREE_COLORS "
+    [
+        Case { name: "DXT1", file: xbe(title, whole), want: "8x4 $rows$rows$rows$rows" },
+        Case { name: "DXT3", file: xbe(title, picture(DXT3, 2, 2, dxt3)), want: "4x4 $GREEN_BY_ALPHA" },
+        Case { name: "DXT5", file: xbe(title, picture(DXT5, 3, 2, dxt5)), want: "8x4 $DXT5_ROWS$DXT5_ROWS" },
+        Case { name: "A8R8G8B8", file: xbe(title, picture(A8R8G8B8, 2, 1, swizzled)), want: "4x2 ${unswizzled("80")}" },
+        Case { name: "X8R8G8B8", file: xbe(title, picture(X8R8G8B8, 2, 1, swizzled)), want: "4x2 ${unswizzled("ff")}" },
+        Case { name: "no file", file: [], want: "none" },
+        Case { name: "no xbe", file: Vec.filled(800, 0x74), want: "none" },
+        Case { name: "no section", file: core.xbe_write.build(core.xbe_write.Image { section: .None }, []), want: "none" },
+        Case { name: "a section of another name", file: xbe("$$$$XSIMAGE", whole), want: "none" },
+        Case { name: "no XPR0", file: xbe(title, joined([b"XPR1", whole.slice(4, whole.len())])), want: "none" },
+        Case { name: "another format", file: xbe(title, picture(0x05, 3, 2, dxt1)), want: "none" },
+        Case { name: "pixels cut short", file: xbe(title, cut(whole)), want: "none" },
+        Case { name: "a file cut short", file: cut(xbe(title, whole)), want: "none" },
+    ]
+}
+
+priv fn unswizzled(alpha: str) -> str {
+    let out = ""
+    for pixel in UNSWIZZLED { out.push("$pixel$alpha ") }
+    out
+}
+
+/// `<size> <pixels>`, with the pixels in one word, as the program prints it.
+priv fn compact(text: str) -> str {
+    let at = text.find(" ") catch { NotFound { .. } => return text.clone() }
+    let (size, pixels) = (text[..at].clone(), text[at..].clone())
+    "$size ${pixels.replace(" ", "").replace("\n", "")}"
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = place.new_folder("work")?
+    let cases = cases()
+    let words: Vec<str> = [live.cxx.program(place, "host")]
+    for i in 0..cases.len() {
+        host.files.write("$folder/$i.xbe", cases[i].file)?
+        words.push("$folder/$i.xbe")
+    }
+    let done = place.ended(host.program.Call { words })?
+    let got = done.stdout.lines()
+    c.that(done.exit == 0 && got.len() == cases.len(), "the program ended with ${done.exit} after ${got.len()} of ${cases.len()} files")
+    for i in 0..cases.len() { c.equal(cases[i].name, got.get(i) ?? "no line", compact(cases[i].want)) }
+}

@@ -15,6 +15,8 @@ pub struct Call {
     pub env: Vec<(str, str)> = []
     /// Variables of this program that the other one does not get.
     pub unset: Vec<str> = []
+    /// Its standard input. It has none without a text.
+    pub input: str = ""
     /// 0 for no limit.
     pub limit_s: u64 = 0
     /// Puts stderr into `stdout`, in the order of the writes.
@@ -40,11 +42,20 @@ pub fn command(call: Call) -> std.sys.Command needs { std.sys.Env } fails { core
     command
 }
 
+/// Runs the program, with its standard input when it has one.
+priv fn finish(command: std.sys.Command, input: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    if input.is_empty() { return std.sys.Process.run_status(command)? }
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: command.stdout.clone(), stderr: command.stderr.clone(), own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options)?
+    child.write_all(input) catch { e => { std.sys.IoChild.abort(move child); fail e } }
+    std.sys.IoChild.close(move child)?
+}
+
 /// Runs a program until it ends. Texts have `\n` at line ends.
 pub fn start(call: Call) -> Start needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     let program = call.words[0]
     let command = command(call)?
-    let out = std.sys.Process.run_status(command) catch {
+    let out = finish(command, call.input) catch {
         std.sys.IoError { kind: .NotFound, .. } => return .NotStarted("$program is not on PATH"),
         std.sys.IoError { kind: .TimedOut, .. } => return .NotStarted("$program still ran after ${call.limit_s} s"),
         std.sys.IoError { .. } => return .NotStarted("$program does not start"),

@@ -7,7 +7,7 @@ blood run recomp.main -- test
 This runs every test of the table `tools/blood/live/table.blood` that this computer can run, and ends with one line for each. `blood test` in the root runs the tests of the tools in `tools/blood`. A merge into `main` needs both to pass on Windows, Linux and macOS, because `recomp-build/windows`, `recomp-build/linux` and `recomp-build/macos` cover them ([AGENTS.md](../AGENTS.md)).
 Name tests to run only those, such as `blood run recomp.main -- test memory files`.
 
-A row of the table is a C++ program with its sources, or a `run.py` that has no Blood port yet. A folder here without a row fails the run, and so does a row without its files. A test that needs another system is `not run`, and nothing else is: a missing program is a failure.
+A row of the table is a C++ program with its sources, a Blood test in `tools/blood/live/own`, or a `run.py` that has no Blood port yet. A folder here without a row fails the run, and so does a row without its files. A test that needs another system is `not run`, and nothing else is: a missing program is a failure.
 The tests run side by side. One with time limits that a busy computer breaks has `turn: .Alone` in its row, and runs after the others.
 The exit code is 0 for a pass, 1 for a failure, 2 for a name that no test has, and 4 when nothing ran.
 
@@ -17,11 +17,12 @@ The shader oracle runs on Windows only and the stand-in test on macOS only, so a
 ## Stand-in XBE
 
 ```
-uv run tests/stand_in_xbe/run.py
+blood run recomp.main -- test stand_in_xbe
 ```
 
 It checks that `xbe_recomp` translates the file that `recomp xbe stand-in` writes for a made-up game, with a function at each address that a config or a source file names.
-Run it before you merge a change in `tools/blood/core/stand_in.blood` or in the config that `xbe_recomp` reads. It needs `uv`, `blood`, `clang`, `cmake` and `ninja` on PATH.
+Run it before you merge a change in `tools/blood/core/stand_in.blood` or in the config that `xbe_recomp` reads. It needs `blood`, `clang`, `cmake` and `ninja` on PATH.
+
 
 ## Old tools beside their Blood ports
 

@@ -1,0 +1,77 @@
+/// `xbe_recomp` translates the file that `recomp xbe stand-in` writes. The game here is made up and uses each part of a
+/// config that names an address.
+namespace live.own.stand_in_xbe
+
+const CONFIG: str = """
+    includes = ["more.toml"]
+    [xbe]
+    path = "assets/default.xbe"
+    title = 0x12345678
+    entry = 0x20000
+    xdk = 5558
+    out = "generated/game"
+    partitions = 2
+    code_sections = [".text", "D3D"]
+    library = "Game.dll"
+    [functions]
+    "0x21000" = ""
+    [symbols]
+    D3DDevice_Swap = 0x22000
+    D3DDevice_Clear = 0
+    [[hook]]
+    at = 0x23000
+    call = "Hook"
+    on_true = "ret"
+    [[function]]
+    at = 0x23000
+    [[function]]
+    at = 0x24000
+    end = 0x24010
+    [[switch]]
+    at = 0x24000
+    targets = [0x24004, 0x24008]
+    """
+const SOURCE: str = """
+    X86_FUNC(__imp__sub_00026000);
+    X86_FUNC(sub_00027000) { __imp__sub_00026000(ctx, base); }
+    """
+const FUNCTIONS: [str; 8] = ["00020000", "00021000", "00022000", "00023000", "00024000", "00025000", "00026000", "00027000"]
+/// The x86 oracle builds the same program in this folder, so the second of the two tests has it.
+const TOOLS: str = "out/x86_oracle/host-tools"
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if !host.files.is_there(std.path.join(place.sdk, "$TOOLS/CMakeCache.txt"))? {
+        let configure = "cmake -S cmake/host-tools -B $TOOLS -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++"
+        place.must(host.program.Call { words: configure.split(" "), folder: place.sdk.clone() })?
+    }
+    place.must(host.program.Call { words: "cmake --build $TOOLS --target xbe_recomp".split(" "), folder: place.sdk.clone() })?
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let game = place.new_folder("game")?
+    host.files.write("$game/config/game.toml", CONFIG)?
+    host.files.write("$game/config/more.toml", "[functions]\n\"0x25000\" = \"\"\n")?
+    host.files.write("$game/src/game/hooks.cpp", SOURCE)?
+    let make = host.program.Call { words: [live.place.recomp()?, "xbe", "stand-in", game.clone()], folder: place.sdk.clone() }
+    place.must(make)?
+    let recompiler = std.path.join(place.sdk, "$TOOLS/xbe_recomp${if std.os.target() is .Windows { ".exe" } else { "" }}")
+    place.must(host.program.Call { words: [recompiler, "$game/config/game.toml", "--xdk", "xdk"], folder: place.sdk.clone() })?
+
+    let exports = " ${host.files.read_text("$game/generated/game/exports.def")?.replace("\r", " ").replace("\n", " ")} "
+    for address in FUNCTIONS { c.that(exports.contains(" __imp__sub_$address "), "no function at 0x$address") }
+    let code = ""
+    for name in host.files.names("$game/generated/game")? {
+        if name.ends_with(".cpp") { code.push(host.files.read_text("$game/generated/game/$name")?) }
+    }
+    for text in ["Hook(ctx", "fmod(", "try {"] { c.that(code.contains(text), "no $text in the code") }
+    c.that(!code.contains("unimplemented"), "xbe_recomp does not know an instruction of the sample")
+
+    let xbe = "$game/assets/default.xbe"
+    let before = host.files.stat(xbe)?.modified
+    place.must(make)?
+    c.that(host.files.stat(xbe)?.modified == before, "a second run writes the same file again, which rebuilds the game")
+    let real = core.xbe_write.build(core.xbe_write.Image { section: .None }, [])
+    host.files.write(xbe, real)?
+    let exit = place.start(make)?
+    c.that(exit == 1 && host.files.read(xbe)? == real, "it replaces an XBE that is not a stand-in, or ends with $exit")
+}

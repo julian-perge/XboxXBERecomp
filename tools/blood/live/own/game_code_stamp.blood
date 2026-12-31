@@ -1,0 +1,40 @@
+/// The key of the built game code follows the recompiler, the config and the XDK files, and nothing else.
+namespace live.own.game_code_stamp
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    live.cxx.compile(mut place, "key", [], ["tests/game_code_stamp/key.cpp", "runtime/kernel/crypto.cpp"])?
+}
+
+priv fn key(place: live.place.Place, folder: str) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let done = place.ended(host.program.Call { words: [live.cxx.program(place, "key"), folder.clone()] })?
+    let key = done.stdout.trim()
+    let is_hex = key.len() == 40 && loop (i: u64 = 0) {
+        if i == key.len() { break true }
+        if !"0123456789abcdef".contains(key[i..i + 1]) { break false }
+        continue(i + 1)
+    }
+    if done.exit != 0 || !is_hex { fail core.Problem { why: "the key of $folder is `$key`, and the program ended with ${done.exit}" } }
+    key.clone()
+}
+
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let root = place.new_folder("work")?
+    let compiler = "$root/compiler"
+    let tool = if std.os.target() is .Windows { "xbe_recomp.exe" } else { "xbe_recomp" }
+    let files: Vec<str> = [tool, "config/game.toml", "xdk/nested/symbols"]
+    for file in files { host.files.write("$compiler/$file", b"\x00ab")? }
+    let original = key(place, compiler)?
+    host.files.write("$compiler/config/.DS_Store", "")?
+    c.equal("with metadata of Finder", key(place, compiler)?, original)
+    for file in files {
+        host.files.write("$compiler/$file", b"\x00ac")?
+        c.that(key(place, compiler)? != original, "another $file has the same key")
+        host.files.write("$compiler/$file", b"\x00ab")?
+        host.files.set_modified("$compiler/$file", 1000000000)?
+    }
+    c.equal("with other file times", key(place, compiler)?, original)
+    for file in host.files.below(compiler)? { host.files.write("$root/other/compiler/$file", host.files.read("$compiler/$file")?)? }
+    c.equal("in another parent folder", key(place, "$root/other/compiler")?, original)
+    host.files.rename("$compiler/xdk/nested/symbols", "$compiler/xdk/nested/renamed")?
+    c.that(key(place, compiler)? != original, "a renamed file has the same key")
+}
