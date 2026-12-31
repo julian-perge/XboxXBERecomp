@@ -1,12 +1,19 @@
 #include <chrono>
+#include <algorithm>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
+#include <thread>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
 #include "core/log.h"
@@ -37,6 +44,39 @@ void ReportCorruptHeap() {
 #endif
 }
 
+size_t WriteWithoutWaiting(const std::vector<char>& bytes, size_t n) {
+#ifdef _WIN32
+    DWORD written = 0;
+    return WriteFile(GetStdHandle(STD_ERROR_HANDLE), bytes.data(), DWORD(n), &written, nullptr) ? written : 0;
+#else
+    return size_t(std::max<ssize_t>(write(STDERR_FILENO, bytes.data(), n), 0));
+#endif
+}
+
+bool FillStderrPipe() {
+#ifdef _WIN32
+    HANDLE pipe = GetStdHandle(STD_ERROR_HANDLE);
+    DWORD no_wait = PIPE_READMODE_BYTE | PIPE_NOWAIT, wait = PIPE_READMODE_BYTE | PIPE_WAIT;
+    if (!SetNamedPipeHandleState(pipe, &no_wait, nullptr, nullptr)) return false;
+#else
+    const int flags = fcntl(STDERR_FILENO, F_GETFL);
+    if (fcntl(STDERR_FILENO, F_SETFL, flags | O_NONBLOCK)) return false;
+#endif
+    const std::vector<char> empty_lines(1 << 20, '\n');
+    for (size_t n = empty_lines.size(); n; n /= 2) {
+        while (WriteWithoutWaiting(empty_lines, n)) {}
+    }
+#ifdef _WIN32
+    return SetNamedPipeHandleState(pipe, &wait, nullptr, nullptr);
+#else
+    return fcntl(STDERR_FILENO, F_SETFL, flags) == 0;
+#endif
+}
+
+void WaitUntilWriterHoldsABatch() {
+    while (std::ifstream(logx::Path()).peek() == std::ifstream::traits_type::eof()) std::this_thread::yield();
+}
+
 }  // namespace
 
 namespace bridge {
@@ -51,9 +91,14 @@ int main(int argc, char** argv) {
     const int lines = std::atoi(argv[3]), width = std::atoi(argv[4]);
     std::signal(SIGABRT, LogCrash);
     std::signal(SIGSEGV, LogCrash);
+    const bool stderr_is_full = end == "full_queue";
+    if (stderr_is_full && !FillStderrPipe()) return 3;
     logx::Init(dir, "test");
     const std::string pad(size_t(width), 'x');
-    for (int i = 1; i <= lines; i++) LOGR("line %d %s", i, pad.c_str());
+    for (int i = 1; i <= lines; i++) {
+        LOGR("line %d %s", i, pad.c_str());
+        if (stderr_is_full && i == 1) WaitUntilWriterHoldsABatch();
+    }
     std::puts("written");
     std::fflush(stdout);
     if (end == "segv") {
