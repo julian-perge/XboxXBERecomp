@@ -13,21 +13,24 @@ pub struct Input {
 
 priv struct Seen { name: str, input: Input, has_start: bool }
 
-pub fn record(game: values.Game, record: core.record.Record) -> Judged needs { core.evidence.Evidence } fails { core.Problem } {
+priv fn table_of(game: values.Game, record: core.record.Record) -> (values.Check, values.Run) fails { core.Problem } {
     if record.game != game.program { fail core.Problem { why: "the record is of ${record.game}, not of ${game.program}" } }
     let .Some(table) = core.criteria.find(game, record.mode, record.system) else { fail core.Problem { why: "${game.program} has no mode ${record.mode.name()} on ${record.system.name()}" } }
-    let check = table.of_options(record.options)
     let .Some(run) = game.run else { fail core.Problem { why: "the values of ${game.program} do not say how a check runs it" } }
+    (table.of_options(record.options), run.clone())
+}
+
+priv fn look_at(game: values.Game, check: values.Check, run: values.Run, record: core.record.Record, name: str) -> Seen needs { core.evidence.Evidence } {
+    let found = try record.start(name)
+    let start = if found is .Ok(start) { start.clone() } else { core.record.Start.with_nothing(name) }
+    let log: Option<Vec<core.log.Line>> = if start.log is .Some(file) { (try lines_of(file)).ok() } else { .None }
+    Seen { name: name.clone(), has_start: found.is_ok() || record.mode is .Build, input: Input { game: game.clone(), check: check.clone(), run: run.clone(), record: record.clone(), start, log } }
+}
+
+pub fn record(game: values.Game, record: core.record.Record) -> Judged needs { core.evidence.Evidence } fails { core.Problem } {
+    let (check, run) = table_of(game, record)?
     let seen: Vec<Seen> = []
-    for row in check.rows {
-        for name in row.starts {
-            if [one.name.clone() for one in seen].contains(name) { continue }
-            let found = try record.start(name)
-            let start = if found is .Ok(start) { start.clone() } else { core.record.Start.with_nothing(name) }
-            let log: Option<Vec<core.log.Line>> = if start.log is .Some(file) { (try lines_of(file)).ok() } else { .None }
-            seen.push(Seen { name: name.clone(), has_start: found.is_ok() || record.mode is .Build, input: Input { game: game.clone(), check: check.clone(), run: run.clone(), record: record.clone(), start, log } })
-        }
-    }
+    for row in check.rows { for name in row.starts { if ![one.name == name for one in seen].contains(true) { seen.push(look_at(game, check, run, record, name)) } } }
     let lines: Vec<core.Line> = []
     let failing: Set<str> = Set.new()
     for row in check.rows {
@@ -99,10 +102,27 @@ priv fn part_in_start(judge: values.Judge, one: Seen) -> core.Verdict needs { co
 priv fn in_start(row: values.Row, one: Seen) -> core.Verdict needs { core.evidence.Evidence } {
     let verdict = all_in_start([row.judge.clone()], one)
     if ended_before(one) is .Some(id) {
-        if row.id == id { verdict = so_far(id, one.input) } else if is_not_reached(row, verdict) { verdict = .CouldNotJudge("not reached: the visit ended when $id did not hold") }
+        if row.id == id { verdict = so_far(id, one.input) } else if is_not_reached(row, one.input.start, verdict) { verdict = .CouldNotJudge("not reached: the visit ended when $id did not hold") }
     }
-    if one.input.start.ended_beside == .Some(true) && is_not_reached(row, verdict) && core.rates.ran_beside(one.input.start.disturbed ?? []) is .Some(why) { return .CouldNotJudge(why) }
+    if one.input.start.ended_beside == .Some(true) && is_not_reached(row, one.input.start, verdict) {
+        if core.rates.ran_beside(one.input.start.disturbed ?? []) is .Some(why) { return .CouldNotJudge(why) }
+        if one.input.start.was_covered() is .Some(why) { return .CouldNotJudge(why) }
+    }
     core.rates.undisturbed(one.input.start, verdict)
+}
+
+/// The first row of the starts so far that does not hold. A row that waits for a start that did not come yet counts too.
+pub fn first_that_fails(game: values.Game, record: core.record.Record) -> Option<str> needs { core.evidence.Evidence } fails { core.Problem } {
+    let (check, run) = table_of(game, record)?
+    for start in record.starts {
+        let one = look_at(game, check, run, record, start.name)
+        for row in check.rows {
+            if !row.starts.contains(start.name) { continue }
+            let verdict = in_start(row, one)
+            if verdict is .Fail(_) || verdict is .CouldNotJudge(_) { return .Some("${row.id} does not hold in the start ${start.name}: ${verdict.text()}") }
+        }
+    }
+    .None
 }
 
 /// The row that ended the visit in this start or, for a start that never came, in one before it.
@@ -112,9 +132,11 @@ priv fn ended_before(one: Seen) -> Option<str> {
     .None
 }
 
-/// A row that found what it looks for keeps its verdict. One that only misses a line or a press waits for an act that did not come.
-priv fn is_not_reached(row: values.Row, verdict: core.Verdict) -> bool {
-    let waits = [leaf is .Logged(_) || leaf is .Pad(_) || leaf is .BridgeAnswers(_) || leaf is .PanelRows { .. } || leaf is .PanelCapLabel(_) for leaf in row.leaves()]
+/// A row that found what it looks for keeps its verdict. One that only misses a line, a press or a panel command waits for an
+/// act that did not come. A panel command that the game did not take was sent, so it stays a failure.
+priv fn is_not_reached(row: values.Row, start: core.record.Start, verdict: core.Verdict) -> bool {
+    let took_each_command = ![call.answered_after.is_none() for call in start.panel ?? []].contains(true)
+    let waits = [leaf is .PanelTook(_) && took_each_command || leaf is .Logged(_) || leaf is .Pad(_) || leaf is .BridgeAnswers(_) || leaf is .PanelRows { .. } || leaf is .PanelCapLabel(_) for leaf in row.leaves()]
     verdict is .CouldNotJudge(_) || verdict is .Fail(_) && !waits.contains(false)
 }
 
@@ -184,6 +206,8 @@ priv fn frames_told(mine: Vec<values.Judge>, one: Seen) -> Vec<str> {
 }
 
 pub fn row(judge: values.Judge, input: Input) -> core.Verdict needs { core.evidence.Evidence } fails { core.Problem, core.evidence.Absent } {
+    let measures_frames = judge is .LateFrames { .. } || judge is .LateFramesLogged(_) || judge is .Waits { .. }
+    if measures_frames && input.start.was_covered() is .Some(why) { return .CouldNotJudge(why) }
     match judge {
         .BuildExit => core.program.judge_exit(core.record.needed(build(input)?.exit, "the exit code of the build")?),
         .Host | .StageReady | .BridgeAnswers { .. } | .Walk { .. } | .RanWithoutButton { .. } | .StateAt { .. } | .NoCrash

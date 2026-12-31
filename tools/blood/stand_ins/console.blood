@@ -1,0 +1,23 @@
+/// Ctrl+C in the console of another program, as an owner presses it there.
+namespace stand_ins.console
+
+pub extern service Api {
+    fn leave() -> i32 = "FreeConsole"
+    fn join(pid: u32) -> i32 = "AttachConsole"
+    fn ignore(handler: u64, on: i32) -> i32 = "SetConsoleCtrlHandler"
+    fn send(event: u32, group: u32) -> i32 = "GenerateConsoleCtrlEvent"
+}
+
+const CTRL_C: u32 = 0
+const EACH_PROGRAM_OF_THE_CONSOLE: u32 = 0
+const UNTIL_WINDOWS_HAS_SENT_IT: i64 = 200
+
+pub fn press_ctrl_c(pid: u64) -> u8 needs { Api, std.sys.Clock } fails { core.Problem } {
+    if !(std.os.target() is .Windows) { fail core.Problem { why: "only Windows sends Ctrl+C to the programs of a console" } }
+    let _ = Api.leave()
+    if Api.join(pid.to_u32()) == 0 { fail core.Problem { why: "the program $pid has no console" } }
+    let _ = Api.ignore(0, 1)
+    if Api.send(CTRL_C, EACH_PROGRAM_OF_THE_CONSOLE) == 0 { fail core.Problem { why: "Windows does not send Ctrl+C to the console of $pid" } }
+    std.sys.Clock.sleep(std.time.millis(UNTIL_WINDOWS_HAS_SENT_IT))
+    0
+}

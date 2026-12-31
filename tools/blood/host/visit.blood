@@ -40,6 +40,7 @@ priv fn set_up(mut stage: host.stage.Stage, staging: Staging, run: values.Run) n
             let keeps_its_own = contents.hard_disk == .Some(stage.hard_disk())
             if keeps_its_own { stage.wipe_all_but_the_hard_disk()? } else { stage.wipe()? }
             stage.fill(contents, run.shader_cache.on(.here()))?
+            if keeps_its_own { stage.keep_the_hard_disk()? }
         }
         .GoesOn(next) => {
             let log = match run.log.on(.here()) { .Output(file) => file.clone(), .Written(file) => file.clone() }
@@ -93,6 +94,7 @@ pub fn drive(game: values.Game, check: values.Check, visit: values.Visit, stagin
     if ended is .Some(.Interrupted(signal)) { fail core.run.Interrupted { signal } }
     start.stopped = .Some(how_it_ended(last.stopped, if start.signalled.is_some() { start.signalled } else { start.quit }))
     start.disturbed = last.disturbed.clone()
+    if !last.covered.is_empty() { start.covered = .Some(last.covered.clone()) }
     if stage.builds_code_first() {
         keep_log(std.path.join(stage.data(), host.run.PREPARED), std.path.join(folder, host.run.PREPARED), stage)?
         start.prepared = .Some(host.run.PREPARED)
@@ -160,7 +162,7 @@ priv fn of_windows(act: values.Act, tools: Tools, mut running: host.run.Running,
     let options = tools.setting.options.clone()
     match act {
         .WaitForBox { picture, limits, rule } => host.display.wait_for_box(picture, limits, rule, tools, mut running, mut start)?,
-        .KeepOnTop(on) => host.desktop.keep_on_top(on, mut running)?,
+        .KeepOnTop(on) => host.desktop.keep_on_top(on, mut running, mut start)?,
         .MoveToHdrDisplay => host.desktop.move_to_hdr_display(mut running, mut start)?,
         .LookAtIcons => host.desktop.look_at_icons(mut running, mut start)?,
         .KeepSettings(when) => host.display.keep_the_settings(when, running, mut start)?,
@@ -285,7 +287,7 @@ priv fn cursor_in(calls: Vec<core.record.Call>) -> Option<bool> { (try std.json.
 /// The bridge of a game on Windows does not know the cursor, so the check asks the system there.
 priv fn cursor(mut tools: Tools, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     if !(std.os.target() is .Windows) { cursor_after_each_command(.None, mut tools, mut running, mut start)?; return }
-    let mouse = host.desktop.Mouse.over(mut running)?
+    let mouse = host.desktop.Mouse.over(mut running, mut start)?
     let seen: Result<(), core.run.Broken> = try { .Ok(cursor_after_each_command(.Some(mouse), mut tools, mut running, mut start)?) } catch {
         core.Problem { why } => .Err(.Problem(why)),
         core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
@@ -301,7 +303,7 @@ priv fn cursor_after_each_command(on_screen: Option<host.desktop.Mouse>, mut too
         if !send([command.clone()], mut tools, mut running, mut start)? { break }
         let since = tools.hands.now()
         loop {
-            let shown: Option<bool> = if on_screen is .Some(mouse) { .Some(mouse.shows_cursor(mut running)?) } else {
+            let shown: Option<bool> = if on_screen is .Some(mouse) { .Some(mouse.shows_cursor(mut running, mut start)?) } else {
                 if !(tools.hands.ask(.Status, mut running, mut start)? is .Answer(_)) { start.cursor = .Some(seen); return }
                 cursor_in(start.calls ?? [])
             }

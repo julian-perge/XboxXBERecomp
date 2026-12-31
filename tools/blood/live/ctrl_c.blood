@@ -1,0 +1,35 @@
+/// A program with a console of its own that nobody sees, and Ctrl+C in it. Only on Windows.
+namespace live.ctrl_c
+
+const SECOND: u64 = 1000000000
+const PATIENCE: u64 = 40 * SECOND
+
+pub fn begin(call: host.program.Call, output: str) -> std.sys.IoChild needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: output.clone() }, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }
+    let command = host.program.command(call)?
+    std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail core.Problem { why: "${call.words[0]} does not start" } }
+}
+
+pub fn press(place: live.place.Place, pid: u64) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let ended = place.ended(host.program.Call { words: [live.stand_ins.path(place.sdk), "ctrl-c", "$pid"], limit_s: 20 })?
+    if ended.exit != 0 { fail core.Problem { why: "nobody pressed Ctrl+C: ${ended.stderr.trim()}" } }
+}
+
+/// Waits until the file has this text or, with an empty one, until it is there.
+pub fn until_file_has(file: str, text: str) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    let end = std.sys.Clock.now() + PATIENCE
+    while !host.files.is_there(file)? || !(host.files.read_text(file) ?? "").contains(text) {
+        if std.sys.Clock.now() > end { fail core.Problem { why: "after ${PATIENCE / SECOND} s, $file has no `$text`" } }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+pub fn until_file_is_gone(file: str) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    let end = std.sys.Clock.now() + PATIENCE
+    while host.files.is_there(file)? {
+        if std.sys.Clock.now() > end { fail core.Problem { why: "$file is still there after ${PATIENCE / SECOND} s" } }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
+pub fn end_of(mut child: std.sys.IoChild) -> Option<std.sys.Exit> { child.wait_within(PATIENCE) ?? .None }

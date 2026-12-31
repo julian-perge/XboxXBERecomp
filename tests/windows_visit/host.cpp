@@ -105,6 +105,7 @@ void SetPad(const bridge::PadState& pad) {
     if (is_pressed && !g_was_pressed) Log("pad: press " + std::to_string(++g_presses));
     g_was_pressed = is_pressed;
     if (g_presses < 2) return;
+    if (Has("leaves-in-vulkan") && !IsDirect3D()) Leave(7);
     fs::create_directories("hdd/E/UDATA");
     std::ofstream("hdd/E/UDATA/family") << "a family";
 }
@@ -238,7 +239,9 @@ void Paint(HWND window) {
 
 LRESULT CALLBACK OnMessage(HWND window, UINT message, WPARAM wide, LPARAM low) {
     switch (message) {
-        case WM_CLOSE: Leave(0);
+        case WM_CLOSE:
+            if (Has("hangs-in-vulkan") && !IsDirect3D()) return 0;
+            Leave(0);
         case WM_PAINT: Paint(window); return 0;
         case WM_ERASEBKGND: return 1;
         case kNewView: PlaceTheWindow(); [[fallthrough]];
@@ -249,6 +252,35 @@ LRESULT CALLBACK OnMessage(HWND window, UINT message, WPARAM wide, LPARAM low) {
             return TRUE;
     }
     return DefWindowProcW(window, message, wide, low);
+}
+
+/// Another program that also wants to be above all others, over the window of the game.
+[[noreturn]] void Cover() {
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    WNDCLASSW kind{};
+    kind.lpfnWndProc = DefWindowProcW;
+    kind.hInstance = GetModuleHandleW(nullptr);
+    kind.lpszClassName = L"made-up cover";
+    RegisterClassW(&kind);
+    const HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOPMOST, kind.lpszClassName, L"made-up cover", WS_POPUP, 60, 90, 60, 40, nullptr, nullptr, kind.hInstance, nullptr);
+    ShowWindow(window, SW_SHOWNOACTIVATE);
+    for (;; Sleep(5)) {
+        for (MSG message; PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE);) DispatchMessageW(&message);
+        SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE);
+    }
+}
+
+void StartTheCover() {
+    wchar_t own[MAX_PATH];
+    GetModuleFileNameW(nullptr, own, MAX_PATH);
+    if (!CopyFileW(own, L"cover.exe", FALSE)) Leave(1);
+    std::wstring line = L"cover.exe cover";
+    STARTUPINFOW how{};
+    how.cb = sizeof how;
+    PROCESS_INFORMATION cover{};
+    if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &how, &cover)) Leave(1);
+    CloseHandle(cover.hThread);
+    CloseHandle(cover.hProcess);
 }
 
 void OpenTheWindow() {
@@ -278,7 +310,7 @@ void Captures() {
         fs::create_directories(capture);
         const bool is_intro = g_presses == 0;
         std::ofstream list(capture / "frame.txt");
-        for (int i = 0; i < (is_intro ? kDrawsOfTheIntro : kDraws); i++) {
+        for (int i = 0; i < (is_intro && !Has("shows-no-intro") ? kDrawsOfTheIntro : kDraws); i++) {
             char line[80];
             std::snprintf(line, sizeof line, "%04d draw rt 03D98000 ds 03C6C000 prim 8 count 4\n", i);
             list << line;
@@ -418,6 +450,7 @@ void BuildTheMissingCode(const fs::path& program) {
         if (TextOf(work / (file + ".obj")) != source) jobs.push_back(work / (file + ".obj"));
     }
     Log("Game code: compiling " + std::to_string(jobs.size()) + " files, 1 at a time");
+    if (Has("leaves-in-its-build")) Leave(7);
     const bool is_the_first = !fs::exists(library);
     for (size_t done = 0; done < jobs.size(); done++) {
         std::this_thread::sleep_for(kCompile);
@@ -449,7 +482,8 @@ void Play(const fs::path program) {
 
 }  // namespace
 
-int main(int, char** words) {
+int main(int count, char** words) {
+    if (count > 1 && std::string(words[1]) == "cover") Cover();
     if (const char* fault = std::getenv("STAND_IN_FAULT")) g_faults = fault;
     timeBeginPeriod(1);
     fs::create_directories("logs");
@@ -460,6 +494,7 @@ int main(int, char** words) {
     LoadSettings();
     Log("icon: title image 128x128");
     OpenTheWindow();
+    if (Has("is-covered") || (Has("is-covered-in-direct3d") && IsDirect3D())) StartTheCover();
     std::thread(Play, fs::absolute(words[0])).detach();
     MSG message;
     while (GetMessageW(&message, nullptr, 0, 0) > 0) DispatchMessageW(&message);

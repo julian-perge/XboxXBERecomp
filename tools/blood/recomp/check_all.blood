@@ -61,9 +61,23 @@ priv fn words_of(mode: values.Mode, options: recomp.check_mode.Options) -> Vec<s
     words
 }
 
-/// The exit code of the program. A signal to this program goes on to that one, and ends this one after it.
-pub fn wait_for(mut child: std.sys.IoChild, mut signals: std.sys.SignalWatcher) -> u8 needs { std.sys.Process, std.sys.Signals } fails { core.run.Broken } {
-    let asked_by: Option<u8> = .None
+/// How a program learns of a signal to this one.
+@derive(Copy, Eq, Show)
+pub enum Learns {
+    /// It has the console of this program, so Windows gives Ctrl+C to both. It still has to close its game and to put the
+    /// sound back. A kill comes only after a time in which each of that is done.
+    FromTheConsole
+    FromThisProgram
+}
+
+pub fn a_check_learns() -> Learns { if std.os.target() is .Windows { .FromTheConsole } else { .FromThisProgram } }
+
+const ENDS_BY_ITSELF_WITHIN: u64 = 60000000000
+
+/// The exit code of the program. A signal to this program ends that one, and this one after it.
+pub fn wait_for(mut child: std.sys.IoChild, learns: Learns, mut signals: std.sys.SignalWatcher) -> u8 needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { core.run.Broken } {
+    let (asked_by, asked_at): (Option<u8>, u64) = (.None, 0)
+    let is_told = false
     loop {
         let ended = host.program.ended_with(mut child) catch { core.Problem { why } => fail core.run.Broken.Problem(why) }
         if ended is .Some(exit) {
@@ -72,18 +86,21 @@ pub fn wait_for(mut child: std.sys.IoChild, mut signals: std.sys.SignalWatcher) 
         }
         let seen = std.sys.Signals.wait(signals, .Some(BETWEEN_TWO_LOOKS)) catch { std.sys.IoError { .. } => fail core.run.Broken.Problem("this system tells the check of no signal") }
         if seen is .Some(signal) && asked_by.is_none() {
-            let number = recomp.check_speed.number(signal)
-            asked_by = .Some(number)
+            asked_by = .Some(recomp.check_speed.number(signal))
+            asked_at = std.sys.Clock.now()
+        }
+        if asked_by is .Some(number) && !is_told && (learns is .FromThisProgram || std.sys.Clock.now() >= asked_at + ENDS_BY_ITSELF_WITHIN) {
+            is_told = true
             std.sys.Process.kill(child.pid().to_u64(), number.to_i32()) ?? ()
         }
     }
 }
 
-priv fn run_mode(words: Vec<str>, env: Vec<(str, str)>, mut signals: std.sys.SignalWatcher) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+priv fn run_mode(words: Vec<str>, env: Vec<(str, str)>, mut signals: std.sys.SignalWatcher) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let command = host.program.command(host.program.Call { words: words.clone(), env: env.clone() })?
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true }
     let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail core.Problem { why: "${words[0]} does not start" } }
-    let ended = try wait_for(mut child, mut signals)
+    let ended = try wait_for(mut child, a_check_learns(), mut signals)
     child.abort()
     match ended { .Ok(exit) => exit, .Err(broken) => broken.raise()? }
 }
@@ -96,7 +113,7 @@ priv fn walks_file(game: values.Game, checkout: str) -> str needs { std.sys.Env,
     file
 }
 
-priv fn in_turn(game: values.Game, checkout: str, modes: Vec<values.Mode>, options: recomp.check_mode.Options, round: Round, turn: str, mut signals: std.sys.SignalWatcher) -> core.Report needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+priv fn in_turn(game: values.Game, checkout: str, modes: Vec<values.Mode>, options: recomp.check_mode.Options, round: Round, turn: str, mut signals: std.sys.SignalWatcher) -> core.Report needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
     let own = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail core.Problem { why: "this program does not know its own path" } }
     let walks = walks_file(game, checkout)?
     let env: Vec<(str, str)> = [(host.turn.OWNER, turn.clone()), ("${game.env_prefix}WALKS", walks.clone())]

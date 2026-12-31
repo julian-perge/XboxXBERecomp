@@ -284,6 +284,50 @@ test "a visit that ended because of another program is not judged, and no row th
     assert got[2].starts_with("FAIL household.play: ")
 }
 
+priv fn cover(at: f64, picture: Option<str>) -> core.record.Covered { core.record.Covered { at, by: ["a terminal"], picture: picture.clone() } }
+
+test "the frame times of a covered window are not judged, whatever they say" {
+    let covered = core.record.Start { covered: .Some([cover(12.0, .None)]), ..start("first") }
+    let rows: Vec<values.Row> = [criterion("household.play", play(66.7)), criterion("household.easy", play(90.0)), criterion("household.waits", .Waits { limit: limit(0.0, .AtMost), borders: borders() }), criterion("household.logged", .LateFramesLogged(borders())), criterion("household.marks", .StateMarks)]
+    let got = outcomes(judged(rows, [covered])?)
+    for i in 0..4 { assert got[i].starts_with("COULD NOT JUDGE ") && got[i].ends_with(": the window of the game was not above all others: a terminal lay over it at 12 s") }
+    assert got[4].starts_with("PASS household.marks: ")
+}
+
+test "a picture that would show another window is not judged and says why, and the frame times are" {
+    let covered = core.record.Start { covered: .Some([cover(12.0, .Some("before"))]), ..start("first") }
+    let got = outcomes(judged([criterion("household.before", .PictureExists("before")), criterion("household.play", play(66.7))], [covered])?)
+    assert got[0] == "COULD NOT JUDGE household.before: the record has no picture `before`: the window of the game was not above all others: a terminal lay over it"
+    assert got[1].starts_with("FAIL household.play: ")
+}
+
+/// The visit asks for two panel commands more than the one that it sent before it ended under another window.
+priv fn after_one_command(answered_after: Option<f64>) -> str fails { core.Problem } {
+    let one = core.record.Start { ended_beside: .Some(true), covered: .Some([cover(3.0, .None)]), panel: .Some([core.record.PanelCall { at: 1.0, commands: ["open"], answered_after }]), ..start("first") }
+    let game = game_with([criterion("household.panel", .PanelTook(limit(5.0, .AtMost)))])
+    game.checks.linux[0].visit = .Some(values.Visit { settings: "", switches: [], acts: [.PanelPicture("panel"), .Cursor] })
+    outcomes(provide { Files([("first.log", LOG)]) } { record(game, record_of([one]))? })[0].clone()
+}
+
+test "a visit that ended under another window fails for no panel command that it did not send" {
+    assert after_one_command(.Some(0.1))? == "COULD NOT JUDGE household.panel: the window of the game was not above all others: a terminal lay over it at 3 s"
+    assert after_one_command(.None)?.starts_with("FAIL household.panel: ")
+}
+
+const QUICK: str = "quick.log"
+
+priv fn first_to_fail(rows: Vec<values.Row>, starts: Vec<core.record.Start>) -> str fails { core.Problem } {
+    provide { Files([("first.log", LOG.clone()), (QUICK.clone(), LOG.replace("79.5", "9.5"))]) } { first_that_fails(game_with(rows), record_of(starts))? ?? "none" }
+}
+
+test "the first row of a start that does not hold is named, and one that does not run is none" {
+    let rows: Vec<values.Row> = [criterion("household.marks", .StateMarks), values.Row { may_skip: .Some(.OptionNotGiven("--uncapped")), ..criterion("household.capped", .OnlyWith { option: "--uncapped", of: [.StateMarks] }) }, criterion("household.play", play(66.7)), values.Row { starts: ["second"], ..criterion("household.later", .PictureExists("later")) }]
+    let quick = core.record.Start { log: .Some(QUICK), ..start("first") }
+    assert first_to_fail(rows, [start("first")])?.starts_with("household.play does not hold in the start first: ")
+    assert first_to_fail(rows, [quick.clone()])? == "none" && first_to_fail(rows, [])? == "none"
+    assert first_to_fail(rows, [quick, start("second")])?.starts_with("household.later does not hold in the start second: ")
+}
+
 test "a row that names no start compared nothing" {
     assert outcomes(judged([values.Row { starts: [], ..criterion("household.marks", .StateMarks) }], [start("first")])?) == ["FAIL household.marks: it compared nothing"]
 }

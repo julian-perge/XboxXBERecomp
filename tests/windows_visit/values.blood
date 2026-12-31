@@ -6,7 +6,7 @@ const BOTH_STARTS: Vec<str> = [VULKAN, DIRECT3D_12]
 
 const SOON_S: values.Limit = limit(20.0, .AtMost, "seconds until a line of the log")
 const BRIDGE_S: values.Limit = limit(120.0, .AtMost, "seconds until the bridge answers")
-const INTRO_S: values.Limit = limit(15.0, .AtMost, "seconds until the intro fills the window")
+const INTRO_S: values.Limit = limit(6.0, .AtMost, "seconds until the intro fills the window")
 const PANEL_S: values.Limit = limit(10.0, .AtMost, "seconds until the game takes a panel command")
 const PANEL_PICTURE_S: values.Limit = limit(15.0, .AtMost, "seconds until the picture with the panel is there")
 const PANEL_ROWS_S: values.Limit = limit(5.0, .AtMost, "seconds until the panel draws its rows")
@@ -48,7 +48,7 @@ priv fn in_both(one: values.Row) -> values.Row { values.Row { starts: BOTH_START
 priv fn walk(name: str) -> values.Walk {
     let within = values.Seconds { count: 30.0 }
     let again = values.Seconds { count: 0.5 }
-    values.Walk { name: name.clone(), steps: [.Press { button: .Start, until: "title", again, limit: within }, .Press { button: .Start, until: "main_menu", again, limit: within }] }
+    values.Walk { name: name.clone(), counts: true, steps: [.Press { button: .Start, until: "title", again, limit: within }, .Press { button: .Start, until: "main_menu", again, limit: within }] }
 }
 
 const HOUSEHOLD: values.Check = values.Check {
@@ -87,6 +87,7 @@ const HOUSEHOLD: values.Check = values.Check {
         acts: [
             .KeepOnTop(true),
             .WaitForBox { picture: "00-intro", limits: [TITLE_DRAWS], rule: BOX },
+            .MustHold(["household.intro", "household.intro_in_time"]),
             .Walk(walk("new_family")),
             .KeepOnTop(false),
             .DisplayRows(DISPLAY),
@@ -98,8 +99,19 @@ const HOUSEHOLD: values.Check = values.Check {
         settings: SETTINGS
         switches: [("XBE_BRIDGE", "1"), ("URBZ_PANEL", "panel.txt")]
         hard_disk_of: .Some(.Household)
-        acts: [.PauseCaptures(true), .MoveToHdrDisplay, .Walk(walk("saved_family")), .HdrRows(HDR), .Cursor, .LookAtIcons, .Quit]
+        acts: [.PauseCaptures(true), .MoveToHdrDisplay, .MustHold(["household.hdr_move"]), .Walk(walk("saved_family")), .HdrRows(HDR), .Cursor, .LookAtIcons, .Quit]
     }]
+}
+
+priv fn of_the_city(start: str, renderer: values.Renderer, after_a_failure: values.AfterAFailure) -> values.Visit {
+    values.Visit { start: start.clone(), renderer: .Always(renderer), settings: SETTINGS, switches: [("XBE_BRIDGE", "1")], acts: [.Walk(walk("city")), .Frame("city")], after_a_failure }
+}
+
+const CITY: values.Check = values.Check {
+    mode: .City
+    rows: [in_both(row("city.walk", .Walk("city"))), in_both(row("city.picture", .PictureExists("city"))), in_both(row("city.no_crash", .NoCrash))]
+    visit: .Some(of_the_city(VULKAN, .Vulkan, .StaysOut))
+    later: [of_the_city(DIRECT3D_12, .Direct3D12, .GoesOn)]
 }
 
 const UNCAPPED: values.Judge = .Logged(values.LogLine { pattern: "^perf: from here the frame cap is 0 and vsync is off$" })
@@ -207,10 +219,10 @@ pub const GAME: values.Game = values.Game {
     app: values.App { name: "", identifier: "" }
     xbe: values.Xbe { sha1: "509866399ae1623d7f363994627acf47ea60affc", also_accepted: [] }
     env_prefix: "GAME_"
-    modes: values.PerSystem { macos: [], windows: [], linux: [] }
+    modes: values.PerSystem { macos: [], windows: ["household"], linux: [] }
     walks_per_round: values.PerSystem { macos: .None, windows: .None, linux: .None }
     limits: []
     places: []
     run: .Some(game.walks.bustinout())
-    checks: values.PerSystem { macos: [], windows: [HOUSEHOLD, PERF, AB, FIRST_START], linux: [] }
+    checks: values.PerSystem { macos: [], windows: [HOUSEHOLD, CITY, PERF, AB, FIRST_START], linux: [] }
 }
