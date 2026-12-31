@@ -1,4 +1,3 @@
-/// Runs each old tool from a checkout of the last commit that had it, beside its Blood port.
 namespace recomp.compare
 
 @derive(cli.Command)
@@ -15,30 +14,20 @@ pub struct Options {
     time: bool
 }
 
-/// The same terminal for both sides, so that a help text has the same line ends everywhere.
 const TERMINAL: [(str, str); 3] = [("COLUMNS", "80"), ("NO_COLOR", "1"), ("PYTHON_COLORS", "0")]
 
-/// Where the two game folders are, below the old commit. A tool that looks for the SDK from its game folder finds the
-/// old one, so both sides read the same signature files.
 const RUN: str = "out/compare"
+const LONGER_THAN_THE_CLOCK_OF_A_FILE_SYSTEM_STANDS_STILL_MS: i64 = 20
 
 priv struct Places {
-    /// The records of the tool.
     records: str
-    /// Where RECOMP_RECORDS points.
     kept: Option<str>
-    /// The checkouts of commits. They stay for the next run.
     commits: str
     game_folders: str
-    /// The root of the checkout with the old tool.
     root: str
-    /// The SDK in it. It is `root` for a tool of the SDK.
     sdk: str
-    /// The host of tests/bridge, for a tool whose cases need a game that runs.
     bridge_host: str = ""
-    /// The Python that `uv` runs, for a case with another home folder, where `uv` would find nothing.
     python: str = ""
-    /// The program of tools/blood/stand_ins, when a case of the tool needs it.
     stand_ins: str = ""
 }
 
@@ -57,7 +46,6 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Clock, std.sys.Env, 
     let lines: Vec<core.Line> = []
     for tool in tools {
         if options.tool is .Some(name) && name != tool.name { continue }
-        // A tool whose old commit cannot be fetched fails in each of its cases, so the report has every line.
         let places = try at_commit(tool, sdk)
         let cases = [case.clone() for case in tool.cases if (!options.time || case.timed) && (options.case ?? case.name) == case.name]
         let verdicts = match places {
@@ -89,13 +77,11 @@ pub fn prepare_old_tools(criteria: Vec<str>, sdk: str) needs { std.sys.Env, std.
     }
 }
 
-/// The verdict of each case. Each one has a folder of its own.
 priv fn beside_each_other(tool: core.compare.Tool, cases: Vec<core.compare.Case>, places: Places, record: bool) -> Vec<core.Verdict> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
     let vars = std.sys.Env.snapshot()
     std.tasks.for_n_bounded(cases.len(), std.tasks.Tasks.width()) { i => alone(tool, cases[i], places, record, vars) }
 }
 
-/// `vars` are the variables of this program, because std.sys.Env does not cross into a worker.
 priv fn alone(tool: core.compare.Tool, case: core.compare.Case, places: Places, record: bool, vars: std.sys.EnvMap) -> core.Verdict needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } {
     provide { std.sys.Env.Fixed(vars.clone()) } {
         try {
@@ -110,7 +96,6 @@ priv fn folder_of(case: core.compare.Case, places: Places) -> str { "${places.ga
 
 priv fn records(tool: core.compare.Tool, sdk: str) -> str { std.path.join(sdk, "tests/compare/${tool.name}") }
 
-/// Fetches the commit of the old tool.
 priv fn at_commit(tool: core.compare.Tool, sdk: str) -> Places needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let shared = std.sys.Env.var_non_empty(live.place.BUILT)
     let commits = std.path.join(shared ?? sdk, "out/compare")
@@ -139,7 +124,6 @@ priv fn bridge_host(sdk: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Pr
     live.cxx.program(place, "host")
 }
 
-/// Each record in the repository is the one of a case that needs no game.
 priv fn strays(tool: core.compare.Tool, folder: str) -> core.Verdict needs { std.sys.Fs } fails { core.Problem } {
     let known = [ "${case.name}.json" for case in tool.cases if !case.needs_game() ]
     let there = [name.clone() for name in host.files.names(folder)? if name.ends_with(".json")]
@@ -149,7 +133,6 @@ priv fn strays(tool: core.compare.Tool, folder: str) -> core.Verdict needs { std
 
 priv struct Input { path: str, bytes: Vec<u8>, links_to: Option<str> = .None }
 
-/// The files of the game folder before the first run, sorted by path.
 priv fn inputs(case: core.compare.Case, places: Places) -> Vec<Input> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let files: Map<str, Vec<u8>> = Map.new()
     let source = match case.input {
@@ -226,8 +209,6 @@ priv fn verdict(tool: core.compare.Tool, case: core.compare.Case, places: Places
     core.compare.judge(tool, core.compare.Case { wanted, ..case.clone() }, input, read_here, old, new)
 }
 
-/// On Windows a `\` of a path cannot be told from another one, so there each one counts as `/`, also a doubled one as
-/// in JSON. The record and the wanted differences are read in the same way as the output of the tools.
 priv fn slashes_on(system: std.os.Os, text: str) -> str {
     if system is .Windows { text.replace("\\\\", "\\").replace("\\", "/") } else { text.clone() }
 }
@@ -259,7 +240,6 @@ priv fn states(folder: str, of_the_hosts: Vec<str>) -> Map<str, State> needs { s
     out
 }
 
-/// The width, the height and the pixels of a PNG. A file that is none stays as it is.
 priv fn pixels(png: Vec<u8>) -> Vec<u8> {
     let .Ok(picture) = (try image.png_decode(png, image.Caps {}, .Libpng)) else { return png.clone() }
     let out = std.bytes.of_str("${picture.w}x${picture.h}\n")
@@ -267,7 +247,6 @@ priv fn pixels(png: Vec<u8>) -> Vec<u8> {
     out
 }
 
-/// The files that are new, written again or gone.
 priv fn changes(before: Map<str, State>, after: Map<str, State>) -> Vec<core.compare.Written> {
     let out: Vec<core.compare.Written> = []
     after.for_each { path, now =>
@@ -281,14 +260,12 @@ priv fn changes(before: Map<str, State>, after: Map<str, State>) -> Vec<core.com
     out
 }
 
-/// A command of this program, as the new side runs it.
 priv fn own_words(after_name: Vec<str>) -> Vec<str> needs { std.sys.Process } fails { core.Problem } {
     let words = [std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail core.Problem { why: "this program does not know its own path" } }]
     words.append_cloned(after_name)
     words
 }
 
-/// One side in a new copy of the game folder, ready to start.
 priv struct Setting { game: str, start: str, line: Vec<str> }
 
 priv fn setting(case: core.compare.Case, places: Places, files: Vec<Input>, below: str, words: Vec<str>) -> Setting needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -314,13 +291,10 @@ priv fn through(case: core.compare.Case, words: Vec<str>) -> Vec<str> {
     out
 }
 
-/// The folder of the session files, below the home folder that a case with a bridge has in its game folder.
 const SESSIONS: str = "{sessions}"
 
-/// The last run of one side.
 priv struct Finished { run: host.program.Start, ns: u64, written: Vec<core.compare.Written>, pids: Vec<(str, u32)> }
 
-/// Starts the bridge hosts of the case from number `pids.len()` on, runs the tool beside them, and ends them.
 priv fn finish(case: core.compare.Case, places: Places, s: Setting, pids: Vec<(str, u32)>) -> Finished needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
     let hosts = case.bridge ?? []
     let above = "${s.game}/home"
@@ -342,11 +316,9 @@ priv fn finish(case: core.compare.Case, places: Places, s: Setting, pids: Vec<(s
     let env = TERMINAL.to_vec()
     if case.bridge.is_some() { env.push(live.bridge_host.home(above)) }
     let words = [with_pids(word, pids) for word in s.line]
-    // A host that stops removes its own session file at any time, also while this looks at the files.
     let own = [ "${live.bridge_host.sessions("home")}/$name-$pid.json" for (name, pid) in pids ]
     let before = states(s.game, own)?
-    // The clock of a file system can stand still for 10 ms. A file that is written again needs a new time.
-    std.sys.Clock.sleep(std.time.millis(20))
+    std.sys.Clock.sleep(std.time.millis(LONGER_THAN_THE_CLOCK_OF_A_FILE_SYSTEM_STANDS_STILL_MS))
     let start = std.sys.Clock.now()
     let run = start_beside_site(case, host.program.Call { words, folder: s.start.clone(), env })?
     let ns = std.sys.Clock.now() - start
@@ -359,8 +331,6 @@ priv fn with_pids(word: str, pids: Vec<(str, u32)>) -> str {
     out
 }
 
-/// The text without the process numbers of the hosts. A number stands after one of three words only, because a short one
-/// can be a part of another number.
 priv fn without_pids(text: str, pids: Vec<(str, u32)>) -> str {
     let out = text.clone()
     for (name, pid) in pids {
@@ -369,7 +339,6 @@ priv fn without_pids(text: str, pids: Vec<(str, u32)>) -> str {
     out
 }
 
-/// Runs both sides in turn, each time in a new copy of the game folder.
 priv fn timed(case: core.compare.Case, places: Places) -> core.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { core.Problem } {
     if case.other_system(std.os.target()) is .Some(why) { return .NotRun(why.clone()) }
     if case.needs_game() && places.kept.is_none() { return .NotRun(core.compare.NO_GAME) }
@@ -387,7 +356,7 @@ priv fn timed(case: core.compare.Case, places: Places) -> core.Verdict needs { s
 
 priv fn time(f: Finished) -> core.compare.Time {
     match f.run {
-        .NotStarted(why) => .NotStarted(why.clone()),
+        .NoExitCode(why) => .NotStarted(why.clone()),
         .Ended(ended) => .Ended { exit: ended.exit, ns: f.ns },
     }
 }
@@ -396,7 +365,6 @@ priv fn start_beside_site(case: core.compare.Case, call: host.program.Call) -> h
     if case.site.is_empty() { host.program.start(call)? } else { live.site.start(case.site, call)? }
 }
 
-/// Runs one side in a new copy of the game folder. The last run counts.
 priv fn side(case: core.compare.Case, places: Places, files: Vec<Input>, name: str, words: Vec<str>) -> core.compare.Side needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
     let below = "${folder_of(case, places)}/$name"
     let s = setting(case, places, files, below, words)?
@@ -404,7 +372,7 @@ priv fn side(case: core.compare.Case, places: Places, files: Vec<Input>, name: s
 
     let last = finish(case, places, s, [])?
     let ended = match last.run {
-        .NotStarted(why) => return .NotStarted(why.clone()),
+        .NoExitCode(why) => return .NotStarted(why.clone()),
         .Ended(ended) => ended.clone(),
     }
     let writer: Writer = if name == "old" { .OldPython } else { .NewBlood }
@@ -414,7 +382,6 @@ priv fn side(case: core.compare.Case, places: Places, files: Vec<Input>, name: s
     .Ran(core.compare.Ran { stdout: in_bridge_case(seen.stdout, last.pids), stderr: in_bridge_case(seen.stderr, last.pids), ..seen })
 }
 
-/// A file of `Case.texts` with its text in place of its size and hash.
 priv fn as_text(file: core.compare.Written, case: core.compare.Case, places: Places, below: str, folder: str, writer: Writer) -> core.compare.Written needs { std.sys.Fs } fails { core.Problem } {
     if !case.texts.contains(file.path) || file.sha256 == "removed" { return file.clone() }
     let own = host.files.read_text(std.path.join(folder, file.path))?
@@ -423,35 +390,28 @@ priv fn as_text(file: core.compare.Written, case: core.compare.Case, places: Pla
     core.compare.Written { path: file.path.clone(), size: 0, sha256: "", text }
 }
 
-/// The JSON of the client with `/` for each `\` and for what stands for one: JSON writes it twice, and Python writes it
-/// twice in the name of a file that it cannot open. It is the same on every system, so that one record fits all.
 priv fn with_slashes(json: str) -> str { json.replace("\\\\\\\\", "/").replace("\\\\", "/").replace("\\", "/") }
 
 priv fn in_bridge_case(text: str, pids: Vec<(str, u32)>) -> str {
     without_pids(text, pids).replace("{game}/${live.bridge_host.sessions("home")}", SESSIONS).replace(live.bridge_host.sessions("home"), SESSIONS)
 }
 
-/// What the comparison sees of a program that ended.
 priv fn ran(ended: host.program.Ended, places: Places, game: str, written: Vec<core.compare.Written>) -> core.compare.Ran {
     let (stdout, stderr) = (plain_text(ended.stdout, places, game), plain_text(ended.stderr, places, game))
     core.compare.Ran { exit: ended.exit, stdout, stderr: without_frames(stderr), written: written.clone() }
 }
 
-/// The output without what differs between two computers and between the two sides.
 priv fn plain_text(text: str, places: Places, game: str) -> str {
     let slashes = slashes_on(std.os.target(), text)
     let slashes = if places.kept is .Some(kept) { slashes.replace(kept, "{records}") } else { slashes }
     slashes.replace("${places.root}/$game", "{game}").replace(places.sdk, "{sdk}").replace(places.root, "{repo}").replace(game, "{game}")
 }
 
-/// What Python says on Windows, and what it says elsewhere.
 const WORDS_ON_WINDOWS: [(str, str); 2] = [
     ("[WinError 2] The system cannot find the file specified", "[Errno 2] No such file or directory"),
     ("ValueError: embedded null character", "ValueError: embedded null byte"),
 ]
 
-/// A traceback of Python on stderr as its last line, which names the error. The lines before it name files of the
-/// computer. The same words inside a line are no traceback, and what follows them stays.
 priv fn without_frames(text: str) -> str {
     let first = "Traceback (most recent call last):\n"
     let start = if text.starts_with(first) { 0 } else {

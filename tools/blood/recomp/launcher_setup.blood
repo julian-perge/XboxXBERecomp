@@ -1,4 +1,3 @@
-/// Runs the setup step of a built game the way a launcher does, also when it goes wrong.
 namespace recomp.launcher_setup
 
 @derive(cli.Command)
@@ -22,7 +21,6 @@ pub struct Options {
 const CASES: [str; 13] = [
     "first", "second", "kill-translate", "kill-compile", "kill-link", "kill-update", "two-at-once", "wrong-disc", "empty-file", "cut-image", "only-xbe", "read-only", "full-drive",
 ]
-/// The shell that game_code_sdl.cpp starts beside the compilers, to end them with the game.
 const WATCHER: str = "read line; kill -KILL 0"
 const DATA_VARIABLE: str = "RECOMPLAUNCHER_DATA"
 const LEFT_AFTER_MS: u64 = 2000
@@ -37,7 +35,6 @@ priv fn is_windows() -> bool { std.os.target() is .Windows }
 
 priv fn library_ending() -> str { match std.os.target() { .Windows => ".dll", .MacOs => ".dylib", _ => ".so" } }
 
-/// The command lines that name the folder, and the watchers, by process.
 priv fn processes(folder: str) -> Map<u64, str> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     let query = "Get-CimInstance Win32_Process | % { \"$$($$_.ProcessId) $$($$_.CommandLine)\" }"
     let words: Vec<str> = if is_windows() { ["powershell", "-NoProfile", "-Command", query] } else { ["ps", "-axww", "-o", "pid=,command="] }
@@ -51,16 +48,12 @@ priv fn processes(folder: str) -> Map<u64, str> needs { std.sys.Env, std.sys.Pro
     out
 }
 
-/// What to do at the first line that fits a pattern.
 priv enum Then { Kill { after_ms: u64 }, Fill { file: str } }
 
-/// One run of the setup step.
 priv struct Run {
     game: str
     disc: str
-    /// Without one, the game uses its own folder.
     data: Option<str>
-    /// Gives the folder in RECOMPLAUNCHER_DATA and not with --data.
     by_variable: bool = false
     at: str = ""
     then: Option<Then> = .None
@@ -70,7 +63,6 @@ priv struct Done { exit: i64, lines: Vec<str>, stderr: str, seconds: f64, build:
 
 priv fn Done.last(d: Done) -> str { if d.lines.is_empty() { "" } else { d.lines[d.lines.len() - 1].clone() } }
 
-/// Writes until the drive has no byte left.
 priv fn fill(path: str) needs { std.sys.Fs } fails { core.Problem } {
     let file = std.sys.Fs.open(path, .Truncate) catch { std.sys.IoError { .. } => fail problem("$path cannot be written") }
     defer std.sys.Fs.close_quiet(move file)
@@ -80,7 +72,6 @@ priv fn fill(path: str) needs { std.sys.Fs } fails { core.Problem } {
     }
 }
 
-/// The program in an app, and the game itself when it is no app.
 priv fn program_of(game: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     if !game.ends_with(".app") { return game.clone() }
     let name = core.app.executable(host.files.read("$game/Contents/Info.plist")?)?
@@ -93,7 +84,6 @@ priv fn stop(pid: u64) needs { std.sys.Env, std.sys.Process } fails { core.Probl
     let _ = host.program.run(words, ".", [])?
 }
 
-/// Reads what the setup prints until it ends, and does `then` at its line.
 priv fn follow(mut child: std.sys.IoChild, run: Run) -> (i64, Vec<str>, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let pid = child.pid().to_u64()
     let began = std.sys.Clock.now()
@@ -102,7 +92,6 @@ priv fn follow(mut child: std.sys.IoChild, run: Run) -> (i64, Vec<str>, str) nee
     let ended: Option<(i64, u64)> = .None
     let (out_ended, err_ended) = (false, false)
     loop {
-        // A read gives 0 at the end of the pipe, and fails when nothing came in its time.
         if !out_ended {
             let got = child.read_stdout_within(mut out, 10000000) catch { std.sys.IoError { kind: .TimedOut, .. } => 1, std.sys.IoError { .. } => fail problem("the output of the game cannot be read") }
             out_ended = got == 0
@@ -125,7 +114,6 @@ priv fn follow(mut child: std.sys.IoChild, run: Run) -> (i64, Vec<str>, str) nee
             }
         }
         if ended is .Some((code, since)) {
-            // A process that the game left behind can hold the pipes open.
             if (out_ended && err_ended) || std.sys.Clock.now() - since > LEFT_AFTER_MS * SECOND / 1000 {
                 let rest = all[all.len() - 1]
                 if !rest.is_empty() { lines.push(rest.clone()) }
@@ -146,7 +134,7 @@ priv fn setup(run: Run) -> Done needs { std.sys.Clock, std.sys.Env, std.sys.Fs, 
     let env: Vec<(str, str)> = []
     if run.data is .Some(data) { if run.by_variable { env.push((DATA_VARIABLE.clone(), data.clone())) } else { words.append_cloned(["--data", data.clone()].to_vec()) } }
     let command = host.program.command(host.program.Call { words, folder: folder.clone(), env, unset: [DATA_VARIABLE.clone()] })?
-    // A child that is not detached gets a job object on Windows, which ends the processes that the game leaves behind.
+    // Without `detached`, a job object of Windows ends what the game leaves behind: https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true, detached: true }
     let start = std.sys.Clock.now()
     let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail problem("$program does not start") }
@@ -163,13 +151,10 @@ priv struct Bench {
     other: Option<str>
     work: str
     small_drive: Option<str>
-    /// The processes before the case.
     before: Vec<u64> = []
-    /// The processes at the end of the last case, when it came to its end.
     at_the_end: Option<Vec<u64>> = .None
     compared: u64 = 0
     faults: Vec<str> = []
-    /// The data folder of a finished setup.
     set_up: Option<str> = .None
 }
 
@@ -184,7 +169,6 @@ priv fn seconds(d: Done) -> str { "${std.text.fmt_f64_fixed(d.seconds, 2)} s" }
 
 priv fn endings(folder: str, ending: str) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } { [name.clone() for name in host.files.names(folder)? if name.ends_with(ending)] }
 
-/// Prints one run, and checks its exit code and what it printed.
 priv fn Bench.report(mut b: Bench, name: str, d: Done, code: i64) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
     recomp.say("     $name: exit ${d.exit}, ${seconds(d)}, ${d.last()}")?
     b.check(d.exit == code, "$name: exit code ${d.exit}, not $code")
@@ -221,10 +205,8 @@ priv fn Bench.first(mut b: Bench) -> str needs { std.sys.Clock, std.sys.Env, std
     folder
 }
 
-/// The processes that name the folder and were not there before the case, two seconds after the game ended.
 priv fn Bench.left_behind(b: Bench, folder: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { core.Problem } { b.last_seen(folder)?.0 }
 
-/// The same, with every process that names the folder.
 priv fn Bench.last_seen(b: Bench, folder: str) -> (str, Vec<u64>) needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { core.Problem } {
     let start = std.sys.Clock.now()
     loop {
@@ -235,7 +217,6 @@ priv fn Bench.last_seen(b: Bench, folder: str) -> (str, Vec<u64>) needs { std.sy
     }
 }
 
-/// Kills a setup at a line of its progress, then runs it again.
 priv fn Bench.killed(mut b: Bench, name: str, at: str, stage: str, after_ms: u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let data = b.data(name)?
     let done = setup(Run { game: b.game.clone(), disc: b.disc.clone(), data: .Some(data.clone()), at: at.clone(), then: .Some(.Kill { after_ms }) })?
@@ -247,11 +228,8 @@ priv fn Bench.killed(mut b: Bench, name: str, at: str, stage: str, after_ms: u64
     let _ = b.run("run after the kill", b.disc, data, 0)?
 }
 
-/// A game that is set up, with another key for its compiler, so that the next setup links again. Gives the game and the
-/// data folder of the second run.
 priv fn Bench.updated(b: Bench, data: str, install: str) -> (str, Option<str>) needs { std.sys.Fs } fails { core.Problem } {
     if b.game.ends_with(".app") {
-        // The app is signed, so the key changes in its stamp and not in the app.
         for stamp in endings("$data/build", "_built.txt")? {
             let text = host.files.read_text("$data/build/$stamp")?
             host.files.write("$data/build/$stamp", "${std.text.trim_end(text)} old")?
@@ -295,7 +273,6 @@ priv fn Bench.kill_update(mut b: Bench) needs { std.sys.Clock, std.sys.Env, std.
     }
 }
 
-/// `vars` are the variables of this program, because std.sys.Env does not cross into a worker.
 priv fn beside(run: Run, vars: std.sys.EnvMap) -> Result<Done, core.Problem> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } { provide { std.sys.Env.Fixed(vars.clone()) } { try setup(run) } }
 
 priv fn Bench.two_at_once(mut b: Bench) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { core.Problem } {
@@ -383,7 +360,6 @@ priv fn Bench.verdict(mut b: Bench, name: str) -> core.Verdict needs { std.sys.C
     b.compared = 0
     b.faults = []
     try {
-        // The list at the end of a case is the one before the next. A listing takes longer than most setups here.
         let at_the_end = std.mem.replace(mut b.at_the_end, .None)
         b.before = match at_the_end { .Some(pids) => pids.clone(), .None => processes(b.work)?.keys() }
         b.case(name)?
@@ -394,7 +370,6 @@ priv fn Bench.verdict(mut b: Bench, name: str) -> core.Verdict needs { std.sys.C
     if b.faults.is_empty() { .passed(b.compared) } else { .Fail(std.text.join(b.faults, "; ")) }
 }
 
-/// A new folder for the cases, below `work` or below the temporary folder of the system.
 priv fn new_folder(work: Option<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { core.Problem } {
     let base = work ?? std.path.temp_base_of_in(std.path.host_flavor(), std.sys.Env.var_non_empty(if is_windows() { "TEMP" } else { "TMPDIR" }) ?? "")
     let mark = std.enc.hex_str(std.sys.Random.bytes(4) catch { std.os.Errno { .. } => fail problem("the system gives no random bytes") })

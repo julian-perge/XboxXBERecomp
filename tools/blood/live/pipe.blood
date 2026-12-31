@@ -1,4 +1,3 @@
-/// A log file that nobody reads yet: a pipe with a name. A program that writes to it waits when it is full.
 namespace live.pipe
 
 pub shareable extern service Kernel {
@@ -11,19 +10,14 @@ pub shareable extern service Kernel {
 const PIPE_ACCESS_DUPLEX: u32 = 3
 const SIZE: u32 = 4096
 
-/// The end that reads.
 pub linear enum Pipe {
-    /// A fifo, opened so that a read of it does not wait.
     Fifo { fd: std.os.Fd }
-    /// A named pipe of Windows.
     Named { handle: u64 }
 }
 
-/// What one read found.
 @derive(Copy)
 pub enum Part { Bytes, Nothing, End }
 
-/// Makes the pipe `<folder>/<file>`. On Windows all pipes are in one folder, so there `folder` must be below it.
 pub fn Pipe.make(folder: str, file: str) -> Pipe needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let path = live.place.native("$folder/$file")
     if std.os.target() is .Windows {
@@ -35,7 +29,6 @@ pub fn Pipe.make(folder: str, file: str) -> Pipe needs { Kernel, std.sys.Env, st
     .Fifo { fd: std.sys.Fs.open(path, .ReadNonBlock) catch { _ => fail core.Problem { why: "$path cannot be opened" } } }
 }
 
-/// Adds what waits in the pipe to `into`.
 pub fn Pipe.read(p: Pipe, mut into: std.bytes.Bytes) -> Part needs { Kernel, std.sys.Fs } {
     match p {
         .Fifo(fd) => {
@@ -46,10 +39,8 @@ pub fn Pipe.read(p: Pipe, mut into: std.bytes.Bytes) -> Part needs { Kernel, std
             if got == 0 { .End } else { .Bytes }
         }
         .Named(handle) => {
-            // The calls link on Windows only.
             if !(std.os.target() is .Windows) { return .End }
             let waiting: u32 = 0
-            // It fails when the writer is gone and nothing is left.
             if Kernel.peek(handle, 0, 0, 0, mut waiting, 0) == 0 { return .End }
             if waiting == 0 { return .Nothing }
             let part: Vec<u8> = Vec.filled(waiting.to_u64(), 0)

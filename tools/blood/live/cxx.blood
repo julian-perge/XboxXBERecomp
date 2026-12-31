@@ -1,22 +1,15 @@
-/// Builds a C++ program with a part of the runtime in it, with the clang++ on PATH. Blood itself takes the one that
-/// BLOOD_CC names, which is another on GitHub's Windows.
 namespace live.cxx
 
 pub struct Host {
     pub build: Build
-    /// Gives the program a new empty folder as its argument.
     pub in_folder: bool = false
-    /// Off Windows, where the clang of MSYS2 has none.
     pub address_sanitizer: bool = false
     pub env: Vec<(str, str)> = []
-    /// 0 for no limit.
     pub limit_s: u64 = 0
 }
 
 pub enum Build {
-    /// The sources, from the root of the SDK.
     Clang { sources: Vec<str> }
-    /// The target `host` of tests/<name>/CMakeLists.txt.
     Cmake
 }
 
@@ -25,18 +18,14 @@ pub enum Toolchain { OnPath, VisualStudio }
 
 const FLAGS: [str; 7] = ["-std=c++20", "-O1", "-g", "-Wall", "-Wextra", "-I", "runtime"]
 
-/// The path of a program in the build folder.
 pub fn program(place: live.place.Place, name: str) -> str { std.path.join(place.out, file_name(name)) }
 
 pub fn file_name(program: str) -> str { if std.os.target() is .Windows { "$program.exe" } else { program.clone() } }
 
-/// Compiles and links the sources to `name`, from the root of the SDK. `more` follows the flags of every
-/// program, and a library in it, such as `-lws2_32`, follows the objects of the link, because GNU ld needs that order.
 pub fn compile(mut place: live.place.Place, name: str, more: [str], sources: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     compile_with(mut place, name, more, sources, .OnPath)?
 }
 
-/// The same with the C++ library of another toolchain.
 pub fn compile_with(mut place: live.place.Place, name: str, more: [str], sources: [str], toolchain: Toolchain) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     host.files.make_folder(place.out)?
     let env: Option<Vec<(str, str)>> = .None
@@ -59,7 +48,6 @@ pub fn compile_with(mut place: live.place.Place, name: str, more: [str], sources
     made(mut place, tree, live.built.Product { command: link, folder: place.out.clone(), names: [file_name(name)] }, mut env, toolchain)?
 }
 
-/// The variables of a prompt of Visual Studio, because the program is built for its C++ library, as the games are.
 priv fn visual_studio() -> Vec<(str, str)> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     let programs = std.sys.Env.var("ProgramFiles(x86)") ?? ""
     let tools = "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"
@@ -84,7 +72,6 @@ priv fn made(mut place: live.place.Place, tree: live.built.Tree, product: live.b
     live.built.keep(place, tree, product)?
 }
 
-/// Builds targets of tests/<name>/CMakeLists.txt. Without a target it builds all of them.
 pub fn cmake(mut place: live.place.Place, name: str, targets: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let configure: Vec<str> = ["cmake", "-S", "tests/$name", "-B", place.out.clone(), "-G", "Ninja", "-DCMAKE_CXX_COMPILER=clang++"]
     let programs = if targets.is_empty() { Vec.filled(1, "host") } else { targets.to_vec() }
@@ -126,7 +113,6 @@ pub fn build(host: Host, name: str, mut place: live.place.Place) needs { std.sys
     }
 }
 
-/// Runs the program in its build folder, and gives its exit code.
 pub fn run(host: Host, mut place: live.place.Place) -> u64 needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let words: Vec<str> = [program(place, "host")]
     if host.in_folder { words.push(place.new_folder("work")?) }

@@ -1,4 +1,3 @@
-/// Writes a made-up Xbox disc image, for the tests of the reader.
 namespace core.disc_write
 
 const FIRST_TABLE: u64 = core.disc.DESCRIPTOR + 1
@@ -13,16 +12,13 @@ priv fn name_of(item: Item) -> str { match item { .File { name, .. } | .Folder {
 
 priv fn sectors(bytes: u64) -> u64 { (bytes + core.disc.SECTOR - 1) / core.disc.SECTOR }
 
-/// Where an entry stands in its table, and its two links.
 @derive(Copy)
 priv struct Slot { item: u64, at: u64, left: u64, right: u64 }
 
-/// Puts the middle of the items `from..to` into the table and both halves after it. It gives the place of the middle.
 priv fn add_slots(names: Vec<str>, from: u64, to: u64, mut end: u64, mut slots: Vec<Slot>) -> u64 {
     if from == to { return 0 }
     let middle = (from + to) / 2
     let size = (core.disc.ENTRY_HEAD + names[middle].len() + 3) / 4 * 4
-    // An entry does not cross into the next sector.
     if end / core.disc.SECTOR != (end + size - 1) / core.disc.SECTOR { end = sectors(end) * core.disc.SECTOR }
     let at = end
     end += size
@@ -35,7 +31,6 @@ priv fn add_slots(names: Vec<str>, from: u64, to: u64, mut end: u64, mut slots: 
     at
 }
 
-/// Writes the table of a folder and all that is below it. `next` is the first free sector.
 priv fn add_folder(mut image: std.bytes.Bytes, items: Vec<Item>, mut next: u64) -> core.disc.Table {
     if items.is_empty() { return core.disc.Table { sector: 0, size: 0 } }
     let sorted = items.clone()
@@ -46,7 +41,6 @@ priv fn add_folder(mut image: std.bytes.Bytes, items: Vec<Item>, mut next: u64) 
     let table = core.disc.Table { sector: next, size: sectors(end) * core.disc.SECTOR }
     next += sectors(end)
     image.resize(next * core.disc.SECTOR, 0xFF)
-    // The data stands in the order of the names.
     std.sort.sort_by_key(mut slots) { slot => slot.item }
     for slot in slots {
         let at = table.sector * core.disc.SECTOR + slot.at
@@ -71,7 +65,6 @@ priv fn add_folder(mut image: std.bytes.Bytes, items: Vec<Item>, mut next: u64) 
     table
 }
 
-/// The image, with `before` bytes of zeros in front of the game partition. Names are ASCII.
 pub fn build(items: Vec<Item>, before: u64) -> Vec<u8> {
     let image = std.bytes.Bytes.zeroed(FIRST_TABLE * core.disc.SECTOR)
     let next = FIRST_TABLE

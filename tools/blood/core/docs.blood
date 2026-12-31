@@ -1,4 +1,3 @@
-/// Checks the documents of a game: its README.md, and the Markdown files below docs and tools.
 namespace core.docs
 
 pub const README: str = "README.md"
@@ -6,19 +5,15 @@ pub const DEVIATIONS: str = "docs/deviations.md"
 
 pub struct Link { pub line: u64, pub target: str }
 
-/// What one Markdown file has, as GitHub shows it.
 pub struct Doc {
-    /// From the root of the repository, with `/`.
     pub path: str
     pub links: Vec<Link>
-    /// What a link to a heading of the file has after its `#`.
     pub anchors: Vec<str>
 }
 
 priv struct Reader {
     links: Vec<Link>
     heading: str
-    /// The text of the block, and how far the events have come in it.
     block: str
     at: u64
     line: u64
@@ -31,14 +26,12 @@ priv fn Reader.start(mut r: Reader, block: [u8], line: u64) {
     r.heading = ""
 }
 
-/// Moves behind the next place of `words` and counts the lines up to there.
 priv fn Reader.pass(mut r: Reader, words: str) {
     let end = words.len() + (r.block.find_from(words, r.at) catch { NotFound { .. } => return })
     r.line += std.bytes.count_byte(r.block[r.at..end], '\n')
     r.at = end
 }
 
-/// A code span ends with as many backticks as it starts with. Its event has a space for each line end in it.
 priv fn Reader.pass_code(mut r: Reader) {
     let start = r.block.find_from("`", r.at) catch { NotFound { .. } => return }
     let marks = ""
@@ -60,7 +53,6 @@ priv fn read_inline(event: md.Inline, mut r: Reader) {
     }
 }
 
-/// The name that GitHub gives a heading. The one of the package `md` joins dashes, and GitHub does not.
 priv fn slug(heading: str) -> str {
     let out: Vec<u8> = []
     for c in heading.chars() {
@@ -72,7 +64,6 @@ priv fn slug(heading: str) -> str {
 
 priv fn line_of(content: str, span: md.Span) -> u64 { 1 + std.bytes.count_byte(content[..span.start], '\n') }
 
-/// A bare address and an `<a href>` are no links here.
 pub fn Doc.parse(path: str, content: str) -> Doc {
     let r = Reader { links: [], heading: "", block: "", at: 0, line: 1 }
     let anchors: Vec<str> = []
@@ -113,19 +104,13 @@ pub fn Doc.parse(path: str, content: str) -> Doc {
     Doc { path: path.clone(), links: r.links, anchors }
 }
 
-/// Where a link goes.
 @derive(Eq, Show)
 pub enum Target {
-    /// Another site, or a mail address.
     Outside
-    /// A README that goes into a package has no files beside it.
     RelativeInReadme
-    /// `path` is from the root of the repository and keeps each `..`, because one behind a symbolic link goes up from the
-    /// target of that link. `written` is how the link names the file.
     File { path: str, written: str, anchor: str }
 }
 
-/// `repo` is `<owner>/<name>` on GitHub.
 pub fn target_of(source: str, target: str, repo: str) -> Target {
     let hash = target.find("#") ?? target.len()
     let (written, anchor) = (target[..hash].clone(), if hash < target.len() { target[hash + 1..].clone() } else { "" })
@@ -140,7 +125,6 @@ pub fn target_of(source: str, target: str, repo: str) -> Target {
     .File { path, written, anchor }
 }
 
-/// The paths that the documents link to, each one once. A link inside a document is none.
 pub fn linked_files(docs: Vec<Doc>, repo: str) -> Vec<str> {
     let seen: Set<str> = Set.new()
     for doc in docs {
@@ -149,8 +133,6 @@ pub fn linked_files(docs: Vec<Doc>, repo: str) -> Vec<str> {
     seen.items_view().to_vec()
 }
 
-/// `real` has the file behind each linked path, and no entry for a path that leads to nothing. `others` are the linked
-/// Markdown files that are not in `docs`.
 pub fn links(docs: Vec<Doc>, others: Vec<Doc>, real: Map<str, str>, repo: str) -> core.rules.Found {
     let anchors: Map<str, Vec<str>> = Map.new()
     for doc in docs { anchors.insert(doc.path.clone(), doc.anchors.clone()) }
@@ -175,7 +157,6 @@ pub fn links(docs: Vec<Doc>, others: Vec<Doc>, real: Map<str, str>, repo: str) -
     core.rules.Found { wrong, count }
 }
 
-/// The games keep their README in ASCII.
 pub fn ascii(readme: str) -> core.rules.Found {
     let wrong: Vec<str> = []
     let lines = readme.lines()
@@ -187,7 +168,6 @@ pub fn ascii(readme: str) -> core.rules.Found {
 
 const REPLACED: str = r"(?m)^(?:X86_FUNC|HLE_(?:STDCALL|FASTCALL|CDECL|WRAP))\((\w+)"
 
-/// The functions of the game that a source file replaces, each one once. `__imp__` names the original.
 pub fn replaced(source: str) -> Vec<str> fails { core.Problem } {
     let rule = regex.Matcher.compile(REPLACED, regex.CompileOptions {}) catch { regex.Refused { .. } => fail core.Problem { why: "the pattern of a replaced function does not compile" } }
     let out: Vec<str> = []
@@ -198,7 +178,6 @@ pub fn replaced(source: str) -> Vec<str> fails { core.Problem } {
     out
 }
 
-/// `listed` is the text of docs/deviations.md.
 pub fn deviations(sources: Vec<core.rules.Source>, listed: str) -> core.rules.Found fails { core.Problem } {
     let wrong: Vec<str> = []
     let count: u64 = 0
@@ -211,7 +190,6 @@ pub fn deviations(sources: Vec<core.rules.Source>, listed: str) -> core.rules.Fo
     core.rules.Found { wrong, count }
 }
 
-/// An address of another site, and the first link to it.
 pub struct Address { pub url: str, pub place: str }
 
 pub fn addresses(docs: Vec<Doc>) -> Vec<Address> {
@@ -227,14 +205,12 @@ pub fn addresses(docs: Vec<Doc>) -> Vec<Address> {
     out
 }
 
-/// What a site did with a request.
 @derive(Eq, Show)
 pub enum Answer { Status { code: u64 }, None { why: str } }
 
 const CURL_READ_NO_BODY: u64 = 63
 const CURL_TOO_MANY_REDIRECTS: u64 = 47
 
-/// Tells an answer of the site from a failed transport, by the exit code of `curl` and by the status that it prints.
 pub fn answer_of(exit: u64, status: str, stderr: str) -> Answer {
     let code = std.num.parse_u64(status.trim()) catch { std.Malformed { .. } | std.Overflow { .. } => 0 }
     if code != 0 && (exit == 0 || exit == CURL_READ_NO_BODY || exit == CURL_TOO_MANY_REDIRECTS) { return .Status(code) }
@@ -243,7 +219,6 @@ pub fn answer_of(exit: u64, status: str, stderr: str) -> Answer {
 
 pub struct Asked { pub address: Address, pub answer: Answer }
 
-/// 404 and 410 say that the page is gone. Another status can be the answer to a program, and not to a person.
 priv fn is_gone(code: u64) -> bool { code == 404 || code == 410 }
 
 pub fn external(asked: Vec<Asked>) -> core.rules.Found {
@@ -257,7 +232,6 @@ pub fn external(asked: Vec<Asked>) -> core.rules.Found {
     core.rules.Found { wrong, count: asked.len() }
 }
 
-/// What a person should look at, and what breaks no rule.
 pub fn notes(asked: Vec<Asked>) -> Vec<str> {
     let out: Vec<str> = []
     for one in asked { if one.answer is .Status(code) && code != 200 && !is_gone(code) { out.push("NOTE: ${one.address.place}: ${one.address.url} gives $code") } }

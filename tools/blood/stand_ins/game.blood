@@ -1,9 +1,6 @@
-/// The setup step of a game, without a game: `--prepare --game <disc> [--data <folder>]`. It writes what the setup of the
-/// runtime writes, and stays for a while in the step in which a test kills it.
 namespace stand_ins.game
 
 pub const NAME: str = "Urbz"
-/// A fault of the game, for a test that must find it.
 pub const FAULT: str = "STAND_IN_FAULT"
 pub const LOCK_WHILE_IT_STAYS: str = "STAND_IN_LOCK"
 const KILLED: str = "killed-once"
@@ -23,20 +20,15 @@ priv fn why_no_disc(disc: str) -> Option<str> needs { std.sys.Fs } fails { core.
     match name { "cut.iso" => .Some("This disc image is cut short."), "other.iso" => .Some("This disc is \"Another Game\"."), _ => .None }
 }
 
-/// The first folder that cannot be written.
 priv fn blocked(folders: Vec<str>) -> Option<str> needs { std.sys.Clock, std.sys.Fs } {
     for folder in folders {
-        // Two setups at once each have a probe of their own. It stays, because Windows can refuse to remove a new file.
         if (try host.files.write(std.path.join(folder, ".probe-${std.sys.Clock.now()}"), "a")) is .Err(_) { return .Some(folder.clone()) }
     }
     .None
 }
 
-/// `killed_in` is the case that kills the game in this step. The data folder has its name.
 priv struct Step { done: str, what: str, killed_in: str = "no case" }
 
-/// Prints a step, and stays in it when the test kills the game there. The mark for the next run is written before the line,
-/// because the kill can follow the line at once.
 priv fn step(s: Step, data: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
     let mark = std.path.join(data, KILLED)
     let stays = data.contains(s.killed_in) && !host.files.is_there(mark)?
@@ -45,8 +37,6 @@ priv fn step(s: Step, data: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdi
     if stays { std.sys.Clock.sleep(std.time.seconds(LONG_S)) }
 }
 
-/// Writes until the drive is full, when the test fills it: then the data folder is `data`, with the file of the test
-/// beside it.
 priv fn is_full(data: str) -> bool needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
     let filler = std.path.join(host.files.parent(data), "filler")
     let part: Vec<u8> = Vec.filled(65536, 1)
@@ -58,7 +48,6 @@ priv fn is_full(data: str) -> bool needs { std.sys.Clock, std.sys.Fs } fails { c
     false
 }
 
-/// A process that goes on after the game. It ends when the test has removed the data folder, however long that takes.
 priv fn stay_behind(data: str) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
     for _ in 0..LONG_S * 20 {
         if !host.files.is_there(data)? { return }
@@ -75,7 +64,6 @@ priv fn stay_behind_with_a_lock_until_the_end(data: str) -> u8 needs { std.os.Li
     0
 }
 
-/// The exit code of the setup, whose last line is on stdout.
 pub fn prepare() -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let words = std.os.args()
     let fault = std.sys.Env.var_non_empty(FAULT) ?? ""
@@ -100,7 +88,6 @@ pub fn prepare() -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.
     }
 }
 
-/// Where a setup writes.
 priv struct Place { data: str, build: str, work: str }
 
 priv fn built(fault: str, program: str, at: Place) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
@@ -110,7 +97,6 @@ priv fn built(fault: str, program: str, at: Place) -> u8 needs { std.sys.Clock, 
     let stamp = "$build/${NAME}_built.txt"
     let library = "$build/$NAME${match std.os.target() { .Windows => ".dll", .MacOs => ".dylib", _ => ".so" }}"
     let again = host.files.is_there(stamp)?
-    // Of two setups at once, either can be the first, so both say the same.
     if again && host.files.read_text(stamp)? == key { progress("1.000", if data.contains("two-at-once") { "Ready to play" } else { "Already built" })?; return 0 }
     host.files.remove_file(stamp)?
     host.files.remove_file(library)?

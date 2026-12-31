@@ -1,10 +1,8 @@
-/// A RecompLauncher with a test control and no window. It gives the answers of a list and writes down each request.
 namespace stand_ins.launcher
 
 pub const NAME: str = "recomplauncher"
 const TOKEN_VARIABLE: str = "RECOMPLAUNCHER_TEST_CONTROL"
 const PORT_VARIABLE: str = "RECOMPLAUNCHER_TEST_CONTROL_PORT"
-/// Where a stand-in finds its answers and writes the requests.
 const FOLDER_VARIABLE: str = "STAND_IN_FOLDER"
 const ANSWERS: str = "answers.json"
 const REQUESTS: str = "requests.txt"
@@ -31,7 +29,6 @@ pub struct Options {
 
 priv fn variable(name: str) -> str needs { std.sys.Env } { std.sys.Env.var_non_empty(name) ?? "" }
 
-/// The answer of a tool for its call number `count`.
 priv fn answer(all: std.json.Value, tool: str, count: u64) -> std.json.Value {
     let list = core.json.items(core.json.field(all, tool))
     if list.is_empty() { return core.json.object([("text", .Str(""))]) }
@@ -91,14 +88,12 @@ layer Server(folder: str, token: str): http.App needs { std.sys.Fs } {
     }
 }
 
-/// The variables that a launcher gets from `start`, without the ones of the computer.
 priv fn own_variables() -> str needs { std.sys.Env } {
     let shown: Vec<str> = []
     for name in VARIABLES { if variable(name) != variable("STAND_IN_$name") { shown.push("$name=${variable(name)}\n") } }
     std.text.join(shown, "")
 }
 
-/// The launcher itself. It ends by itself after two minutes, so that a broken test leaves nothing.
 pub fn serve() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Stdio } fails { core.Problem } {
     let folder = variable(FOLDER_VARIABLE)
     let answers = std.json.Value.parse(host.files.read_text(std.path.join(folder, ANSWERS))?) catch { _ => fail core.Problem { why: "the answers are no JSON" } }
@@ -125,7 +120,6 @@ priv fn free_port() -> u64 needs { std.sys.Net } fails { core.Problem } {
     } catch { std.sys.IoError { .. } => fail core.Problem { why: "no free port" } }
 }
 
-/// Runs the stand-in as `start` of the tool does, and waits until it serves.
 priv fn started(folder: str, scene: str, env: Vec<(str, str)>) -> std.sys.IoChild needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { core.Problem } {
     let port = free_port()?
     let all = env.clone()
@@ -148,7 +142,6 @@ priv fn until_it_serves(port: u64) needs { std.sys.Clock, std.sys.Net } fails { 
     fail core.Problem { why: "the stand-in does not serve" }
 }
 
-/// The time and the screen of each line in the log, which differ between two runs or say nothing to a reader.
 priv fn plain_log(text: str) -> str fails { core.Problem } {
     let out = ""
     for line in text.lines() {
@@ -165,12 +158,10 @@ priv fn is_time(word: str) -> bool { word.len() >= 20 && word.byte(4) == '-' && 
 
 priv fn without_times(text: str) -> str { std.text.join([ if is_time(word) { "T" } else { word.clone() } for word in text.split(" ") ], " ") }
 
-/// Each number of seconds, such as 0.3, as N.
 priv fn without_numbers(text: str) -> str {
     std.text.join([ if word.contains(".") && !word.ends_with(".") && (std.num.parse_f64(word) ?? -1.0) >= 0.0 { "N" } else { word.clone() } for word in text.split(" ") ], " ")
 }
 
-/// Prints a file of the folder and removes it, so that the comparison shows its text and not its hash.
 priv fn shown(path: str, title: str, folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
     if !host.files.is_there(path)? { return }
     let text = with_slashes(host.files.read_text(path)?).replace(folder, "{folder}")
@@ -193,7 +184,7 @@ pub fn run(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
     if options.twice { let _ = host.program.start(call)? }
     let exit = stand_ins.passed_on(call, { text => plain(text, folder, port) })?
     if options.not_running { own = session(folder)? }
-    if options.command.contains("stop") { until_it_is_gone(own)? }
+    if options.command.contains("stop") { until_nothing_serves((own ?? (0, 0)).0)? }
     show(folder, scene, folder)?
     host.files.remove(scene)?
     exit
@@ -201,7 +192,6 @@ pub fn run(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
 
 const VARIABLES: [str; 8] = ["HOME", "RL_API", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XBE_MUTE", "XBE_VIRTUAL_PAD"]
 
-/// Makes the stand-in ready, and gives the variables that it needs beside the ones of `start`.
 pub fn environment(scene: str, answers: str) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     host.files.write("$scene/$ANSWERS", answers)?
     host.files.write("$scene/$REQUESTS", "")?
@@ -211,11 +201,8 @@ pub fn environment(scene: str, answers: str) -> Vec<(str, str)> needs { std.sys.
     env
 }
 
-/// Starts the stand-in for a command that needs one, with its state in `<folder>/state`.
 pub fn run_beside(folder: str, scene: str, env: Vec<(str, str)>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { core.Problem } { host.program.leave(started(folder, scene, env)?) }
 
-/// Prints what the launcher got, stops it, and removes the files with its state. `root` stands as {folder} in the texts,
-/// and has the folder `home`.
 pub fn show(folder: str, scene: str, root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     if session(folder)? is .Some((port, pid)) {
         stand_ins.say("--- the launcher ${if serves(port) { "runs" } else { "has ended" }}\n")?
@@ -233,22 +220,19 @@ pub fn show(folder: str, scene: str, root: str) needs { std.sys.Env, std.sys.Fs,
 
 const LIBRARY: str = "com.recomplauncher.app/library.json"
 
-/// The text without the folder, the port and the number that this system has for a refused connection.
 priv fn plain(text: str, folder: str, port: str) -> str {
     let out = without_times(with_slashes(text)).replace(folder, "{folder}").replace("[Errno 61]", "[Errno {refused}]").replace("[Errno 111]", "[Errno {refused}]")
     if port == "0" { out } else { out.replace(port, "{port}") }
 }
 
-/// `stop` of the tool only asks the launcher to end.
-priv fn until_it_is_gone(own: Option<(u64, u64)>) needs { std.sys.Clock, std.sys.Net } fails { core.Problem } {
+pub fn until_nothing_serves(port: u64) needs { std.sys.Clock, std.sys.Net } fails { core.Problem } {
     for _ in 0..250 {
-        if !serves((own ?? (0, 0)).0) { return }
+        if !serves(port) { return }
         std.sys.Clock.sleep(std.time.millis(20))
     }
-    fail core.Problem { why: "the stand-in does not end" }
+    fail core.Problem { why: "a program still serves port $port" }
 }
 
-/// The port and the process that the command wrote down.
 priv fn session(folder: str) -> Option<(u64, u64)> needs { std.sys.Fs } fails { core.Problem } {
     let path = "$folder/state/rlctl.json"
     if !host.files.is_there(path)? { return .None }

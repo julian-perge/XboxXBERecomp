@@ -1,7 +1,5 @@
-/// Reads an Xbox disc image. It keeps no file of the disc in memory.
 namespace host.disc
 
-/// How far into an image the search goes when no known place has a volume.
 const SEARCH: u64 = 0x1A000000
 
 pub linear struct Disc { pub file: std.os.Fd, pub size: u64, pub volume: core.disc.Volume }
@@ -19,10 +17,8 @@ pub fn Disc.close(move d: Disc) needs { std.sys.Fs } {
     std.sys.Fs.close_quiet(move file)
 }
 
-/// The failure of a read has no path of its own.
 priv fn named(e: std.sys.IoError, path: str) -> core.Problem { host.files.problem(std.sys.IoError { kind: e.kind, path: path.clone() }) }
 
-/// Up to `size` bytes, fewer only at the end of the file.
 priv fn read(file: std.os.Fd, at: u64, size: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
     let out = std.bytes.Bytes.new()
     let parts = host.files.Parts.of(at, size)
@@ -30,7 +26,6 @@ priv fn read(file: std.os.Fd, at: u64, size: u64) -> Vec<u8> needs { std.sys.Fs 
     out.into_vec()
 }
 
-/// The volume of a game partition that starts at `base`.
 priv fn volume_at(file: std.os.Fd, base: u64) -> Option<core.disc.Volume> needs { std.sys.Fs } fails { core.Problem, std.sys.IoError } {
     let sector = read(file, base + core.disc.DESCRIPTOR * core.disc.SECTOR, core.disc.SECTOR)?
     if core.disc.is_descriptor(sector) { .Some(core.disc.Volume.of(base, sector)?) } else { .None }
@@ -39,7 +34,6 @@ priv fn volume_at(file: std.os.Fd, base: u64) -> Option<core.disc.Volume> needs 
 priv fn volume(file: std.os.Fd, size: u64, path: str) -> core.disc.Volume needs { std.sys.Fs } fails { core.Problem } {
     try {
         for base in core.disc.BASES { if volume_at(file, base)? is .Some(volume) { return volume } }
-        // The descriptor starts a sector, so only the starts of sectors count.
         let head = core.disc.DESCRIPTOR * core.disc.SECTOR
         let at: u64 = 0
         let parts = host.files.Parts.of(0, std.num.min(size, SEARCH))
@@ -59,7 +53,6 @@ priv fn volume(file: std.os.Fd, size: u64, path: str) -> core.disc.Volume needs 
     fail core.Problem { why: "$path: no XDVDFS volume descriptor found (magic ${core.disc.MAGIC} absent at sector ${core.disc.DESCRIPTOR} of every candidate partition base)" }
 }
 
-/// The entries of one folder.
 priv fn folder(d: Disc, at: core.disc.Table, path: str) -> Vec<core.disc.Entry> needs { std.sys.Fs } fails { core.Problem } {
     if at.size == 0 { return [] }
     let start = d.volume.base + at.sector * core.disc.SECTOR
@@ -69,10 +62,8 @@ priv fn folder(d: Disc, at: core.disc.Table, path: str) -> Vec<core.disc.Entry> 
     core.disc.entries(table, at.sector, path)?
 }
 
-/// A folder that is still to read, with the tables of the folders above it.
 priv struct Todo { at: core.disc.Table, path: str, above: Vec<core.disc.Table> }
 
-/// All files of the disc, sorted by path without a look at the case of letters.
 pub fn Disc.files(d: Disc) -> Vec<core.disc.Entry> needs { std.sys.Fs } fails { core.Problem } {
     let out: Vec<core.disc.Entry> = []
     let todo: Vec<Todo> = [Todo { at: d.volume.root, path: "", above: [] }]
@@ -88,7 +79,6 @@ pub fn Disc.files(d: Disc) -> Vec<core.disc.Entry> needs { std.sys.Fs } fails { 
     out
 }
 
-/// Writes one file of the disc over what is at `to`, and gives its size.
 pub fn Disc.copy_out(d: Disc, entry: core.disc.Entry, to: str) -> u64 needs { std.sys.Fs } fails { core.Problem } {
     let start = d.volume.base + entry.at.sector * core.disc.SECTOR
     let size = entry.at.size
