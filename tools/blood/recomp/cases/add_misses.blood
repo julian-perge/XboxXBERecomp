@@ -56,7 +56,9 @@ const KEEPS_LINE_ENDS: str = "the old tool wrote each line end anew, and the new
 const OTHER_LETTERS: str = "the reader of the XBE takes each letter in the name of a section"
 const NO_BROKEN_CONFIG: str = "the old tool wrote a config that is no TOML any more"
 
-priv fn with_ascii_section_names() -> Vec<u8> { mapped([(0x610, b"plain\0"), (SECTIONS + 0xA8 + 20, u32s([core.xbe_write.BASE + 0x610]))]) }
+priv fn with_ascii_section_names() -> Vec<u8> { with_ascii_section_names_and_code_at(0x11000) }
+
+priv fn with_ascii_section_names_and_code_at(code: u64) -> Vec<u8> { mapped([(0x610, b"plain\0"), (SECTIONS + 0xA8 + 20, u32s([core.xbe_write.BASE + 0x610])), (SECTIONS + 4, u32s([code]))]) }
 
 priv fn miss_files(config: str, misses: str) -> Vec<core.compare.File> {
     let files = xbe(with_ascii_section_names())
@@ -106,6 +108,7 @@ pub fn add_misses() -> core.compare.Tool {
             ..miss_case("stand_in_of_the_template", [file("logs/icall-misses.txt", one)], [THE_CONFIG, MISSES]),
         },
         core.compare.Case { timed: true, ..misses_in("comments_in_the_table", "$MISS_XBE$MISS_TABLE", MISS_LIST, []) },
+        misses_in("a_config_that_includes_itself", "includes = [\"game.toml\"]\n$MISS_XBE[functions]\n", one, []),
         misses_in("a_second_run", "$MISS_XBE\n[functions]\n$row", one, []),
         misses_in("nothing_in_code", "$MISS_XBE\n[functions]\n", "0x13000 0x4\n", []),
         misses_in("an_empty_list", "$MISS_XBE\n[functions]\n", "", []),
@@ -147,6 +150,16 @@ pub fn add_misses() -> core.compare.Tool {
         core.compare.Case { wanted: says("{traceback} FileNotFoundError: [Errno 2] No such file or directory: '{game}/logs/icall-misses.txt'\n", "{game}/logs/icall-misses.txt: no such file or folder", FILE_SENTENCE), ..miss_case("no_list", pe_files(with_ascii_section_names(), "$MISS_XBE[functions]\n"), [THE_CONFIG, MISSES]) },
         core.compare.Case { wanted: says("{traceback} FileNotFoundError: [Errno 2] No such file or directory: '{game}/config/game.toml'\n", "{game}/config/game.toml: no such file or folder", FILE_SENTENCE), ..miss_case("no_config", [], [THE_CONFIG, MISSES]) },
         core.compare.Case { wanted: says("{traceback} FileNotFoundError: [Errno 2] No such file or directory: '{game}/assets/default.xbe'\n", "{game}/assets/default.xbe: no such file or folder", FILE_SENTENCE), ..miss_case("no_xbe", [file("config/game.toml", MISS_XBE), file("logs/icall-misses.txt", one)], [THE_CONFIG, MISSES]) },
+        core.compare.Case {
+            systems: [.MacOs, .Linux], texts: ["real/config/game.toml"],
+            ..miss_case("a_link_to_the_config_of_another_game", [
+                symbolic_link("config/game.toml", "../real/config/game.toml"),
+                core.compare.File { path: "assets/default.xbe", content: .Bytes(with_ascii_section_names_and_code_at(0x15000)) },
+                file("real/config/game.toml", "$MISS_XBE[functions]\n"),
+                core.compare.File { path: "real/assets/default.xbe", content: .Bytes(with_ascii_section_names()) },
+                file("logs/icall-misses.txt", one),
+            ], [THE_CONFIG, MISSES]),
+        },
         core.compare.Case { start_in: .Game, ..miss_case("in_the_game_folder", miss_files("$MISS_XBE[functions]\n", one), ["config/game.toml", "logs/icall-misses.txt"]) },
         core.compare.Case { wanted: [differs(.Stdout, OLD_MISS_HELP, NEW_MISS_HELP, OTHER_PARSER)], ..miss_case("help", [], ["--help"]) },
         core.compare.Case {

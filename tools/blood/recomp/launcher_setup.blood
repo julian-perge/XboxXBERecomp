@@ -25,6 +25,7 @@ const WATCHER: str = "read line; kill -KILL 0"
 const DATA_VARIABLE: str = "RECOMPLAUNCHER_DATA"
 const LEFT_AFTER_MS: u64 = 2000
 const LIMIT_S: u64 = 600
+const ROOM_LIMIT_S: u64 = 10
 const SECOND: u64 = 1000000000
 const MIB: u64 = 1048576
 const LARGEST_CUT: u64 = 3221225472
@@ -155,6 +156,7 @@ priv struct Bench {
     at_the_end: Option<Vec<u64>> = .None
     compared: u64 = 0
     faults: Vec<str> = []
+    open: str = ""
     set_up: Option<str> = .None
 }
 
@@ -319,8 +321,22 @@ priv fn Bench.on_drive(mut b: Bench, drive: str) needs { std.sys.Clock, std.sys.
     b.report("full drive", done, 5)?
     b.check(host.files.is_there(filler)?, "full drive: the setup ended before the drive was filled")
     host.files.remove_file(filler)?
-    let _ = b.run("run with room again", b.disc, data, 0)?
+    match why_no_room(drive)? {
+        .None => { let _ = b.run("run with room again", b.disc, data, 0)? }
+        .Some(why) => b.open = "the drive took no byte within $ROOM_LIMIT_S s after the file that filled it was deleted, so the run with room again did not start: $why",
+    }
     host.files.remove(data)?
+}
+
+priv fn why_no_room(drive: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    let (one_byte, began) = ("$drive/room", std.sys.Clock.now())
+    loop {
+        let wrote = try host.files.write(one_byte, "a")
+        host.files.remove_file(one_byte)?
+        let .Err(core.Problem { why }) = wrote else { return .None }
+        if std.sys.Clock.now() - began > ROOM_LIMIT_S * SECOND { return .Some(why.clone()) }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
 }
 
 priv fn Bench.full_drive(mut b: Bench) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
@@ -359,6 +375,7 @@ priv fn Bench.case(mut b: Bench, name: str) needs { std.sys.Clock, std.sys.Env, 
 priv fn Bench.verdict(mut b: Bench, name: str) -> core.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     b.compared = 0
     b.faults = []
+    b.open = ""
     try {
         let at_the_end = std.mem.replace(mut b.at_the_end, .None)
         b.before = match at_the_end { .Some(pids) => pids.clone(), .None => processes(b.work)?.keys() }
@@ -367,7 +384,7 @@ priv fn Bench.verdict(mut b: Bench, name: str) -> core.Verdict needs { std.sys.C
         b.at_the_end = .Some(pids)
         b.check(left.is_empty(), "still running: $left")
     } catch { core.Problem { why } => b.check(false, why) }
-    if b.faults.is_empty() { .passed(b.compared) } else { .Fail(std.text.join(b.faults, "; ")) }
+    if !b.faults.is_empty() { .Fail(std.text.join(b.faults, "; ")) } else if !b.open.is_empty() { .CouldNotJudge(b.open.clone()) } else { .passed(b.compared) }
 }
 
 priv fn new_folder(work: Option<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { core.Problem } {

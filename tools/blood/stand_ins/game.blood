@@ -3,6 +3,7 @@ namespace stand_ins.game
 pub const NAME: str = "Urbz"
 pub const FAULT: str = "STAND_IN_FAULT"
 pub const LOCK_WHILE_IT_STAYS: str = "STAND_IN_LOCK"
+pub const FILLER: str = "filler"
 const KILLED: str = "killed-once"
 const LONG_S: i64 = 60
 
@@ -27,6 +28,18 @@ priv fn blocked(folders: Vec<str>) -> Option<str> needs { std.sys.Clock, std.sys
     .None
 }
 
+const NO_SPACE_LEFT: i32 = 28
+
+priv fn wait_until_a_deleted_file_gives_its_space_back(folder: str) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    let probe = std.path.join(folder, ".space-${std.sys.Clock.now()}")
+    for _ in 0..LONG_S * 20 {
+        let wrote = try std.sys.write_text(probe, "a")
+        host.files.remove_file(probe)?
+        if !(wrote is .Err(std.sys.IoError { kind: .Other { code }, .. }) && code == NO_SPACE_LEFT) { return }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+}
+
 priv struct Step { done: str, what: str, killed_in: str = "no case" }
 
 priv fn step(s: Step, data: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
@@ -38,7 +51,7 @@ priv fn step(s: Step, data: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdi
 }
 
 priv fn is_full(data: str) -> bool needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
-    let filler = std.path.join(host.files.parent(data), "filler")
+    let filler = std.path.join(host.files.parent(data), FILLER)
     let part: Vec<u8> = Vec.filled(65536, 1)
     let rounds: u64 = if data.replace("\\", "/").ends_with("/data") { 200 } else { 0 }
     for _ in 0..rounds {
@@ -81,6 +94,7 @@ pub fn prepare() -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.
         .None => Place { data: own.clone(), build: own.clone(), work: "$own/compiler/work" },
     }
     if given.is_some() {
+        if fault != "needs-room-at-once" { wait_until_a_deleted_file_gives_its_space_back(at.data)? }
         if blocked([at.data.clone(), at.build.clone(), at.work.clone(), "${at.data}/logs"]) is .Some(folder) { stand_ins.say("The game cannot write to its folder: $folder\n")?; return 6 }
     }
     try { std.sys.Fs.with_lock("${at.data}/lock", .Exclusive) { built(fault, program, at)? }? } catch {

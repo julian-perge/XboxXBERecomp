@@ -1,0 +1,93 @@
+namespace core.old_captures
+
+const PAGE_BOX: values.Box = values.Box { x: 0, y: 440, width: 40, height: 40 }
+const NAME_BOX: values.Box = values.Box { x: 100, y: 440, width: 40, height: 40 }
+const YES_BOX: values.Box = values.Box { x: 200, y: 440, width: 40, height: 40 }
+const IN_A_CUTSCENE: u64 = 9
+
+struct Frame { at: f64, draws: u64, shows: u64 }
+
+layer Captures(move frames: Vec<Frame>): core.evidence.Evidence {
+    fn names() -> Vec<str> { [] }
+    fn text(file: str) -> str fails { core.evidence.Absent } {
+        for frame in frames { if file == "${folder_of(frame)}/frame.txt" { return std.text.repeat("1 draw a\n", frame.draws) } }
+        fail core.evidence.Absent { field: file.clone() }
+    }
+    fn picture(file: str) -> image.Image fails { core.evidence.Absent } {
+        for frame in frames { if file == "${folder_of(frame)}/final.bmp" { return drawn(frame.shows) } }
+        fail core.evidence.Absent { field: file.clone() }
+    }
+}
+
+priv fn folder_of(frame: Frame) -> str { "cap/${values.number_text(frame.at)}" }
+
+priv fn drawn(shows: u64) -> image.Image {
+    let pixels: Vec<u8> = Vec.filled(64 * 48 * 4, if shows == IN_A_CUTSCENE { 0 } else { 100 })
+    let boxes: Vec<(u64, values.Box)> = [(1, PAGE_BOX.clone()), (2, NAME_BOX.clone()), (3, YES_BOX.clone())]
+    for (number, box) in boxes {
+        if number != shows { continue }
+        for y in 44..48 { for x in 0..4 { pixels[4 * (y * 64 + box.x.to_u64() / 10 + x)] = 200 } }
+    }
+    image.Image { w: 64, h: 48, pixels }
+}
+
+priv fn frame(at: f64, draws: u64, shows: u64) -> Frame { Frame { at, draws, shows } }
+
+priv fn control(box: values.Box) -> values.Control { values.Control { name: "a", box } }
+
+priv fn choice(box: values.Box) -> values.Choice { values.Choice { control: control(box), button: .Down, presses: 3 } }
+
+priv fn limit(value: f64, direction: values.Direction) -> values.Limit { values.Limit { value, direction, accepted: .NotAccepted, limits: "a" } }
+
+priv fn page(left_when: values.Sight) -> values.Page { values.Page { name: "a", leave_by: choice(PAGE_BOX), button: .A, left_when: left_when.clone(), tries: .Times(3) } }
+
+priv fn wanted_walks() -> Vec<values.Walk> {
+    let still = values.Still { captures: 3, draws: limit(700.0, .AtLeast), spread: limit(0.02, .AtMost), bars: values.Bars { from_line: 30, to_line: 95, lit: limit(0.05, .Below) } }
+    [
+        values.Walk { name: "pages", steps: [.LeavePage(page(.Draws { limit: limit(450.0, .Below), within: values.Seconds { count: 8.0 } })), .LeavePage(page(.Chosen { control: control(NAME_BOX), captures: 2 }))] },
+        values.Walk { name: "names", steps: [.Choose(choice(NAME_BOX)), .Answer { button: .A, until: control(YES_BOX), still_there: [], times: 6 }] },
+        values.Walk { name: "city", steps: [.StandStill { button: .A, still, limit: values.Seconds { count: 120.0 } }] },
+    ]
+}
+
+priv fn good_run() -> Vec<Frame> {
+    [
+        frame(1.0, 585, 1), frame(10.0, 585, 0), frame(12.0, 585, 1), frame(13.0, 585, 1), frame(14.0, 400, 0), frame(20.0, 400, 1), frame(21.0, 400, 0), frame(22.0, 300, 2), frame(30.0, 300, 3),
+        frame(40.0, 900, IN_A_CUTSCENE), frame(41.0, 900, IN_A_CUTSCENE), frame(42.0, 900, IN_A_CUTSCENE), frame(43.0, 700, 0), frame(44.0, 800, 0), frame(45.0, 801, 0), frame(46.0, 816, 0),
+    ]
+}
+
+priv fn found(frames: Vec<Frame>) -> Vec<str> {
+    let shots = [Shot { at: one.at, folder: folder_of(one) } for one in frames]
+    let ends = provide { Captures(frames.clone()) } { walks(wanted_walks(), shots, 5.0) }
+    ["${end.name} ${end.steps} ${end.missed.is_none()}" for end in ends]
+}
+
+priv fn without(from_at: f64, to_at: f64) -> Vec<Frame> { [one.clone() for one in good_run() if one.at < from_at || one.at > to_at] }
+
+priv fn changed(at: f64, draws: u64, shows: u64) -> Vec<Frame> { [if one.at == at { frame(at, draws, shows) } else { one.clone() } for one in good_run()] }
+
+test "the captures show that each page was left, each name was given and the city stands" {
+    assert found(good_run()) == ["pages 2 true", "names 2 true", "city 1 true"]
+}
+
+test "a walk that the captures do not show has no end, and neither has one behind it" {
+    assert found(without(12.0, 13.0)).is_empty() && found(without(22.0, 22.0)).is_empty()
+    assert found(without(30.0, 30.0)) == ["pages 2 true"]
+    assert found(without(46.0, 46.0)) == ["pages 2 true", "names 2 true"]
+}
+
+test "a page that was left too late is not shown as left" {
+    let late = without(14.0, 14.0)
+    late.insert(3, frame(21.5, 400, 0)) catch { NotFound { .. } => { assert false } }
+    assert found(late).is_empty()
+}
+
+test "a city that changes, has too few draws or shows a cutscene does not stand" {
+    for run in [changed(45.0, 900, 0), changed(45.0, 699, 0), changed(46.0, 816, IN_A_CUTSCENE)] { assert found(run) == ["pages 2 true", "names 2 true"] }
+}
+
+test "a capture belongs to its line of the log" {
+    let log = core.log.lines("[ 1.5] vulkan: frame captured to C:\\a\\cap\\001\n[ 2.5] vulkan: frame captured to /a/cap/003\nvulkan: frame captured to /a/cap/002\n[ 3.0] a")
+    assert ["${shot.at} ${shot.folder}" for shot in shots(["stage/cap/001", "stage/cap/002"], log)] == ["1.5 stage/cap/001"]
+}

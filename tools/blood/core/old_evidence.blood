@@ -8,29 +8,21 @@ pub fn record(game: values.Game, mode: values.Mode) -> core.record.Record needs 
     let used: Vec<str> = []
     for i in 0..found.len() {
         if i == 0 {
-            let .Some(named) = system_of(core.log.lines(read(found[0].log)?)) else { fail core.Problem { why: "${found[0].log} has no line `OS: ...`, so it does not name its system" } }
+            let .Some(named) = core.log.system(core.log.lines(read(found[0].log)?)) else { fail core.Problem { why: "${found[0].log} has no line `OS: ...`, so it does not name its system" } }
             system = named
         }
         used.push(found[i].log.clone())
-        if found[i].calls is .Some(file) { used.push(file.clone()) }
+        for one in [found[i].calls.clone(), found[i].cursor.clone()] { if one is .Some(file) { used.push(file.clone()) } }
     }
     let visit = visit_of(game, mode, system)
     core.record.Record {
         version: core.record.VERSION, writer: .OldTool(used), mode, system, game: game.program.clone(), options: [], made: .None, build: .None,
-        starts: [start(one, found, names, visit)? for one in found],
+        starts: [start(one, found, names, visit, game.program)? for one in found],
     }
 }
 
 priv fn read(file: str) -> str needs { core.evidence.Evidence } fails { core.Problem } {
     core.evidence.Evidence.text(file) catch { core.evidence.Absent { field } => fail core.Problem { why: "$field cannot be read" } }
-}
-
-pub fn system_of(log: [core.log.Line]) -> Option<values.System> {
-    for line in log {
-        if !line.text.starts_with("OS: ") { continue }
-        return .Some(if line.text.starts_with("OS: macOS") { .Macos } else if line.text.starts_with("OS: Windows") { .Windows } else { .Linux })
-    }
-    .None
 }
 
 priv fn visit_of(game: values.Game, mode: values.Mode, system: values.System) -> Option<values.Visit> {
@@ -40,7 +32,7 @@ priv fn visit_of(game: values.Game, mode: values.Mode, system: values.System) ->
     .None
 }
 
-priv struct Files { name: str, log: str, calls: Option<str> }
+priv struct Files { name: str, log: str, calls: Option<str>, cursor: Option<str> = .None }
 
 priv fn file_name(path: str) -> str {
     let at = std.text.rfind(path, "/") catch { NotFound { .. } => return path.clone() }
@@ -78,6 +70,7 @@ priv fn starts_in(names: Vec<str>, mode: values.Mode) -> Vec<Files> {
             name: if ending.is_empty() || endings.len() == 1 { values.FIRST_START.clone() } else { ending[1..].clone() }
             log: file_named(names, "${mode.name()}$ending.log") ?? ""
             calls: if calls.is_some() { calls } else { file_named(names, "${mode.name()}$ending-walk.log") }
+            cursor: file_named(names, "${mode.name()}$ending-cursor.log")
         })
     }
     if out.is_empty() && mode != .Build && file_named(names, "run.log") is .Some(log) {
@@ -86,26 +79,66 @@ priv fn starts_in(names: Vec<str>, mode: values.Mode) -> Vec<Files> {
     out
 }
 
-priv fn start(files: Files, all: Vec<Files>, names: Vec<str>, visit: Option<values.Visit>) -> core.record.Start needs { core.evidence.Evidence } fails { core.Problem } {
+priv fn start(files: Files, all: Vec<Files>, names: Vec<str>, visit: Option<values.Visit>, program: str) -> core.record.Start needs { core.evidence.Evidence } fails { core.Problem } {
     let log = core.log.lines(read(files.log)?)
+    let of_the_cursor: Vec<core.record.Call> = if files.cursor is .Some(file) { calls(read(file)?) } else { [] }
     let calls: Option<Vec<core.record.Call>> = if files.calls is .Some(file) { .Some(calls(read(file)?)) } else { .None }
     let acts: Vec<values.Act> = if visit is .Some(one) { one.acts.clone() } else { [] }
     let followed = follow_acts(calls ?? [], acts)
-    let marks = marks(calls ?? [], [walk.clone() for walk in walks_of(acts)], log)
+    let marks = marks(calls ?? [], core.criteria.walks(acts), log)
+    let ends = followed.ends.clone()
+    ends.append_move(walks_in_captures(calls ?? [], followed, acts, names, log))
     core.record.Start {
         name: files.name.clone()
         renderer: renderer(calls ?? [], log)
         log: .Some(files.log.clone())
+        stage: stage(log, names, program)
         marks: if marks.is_empty() { .None } else { .Some(marks) }
-        walks: if followed.ends.is_empty() { .None } else { .Some(followed.ends) }
+        walks: if ends.is_empty() { .None } else { .Some(ends) }
         states: if followed.states.is_empty() { .None } else { .Some(followed.states) }
         pictures: pictures(files, all, names, acts, log)
         panel: panel(log, calls ?? [])
+        cursor: cursor(log, of_the_cursor)
         stopped: stopped(log)
         speed: speed(log, calls ?? [], acts, names)
         calls
         ..core.record.Start.with_nothing(files.name)
     }
+}
+
+const GAME_FILES: str = "Path: "
+
+priv fn stage(log: [core.log.Line], names: Vec<str>, program: str) -> Option<core.record.Staged> {
+    let libraries: Vec<str> = ["$program.so", "$program.dylib", "$program.dll"]
+    let kept = [path.clone() for path in names if is_staged(path) && libraries.contains(file_name(path))]
+    for line in log {
+        if line.text.starts_with(GAME_FILES) { return .Some(core.record.Staged { folder: line.text[GAME_FILES.len()..].trim(), has_library: if kept.is_empty() { .None } else { .Some(true) } }) }
+    }
+    .None
+}
+
+priv fn walks_in_captures(calls: Vec<core.record.Call>, followed: Followed, acts: Vec<values.Act>, names: Vec<str>, log: [core.log.Line]) -> Vec<core.record.WalkEnd> needs { core.evidence.Evidence } {
+    let .Some(ahead) = core.frames.ahead(calls) else { return [] }
+    for end in followed.ends { if end.missed.is_some() { return [] } }
+    let last = calls[calls.len() - 1].clone()
+    let wanted = [walk.clone() for walk in core.criteria.walks(acts) if !can_follow(walk)]
+    core.old_captures.walks(wanted, core.old_captures.shots(finished(names), log), last.at + last.took + ahead.at_least)
+}
+
+priv fn cursor(log: [core.log.Line], calls: Vec<core.record.Call>) -> Option<Vec<core.record.CursorSeen>> {
+    let ahead = core.frames.ahead(calls)?
+    let commands: Vec<(str, f64)> = []
+    for line in log { if line.text.starts_with(PANEL) && line.at is .Some(at) { commands.push((line.text[PANEL.len()..].clone(), at)) } }
+    let out: Vec<core.record.CursorSeen> = []
+    for i in 0..commands.len() {
+        let (command, at) = commands[i]
+        let before = if i + 1 < commands.len() { commands[i + 1].1 } else { std.f64.INFINITY }
+        let answers = [call.clone() for call in calls if call.is_answer && call.words == ["status"] && call.at + ahead.at_least >= at && call.at + ahead.at_most < before]
+        if answers.is_empty() { continue }
+        let last = answers[answers.len() - 1].clone()
+        out.push(core.record.CursorSeen { command: command.clone(), shown: (try std.json.Cursor.new(last.reply).opt_bool("cursor")).ok()?, after: last.at + last.took + ahead.at_most - at })
+    }
+    if out.is_empty() { .None } else { .Some(out) }
 }
 
 pub fn calls(walk_log: str) -> Vec<core.record.Call> {
@@ -135,15 +168,6 @@ priv fn call(line: str, reply: str) -> Option<core.record.Call> {
     })
 }
 
-priv fn walks_of(acts: Vec<values.Act>) -> Vec<values.Walk> {
-    let out: Vec<values.Walk> = []
-    for act in acts {
-        if act is .Walk(walk) { out.push(walk.clone()) }
-        if act is .Measure(speed) && speed.trip is .Some(trip) { out.push(trip.walk.clone()); out.push(trip.destination.clone()) }
-    }
-    out
-}
-
 pub fn marks(calls: Vec<core.record.Call>, walks: Vec<values.Walk>, log: [core.log.Line]) -> Vec<core.record.Mark> {
     let .Some(ahead) = core.frames.ahead(calls) else { return [] }
     let f = Follower { calls: calls.clone() }
@@ -171,7 +195,7 @@ priv fn follow_acts(calls: Vec<core.record.Call>, acts: Vec<values.Act>) -> Foll
             out.states.push(core.record.StateSeen { name: name.clone(), state: state.clone(), holds: matched(call) })
             f.take(call)
         }
-        for walk in walks_of([act.clone()]) {
+        for walk in core.criteria.walks([act.clone()]) {
             let .Some(end) = f.follow(walk) else { continue }
             out.ends.push(end.clone())
             if end.missed.is_some() { return out }
@@ -406,18 +430,14 @@ priv fn source_of(name: str, acts: Vec<values.Act>) -> core.record.Source {
     if name.starts_with("display/") { .Present } else { .Capture }
 }
 
-const FINISHED: str = "final.bmp"
-const CAPTURED: str = ": frame captured to "
+const FINISHED: str = core.old_captures.FINISHED
+
+priv fn finished(names: Vec<str>) -> Vec<str> { [path[..path.len() - FINISHED.len() - 1].clone() for path in names if file_name(path) == FINISHED] }
 
 priv fn last_finished_but_one(names: Vec<str>, log: [core.log.Line]) -> Option<str> {
-    let finished = [path[..path.len() - FINISHED.len() - 1].clone() for path in names if file_name(path) == FINISHED]
+    let finished = finished(names)
     finished.sort()
-    let in_time: Vec<str> = []
-    for line in log {
-        let at = std.text.find(line.text, CAPTURED) catch { NotFound { .. } => continue }
-        let taken = file_name(line.text[at + CAPTURED.len()..].clone().replace("\\", "/"))
-        for folder in finished { if file_name(folder) == taken { in_time.push(folder.clone()) } }
-    }
+    let in_time = [shot.folder.clone() for shot in core.old_captures.shots(finished, log)]
     for folder in finished { if !in_time.contains(folder) { in_time.push(folder.clone()) } }
     if in_time.len() < 2 { .None } else { .Some(in_time[in_time.len() - 2].clone()) }
 }

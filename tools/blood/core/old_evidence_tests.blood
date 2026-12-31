@@ -174,7 +174,7 @@ test "a folder without the log of its mode, or a log without its system, is refu
 
 test "the system stands in the log" {
     let cases: Vec<(str, Option<values.System>)> = [("OS: macOS 26.1 (kernel 25.1.0 arm64)", .Some(.Macos)), ("OS: Windows 11 Pro 25H2", .Some(.Windows)), ("OS: Ubuntu 26.04 LTS", .Some(.Linux)), ("CPU: OS: Windows", .None)]
-    for (line, want) in cases { assert system_of(core.log.lines("[ 0.0] a\n[ 0.1] $line")) == want }
+    for (line, want) in cases { assert core.log.system(core.log.lines("[ 0.0] a\n[ 0.1] $line")) == want }
 }
 
 priv fn number(base: u64) -> values.GuestNumber { values.GuestNumber { kind: .U16, base } }
@@ -251,6 +251,26 @@ test "the panel answered within the gap between two calls, and without a call af
     let before = "$STATUS${entry("2.00", "wait --until title --frames 1", NO)}"
     assert panel(log, calls("$before${entry("6.00", "status", "{}")}")) is .Some(got) && got.len() == 1 && got[0].commands == ["open", "fps_cap=60", "close"] && got[0].answered_after is .Some(after) && std.text.fmt_f64_fixed(after, 2) == "2.95"
     assert panel(log, calls(before)).is_none() && panel([], calls(before)).is_none()
+}
+
+priv fn cursor_status(at: str, uptime: str, cursor: str) -> str { entry(at, "status", "{\"uptime_s\": $uptime$cursor}") }
+
+test "each look at the cursor belongs to the panel command before it" {
+    let log = core.log.lines("[ 50.0] overlay: panel command open\n[ 60.0] overlay: panel command close\n[ 61.0] overlay: panel command open\n[ 62.0] overlay: panel command close\n[ 63.0] overlay: panel command quit\n")
+    let statuses = [
+        cursor_status("0.20", "60.3", ", \"cursor\": true"), cursor_status("0.50", "60.6", ", \"cursor\": false"), cursor_status("1.20", "61.3", ", \"cursor\": true"), cursor_status("2.30", "62.4", ""),
+    ]
+    let .Some(got) = cursor(log, calls(std.text.join(statuses.to_vec(), ""))) else { assert false; return }
+    assert ["${one.command} ${std.text.fmt_f64_fixed(one.after, 2)}" for one in got] == ["close 0.70", "open 0.40", "close 0.50"]
+    assert [one.shown for one in got] == [.Some(false), .Some(true), .None]
+    assert cursor(log, []).is_none() && cursor(core.log.lines(""), calls(statuses[0])).is_none()
+}
+
+test "the stage is the folder of the log, and only a kept library proves that it was there" {
+    let log = core.log.lines("[ 0.1] Game (default.xbe)\n[ 0.1] Path: /a/out/check/scene\n")
+    assert stage(log, ["stage/run.log", "program/Game.so"], "Game") == .Some(core.record.Staged { folder: "/a/out/check/scene", has_library: .None })
+    assert stage(log, ["stage/Game.so"], "Game") == .Some(core.record.Staged { folder: "/a/out/check/scene", has_library: .Some(true) })
+    assert stage(core.log.lines("[ 0.1] a"), ["stage/Game.so"], "Game").is_none()
 }
 
 test "an exit code stands in the log, and a crash leaves none" {
