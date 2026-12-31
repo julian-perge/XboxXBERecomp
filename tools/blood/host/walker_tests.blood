@@ -1,0 +1,36 @@
+namespace host.walker
+
+const FILE: str = "/out/check/walks.txt"
+
+priv fn round(count: f64) -> Round { Round.of(.Some(values.Limit { value: count, direction: .AtMost, accepted: .NotAccepted, limits: "the walks of a round" }), FILE) }
+
+priv fn refusal(round: Round, walk: str) -> str needs { std.sys.Fs } { match (try round.add(walk)) { .Ok(_) => "", .Err(problem) => problem.why.clone() } }
+
+test "a walk over the number of the values is refused before it begins, also by the next check of the round" {
+    provide { std.sys.MemFs } {
+        assert round(2.0).walks()?.is_empty()
+        round(2.0).add("new_family")?
+        round(2.0).add("saved_family")?
+        assert refusal(round(2.0), "new_family") == "the walk new_family is number 3 of this round, and a round has at most 2 (before it: new_family, saved_family)"
+        assert round(2.0).walks()? == ["new_family", "saved_family"]
+    }
+}
+
+test "a system without a number counts its walks and refuses none" {
+    provide { std.sys.MemFs } {
+        for _ in 0..3 { Round.of(.None, FILE).add("room")? }
+        assert Round.of(.None, FILE).walks()? == ["room", "room", "room"]
+    }
+}
+
+test "a call has the words of the bridge, with the state of the file or the test of the memory" {
+    provide { std.sys.MemFs } {
+        host.files.write("/states.toml", "[title]\ntype = \"u8\"\naddress = 0x12100\nvalue = 1\n")?
+        let time = values.Frames { count: 8 }
+        assert words_of(.Press { button: .Some(.Start), time, until: .Some("title") }, "/states.toml")? == ["press", "start", "8", "until", "u8@0x00012100==1"]
+        assert words_of(.Press { button: .None, time, until: .None }, "/states.toml")? == ["press", "none", "8"]
+        assert words_of(.Wait { until: "u16@[0x3dce94]+0x420==6", time }, "/no.toml")? == ["wait", "8", "until", "u16@[0x3dce94]+0x420==6"]
+        assert words_of(.Status, "/no.toml")? == ["status"]
+        assert (try words_of(.Wait { until: "menu", time }, "/states.toml")) is .Err(refusal) && refusal.why.contains("no state menu")
+    }
+}

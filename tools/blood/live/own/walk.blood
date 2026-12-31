@@ -1,0 +1,155 @@
+namespace live.own.walk
+
+const FRAMES_THAT_UB_104_WAITED: u64 = 600
+const A_DEAD_GAME_IS_SEEN_WITHIN_S: f64 = 2.0
+const READY: str = "log audio: XBE_MUTE is set"
+const STATES: [str; 7] = ["title", "main_menu", "new_game", "confirm_new_game", "select_urb", "style_list", "cas_room"]
+const STATES_THAT_HOLD: str = "poke 12100 01"
+const LOADING_IS_SHOWN: str = "poke 12110 01"
+const LOADING_IS_GONE: str = "poke 12110 00"
+
+priv struct Case {
+    name: str
+    script: Vec<str>
+    walks: Vec<str>
+    options: Vec<str> = []
+    wanted: Wanted
+}
+
+priv enum Wanted { PassesThoughItIsFast, IsDead { why: str }, HasNoBridge, IsOneWalkTooMany, PassesItsMenus }
+
+priv struct Said { exit: u64, lines: Vec<str>, start: core.record.Start }
+
+priv fn cases() -> Vec<Case> {
+    [
+        Case { name: "a fast game", script: ["frame us 417", STATES_THAT_HOLD, LOADING_IS_SHOWN, READY, "sleep 5000", LOADING_IS_GONE], walks: ["room"], wanted: .PassesThoughItIsFast },
+        Case { name: "a game that ends", script: [READY, "sleep 500", "exit 7"], walks: ["never"], wanted: .IsDead("the game exited with code 7") },
+        Case {
+            name: "a game that hangs after a crash", script: [READY, "sleep 500", "frames off", "log guest trap at 0x00012340"], walks: ["never"],
+            wanted: .IsDead("the game log reports a crash: guest trap at 0x00012340"),
+        },
+        Case { name: "a game that ends before its bridge answers", script: [READY, "sleep 300", "exit 7"], walks: ["never"], options: ["--without-bridge"], wanted: .HasNoBridge },
+        Case { name: "a walk too many", script: [READY], walks: ["tap", "tap", "tap"], options: ["--most", "2"], wanted: .IsOneWalkTooMany },
+        Case { name: "menus", script: [READY, "menu {menu}"], walks: ["pages", "names", "city"], options: ["--menu", "{menu}"], wanted: .PassesItsMenus },
+    ]
+}
+
+priv fn judge(s: Said, mut c: live.checks.Checks, wanted: Wanted) {
+    match wanted {
+        .PassesThoughItIsFast => a_fast_game(s, mut c),
+        .IsDead(why) => is_dead(s, mut c, why),
+        .HasNoBridge => no_bridge(s, mut c),
+        .IsOneWalkTooMany => a_walk_too_many(s, mut c),
+        .PassesItsMenus => menus(s, mut c),
+    }
+}
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let _ = live.stand_ins.program(place.sdk)?
+    live.bridge_host.build(mut place)?
+}
+
+priv fn states() -> str {
+    let rows = ["[$name]\ntype = \"u8\"\naddress = 0x12100\nvalue = 1\n" for name in STATES]
+    rows.push("[no_loading_screen]\ntype = \"u8\"\naddress = 0x12110\nvalue = 0\n")
+    rows.push("[never]\ntype = \"u8\"\naddress = 0x12120\nvalue = 1\n")
+    std.text.join(rows, "\n")
+}
+
+priv fn said(case: Case, place: live.place.Place) -> Said needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = place.new_folder(case.name.replace(" ", "-"))?
+    let program = "$folder/built/${live.cxx.file_name("Game")}"
+    host.files.copy(live.cxx.program(place, "host"), program)?
+    host.files.write("$folder/built/${match std.os.target() { .MacOs => "Game.dylib", .Windows => "Game.dll", _ => "Game.so" }}", "a library")?
+    host.files.write("$folder/checkout/assets/default.xbe", "a made-up XBE")?
+    host.files.write("$folder/checkout/states.toml", states())?
+    let menu = "$folder/menu"
+    host.files.write("$folder/script.txt", std.text.join([line.replace("{menu}", menu) for line in case.script], "\n"))?
+    let words: Vec<str> = [live.stand_ins.program(place.sdk)?, "walk"]
+    words.append_move([word.replace("{menu}", menu) for word in case.options])
+    words.append_move(["$folder/checkout", program, "$folder/script.txt"])
+    words.append_cloned(case.walks)
+    let ended = place.ended(host.program.Call { words, env: [live.bridge_host.home(folder)], limit_s: 60 })?
+    let lines = ended.stdout.lines()
+    for line in lines { if (try std.json.decode<core.record.Start>(line)) is .Ok(start) { return Said { exit: ended.exit, lines: lines.clone(), start: start.clone() } } }
+    fail core.Problem { why: "the driver wrote no record: ${std.text.fmt_quoted("${ended.stdout}${ended.stderr}")}" }
+}
+
+priv fn Said.text(s: Said) -> str { std.text.fmt_quoted(std.text.join(s.lines, "\n")) }
+
+priv fn Said.seconds(s: Said, walk: str, how: str) -> Option<f64> {
+    for line in s.lines {
+        if (try std.text.strip_prefix(line, "walk $walk $how after ")) is .Ok(rest) { return (try std.num.parse_f64(std.text.strip_suffix(rest, " s") ?? rest)).ok() }
+    }
+    .None
+}
+
+priv fn frames_waited_for(calls: Vec<core.record.Call>, state: str) -> u64 {
+    let frames: u64 = 0
+    for call in calls { if core.frames.waits_for(call, state) && core.frames.answer(call) is .Some(answer) { frames += answer.frames ?? 0 } }
+    frames
+}
+
+priv fn a_fast_game(s: Said, mut c: live.checks.Checks) {
+    c.that(s.seconds("room", "passed").is_some(), "the walk did not pass: ${s.text()}")
+    let frames = frames_waited_for(s.start.calls ?? [], "no_loading_screen")
+    c.that(frames > FRAMES_THAT_UB_104_WAITED, "the loading screen stayed $frames frames, so this game is too slow to show a limit in frames")
+}
+
+priv fn is_dead(s: Said, mut c: live.checks.Checks, why: str) {
+    let seconds = s.seconds("never", "missed")
+    c.that(seconds is .Some(time) && time < A_DEAD_GAME_IS_SEEN_WITHIN_S, "the walk did not end within $A_DEAD_GAME_IS_SEEN_WITHIN_S s with a failure: ${s.text()}")
+    c.that((s.start.walks ?? []) == [core.record.WalkEnd { name: "never", steps: 0, missed: .Some(core.record.Missed { step: 0, why: why.clone() }) }], "the record does not say `$why`: ${s.text()}")
+}
+
+priv fn no_bridge(s: Said, mut c: live.checks.Checks) {
+    c.that(s.exit == 1 && s.lines.contains("problem the game exited with code 7 before its bridge answered"), "the driver does not say why the bridge did not answer: ${s.text()}")
+}
+
+priv fn a_walk_too_many(s: Said, mut c: live.checks.Checks) {
+    c.that(s.exit == 1 && s.lines.contains("problem the walk tap is number 3 of this round, and a round has at most 2 (before it: tap, tap)"), "the third walk is not refused: ${s.text()}")
+    let presses = [call.words.clone() for call in s.start.calls ?? [] if call.words[0] == "press"].len()
+    c.that(presses == 2, "the game got $presses presses of 2 walks and of one that must not begin")
+}
+
+priv fn menus(s: Said, mut c: live.checks.Checks) {
+    for walk in ["pages", "names", "city"] { c.that(s.seconds(walk, "passed").is_some(), "the walk $walk did not pass: ${s.text()}") }
+}
+
+priv fn checked(case: Case, place: live.place.Place, vars: std.sys.EnvMap) -> live.checks.Checks needs { std.sys.Fs, std.sys.Process } {
+    let c = live.checks.Checks.new()
+    provide { std.sys.Env.Fixed(vars.clone()) } {
+        match (try said(case, place)) { .Ok(said) => judge(said, mut c, case.wanted), .Err(problem) => c.that(false, "${case.name}: ${problem.why}") }
+    }
+    c
+}
+
+priv fn compiled(place: live.place.Place, name: str, step: str) -> host.program.Ended needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = place.new_folder(name)?
+    let values = "$folder/values"
+    for file in host.files.names("${place.sdk}/tools/blood/values")? { host.files.copy("${place.sdk}/tools/blood/values/$file", "$values/$file")? }
+    host.files.write("$folder/workspace.blood", "Workspace { members: [\"values\"] }\n")?
+    host.files.write("$values/a_walk.blood", "namespace values\n\npub const A_WALK: Walk = Walk { name: \"a_walk\", steps: [$step] }\n")?
+    place.ended(host.program.Call { words: ["blood", "check"], folder: values, limit_s: 60 })?
+}
+
+priv fn walks_that_do_not_compile(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let known = compiled(place, "a-known-button", ".Tap { button: .A, times: 1 }")?
+    c.that(known.exit == 0, "a walk with the button A does not compile: ${std.text.fmt_quoted("${known.stdout}${known.stderr}")}")
+    for (name, step, why) in [
+        ("an-unknown-button", ".Tap { button: .Fire, times: 1 }", "no variant `Fire` on values.Button"),
+        ("a-limit-in-frames", ".Wait { until: \"title\", limit: Frames { count: 600 } }", "values.Frames"),
+    ] {
+        let ended = compiled(place, name, step)?
+        let said = "${ended.stdout}${ended.stderr}"
+        c.that(ended.exit != 0 && said.contains(why), "$name is not refused with `$why`: ${std.text.fmt_quoted(said)}")
+    }
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+    walks_that_do_not_compile(place, mut c)?
+    let cases = cases()
+    let vars = std.sys.Env.snapshot()
+    let parts = std.tasks.for_n_bounded(cases.len(), cases.len()) { i => checked(cases[i], place, vars) }
+    for part in parts { c.add(part) }
+}

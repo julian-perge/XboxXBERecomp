@@ -1,0 +1,99 @@
+namespace live.own.mac_start
+
+const SECOND: u64 = 1000000000
+const WAIT_S: u64 = 20
+const SIGKILL: i32 = 9
+const SIGTERM: i32 = 15
+const EXIT_AFTER_SIGTERM: u64 = 143
+const SIZE_OF_THE_VOLUME: str = "64m"
+const MORE_THAN_HALF_OF_THE_VOLUME: u64 = 36000000
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { live.made_up_game.build(mut place)? }
+
+priv fn app(place: live.place.Place, name: str, xbe: str) -> live.made_up_game.Scene needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = live.made_up_game.Scene.of(place, name)?
+    let program = "${host.files.parent(scene.program)}/Made Up's.app/Contents/MacOS/Game"
+    host.files.copy(scene.program, program)?
+    host.files.write("${scene.checkout}/assets/default.xbe", xbe)?
+    live.made_up_game.Scene { program, ..scene }
+}
+
+priv fn an_app_builds_its_code_first(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = app(place, "app", "a made-up XBE")?
+    let data = "${scene.stage()}/data"
+    let ended = scene.drive(place, [], ["variables", "RECOMPLAUNCHER_DATA", "XBE_CAPTURE_DIR"])?
+    live.made_up_game.says(mut c, "an app", ended, ["waited Waited.Ended { code: 0 }", "log RECOMPLAUNCHER_DATA=$data", "log XBE_CAPTURE_DIR=$data/cap"])
+    c.that(host.files.is_file("$data/build/Game.dylib")?, "an app started without its code")
+    c.that(host.files.is_file("${scene.stage()}/Made Up's.app/Contents/MacOS/Game")?, "the stage does not hold the whole app")
+    let refuses = app(place, "app-that-does-not-build", "an XBE that does not build")?
+    live.made_up_game.refuses(mut c, "an app that does not build its code", refuses.drive(place, [], ["ends", "0"])?, "problem the app did not build its code: ${refuses.stage()}/data/logs")
+}
+
+priv fn text_that_comes(file: str) -> str needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    let until = std.sys.Clock.now() + WAIT_S * SECOND
+    while std.sys.Clock.now() < until {
+        if host.files.is_file(file)? && host.files.read_text(file)?.ends_with("\n") { return host.files.read_text(file)?.trim() }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    fail core.Problem { why: "$file did not come" }
+}
+
+priv fn a_driver_that_ends_while_an_app_builds(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = app(place, "app-that-builds-for-ever", "an XBE that builds for ever")?
+    let driver = host.program.in_background(host.program.Call { words: [scene.driver.clone(), "drive", scene.checkout.clone(), scene.program.clone(), "stays"] }, "${place.out}/builds-for-ever.txt")?
+    let pid = try text_that_comes("${scene.stage()}/data/build/pid")
+    let signalled = try std.sys.Process.kill(driver.pid().to_u64(), SIGTERM)
+    let exit = driver.wait_within(WAIT_S * SECOND) ?? .None
+    driver.abort()
+    let text = pid?
+    let build = std.num.parse_u64(text) catch { _ => fail core.Problem { why: "the app that builds for ever wrote `$text` as its pid" } }
+    let is_left = live.made_up_game.lives(build)
+    if is_left { live.made_up_game.kill(build) }
+    c.that(signalled.is_ok() && exit is .Some(.Code(code)) && code.to_u64() == EXIT_AFTER_SIGTERM, "a driver that gets SIGTERM while an app builds its code does not end with $EXIT_AFTER_SIGTERM")
+    c.that(!is_left, "a driver that gets SIGTERM while an app builds its code leaves that build")
+}
+
+priv fn keepers_awake(game: u64) -> u64 needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    [line.clone() for line in host.program.must(["ps", "-axo", "args="], ".", [])?.lines() if line.trim() == "caffeinate -dimsu -w $game"].len()
+}
+
+priv fn the_screen_stays_on(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let driver = live.made_up_game.Scene.of(place, "awake")?.begin([])?
+    let game = driver.game
+    let during = try keepers_awake(game)
+    let _ = driver.end(.Some(SIGTERM))
+    let until = std.sys.Clock.now() + WAIT_S * SECOND
+    while keepers_awake(game)? > 0 && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(50)) }
+    c.that(during? == 1, "nothing keeps the screen on while a game runs")
+    c.that(keepers_awake(game)? == 0, "something keeps the screen on after the end of the game")
+}
+
+priv fn a_stage_on(volume: str, place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let of_the_place = live.made_up_game.Scene.of(place, "clone")?
+    let save = "$volume/save/family"
+    host.files.write("$volume/checkout/assets/default.xbe", "a made-up XBE")?
+    host.files.write(save, Vec.filled<u8>(MORE_THAN_HALF_OF_THE_VOLUME, 7))?
+    let scene = live.made_up_game.Scene { checkout: "$volume/checkout", ..of_the_place }
+    let ended = scene.drive(place, ["--hard-disk", "$volume/save"], ["ends", "0"])?
+    live.made_up_game.says(mut c, "a hard disk that fits only once on its volume", ended, ["waited Waited.Ended { code: 0 }"])
+    let cloned = "${scene.stage()}/hdd/family"
+    c.that(host.files.is_file(cloned)? && host.files.stat(cloned)?.len == MORE_THAN_HALF_OF_THE_VOLUME, "the stage does not hold the whole hard disk")
+}
+
+priv fn a_copy_takes_no_space(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let image = "${place.new_folder("volume")?}/small.dmg"
+    let volume = "${place.out}/volume/mounted"
+    host.program.must(["hdiutil", "create", "-size", SIZE_OF_THE_VOLUME, "-fs", "APFS", "-volname", "recomp-stage", "-quiet", image.clone()], ".", [])?
+    host.program.must(["hdiutil", "attach", image, "-nobrowse", "-quiet", "-mountpoint", volume.clone()], ".", [])?
+    let staged = try a_stage_on(volume, place, mut c)
+    host.program.must(["hdiutil", "detach", volume, "-force", "-quiet"], ".", [])?
+    staged?
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    an_app_builds_its_code_first(place, mut c)?
+    a_driver_that_ends_while_an_app_builds(place, mut c)?
+    live.own.driver_ends.a_sudden_end(place, mut c, "a killed driver in the folder é's", [], .Some(SIGKILL), .Signal(9))?
+    the_screen_stays_on(place, mut c)?
+    a_copy_takes_no_space(place, mut c)?
+}

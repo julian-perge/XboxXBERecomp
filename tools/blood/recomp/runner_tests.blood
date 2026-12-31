@@ -85,7 +85,18 @@ test "a test that is named twice starts twice, one after the other, and each sta
 }
 
 test "the table leaves out on each system what the old runner left out, and the tests of build.bat off Windows" {
-    assert left_out(.MacOs) == ["build_again_bat", "build_bat", "shader_oracle", "windows_paths"]
-    assert left_out(.Windows) == ["mac_app", "mac_package", "stand_in"]
-    assert left_out(.Linux) == ["build_again_bat", "build_bat", "mac_app", "mac_package", "shader_oracle", "stand_in", "windows_paths"]
+    assert left_out(.MacOs) == ["build_again_bat", "build_bat", "shader_oracle", "stage_real_folders", "windows_paths", "windows_start"]
+    assert left_out(.Windows) == ["driver_ends", "mac_app", "mac_package", "mac_start", "stand_in"]
+    assert left_out(.Linux) == ["build_again_bat", "build_bat", "mac_app", "mac_package", "mac_start", "shader_oracle", "stage_real_folders", "stand_in", "windows_paths", "windows_start"]
+}
+
+test "a test that needs a disk without case may be left out on the other kind, and only for that reason" {
+    let names = live.Test { disk: .WithoutCase, ..script("names") }
+    let table: Vec<live.Test> = [names, script("good")]
+    let plan = plan(table, [], .Linux, whole(table))
+    let left_out = core.Verdict.NotRun { why: core.compare.Disk.WithoutCase.reason() ?? "" }
+    let lines: Vec<core.Line> = [core.Line { criterion: "names", verdict: left_out.clone() }, core.Line { criterion: "good", verdict: left_out }]
+    let out = core.Report.of("game", plan.criteria, lines).text()
+    assert out.contains("NOT RUN game names: needs a disk on which `a` and `A` are one name\n")
+    assert out.contains("FAIL game good: it must run here: needs a disk on which `a` and `A` are one name\n")
 }

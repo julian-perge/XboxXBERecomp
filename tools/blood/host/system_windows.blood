@@ -47,13 +47,13 @@ pub fn ask_to_end(pid: u64, how: values.Stop) needs { Api } fails { core.Problem
     for window in windows { let _ = Api.post(window.id, WM_CLOSE, 0, 0) }
 }
 
-pub fn exit_code(child: std.sys.IoChild, seen: std.sys.Exit) -> u64 needs { Api } {
-    let process = Api.open_process(PROCESS_QUERY_LIMITED_INFORMATION, 0, child.pid())
-    if process == 0 { return host.posix.exit_code(seen) }
+pub fn exit_code(mut child: std.sys.IoChild) -> Option<u64> needs { Api } fails { core.Problem } {
+    let opened_before_std_forgets_the_pid = Api.open_process(PROCESS_QUERY_LIMITED_INFORMATION, 0, child.pid())
+    defer { let _ = Api.close_handle(opened_before_std_forgets_the_pid) }
+    let .Some(seen) = host.posix.ended(mut child)? else { return .None }
     let code: u32 = 0
-    let is_known = Api.exit_code_of(process, mut code) != 0
-    let _ = Api.close_handle(process)
-    if is_known { code.to_u64() } else { host.posix.exit_code(seen) }
+    let is_known = Api.exit_code_of(opened_before_std_forgets_the_pid, mut code) != 0
+    .Some(if is_known { code.to_u64() } else { host.posix.exit_code(seen) })
 }
 
 priv fn pids() -> Vec<u32> needs { Api } fails { core.Problem } {

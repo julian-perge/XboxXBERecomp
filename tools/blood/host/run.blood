@@ -70,28 +70,52 @@ priv fn command_of(stage: host.stage.Stage, start: Start, more: Vec<str>, enviro
     command
 }
 
-priv fn build_code_of_app(stage: host.stage.Stage, start: Start, environment: Vec<(str, str)>) needs { std.sys.Process } fails { core.Problem } {
+priv fn watch(signals: std.sys.SignalWatcher, time: u64) needs { std.sys.Clock, std.sys.Signals } fails { core.run.Interrupted } {
+    let seen = std.sys.Signals.wait(signals, .Some(time)) catch { std.sys.IoError { .. } => { std.sys.Clock.sleep(std.time.nanos(time)); .None } }
+    if seen is .Some(signal) { fail core.run.Interrupted { signal: number(signal) } }
+}
+
+priv fn end_of(mut child: std.sys.IoChild, signals: std.sys.SignalWatcher) -> std.sys.Exit needs { std.sys.Clock, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    loop {
+        let seen = child.try_wait() catch { std.sys.IoError { .. } => fail core.Problem { why: "the system does not tell whether the build of the app runs" } }
+        if seen is .Some(exit) { return exit }
+        watch(signals, ns(LOOK))?
+    }
+}
+
+priv fn build_code_of_app(stage: host.stage.Stage, start: Start, environment: Vec<(str, str)>, signals: std.sys.SignalWatcher) needs { std.sys.Clock, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let command = command_of(stage, start, ["--prepare", "--game=${stage.game_files()}"], environment)
-    let logs = std.path.join(stage.data(), "logs")
-    let ended = std.sys.Process.run_status(command) catch { std.sys.IoError { .. } => fail core.Problem { why: "${stage.program()} does not start" } }
-    if ended.status != .Code(0) { fail core.Problem { why: "the app did not build its code: $logs" } }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail core.Problem { why: "${stage.program()} does not start" } }
+    let ended: Result<std.sys.Exit, core.run.Broken> = try { .Ok(end_of(mut child, signals)?) } catch {
+        core.Problem { why } => .Err(.Problem(why)),
+        core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
+    }
+    child.abort()
+    let exit: std.sys.Exit = match ended { .Ok(exit) => exit, .Err(broken) => broken.raise()? }
+    if exit != .Code(0) { fail core.Problem { why: "the app did not build its code: ${std.path.join(stage.data(), "logs")}" } }
 }
 
 priv fn output(stage: host.stage.Stage, run: values.Run) -> std.sys.Stream {
     match run.log.on(.here()) { .Output(file) => .File { path: std.path.join(stage.data(), file) }, .Written { .. } => .Null }
 }
 
-pub fn start(game: values.Game, stage: host.stage.Stage, start: Start) -> Running needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { core.Problem } {
+pub fn start(game: values.Game, stage: host.stage.Stage, start: Start) -> Running needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let .Some(run) = game.run else { fail core.Problem { why: "${game.program} has no values for a start" } }
     if stage.program().is_empty() { fail core.Problem { why: "${stage.folder()} holds no game yet" } }
     stage.refuse_games_left()?
     let environment = environment(game, stage, start, std.sys.Env.vars())
-    if stage.builds_code_first() { build_code_of_app(stage, start, environment)? }
     let words = start.words.clone()
     if stage.launcher_script() is .Some(file) { words.append_move(["--launcher-script", file.clone()]) }
     let output = output(stage, run)
     let options = std.sys.SpawnOptions { stdin: .Null, stdout: output.clone(), stderr: output, own_group: true, reset_sigpipe: true }
     let signals = std.sys.Signals.open([.Term, .Hup, .Int]) catch { std.sys.IoError { .. } => fail core.Problem { why: "this system tells the check of no signal" } }
+    if stage.builds_code_first() {
+        build_code_of_app(stage, start, environment, signals) catch {
+            core.Problem { why } => { close(move signals); fail core.Problem { why: why.clone() } }
+            core.run.Interrupted { signal } => { close(move signals); fail core.run.Interrupted { signal } }
+        }
+    }
     let child = std.sys.spawn_io(command_of(stage, start, words, environment), options) catch {
         std.sys.IoError { .. } => {
             close(move signals)
@@ -138,9 +162,7 @@ pub fn Running.log(r: Running) -> Vec<core.log.Line> needs { std.sys.Fs } fails 
 }
 
 priv fn Running.look(mut r: Running) -> Option<u64> needs { host.system.System } fails { core.Problem } {
-    if r.ended.is_some() { return r.ended }
-    let seen = r.child.try_wait() catch { std.sys.IoError { .. } => fail core.Problem { why: "the system does not tell whether the game ${r.pid()} runs" } }
-    if seen is .Some(exit) { r.ended = .Some(host.system.System.exit_code(r.child, exit)) }
+    if r.ended.is_none() { r.ended = host.system.System.exit_code(mut r.child)? }
     r.ended
 }
 
@@ -155,8 +177,7 @@ priv fn Running.pause(mut r: Running, until: u64) needs { std.sys.Clock, std.sys
     if r.signal is .Some(signal) { r.signal = .None; fail core.run.Interrupted { signal } }
     let now = std.sys.Clock.now()
     let left = if until > now { std.num.min(until - now, ns(LOOK)) } else { 0 }
-    let seen = std.sys.Signals.wait(r.signals, .Some(left)) catch { std.sys.IoError { .. } => { std.sys.Clock.sleep(std.time.nanos(left)); .None } }
-    if seen is .Some(signal) { fail core.run.Interrupted { signal: number(signal) } }
+    watch(r.signals, left)?
 }
 
 pub fn Running.wait(mut r: Running, wanted: core.run.Wanted, from_line: u64, limit: values.Seconds) -> core.run.Waited needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
@@ -187,7 +208,7 @@ pub fn Running.sleep(mut r: Running, time: values.Seconds) needs { std.sys.Clock
 }
 
 priv fn close(move signals: std.sys.SignalWatcher) needs { std.sys.Signals } {
-    std.sys.Signals.close(move signals) catch { std.sys.IoError { .. } => {} }
+    std.sys.Signals.close(move signals) ?? ()
 }
 
 priv fn time_to_end(stop: values.Stop) -> values.Seconds { match stop { .Terminate(wait) => wait, .Interrupt(wait) => wait, .CloseWindow(wait) => wait } }
@@ -197,7 +218,7 @@ priv fn Running.end(mut r: Running) -> core.run.Stopped needs { host.system.Syst
     let gone = r.look() ?? .None
     let crash = try { core.run.crash(r.log()?, r.run.crash_words.on(.here()))? } catch { core.Problem { .. } => .None }
     if gone.is_none() {
-        host.system.System.ask_to_end(r.pid(), stop) catch { core.Problem { .. } => {} }
+        host.system.System.ask_to_end(r.pid(), stop) ?? ()
         let until = std.sys.Clock.now() + ns(time_to_end(stop))
         while (r.look() ?? .None).is_none() && std.sys.Clock.now() < until { std.sys.Clock.sleep(std.time.millis(20)) }
     }
@@ -210,7 +231,7 @@ pub fn Running.stop(move r: Running) -> core.run.Stopped needs { host.system.Sys
     let stopped = r.end()
     let Running { child, signals, stage, run: _, ended: _, signal: _ } = move r
     child.abort()
-    stage.forget_pid() catch { core.Problem { .. } => {} }
+    stage.forget_pid() ?? ()
     close(move signals)
     stopped
 }
