@@ -23,6 +23,7 @@ pub enum Got {
     Nothing
     Answer { matched: bool }
     Refused { why: str }
+    Stopped { why: str }
     Chosen { control: Option<str> }
     Drawn { draws: Vec<u64>, has_bars: bool }
 }
@@ -31,11 +32,9 @@ pub struct Walker {
     priv walk: values.Walk
     priv pace: values.Pace
     priv step_pad: Option<values.StepPad>
-    priv has_greeted: bool
-    priv is_on_its_way: bool = false
+    priv doing: Doing
     priv step: u64 = 0
     priv step_began: f64 = 0.0
-    priv doing: Doing = .Beginning
     priv tries: u64 = 0
     priv moves: u64 = 0
     priv last_draws: Vec<u64> = []
@@ -43,6 +42,9 @@ pub struct Walker {
 
 @derive(Copy, Eq, Show)
 priv enum Doing {
+    ToGreet
+    Greets
+    ToBegin
     Beginning
     Acted
     Rested
@@ -84,8 +86,8 @@ priv fn calls_only_the_bridge(step: values.Step) -> bool {
 }
 
 pub fn Walker.of(walk: values.Walk, run: values.Run) -> Walker {
-    let needs_no_status = [step.clone() for step in walk.steps if calls_only_the_bridge(step)].is_empty()
-    Walker { walk: walk.clone(), pace: run.pace, step_pad: run.step_pad, has_greeted: needs_no_status }
+    let doing: Doing = if walk.steps.any({ step => calls_only_the_bridge(step) }) { .ToGreet } else { .ToBegin }
+    Walker { walk: walk.clone(), pace: run.pace, step_pad: run.step_pad, doing }
 }
 
 pub fn Walker.steps_taken(w: Walker) -> u64 { w.step }
@@ -95,27 +97,32 @@ pub fn Walker.is_where(w: Walker, other: Walker) -> bool {
 }
 
 pub fn Walker.next(mut w: Walker, now: f64, got: Got) -> Next {
-    if got is .Refused(why) { return w.missed(why) }
-    if !w.has_greeted {
-        w.has_greeted = true
-        return .Ask(.Status)
+    match (w.doing, got) {
+        (_, .Stopped(why)) => w.missed(why),
+        (.ToGreet, _) => {
+            w.step_began = now
+            w.does(.Greets, .Ask(.Status))
+        }
+        (.Greets, .Refused(why)) => if w.is_over(w.pace.connect, now) { w.missed("the bridge did not answer within ${text(w.pace.connect)}: $why") } else { .Ask(.Status) },
+        (_, .Refused(why)) => w.missed(why),
+        (.ToBegin, _) | (.Greets, _) => w.begin(now),
+        _ => w.take(now, got),
     }
-    if !w.is_on_its_way {
-        w.is_on_its_way = true
-        w.step_began = now
-    }
-    w.take(now, got)
+}
+
+priv fn Walker.begin(mut w: Walker, now: f64) -> Next {
+    w.step_began = now
+    w.doing = .Beginning
+    w.take(now, .Nothing)
 }
 
 priv fn Walker.missed(w: Walker, why: str) -> Next { .Missed(core.record.Missed { step: w.step, why: why.clone() }) }
 
 priv fn Walker.pass(mut w: Walker, now: f64) -> Next {
     w.step += 1
-    w.step_began = now
-    w.doing = .Beginning
     w.tries = 0
     w.moves = 0
-    w.take(now, .Nothing)
+    w.begin(now)
 }
 
 priv fn Walker.does(mut w: Walker, doing: Doing, next: Next) -> Next {
@@ -195,10 +202,12 @@ priv enum Cursor { Going { next: Next }, Chosen, NotChosen }
 
 priv fn Walker.choose(mut w: Walker, choice: values.Choice, got: Got) -> Cursor {
     if w.doing == .Beginning { return .Going(w.pulse(.Moved, choice.button, choice.presses)) }
-    if w.doing == .Moved { return .Going(w.does(.Looked, look_for([choice.control.clone()], CAPTURES_AFTER_A_MOVE))) }
+    if w.doing == .Moved {
+        if w.moves == choice.presses + MORE_MOVES_THAN_PRESSES { return .NotChosen }
+        return .Going(w.does(.Looked, look_for([choice.control.clone()], CAPTURES_AFTER_A_MOVE)))
+    }
     if got is .Chosen(.Some(_)) { return .Chosen }
     w.moves += 1
-    if w.moves == choice.presses + MORE_MOVES_THAN_PRESSES { return .NotChosen }
     .Going(w.pulse(.Moved, choice.button, 1))
 }
 
