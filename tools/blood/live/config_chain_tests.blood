@@ -1,0 +1,22 @@
+namespace live.own.config_chain
+
+const NEEDS_TOO_MUCH: str = "2000 configs that each include the next need more than 500 MB"
+
+priv fn ended(exit: u64, stderr: str) -> Option<str> { fault(.Ended(host.program.Ended { exit, stdout: "", stderr: stderr.clone() })) }
+
+test "only the trap for memory is said to be too much memory" {
+    assert ended(1, "error: a.toml: [xbe] has no path\n") == .None
+    assert ended(101, "blood trap: arena_out_of_memory in <std.rt> (expr 0)\n") == .Some(NEEDS_TOO_MUCH)
+    for (exit, stderr) in [(101u64, "blood trap: index_out_of_bounds\n"), (1, "blood trap: arena_out_of_memory\n"), (0, "")] {
+        let .Some(said) = ended(exit, stderr) else { fail core.Problem { why: "an end with $exit passes" } }
+        assert said.starts_with("the tool ended with $exit, and not at the end of the chain: ")
+    }
+}
+
+@target(os: "linux")
+test "a child that a signal stops, and one that runs over its time, are each told as that" {
+    provide { std.sys.Host } {
+        assert fault(host.program.start(in_the_memory(["sh", "-c", "kill -KILL $$$$"], 20))?) == .Some("the tool did not end by itself: sh was stopped by a signal")
+        assert fault(host.program.start(in_the_memory(["sleep", "20"], 1))?) == .Some("the tool did not end by itself: sh still ran after 1 s")
+    }
+}

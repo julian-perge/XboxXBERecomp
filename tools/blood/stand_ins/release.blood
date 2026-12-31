@@ -1,0 +1,91 @@
+namespace stand_ins.release
+
+/// Run `recomp release` with the values of one of the two games
+@derive(cli.Command)
+pub struct Options {
+    /// The game: bustinout or urbz
+    @cli.Command(positional: true)
+    game: str
+    command: host.release.Command
+}
+
+/// Check the recomplauncher.json of a package, as `recomp launcher check-file`
+@derive(cli.Command)
+pub struct CheckFileOptions {
+    @cli.Command(positional: true)
+    package: str
+}
+
+const BUSTINOUT_NOTE: str = """
+    Put your own legally acquired copy of The Sims: Bustin' Out (original Xbox, USA)
+    in this folder: either the extracted disc files (including default.xbe) or the
+    disc image itself as a .iso. The game ships no data of its own.
+
+    """
+const URBZ_NOTE: str = """
+    Put your own legally acquired copy of The Urbz: Sims in the City (original Xbox,
+    USA) in this folder: either the extracted disc files (including default.xbe) or
+    the disc image itself as a .iso. The port ships no game data of its own.
+
+    """
+const EXECUTABLE_BYTES: values.Limit = values.Limit { value: 16000000.0, direction: .Below, accepted: .NotAccepted, limits: "bytes of the executable without the code of the game" }
+const OLDEST_MACOS: values.Limit = values.Limit { value: 12.0, direction: .AtMost, accepted: .NotAccepted, limits: "oldest macOS that the executable asks for" }
+pub const MODES: Vec<str> = ["build", "speed", "tools"]
+pub const NOT_PORTED: str = "RELEASE_SCENE_NOT_PORTED"
+pub const FAILING_MODE: str = "RELEASE_SCENE_FAILING_MODE"
+
+priv fn check(mode: values.Mode, judge: values.Judge) -> values.Check { values.Check { mode, rows: [values.Row { id: "${mode.name()}.exit", judge: judge.clone() }] } }
+
+pub fn game_of(name: str) -> values.Game needs { std.sys.Env } fails { core.Problem } {
+    let (program, title, repo, app, note) = match name {
+        "bustinout" => ("SimsBustinOut", "The Sims: Bustin' Out", "bustinout-recomp", "The Sims Bustin' Out", BUSTINOUT_NOTE),
+        "urbz" => ("Urbz", "The Urbz: Sims in the City", "urbz-recomp", "The Urbz", URBZ_NOTE),
+        _ => fail core.Problem { why: "$name is no game" },
+    }
+    let speed: values.Judge = if std.sys.Env.var_non_empty(NOT_PORTED).is_some() { .Later("a limit") } else { .Host }
+    let checks: Vec<values.Check> = [check(.Build, .BuildExit), check(.Speed, speed), check(.Tools, .Host)]
+    values.Game {
+        program, title, repo: "julian-perge/$repo", app: values.App { name: app, identifier: "io.github.julian-perge.$repo" }, xbe: values.Xbe { sha1: "", also_accepted: [] }, env_prefix: "",
+        modes: values.PerSystem { macos: MODES, windows: MODES, linux: MODES }, checks: values.PerSystem { macos: checks.clone(), windows: checks.clone(), linux: checks.clone() },
+        walks_per_round: values.PerSystem { macos: .None, windows: .None, linux: .None }, limits: [], places: [],
+        release: .Some(values.Release { assets_note: note, executable_bytes: EXECUTABLE_BYTES, oldest_macos: OLDEST_MACOS }),
+    }
+}
+
+priv fn passes(modes: Vec<values.Mode>) -> bool needs { std.sys.Env, std.sys.Stdio } fails { core.Problem } {
+    let names = [mode.name() for mode in modes]
+    stand_ins.say("recomp check runs ${std.text.join(names, ", ")}\n")?
+    !names.contains(std.sys.Env.var("$FAILING_MODE") ?? "")
+}
+
+priv fn answer(words: Vec<str>, folder: str) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } { host.program.must(words, folder, [])?.trim() }
+
+layer TheUvOfTheScene: host.mac_app.Maker needs { std.sys.Env, std.sys.Process } {
+    fn make(root: str, wanted: host.mac_app.Wanted) fails { core.Problem } {
+        let tools = "${wanted.sdk}/tools/macos"
+        let compiler = answer(["uv", "run", "$tools/build_compiler.py"], root)?
+        host.release_pack.must_end_well([
+            "uv", "run", "$tools/package_app.py", wanted.build.clone(), "--program", wanted.app.program.clone(), "--name", wanted.app.name.clone(), "--identifier", wanted.app.identifier.clone(),
+            "--version", wanted.app.version.clone(), "--configs", wanted.configs.clone(), "--compiler", compiler, "--out", wanted.out.clone(),
+        ], root)?
+    }
+}
+
+pub fn run(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let game = game_of(options.game)?
+    provide { TheUvOfTheScene } {
+        host.release.run<core.Problem>(options.command, game, host.files.absolute(".")?) { modes => passes(modes)? } catch { core.Problem { why } => { std.sys.Stdio.eprintln(why); return 1 } }
+    }
+    0
+}
+
+const SCHEMA: str = "tools/launcher/recomplauncher.schema.json"
+
+pub fn check_file(options: CheckFileOptions) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let text = host.files.read_text(std.path.join(host.sdk.folder()?, SCHEMA))?
+    let schema = core.json.parse(text) catch { std.json.Bad { .. } => fail core.Problem { why: "$SCHEMA is no JSON" } }
+    let package = host.package_file.read(options.package)?
+    let report = core.Report.of(package.name, core.launcher_file.criteria(), core.launcher_file.judge(package, schema, .None)?)
+    stand_ins.say(report.text())?
+    report.exit_code()
+}

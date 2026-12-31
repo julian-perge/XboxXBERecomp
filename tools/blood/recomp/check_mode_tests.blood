@@ -43,7 +43,7 @@ test "a list that does not name the program is no list of its package" {
 
 priv fn refusal(mode: values.Mode, record: core.record.Record) -> str needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
     host.evidence.save("/evidence", record)?
-    try { "judged with ${replay(my_game(), mode, "/evidence")?.exit_code()}" } catch { cli.Usage { message, code, .. } => "$code: $message", core.Problem { why } => why.clone() }
+    try { "judged with ${replay(my_game(), mode, "/evidence", [])?.exit_code()}" } catch { cli.Usage { message, code, .. } => "$code: $message", core.Problem { why } => why.clone() }
 }
 
 test "a replay judges only a record of its own mode and game" {
@@ -80,11 +80,17 @@ test "a run without the names that its judges read starts no game" {
     assert names(.OfTheOption, [], ["--renderer", "d3d12", "--label", "a", "--then-uncapped", "a"]) == "the two measurements have the same label `a`"
 }
 
-test "the mode that builds judges what it built, and takes no package" {
+test "a mode that builds or packs judges what it made, and takes no package" {
     provide { std.sys.Host } {
-        assert (try program(my_game(), .Build, "/checkout", with_package(.Some("/package")))) == .Err(core.Problem { why: "the mode build judges the program that it builds, so it takes no package" })
+        let modes: Vec<values.Mode> = [.Build, .Tools, .Package]
+        for mode in modes {
+            assert (try program(my_game(), mode, "/checkout", with_package(.Some("/package")))) == .Err(core.Problem { why: "the mode ${mode.name()} judges the program that it builds, so it takes no package" })
+        }
         provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("MYGAME_BIN", "/another/program")?) } {
-            assert program(my_game(), .Build, "/checkout", with_package(.None))? == built_program(my_game(), "/checkout")
+            for mode in modes {
+                assert program(my_game(), mode, "/checkout", with_package(.None))? == built_program(my_game(), "/checkout")
+                assert (try refuse_another_program(my_game(), mode)) is .Err(usage) && usage.message == "MYGAME_BIN names another program, and check ${mode.name()} judges the one that it builds: unset MYGAME_BIN"
+            }
             let other = program(my_game(), .Speed, "/checkout", with_package(.None))?
             assert other == if values.System.here() is .Macos { "/another/program" } else { built_program(my_game(), "/checkout") }
         }

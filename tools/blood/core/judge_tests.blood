@@ -205,6 +205,22 @@ test "the window has both icons, and the frame limit goes off in time" {
     assert outcomes(judged(rows, [start("first")])?) == ["COULD NOT JUDGE household.icons: the record has no look at the icons of the window", "COULD NOT JUDGE household.uncapped: the record has no time until the frame limit was off"]
 }
 
+test "a criterion of an option that the old record does not name is not judged" {
+    let marks = [values.Judge.StateMarks]
+    let rows: Vec<values.Row> = [
+        values.Row { may_skip: .Some(.OptionNotGiven("--still")), ..criterion("household.still", .OnlyWith { option: "--still", of: marks.to_vec() }) },
+        values.Row { may_skip: .Some(.OptionGiven("--still")), ..criterion("household.moving", .OnlyWithout { option: "--still", of: marks.to_vec() }) },
+        values.Row { may_skip: .Some(.OptionNotGiven("--draws")), ..criterion("household.draws", .OnlyWith { option: "--draws", of: marks.to_vec() }) },
+    ]
+    let old = core.record.Record { options_nobody_wrote_down: .Some(["--still"]), ..record_of([start("first")]) }
+    let got = provide { Files([("first.log", LOG.clone())]) } { record(game_with(rows), old)? }
+    assert outcomes(got) == [
+        "COULD NOT JUDGE household.still: the old record does not say whether the run had --still",
+        "COULD NOT JUDGE household.moving: the old record does not say whether the run had --still",
+        "NOT RUN household.draws: --draws was not given",
+    ]
+}
+
 test "the seconds in the scene, the saved game and the files of another start" {
     let stays = values.Judge.Stayed { time: limit(20.0, .AtLeast) }
     let first = core.record.Start { stayed: .Some(20.0), has_saved_game: .Some(true), ..start("first") }

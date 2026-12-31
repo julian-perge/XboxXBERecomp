@@ -200,6 +200,10 @@ const THE_ICONS: str = "the look at the icons of the window"
 
 priv fn compilers_seen(when: str) -> str { "the look at the compilers $when" }
 
+priv fn hidden_folder(folder: str) -> str { "the folder $folder hidden from the game" }
+
+priv fn release_step(step: values.ReleaseStep) -> str { "the exit code of ${core.packaged.name(step)}" }
+
 priv fn settings_named(when: str) -> str { "the settings saved as `$when`" }
 
 priv fn needs_of(judge: values.Judge) -> Vec<str> {
@@ -245,7 +249,9 @@ priv fn needs_of(judge: values.Judge) -> Vec<str> {
         .CompiledEach(when) => ["the look at the files $when"],
         .LibrarySince { when, .. } => ["the look at the files $when"],
         .UncappedInTime { .. } | .NamesItsRun | .TwoLabels | .SkinFiles { .. } => [],
-        .StageWithoutLibrary | .SavedGame | .HiddenFolders { .. } | .Released { .. } | .LauncherScript { .. } | .OnlyWith { .. } | .OnlyWithout { .. } | .InStart { .. } | .OnHdrDisplay { .. } | .OnSdrDisplay { .. } => [],
+        .HiddenFolders(folders) => [hidden_folder(folder) for folder in folders],
+        .Released(step) => [release_step(step)],
+        .StageWithoutLibrary | .SavedGame | .LauncherScript { .. } | .OnlyWith { .. } | .OnlyWithout { .. } | .InStart { .. } | .OnHdrDisplay { .. } | .OnSdrDisplay { .. } => [],
         .Host | .Xbe | .BuildExit | .Program { .. } | .StageReady | .BridgeAnswers { .. } | .NoCrash | .StateMarks | .PanelTook { .. } | .Icon | .SettingsLoaded { .. } | .Logged { .. } | .NotLogged { .. } | .Compiles { .. } | .All { .. } | .Later { .. } => [],
     }
 }
@@ -261,11 +267,15 @@ priv fn given_by_the_build(act: values.BuildAct) -> Vec<str> {
 }
 
 priv fn given(check: values.Check, start: str) -> Vec<str> {
-    let acts: Vec<values.Act> = []
-    let has_renderer = false
-    for visit in check.visits() { if visit.start == start { acts.append_cloned(visit.acts); if visit.renderer != .OfTheSystem { has_renderer = true } } }
-    let out = given_by_acts(acts)
-    if has_renderer { out.push(A_RENDERER.clone()) }
+    let out: Vec<str> = []
+    for step in core.packaged.steps_before_the_start(check.mode) { out.push(release_step(step)) }
+    for step in core.packaged.steps_after_the_play(check.mode) { out.push(release_step(step)) }
+    for visit in check.visits() {
+        if visit.start != start { continue }
+        out.append_move(given_by_acts(visit.acts))
+        if visit.renderer != .OfTheSystem { out.push(A_RENDERER.clone()) }
+        for folder in visit.hides { out.push(hidden_folder(folder)) }
+    }
     out
 }
 

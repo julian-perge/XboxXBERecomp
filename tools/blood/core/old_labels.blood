@@ -22,7 +22,17 @@ priv struct Kept {
     windows: Option<Vec<KeptWindow>>
 }
 
-pub struct Run { pub options: Vec<str>, pub first_second: Option<u64> }
+/// The old check of perf had no option --still, and neither check always wrote down all of its options.
+pub struct Run { pub options: Vec<str>, pub first_second: Option<u64>, pub not_written_down: Vec<str> }
+
+const DRAWS_IN_THE_FILE: str = "\"reference_draws\":"
+
+priv fn without_a_word(text: str, says_still: bool, mode: values.Mode) -> Vec<str> {
+    let out: Vec<str> = []
+    if !text.contains(DRAWS_IN_THE_FILE) { out.push(core.ab.WANTED_DRAWS.clone()) }
+    if !says_still && mode is .Ab { out.push(core.ab.STILL.clone()) }
+    out
+}
 
 pub fn has_labels(mode: values.Mode) -> bool { mode is .Ab | .Perf }
 
@@ -87,9 +97,9 @@ pub fn run(names: Vec<str>, mode: values.Mode, log: str) -> Run needs { core.evi
         for name in one.switches ?? [] { out.append_move([core.ab.SWITCH.clone(), name.clone()]) }
         if one.reference_draws is .Some(draws) { out.append_move([core.ab.WANTED_DRAWS.clone(), "$draws"]) }
         if label_without_a_log(names, mode, one) is .Some(label) { out.append_move([core.ab.THEN_UNCAPPED.clone(), label.clone()]) }
-        return Run { options: out, first_second: one.first_second }
+        return Run { options: out, first_second: one.first_second, not_written_down: without_a_word(core.evidence.Evidence.text(path) ?? "", one.paused.is_some(), mode) }
     }
-    Run { options: out, first_second: .None }
+    Run { options: out, first_second: .None, not_written_down: without_a_word("", false, mode) }
 }
 
 pub fn picture_name(stem: str) -> str {

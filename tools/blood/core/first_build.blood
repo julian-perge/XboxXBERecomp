@@ -69,21 +69,21 @@ pub fn judge_files(start: core.record.Start, when: str, facts: Vec<values.FileFa
     core.Verdict.passed(facts.len()).saw("$when: ${std.text.join([shown(fact, seen) for fact in facts], ", ")}")
 }
 
-pub fn judge_compilers(start: core.record.Start, when: str, within: Option<values.Limit>) -> core.Verdict fails { core.evidence.Absent } {
+pub fn judge_compilers(start: core.record.Start, when: str, within: Option<values.Limit>) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
     let seen = only([one.clone() for one in core.record.needed(start.compilers, "the compilers that still run")? if one.when == when], "look at the compilers $when")?
     let .Some(limit) = within else {
         if seen.count > 0 { return .Fail("$when ${seen.count} compilers still run") }
         return if seen.looks == 1 { core.Verdict.passed(1).saw("no compiler $when, at the first look") } else { .Fail("$when the first look found a compiler, and look ${seen.looks} found none") }
     }
-    let time = core.measured.one(seen.after, .Seconds, [limit.clone()])
+    let time = core.measured.one(core.clock.since_the_begin("the end of the game", "the look for compilers $when", seen.after)?, .Seconds, [limit.clone()])
     if seen.count > 0 { return .Fail("$when ${seen.count} compilers still run after ${time.text}") }
     time.or("$when the compilers ended after ${time.text}")
 }
 
-pub fn judge_signal(start: core.record.Start, within: values.Limit) -> core.Verdict fails { core.evidence.Absent } {
+pub fn judge_signal(start: core.record.Start, within: values.Limit) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
     let asked = core.record.needed(start.signalled, "the signal that asks the game to end")?
     let .Some(after) = asked.after else { return .Fail("the game did not end after the signal (${core.measured.wanted(within, .Seconds)})") }
-    let time = core.measured.one(after, .Seconds, [within.clone()])
+    let time = core.measured.one(core.clock.since_the_begin("the signal", "the end of the game", after)?, .Seconds, [within.clone()])
     time.or("the game ended ${time.text} after the signal")
 }
 

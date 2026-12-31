@@ -1,0 +1,98 @@
+namespace core.mac_app
+
+const LIST_OF_PLISTLIB: str = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+    	<key>CFBundleExecutable</key>
+    	<string>Game</string>
+    	<key>CFBundleIdentifier</key>
+    	<string>io.github.test.game</string>
+    	<key>CFBundleName</key>
+    	<string>A &lt;Game&gt; &amp; "Bustin' Out"</string>
+    	<key>CFBundlePackageType</key>
+    	<string>APPL</string>
+    	<key>CFBundleShortVersionString</key>
+    	<string>0.1.0-jp.4</string>
+    	<key>CFBundleVersion</key>
+    	<string>0.1.0.4</string>
+    	<key>LSApplicationCategoryType</key>
+    	<string>public.app-category.games</string>
+    	<key>LSMinimumSystemVersion</key>
+    	<string>12.0</string>
+    	<key>NSHighResolutionCapable</key>
+    	<true/>
+    </dict>
+    </plist>
+
+    """
+
+test "the list of an app has the bytes that plistlib of Python writes" {
+    assert info_plist(App { program: "Game", name: "A <Game> & \"Bustin' Out\"", identifier: "io.github.test.game", version: "0.1.0-jp.4" }) == LIST_OF_PLISTLIB
+}
+
+test "the list of an app names its program to the reader of a package" {
+    let list = info_plist(App { program: "Game", name: "G", identifier: "a.b", version: "1" })
+    assert core.app.executable(std.bytes.of_str(list))? == "Game"
+}
+
+test "the numbers of a version are joined by dots" {
+    for (version, joined) in [("0.1.0-jp.4", "0.1.0.4"), ("12.3.45-jp.6+b7", "12.3.45.6.7"), ("1", "1"), ("", "")] { assert numbers(version) == joined }
+    assert starts_with_a_number("0.1") && !starts_with_a_number("v0.1") && !starts_with_a_number("")
+}
+
+const SOURCES: Sources = Sources { configs: ["game.toml"], freestanding: ["cmath"], layouts: ["xdk/4831/layout.toml"] }
+
+test "a compiler folder has each file of the build, no other one, and perhaps the work of a start" {
+    let expected = compiler_files("Game", SOURCES)
+    assert expected == ["Game_host.cpp", "clang_compile.txt", "clang_link.txt", "config/game.toml", "include/cpu/x86_binding.h", "include/cpu/x86_context.h", "include/cpu/x86_ops.h", "include/freestanding/cmath", "xbe_recomp", "xdk/4831/layout.toml"]
+    let below = expected.clone()
+    below.append_move(["work/Game/x86_recomp.0.cpp", "work"])
+    assert wrong_files(expected, below) == []
+    below.push("works/a.cpp")
+    below.retain { name => name != "xbe_recomp" && name != "clang_link.txt" }
+    assert wrong_files(expected, below) == ["clang_link.txt is missing", "xbe_recomp is missing", "works/a.cpp does not belong there"]
+}
+
+test "the folder of Homebrew names the version, also of its second build" {
+    assert version_of_moltenvk("1.4.2") == "1.4.2" && version_of_moltenvk("1.4.2_1") == "1.4.2" && version_of_moltenvk("1.4.20") == "1.4.20"
+}
+
+const PROGRAM: str = """
+    a program:
+    Load command 9
+          cmd LC_BUILD_VERSION
+      cmdsize 32
+     platform 1
+        minos 12.0
+          sdk 27.0
+    Load command 10
+              cmd LC_ID_DYLIB
+          cmdsize 56
+             name @rpath/own.dylib (offset 24)
+    Load command 11
+              cmd LC_LOAD_DYLIB
+          cmdsize 56
+             name /usr/lib/libSystem.B.dylib (offset 24)
+       time stamp 2 Wed Dec 31 19:00:02 1969
+    Load command 12
+              cmd LC_LOAD_WEAK_DYLIB
+          cmdsize 88
+             name /System/Library/Frameworks/Metal.framework/Versions/A/Metal (offset 24)
+
+    """
+
+test "a program starts on macOS 12 and loads only libraries of macOS" {
+    assert why_it_does_not_start_everywhere("Game", PROGRAM).is_none()
+    for (minos, text) in [("11.0", ""), ("12", ""), ("12.0.1", "Game needs macOS 12.0.1, expected 12.0 at most"), ("12.3", "Game needs macOS 12.3, expected 12.0 at most"), ("27.0", "Game needs macOS 27.0, expected 12.0 at most")] {
+        assert (why_it_does_not_start_everywhere("Game", PROGRAM.replace("minos 12.0", "minos $minos")) ?? "") == text
+    }
+    assert why_it_does_not_start_everywhere("Game", PROGRAM.replace("    minos 12.0\n", "")) == .Some("Game does not say which macOS it needs")
+    assert why_it_does_not_start_everywhere("Game", "$PROGRAM${PROGRAM.replace("minos 12.0", "minos 13.0")}") == .Some("Game needs macOS 13.0, expected 12.0 at most")
+    let homebrew = "/opt/homebrew/opt/a library/lib/liba.dylib"
+    for kind in ["LC_LOAD_WEAK_DYLIB", "LC_REEXPORT_DYLIB", "LC_LOAD_UPWARD_DYLIB"] {
+        let changed = PROGRAM.replace("LC_LOAD_WEAK_DYLIB", kind).replace("/System/Library/Frameworks/Metal.framework/Versions/A/Metal", homebrew)
+        assert why_it_does_not_start_everywhere("Game", changed) == .Some("Game loads $homebrew, which is not a library of macOS")
+    }
+}

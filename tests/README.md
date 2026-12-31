@@ -24,6 +24,15 @@ blood run recomp.main -- test stand_in_xbe
 It checks that `xbe_recomp` translates the file that `recomp xbe stand-in` writes for a made-up game, with a function at each address that a config or a source file names.
 Run it before you merge a change in `tools/blood/core/stand_in.blood` or in the config that `xbe_recomp` reads. It needs `blood`, `clang`, `cmake` and `ninja` on PATH.
 
+## A long chain of configs
+
+```
+blood run recomp.main -- test config_chain
+```
+
+It checks that `recomp xbe to-pe` reads 2000 configs that each include the next with at most 500 MB of memory. It runs on Linux only, where `ulimit -v` limits the memory of a program.
+Run it before you merge a change in how `tools/blood/recomp/xbe.blood` reads includes.
+
 ## XDK signatures
 
 ```
@@ -72,7 +81,7 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - A tool of a game names it in `game`. Its checkout is that game with the SDK that the commit pins in `sdk`.
 - `prepare` is a command of `recomp` that both sides run first in their folder, such as `xbe stand-in {game}`.
 - `texts` lists the written files that are compared as text, because they name the game folder. Its folder becomes `{game}` in them. On Windows, the line ends that Python puts into the text of the old tool do not count. The ones of the new tool count on every system.
-- A wanted difference with `one_line` names one line of the output, which must stand there exactly once. The rest must be equal.
+- A wanted difference with `one_line` names one line of the output, which must stand there exactly once, or as often as `times` says. An empty new text takes the line away. The rest must be equal.
 - `history` makes the game folder a Git repository, from commits that the case lists.
 - `.SymbolicLink` as the content of a file makes a symbolic link, also one to nothing. Its case names macOS and Linux in `systems`, because the tools make no link on Windows.
 - `site` lists the pages of a made-up site. Both sides reach it through the variable `http_proxy`, so a case with an `http` link needs no network.
@@ -84,6 +93,24 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - `systems` names the systems that can run the case. On another one it is `not run`.
 - `walks_bustinout` and `walks_urbz` drive the walk functions of the old drivers and the new walk with the same list of answers and compare the calls to the bridge. The other cases of these tools read the calls of real walks, from `$RECOMP_RECORDS/walks/bustinout/{household,launcher,ab,speed}-walk.log` and `$RECOMP_RECORDS/walks/urbz/{scene,speed}-walk.log`.
 - A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
+
+- `release_bustinout` and `release_urbz` run in `stand_ins release-scene <game> <options> <command>`. It makes a Git checkout with made-up builds and packages, whose programs have real ELF, PE and Mach-O headers, and puts programs of its own before `cmake`, `ldd`, `ditto`, `podman`, `gh` and a part of `git` and `uv`. After the command it prints the names, modes, links and content of each package, and the call of each such program. `--fault` puts one fault into the scene.
+
+## A release of a game
+
+```
+blood run recomp.main -- release pack [linux|windows|mingw|macos]
+blood run recomp.main -- release check <package>...
+blood run recomp.main -- release build <tag>
+blood run recomp.main -- release publish <tag>
+```
+
+These run in the folder of a game. `release` in `tools/game/values.blood` holds the text of `assets/PUT_YOUR_GAME_HERE.txt`, the largest executable and the oldest macOS.
+
+- `pack` packs a build into the package of its system. The files of a package have the time of the commit and one order, so two packs of one build are the same bytes. The macOS app is signed before it is packed, and a signature has a time of its own.
+- `check` compares the files of a package with `tools/release/<system>-files.txt` of the game, and the libraries of the program with `linux-needed.txt`, `windows-imports.txt` or `mingw-imports.txt`. `--record` writes these lists. It reads the oldest system that the programs ask for, the modes, the links, `recomplauncher.json` and the XBE that the program was built from. On Windows the programs of `compiler` must find each DLL beside them or in Windows. Only a Mac checks the signature.
+- `build` first runs the modes of `recomp check` that have no pass in the ledger for this commit, and always `tools`, `package` and `firststart`. It says which modes come from the ledger. It refuses while Blood does not judge each criterion of the modes of this system.
+- `publish` needs a HEAD that is `origin/master` without changes. `--dry-run` prints the commands of `gh` instead of the upload, and `--draft` leaves the release a draft.
 
 ## The macOS status
 
@@ -517,6 +544,20 @@ It takes walks of both games through the host of `tests/bridge`, with the start,
 - A walk over the number of the values does not begin.
 - The walks through the pages, the keyboard and the crowd reach the end of a made-up menu that is one press longer than the walk expects.
 - A walk with an unknown button and a limit in frames do not compile.
+
+## macOS apps
+
+```
+blood run recomp.main -- test mac_app mac_package mac_packed
+```
+
+The three tests run on macOS only and need no game. `mac_app` needs `cmake`, `ninja` and the network for its first build.
+
+- `mac_app` starts the runtime with a stand-in for the window, in an app and outside one. It checks which folders the game writes, which compiler and which Vulkan library it takes, and that an app never falls back to Apple's tools.
+- `mac_package` packs a made-up build with `recomp mac app`. It checks the files, modes, links, `Info.plist` and signatures of the app, and each build that is refused. It also checks that `recomp mac compiler` refuses a wrong download.
+- `mac_packed` runs `check tools` and `check package` on a made-up build, which `recomp release` packs and checks. The faults are a second PLAY that builds again, an app that writes into itself, a check of the launcher that fails, a package with a file that its list does not name, and a release with another MoltenVK.
+
+`compare mac_app` and `compare mac_compiler` hold both commands to the old tools. The source of LLVM has 150 MB, so no case unpacks it.
 
 ## Speed, camera and rounds
 

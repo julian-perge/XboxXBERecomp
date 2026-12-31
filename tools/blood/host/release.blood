@@ -1,0 +1,104 @@
+namespace host.release
+
+/// A release of a game: its packages and SHA256SUMS.txt. The tag is v<major>.<minor>.<patch>-jp.<n>
+@derive(cli.Command)
+pub enum Command {
+    /// Pack a build into the package of its system, in the folder of the game
+    Pack {
+        /// linux, windows, mingw or macos. Default: the system of this computer, and on Linux also Windows when out/build/windows-cross holds a build
+        @cli.Command(positional: true)
+        system: Option<str>
+        /// The folder of the Linux build. Default: out/build/linux-release
+        @cli.Command(value_name: "FOLDER")
+        build: Option<str>
+        /// The tag that the macOS app shows as its version. Default: v0.0.0-jp.0, a package for tests
+        tag: Option<str>
+    }
+    /// Check packages: their files, the libraries and the systems that their programs ask for, the XBE, and recomplauncher.json
+    Check {
+        /// The packages. The name says which system one is for. Its folder holds no other release, because RecompLauncher picks a file by its name
+        @cli.Command(positional: true)
+        packages: Vec<str>
+        /// Write the lists of tools/release from the packages, to review and commit them
+        record: bool
+    }
+    /// Run the modes of `recomp check` that have not passed on this commit, build and check the packages in out/dist/<tag>, and publish nothing
+    Build {
+        @cli.Command(positional: true)
+        tag: str
+        /// The zip that `release pack windows` made. Without it, this computer builds the windows-cross preset, on Linux only
+        @cli.Command(value_name: "ZIP")
+        windows_zip: Option<str>
+        /// The tarball that `release pack linux` made. Without it, it is built here, on another system than Linux x64 in a container of podman
+        @cli.Command(value_name: "TAR")
+        linux_tar: Option<str>
+        /// The zip that `release pack macos --tag <tag>` made. Without it, this computer builds it, on a Mac only
+        @cli.Command(value_name: "ZIP")
+        macos_zip: Option<str>
+        /// Leave the macOS package out of the release
+        no_macos: bool
+        /// The package of this one system, linux or windows, with a SHA256SUMS.txt for it alone
+        @cli.Command(value_name: "SYSTEM")
+        only: Option<str>
+        /// Write the lists of tools/release from the packages, to review and commit them
+        record: bool
+    }
+    /// Publish a GitHub release of HEAD, which must be origin/master without changes. It builds the packages unless out/dist/<tag> holds the ones of HEAD
+    Publish {
+        @cli.Command(positional: true)
+        tag: str
+        /// As in `release build`
+        @cli.Command(value_name: "ZIP")
+        windows_zip: Option<str>
+        /// As in `release build`
+        @cli.Command(value_name: "TAR")
+        linux_tar: Option<str>
+        /// As in `release build`
+        @cli.Command(value_name: "ZIP")
+        macos_zip: Option<str>
+        /// Leave the macOS package out of the release
+        no_macos: bool
+        /// A release of this one system, linux or windows
+        @cli.Command(value_name: "SYSTEM")
+        only: Option<str>
+        /// Do all but the last step, and print the commands of gh
+        dry_run: bool
+        /// Leave the release a draft. GitHub makes the tag when someone publishes it there
+        draft: bool
+    }
+}
+
+priv fn pack(place: host.release_pack.Place, system: Option<str>, build: str, tag: str) needs { host.mac_app.Maker, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    match system ?? own_system() {
+        "linux" => {
+            place.linux(build)?
+            if system.is_none() && place.has_cross_build()? { place.windows_cross()? }
+        }
+        "windows" => { if std.os.target() is .Windows { place.windows()? } else { place.windows_cross()? } }
+        "mingw" => place.mingw()?,
+        "macos" => place.macos(tag)?,
+        other => fail core.Problem { why: "$other is no system of a package. The systems are linux, windows, mingw and macos" },
+    }
+}
+
+priv fn own_system() -> str needs { std.sys.Env } {
+    match std.os.target() { .MacOs => "macos", .Windows => if std.sys.Env.var("MSYSTEM") == .Some("UCRT64") { "mingw" } else { "windows" }, _ => "linux" }
+}
+
+pub fn run<E>(command: Command, game: values.Game, root: str, check_modes: |Vec<values.Mode>| -> bool from { check_modes } fails E) needs { host.mac_app.Maker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem, E } {
+    let (own_root, own_game) = (root.clone(), game.clone())
+    try {
+        match command {
+            .Pack { system, build, tag } => pack(host.release_pack.Place { root: own_root, game: own_game }, system, build ?? host.release_pack.LINUX_BUILD, tag ?? host.release_pack.TAG_OF_A_TEST)?,
+            .Check { packages, record } => host.release_check.check(host.release_check.Place.of(own_root, own_game, record), packages)?,
+            .Build { tag, windows_zip, linux_tar, macos_zip, no_macos, only, record } => {
+                let given = host.release_build.Given { windows_zip: windows_zip.clone(), linux_tar: linux_tar.clone(), macos_zip: macos_zip.clone(), no_macos, only: only.clone() }
+                host.release_build.Release { root: own_root, game: own_game, tag: tag.clone(), given }.make<E>(record) { modes => check_modes(modes)? }?
+            }
+            .Publish { tag, windows_zip, linux_tar, macos_zip, no_macos, only, dry_run, draft } => {
+                let given = host.release_build.Given { windows_zip: windows_zip.clone(), linux_tar: linux_tar.clone(), macos_zip: macos_zip.clone(), no_macos, only: only.clone() }
+                host.release_build.Release { root: own_root, game: own_game, tag: tag.clone(), given }.publish<E>(host.release_build.Ending { dry_run, draft }) { modes => check_modes(modes)? }?
+            }
+        }
+    } catch { core.Problem { why } => fail core.Problem { why: "refused: $why" }, _ => ? }
+}

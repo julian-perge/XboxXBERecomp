@@ -21,7 +21,10 @@ priv fn record_of_a_label(game: values.Game, mode: values.Mode, names: Vec<str>,
     let acts = acts_of(visits_of(game, mode, system), mine.name)
     let start = start(mine, [mine.clone()], core.old_labels.of_the_run(names, mode, mine.log), acts, game.program)?
     if run.first_second is .Some(first_second) { start.measured = .Some(core.record.Measured { first_second, last_press_at: last_press(start.calls ?? [], acts) }) }
-    core.record.Record { version: core.record.VERSION, writer: .OldTool(files_of([mine.clone()])), mode, system, game: game.program.clone(), options: run.options, made: .None, build: .None, starts: [start] }
+    core.record.Record {
+        version: core.record.VERSION, writer: .OldTool(files_of([mine.clone()])), mode, system, game: game.program.clone(), options: run.options, made: .None, build: .None, starts: [start]
+        options_nobody_wrote_down: if run.not_written_down.is_empty() { .None } else { .Some(run.not_written_down) }
+    }
 }
 
 /// The end of the last call of the walk, on the clock of the log. A walk without the bridge has no such call.
@@ -494,7 +497,7 @@ priv fn stopped(log: [core.log.Line]) -> Option<core.run.Stopped> {
     .None
 }
 
-priv struct PanelGroup { first_line: u64, line_after: u64, asked: f64, closed: f64, commands: Vec<str> }
+priv struct PanelGroup { first_line: u64, line_after: u64, asked: f64, applied: f64, closed: f64, commands: Vec<str> }
 
 const PANEL: str = core.log.PANEL_COMMAND
 
@@ -505,9 +508,11 @@ priv fn panel_groups(log: [core.log.Line]) -> Vec<PanelGroup> {
         if !log[i].text.starts_with(PANEL) { continue }
         let command = log[i].text[PANEL.len()..].clone()
         let at = log[i].at ?? 0.0
-        if command == "open" || !is_open { out.push(PanelGroup { first_line: i, line_after: i, asked: at, closed: at, commands: [] }) }
+        if command == "open" || !is_open { out.push(PanelGroup { first_line: i, line_after: i, asked: at, applied: at, closed: at, commands: [] }) }
         let last = out.len() - 1
         is_open = command != "close"
+        let was_applied = out[last].commands.contains("apply") || out[last].commands.contains("save")
+        if !was_applied { out[last].applied = at }
         out[last].commands.push(command)
         out[last].line_after = i + 1
         out[last].closed = at
@@ -657,7 +662,7 @@ priv struct Window { from_line: u64, to_line: u64, calls: Vec<core.record.Call> 
 
 priv fn window(groups: Vec<PanelGroup>, i: u64, log: [core.log.Line], calls: Vec<core.record.Call>, ahead: Option<core.frames.Ahead>) -> Window {
     let is_last = i + 1 == groups.len()
-    let (from_time, to_time) = (groups[i].asked, if is_last { std.f64.INFINITY } else { groups[i + 1].asked })
+    let (from_time, to_time) = (groups[i].applied, if is_last { std.f64.INFINITY } else { groups[i + 1].asked })
     Window {
         from_line: groups[i].line_after
         to_line: if is_last { log.len() } else { groups[i + 1].first_line }

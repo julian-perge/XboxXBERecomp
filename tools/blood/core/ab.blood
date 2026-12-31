@@ -53,6 +53,32 @@ pub fn option_number(options: Vec<str>, name: str) -> Option<u64> {
     .None
 }
 
+priv fn opens_a_pause_menu(check: values.Check) -> bool { [act is .OpenPauseMenu { .. } for act in check.acts()].contains(true) }
+
+priv fn without_the_number(options: Vec<str>, name: str) -> Vec<str> { [options[i].clone() for i in 0..options.len() if options[i] != name && !(i > 0 && options[i - 1] == name)] }
+
+pub fn asked_in_a_replay(record: core.record.Record, check: values.Check, asked: Vec<str>) -> core.record.Record fails { core.Problem } {
+    let options = record.options.clone()
+    let not_written_down = (record.options_nobody_wrote_down ?? []).clone()
+    let i: u64 = 0
+    while i < asked.len() {
+        let option = asked[i].clone()
+        i += 1
+        if option == WANTED_DRAWS && i < asked.len() {
+            options = without_the_number(options, WANTED_DRAWS)
+            options.append_move([option.clone(), asked[i].clone()])
+            i += 1
+        } else if option == STILL {
+            if !options.contains(STILL) && opens_a_pause_menu(check) && !not_written_down.contains(STILL) { fail core.Problem { why: "the run of this record had no $STILL, so nobody opened the pause menu, and a replay cannot judge it" } }
+            if !options.contains(STILL) { options.push(STILL.clone()) }
+        } else {
+            fail core.Problem { why: "$option says how the game runs, and a replay starts no game" }
+        }
+        not_written_down = [other.clone() for other in not_written_down if other != option]
+    }
+    core.record.Record { options, options_nobody_wrote_down: .Some(not_written_down), ..record.clone() }
+}
+
 pub fn with_options(turns: values.Turns, options: Vec<str>) -> values.Turns {
     let named = [options[i + 1].clone() for i in 0..options.len() if options[i] == SWITCH && i + 1 < options.len()]
     let is_another = if core.renderer.named(options) is .Some(renderer) { renderer != .Vulkan } else { false }
@@ -169,17 +195,19 @@ pub fn captures(log: [core.log.Line]) -> Vec<f64> fails { core.evidence.Absent }
     taken
 }
 
-pub fn capture_among(taken: Vec<f64>, measured: Vec<Sample>) -> Option<f64> fails { core.evidence.Absent } {
-    let from = core.record.needed(measured[0].at, "the time of a measured second")? - A_CAPTURE_BEFORE
-    let to = core.record.needed(measured[measured.len() - 1].at, "the time of a measured second")?
+/// `seconds` names the measured seconds in the sentence about a clock that runs backwards.
+pub fn capture_among(taken: Vec<f64>, measured: Vec<Sample>, seconds: str) -> Option<f64> fails { core.Problem, core.evidence.Absent } {
+    let (first, to) = (core.record.needed(measured[0].at, "the time of a measured second")?, core.record.needed(measured[measured.len() - 1].at, "the time of a measured second")?)
+    let _ = core.clock.between("the first measured second$seconds", first, "the last one", to)?
+    let from = first - A_CAPTURE_BEFORE
     for at in taken { if at >= from && at <= to { return .Some(at) } }
     .None
 }
 
-priv fn no_capture(r: Run) -> core.Verdict fails { core.evidence.Absent } {
+priv fn no_capture(r: Run) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
     let taken = captures(r.log)?
     for i in 0..r.seen.len() {
-        if capture_among(taken, r.seen[i].samples)? is .Some(at) { return .Fail("the game took a capture at ${std.text.fmt_f64_fixed(at, 1)} s, in the measured seconds of turn ${i + 1}") }
+        if capture_among(taken, r.seen[i].samples, " of turn ${i + 1}")? is .Some(at) { return .Fail("the game took a capture at ${std.text.fmt_f64_fixed(at, 1)} s, in the measured seconds of turn ${i + 1}") }
     }
     core.Verdict.passed(r.every().len()).saw("${taken.len()} captures, and none in the ${r.every().len()} measured seconds")
 }
@@ -309,7 +337,9 @@ priv fn judge_turns(part: values.AbPart, input: core.judge.Input, log: Vec<core.
         let turns = core.record.needed(input.start.turns, "the turns")?
         let wanted = TURNS_OF_A_WINDOW * turns_of(input.check, input.record.options)?.windows
         if turns.len() != wanted { return .Fail("the record has ${turns.len()} turns, not $wanted") }
-        let times = core.measured.each([("turn ${i + 1}:", turns[i].logged_after) for i in 0..turns.len()], .Seconds, [within.clone()])
+        let after: Vec<(str, f64)> = []
+        for i in 0..turns.len() { after.push(("turn ${i + 1}:", core.clock.since_the_begin("the change of the switches for turn ${i + 1}", "the line that names them", turns[i].logged_after)?)) }
+        let times = core.measured.each(after, .Seconds, [within.clone()])
         return times.or("the log named the switches too late: ${std.text.join(times.wrong, ", ")}")
     }
     let r = match run(input, log)? { .Ok(r) => r, .Err(why) => return if part is .Switched { .Fail(why) } else { .CouldNotJudge(why) } }

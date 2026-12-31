@@ -66,9 +66,18 @@ priv fn on_display(wants_hdr: bool, of: Vec<values.Judge>, one: Seen) -> core.Ve
     .NotRun(reason.text())
 }
 
+priv fn nobody_wrote_down(option: str) -> core.Verdict { .CouldNotJudge("the old record does not say whether the run had $option") }
+
 priv fn part_in_start(judge: values.Judge, one: Seen) -> core.Verdict needs { core.evidence.Evidence } {
     let options = one.input.record.options.clone()
-    if judge is .OnlyWith { option, of } { return if ![options.contains(word) for word in option.split(" ")].contains(false) { all_in_start(of, one) } else { .NotRun(values.Reason.OptionNotGiven { option: option.clone() }.text()) } }
+    let not_written_down = one.input.record.options_nobody_wrote_down ?? []
+    if judge is .OnlyWith { option, of } {
+        let missing = [word.clone() for word in option.split(" ") if !options.contains(word)]
+        if missing.is_empty() { return all_in_start(of, one) }
+        for word in missing { if !not_written_down.contains(word) { return .NotRun(values.Reason.OptionNotGiven { option: option.clone() }.text()) } }
+        return nobody_wrote_down(missing[0])
+    }
+    if judge is .OnlyWithout { option, .. } && not_written_down.contains(option) { return nobody_wrote_down(option) }
     if judge is .OnlyWithout { option, of } { return if options.contains(option) { .NotRun(values.Reason.OptionGiven { option: option.clone() }.text()) } else { all_in_start(of, one) } }
     if judge is .OnHdrDisplay(of) { return on_display(true, of, one) }
     if judge is .OnSdrDisplay(of) { return on_display(false, of, one) }
@@ -140,7 +149,7 @@ pub fn row(judge: values.Judge, input: Input) -> core.Verdict needs { core.evide
             core.Verdict.passed(1).saw("a picture of ${size.width}x${size.height}")
         }
         .NoBars { picture, bars } => core.picture.judge_no_bars(picture, pixels(input, picture)?, bars),
-        .PictureInTime { picture, within } => in_time(picture, core.record.needed(input.start.picture(picture)?.seen_after, "the time at which the picture `$picture` was seen")?, within),
+        .PictureInTime { picture, within } => in_time(picture, core.record.needed(input.start.picture(picture)?.seen_after, "the time at which the picture `$picture` was seen")?, within)?,
         .Draws { picture, limits } => core.picture.judge_draws(core.record.needed(input.start.picture(picture)?.draw_count, "the draws of $picture")?, limits),
         .Boxes(rule) => core.display.judge_boxes(input.start, rule, core.display.of(input.check)?)?,
         .PanelRows { wanted, never, within } => core.display.judge_rows(log(input)?, wanted, never, within)?,
@@ -165,7 +174,8 @@ pub fn row(judge: values.Judge, input: Input) -> core.Verdict needs { core.evide
         .DrawsOutside { picture, limit } => core.picture.judge_draws_outside(core.record.needed(input.start.picture(picture)?.draw_count, "the draws of $picture")?, limit),
         .HoldsStill { first, then, draws, pixels, bars } => core.ab.judge_still(input.start, (first.clone(), then.clone()), draws, pixels, bars)?,
         .Stayed(time) => {
-            let stayed = core.measured.one(core.record.needed(input.start.stayed, "the time that the check watched the scene")?, .Seconds, [time.clone()])
+            let watched = core.record.needed(input.start.stayed, "the time that the check watched the scene")?
+            let stayed = core.measured.one(core.clock.since_the_begin("the first look at the scene", "the last one", watched)?, .Seconds, [time.clone()])
             stayed.or("the check watched the scene for ${stayed.text}")
         }
         .SavedGame => if core.record.needed(input.start.has_saved_game, "the look at the saved game")? { core.Verdict.passed(1).saw("a hard disk with a saved game") } else { .Fail("there is no hard disk with a saved game") },
@@ -193,7 +203,8 @@ pub fn row(judge: values.Judge, input: Input) -> core.Verdict needs { core.evide
         .Perf(part) => core.perf.judge(part, input, log(input)?)?,
         .AbUncapped(part) => core.ab.judge_uncapped(part, input, log(input)?)?,
         .UncappedInTime(within) => {
-            let time = core.measured.one(core.record.needed(input.start.uncapped_after, "the time until the frame limit was off")?, .Seconds, [within.clone()])
+            let after = core.record.needed(input.start.uncapped_after, "the time until the frame limit was off")?
+            let time = core.measured.one(core.clock.since_the_begin("the file that turns the frame limit off", "the line that says so", after)?, .Seconds, [within.clone()])
             time.or("the frame limit was off after ${time.text}")
         }
         .NamesItsRun => core.renderer.judge_name(input.record.options),
@@ -212,8 +223,8 @@ priv fn displays(input: Input) -> core.record.HdrDisplay fails { core.evidence.A
 
 priv fn hdr_steps(input: Input) -> Vec<values.HdrStep> fails { core.Problem, core.evidence.Absent } { core.hdr.steps(core.hdr.of(input.check)?, displays(input)?) }
 
-priv fn in_time(picture: str, after: f64, within: values.Limit) -> core.Verdict {
-    let time = core.measured.one(after, .Seconds, [within.clone()])
+priv fn in_time(picture: str, after: f64, within: values.Limit) -> core.Verdict fails { core.Problem } {
+    let time = core.measured.one(core.clock.since_the_begin("the first look for the picture `$picture`", "the picture", after)?, .Seconds, [within.clone()])
     time.or("the picture `$picture` was seen after ${time.text}")
 }
 

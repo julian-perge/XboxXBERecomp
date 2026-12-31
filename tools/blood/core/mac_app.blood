@@ -1,0 +1,96 @@
+namespace core.mac_app
+
+pub struct App { pub program: str, pub name: str, pub identifier: str, pub version: str }
+
+pub const OLDEST_MACOS: str = "12.0"
+pub const MOLTENVK: str = "1.4.2"
+pub const WORK_OF_AN_EARLIER_START: str = "work"
+const HEADERS: [str; 3] = ["x86_binding.h", "x86_context.h", "x86_ops.h"]
+const OF_MACOS: [str; 2] = ["/usr/lib/", "/System/Library/"]
+const HEAD: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n"
+
+priv fn as_xml(text: str) -> str { text.replace("\r\n", "\n").replace("\r", "\n").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+priv fn numbers(version: str) -> str {
+    let out: Vec<str> = []
+    let is_in_number = false
+    for i in 0..version.len() {
+        let is_digit = version.byte(i) >= '0' && version.byte(i) <= '9'
+        if is_digit && !is_in_number { out.push("") }
+        if is_digit { out[out.len() - 1].push(version[i..i + 1]) }
+        is_in_number = is_digit
+    }
+    std.text.join(out, ".")
+}
+
+pub fn starts_with_a_number(version: str) -> bool { !version.is_empty() && version.byte(0) >= '0' && version.byte(0) <= '9' }
+
+pub fn info_plist(app: App) -> str {
+    let texts: Vec<(str, str)> = [
+        ("CFBundleExecutable", app.program.clone()), ("CFBundleIdentifier", app.identifier.clone()), ("CFBundleName", app.name.clone()), ("CFBundlePackageType", "APPL"),
+        ("CFBundleShortVersionString", app.version.clone()), ("CFBundleVersion", numbers(app.version)), ("LSApplicationCategoryType", "public.app-category.games"), ("LSMinimumSystemVersion", OLDEST_MACOS),
+    ]
+    let out = HEAD.clone()
+    for (key, text) in texts { out.push("\t<key>$key</key>\n\t<string>${as_xml(text)}</string>\n") }
+    "$out\t<key>NSHighResolutionCapable</key>\n\t<true/>\n</dict>\n</plist>\n"
+}
+
+pub struct Sources { pub configs: Vec<str>, pub freestanding: Vec<str>, pub layouts: Vec<str> }
+
+pub fn compiler_files(program: str, sources: Sources) -> Vec<str> {
+    let out: Vec<str> = ["xbe_recomp", "clang_compile.txt", "clang_link.txt", "${program}_host.cpp"]
+    for name in sources.configs { out.push("config/$name") }
+    for name in HEADERS { out.push("include/cpu/$name") }
+    for name in sources.freestanding { out.push("include/freestanding/$name") }
+    out.append_cloned(sources.layouts)
+    out.sort()
+    out
+}
+
+pub fn wrong_files(expected: Vec<str>, below: Vec<str>) -> Vec<str> {
+    let found = [name.clone() for name in below if name != WORK_OF_AN_EARLIER_START && !name.starts_with("$WORK_OF_AN_EARLIER_START/")]
+    found.sort()
+    let out = ["$name is missing" for name in expected if !found.contains(name)]
+    for name in found { if !expected.contains(name) { out.push("$name does not belong there") } }
+    out
+}
+
+pub fn version_of_moltenvk(folder: str) -> str { folder.split("_")[0].clone() }
+
+priv fn floors(printed_by_otool: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in printed_by_otool.lines() { if (try std.text.strip_prefix(line.trim(), "minos ")) is .Ok(version) { out.push(version.clone()) } }
+    out
+}
+
+priv fn loads(printed_by_otool: str) -> Vec<str> {
+    let lines = [line.trim() for line in printed_by_otool.lines()]
+    let out: Vec<str> = []
+    for i in 0..lines.len() {
+        let is_load = lines[i].starts_with("cmd LC_") && lines[i].ends_with("_DYLIB") && !lines[i].starts_with("cmd LC_ID_")
+        if !is_load || i + 2 >= lines.len() { continue }
+        let name = std.text.strip_prefix(lines[i + 2], "name ") catch { NotFound { .. } => continue }
+        out.push(name.split(" (offset")[0].clone())
+    }
+    out
+}
+
+priv fn is_newer(version: str, than: str) -> bool {
+    let (a, b) = (version.split("."), than.split("."))
+    for i in 0..a.len() {
+        if i >= b.len() { return true }
+        let (x, y) = ((try std.num.parse_u64(a[i])).ok() ?? std.u64.MAX, (try std.num.parse_u64(b[i])).ok() ?? 0)
+        if x != y { return x > y }
+    }
+    false
+}
+
+pub fn why_it_does_not_start_everywhere(name: str, printed_by_otool: str) -> Option<str> {
+    let versions = floors(printed_by_otool)
+    if versions.is_empty() { return .Some("$name does not say which macOS it needs") }
+    for version in versions { if is_newer(version, OLDEST_MACOS) { return .Some("$name needs macOS $version, expected $OLDEST_MACOS at most") } }
+    for library in loads(printed_by_otool) {
+        if ![library.starts_with(folder) for folder in OF_MACOS].contains(true) { return .Some("$name loads $library, which is not a library of macOS") }
+    }
+    .None
+}
