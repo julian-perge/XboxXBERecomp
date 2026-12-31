@@ -9,7 +9,6 @@ const CURSOR_FOLLOWS: [(str, bool); 3] = [("close", false), ("open", true), ("cl
 pub fn judge(judge: values.Judge, input: core.judge.Input) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
     match judge {
         .Host => host(input)?,
-        .BuildExit => build_exit(input)?,
         .StageReady => stage(core.record.needed(input.start.stage, "the stage")?)?,
         .BridgeAnswers(within) => bridge(core.record.needed(input.start.calls, "the calls of the bridge")?, within),
         .Walk(walk) => walked(ended(input.start, walk)?, step_count(input.check, walk)),
@@ -30,14 +29,9 @@ priv fn is_right(yes: bool, why: str) -> core.Verdict { if yes { .passed(1) } el
 
 priv fn host(input: core.judge.Input) -> core.Verdict fails { core.evidence.Absent } {
     let system = input.record.system
-    if input.record.starts.is_empty() && input.record.writer is .Driver { return core.Verdict.passed(1) }
+    if input.record.mode is .Build && input.from is .ThisRun { return is_right(system == .here(), "the build ran on ${values.System.here().name()}, and the record is of ${system.name()}") }
     let named = core.record.needed(core.log.system(log(input)?), "the line `OS: ...` of the log")?
     is_right(named == system, "the log is of ${named.name()}, and the record of ${system.name()}")
-}
-
-priv fn build_exit(input: core.judge.Input) -> core.Verdict fails { core.evidence.Absent } {
-    let code = core.record.needed(core.record.needed(input.record.build, "the build")?.exit, "the exit code of the build")?
-    is_right(code == 0, "the build ended with exit code $code")
 }
 
 priv fn stage(stage: core.record.Staged) -> core.Verdict fails { core.evidence.Absent } {
@@ -46,14 +40,13 @@ priv fn stage(stage: core.record.Staged) -> core.Verdict fails { core.evidence.A
     core.Verdict.passed(2)
 }
 
-priv fn bridge(calls: Vec<core.record.Call>, within: values.Seconds) -> core.Verdict {
-    let limit = values.number_text(within.count)
+priv fn bridge(calls: Vec<core.record.Call>, within: values.Limit) -> core.Verdict {
     for call in calls {
         if call.words != ["status"] || !call.is_answer { continue }
         let after = call.at + call.took
-        return is_right(after <= within.count, "the bridge answered after ${values.number_text(after)} s, and it must within $limit s")
+        return is_right(within.allows(after), "the bridge answered after ${values.number_text(after)} s, and it must within ${within.text()} s")
     }
-    .Fail("the bridge did not answer within $limit s")
+    .Fail("the bridge did not answer within ${within.text()} s")
 }
 
 priv fn ended(start: core.record.Start, walk: str) -> core.record.WalkEnd fails { core.evidence.Absent } {
@@ -102,14 +95,14 @@ priv fn no_crash(input: core.judge.Input) -> core.Verdict fails { core.Problem, 
     core.Verdict.passed(log.len())
 }
 
-priv fn panel(calls: Vec<core.record.PanelCall>, within: values.Seconds) -> core.Verdict {
-    let limit = values.number_text(within.count)
+priv fn panel(calls: Vec<core.record.PanelCall>, within: values.Limit) -> core.Verdict {
+    let limit = within.text()
     let taken: u64 = 0
     for call in calls {
         if call.commands == [LAST_COMMAND] { continue }
         let words = std.text.join(call.commands, ", ")
         let .Some(after) = call.answered_after else { return .Fail("the game did not take the panel command $words within $limit s") }
-        if after > within.count { return .Fail("the game took the panel command $words after ${values.number_text(after)} s, and it must within $limit s") }
+        if !within.allows(after) { return .Fail("the game took the panel command $words after ${values.number_text(after)} s, and it must within $limit s") }
         taken += call.commands.len()
     }
     core.Verdict.passed(taken)

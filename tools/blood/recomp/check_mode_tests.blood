@@ -23,6 +23,20 @@ test "a mode judges the program of the build, and with a package the one in it" 
     }
 }
 
+priv fn refusal(mode: values.Mode, record: core.record.Record) -> str needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    host.evidence.save("/evidence", record)?
+    try { "judged with ${replay(my_game(), mode, "/evidence")?.exit_code()}" } catch { cli.Usage { message, code, .. } => "$code: $message", core.Problem { why } => why.clone() }
+}
+
+test "a replay judges only a record of its own mode and game" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let of_a_scene = core.record.Record { version: core.record.VERSION, writer: .Driver, mode: .Scene, system: .here(), game: "MyGame", options: [], made: .None, build: .None, starts: [] }
+        host.files.make_folder("/evidence")?
+        assert refusal(.Build, of_a_scene)? == "2: /evidence holds a record of scene of MyGame, and this command judges build of MyGame"
+        assert refusal(.Scene, core.record.Record { game: "Other", ..of_a_scene })? == "2: /evidence holds a record of scene of Other, and this command judges scene of MyGame"
+    }
+}
+
 test "the mode that builds judges what it built, and takes no package" {
     provide { std.sys.Host } {
         assert (try program(my_game(), .Build, "/checkout", with_package(.Some("/package")))) == .Err(core.Problem { why: "the mode build judges the program that it builds, so it takes no package" })

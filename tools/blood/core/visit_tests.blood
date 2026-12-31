@@ -84,11 +84,13 @@ priv fn record_of(start: core.record.Start) -> core.record.Record {
     core.record.Record { version: core.record.VERSION, writer: .Driver, mode: .Household, system: .Linux, game: "Game", options: [], made: .None, build: .None, starts: [start.clone()] }
 }
 
-priv fn told_of(record: core.record.Record, wanted: values.Judge, log: Option<str>) -> str {
+priv fn told_of(record: core.record.Record, wanted: values.Judge, log: Option<str>) -> str { told_from(.AFolder, record, wanted, log) }
+
+priv fn told_from(from: core.judge.From, record: core.record.Record, wanted: values.Judge, log: Option<str>) -> str {
     let game = game_with([])
     let start = if record.starts.is_empty() { core.record.Start.with_nothing("first") } else { record.starts[0].clone() }
     let lines: Option<Vec<core.log.Line>> = if log is .Some(text) { .Some(core.log.lines(text)) } else { .None }
-    let input = core.judge.Input { game: game.clone(), check: game.checks.linux[0].clone(), run: run(), record: record.clone(), start, log: lines }
+    let input = core.judge.Input { game: game.clone(), check: game.checks.linux[0].clone(), run: run(), record: record.clone(), start, log: lines, from }
     let verdict = try { judge(wanted, input)? } catch { core.Problem { why } => .CouldNotJudge(why.clone()), core.evidence.Absent { field } => .CouldNotJudge("no $field") }
     match verdict { .Pass(_) => "pass", .Fail(why) => "FAIL $why", .NotRun(why) => "not run: $why", .CouldNotJudge(why) => "open: $why" }
 }
@@ -103,7 +105,7 @@ const WITHIN_5_S: values.Judge = .Cursor(values.Limit { value: 5.0, direction: .
 const ENDS_IN_TIME: values.Judge = .Quit(.Time(values.Limit { value: 8.0, direction: .AtMost, accepted: .NotAccepted, limits: "a" }))
 
 test "a run in which each criterion holds passes each" {
-    for wanted in [values.Judge.Host, .StageReady, .BridgeAnswers(seconds(120.0)), .Walk("family"), SETTLED.clone(), MESSAGE_GONE.clone(), .NoCrash, .PanelTook(seconds(10.0)), WITHIN_5_S.clone(), .Icon, ENDS_IN_TIME.clone(), .Quit(.Code), .Quit(.Log)] {
+    for wanted in [values.Judge.Host, .StageReady, .BridgeAnswers(limit(120.0, .AtMost)), .Walk("family"), SETTLED.clone(), MESSAGE_GONE.clone(), .NoCrash, .PanelTook(limit(10.0, .AtMost)), WITHIN_5_S.clone(), .Icon, ENDS_IN_TIME.clone(), .Quit(.Code), .Quit(.Log)] {
         assert told(wanted, whole_start()) == "pass"
     }
 }
@@ -111,8 +113,8 @@ test "a run in which each criterion holds passes each" {
 test "a record without the field of a criterion is not judged" {
     let nothing = core.record.Start.with_nothing("first")
     let cases: Vec<(values.Judge, str)> = [
-        (.StageReady, "the stage"), (.BridgeAnswers(seconds(120.0)), "the calls of the bridge"), (.Walk("family"), "the end of the walk `family`"), (SETTLED.clone(), "the end of the walk `close`"), (MESSAGE_GONE.clone(), "the answer `after`"),
-        (.NoCrash, "the end of the game"), (.PanelTook(seconds(10.0)), "the calls of the panel"), (WITHIN_5_S.clone(), "the look at the cursor"), (ENDS_IN_TIME.clone(), "the quit"), (.Quit(.Code), "the quit"), (.Quit(.Log), "the quit"), (.BuildExit, "the build"),
+        (.StageReady, "the stage"), (.BridgeAnswers(limit(120.0, .AtMost)), "the calls of the bridge"), (.Walk("family"), "the end of the walk `family`"), (SETTLED.clone(), "the end of the walk `close`"), (MESSAGE_GONE.clone(), "the answer `after`"),
+        (.NoCrash, "the end of the game"), (.PanelTook(limit(10.0, .AtMost)), "the calls of the panel"), (WITHIN_5_S.clone(), "the look at the cursor"), (ENDS_IN_TIME.clone(), "the quit"), (.Quit(.Code), "the quit"), (.Quit(.Log), "the quit"),
     ]
     for (wanted, field) in cases { assert told(wanted, nothing) == "open: no $field" }
     for wanted in [values.Judge.Host, .Icon, .NoCrash, .Quit(.Log)] { assert told_of(record_of(whole_start()), wanted, .None) == "open: no the log of the game" }
@@ -121,16 +123,16 @@ test "a record without the field of a criterion is not judged" {
 test "the log names the system of the record" {
     assert told_with_log(.Host, "[ 0.1] OS: macOS 26.1") == "FAIL the log is of macOS, and the record of Linux"
     assert told_with_log(.Host, "[ 0.1] a") == "open: no the line `OS: ...` of the log"
-    let without_a_start = core.record.Record { starts: [], ..record_of(whole_start()) }
-    assert told_of(without_a_start, .Host, .None) == "pass"
-    assert told_of(core.record.Record { writer: .OldTool([]), ..without_a_start }, .Host, .None) == "open: no the log of the game"
 }
 
-priv fn built(exit: Option<u64>) -> core.record.Record { core.record.Record { build: .Some(core.record.Build { exit, xbe_sha1: .None, program: .None }), ..record_of(whole_start()) } }
-
-test "a build that ended with another code than 0 fails" {
-    assert told_of(built(.Some(0)), .BuildExit, .None) == "pass" && told_of(built(.Some(1)), .BuildExit, .None) == "FAIL the build ended with exit code 1"
-    assert told_of(built(.None), .BuildExit, .None) == "open: no the exit code of the build"
+test "only the build that ran just now needs no line of its system" {
+    let here = values.System.here()
+    let other: values.System = if here is .Linux { .Macos } else { .Linux }
+    let of_a_build = core.record.Record { mode: .Build, system: here, starts: [], ..record_of(whole_start()) }
+    assert told_from(.ThisRun, of_a_build, .Host, .None) == "pass"
+    assert told_from(.ThisRun, core.record.Record { system: other, ..of_a_build.clone() }, .Host, .None) == "FAIL the build ran on ${here.name()}, and the record is of ${other.name()}"
+    assert told_from(.AFolder, of_a_build, .Host, .None) == "open: no the log of the game"
+    assert told_from(.ThisRun, core.record.Record { mode: .Household, ..of_a_build }, .Host, .None) == "open: no the log of the game"
 }
 
 priv fn in_folder(folder: str, has_library: Option<bool>) -> core.record.Start { core.record.Start { stage: .Some(core.record.Staged { folder: folder.clone(), has_library }), ..whole_start() } }
@@ -142,10 +144,10 @@ test "a game outside its stage, or without its library, fails" {
     assert told(.StageReady, in_folder("/a/out/check/scene", .None)) == "open: no the library with the game code in the stage"
 }
 
-priv fn with_calls(calls: Vec<core.record.Call>) -> str { told(.BridgeAnswers(seconds(120.0)), core.record.Start { calls: .Some(calls.clone()), ..whole_start() }) }
+priv fn with_calls(calls: Vec<core.record.Call>) -> str { told(.BridgeAnswers(limit(120.0, .AtMost)), core.record.Start { calls: .Some(calls.clone()), ..whole_start() }) }
 
 test "a bridge that answers late or never fails" {
-    assert with_calls([call(119.0, "status", "{}")]) == "pass" && with_calls([call(120.0, "status", "{}")]) == "FAIL the bridge answered after 120.5 s, and it must within 120 s"
+    assert with_calls([call(119.5, "status", "{}")]) == "pass" && with_calls([call(120.0, "status", "{}")]) == "FAIL the bridge answered after 120.5 s, and it must within 120 s"
     assert with_calls([]) == "FAIL the bridge did not answer within 120 s"
     assert with_calls([core.record.Call { is_answer: false, ..call(1.0, "status", "") }, call(2.0, "press a", "{}")]) == "FAIL the bridge did not answer within 120 s"
 }
@@ -185,12 +187,12 @@ test "a crash word fails also when nobody knows how the game ended, and so does 
     assert told(.NoCrash, gone(.Some(.Killed(seconds(10.0))))).starts_with("FAIL had to kill it") && told_of(record_of(whole_start()), .NoCrash, .Some("")) == "FAIL it compared nothing"
 }
 
-priv fn with_answer(after: Option<f64>) -> str { told(.PanelTook(seconds(10.0)), core.record.Start { panel: .Some([core.record.PanelCall { at: 1.0, commands: ["open", "close"], answered_after: after }]), ..whole_start() }) }
+priv fn with_answer(after: Option<f64>) -> str { told(.PanelTook(limit(10.0, .AtMost)), core.record.Start { panel: .Some([core.record.PanelCall { at: 1.0, commands: ["open", "close"], answered_after: after }]), ..whole_start() }) }
 
 test "a panel command that the game took late or not fails, and the quit has its own rows" {
     assert with_answer(.Some(10.0)) == "pass" && with_answer(.Some(10.5)) == "FAIL the game took the panel command open, close after 10.5 s, and it must within 10 s"
     assert with_answer(.None) == "FAIL the game did not take the panel command open, close within 10 s"
-    assert told(.PanelTook(seconds(10.0)), core.record.Start { panel: .Some([core.record.PanelCall { at: 1.0, commands: ["quit"], answered_after: .Some(0.1) }]), ..whole_start() }) == "FAIL it compared nothing"
+    assert told(.PanelTook(limit(10.0, .AtMost)), core.record.Start { panel: .Some([core.record.PanelCall { at: 1.0, commands: ["quit"], answered_after: .Some(0.1) }]), ..whole_start() }) == "FAIL it compared nothing"
 }
 
 priv fn followed(shown: (Option<bool>, Option<bool>, Option<bool>), after: f64) -> str { told(WITHIN_5_S, core.record.Start { cursor: .Some(looks(shown, after)), ..whole_start() }) }
@@ -252,8 +254,29 @@ priv fn row(id: str, judge: values.Judge) -> values.Row { values.Row { id: id.cl
 priv fn seen(of_game: values.Game, grey: u8, count: u64) -> Vec<str> fails { core.Problem } {
     let start = whole_start()
     start.pictures[0].draw_count = .Some(count)
-    let report = provide { OnePicture(grey) } { core.judge.record(of_game, record_of(start))?.report }
+    let report = provide { OnePicture(grey) } { core.judge.record(of_game, record_of(start), .ThisRun)?.report }
     ["${one.word} ${one.criterion}: ${one.text}" for one in report.record().outcomes if one.word != "PASS"]
+}
+
+priv fn seen_after(after: Option<f64>) -> Vec<str> fails { core.Problem } {
+    let start = whole_start()
+    start.pictures[0].seen_after = after
+    let in_time = game_with([row("household.host", .Host), row("household.in_time", .PictureInTime { picture: "household", within: limit(10.0, .AtMost) })])
+    let report = provide { OnePicture(200) } { core.judge.record(in_time, record_of(start), .ThisRun)?.report }
+    ["${one.word} ${one.criterion}: ${one.text}" for one in report.record().outcomes]
+}
+
+test "a picture that came after its time fails, and one without its time is not judged" {
+    let host = "PASS household.host: 1 compared"
+    assert seen_after(.Some(10.0))? == [host.clone(), "PASS household.in_time: 1 compared"]
+    assert seen_after(.Some(10.1))? == [host.clone(), "FAIL household.in_time: the picture `household` was seen after 10.1 s, and it must be within 10 s"]
+    assert seen_after(.None)? == [host, "COULD NOT JUDGE household.in_time: the record has no time at which the picture `household` was seen"]
+}
+
+test "a whole run of another system than its log fails" {
+    let of_a_mac = core.record.Record { system: .Macos, ..record_of(whole_start()) }
+    let report = provide { OnePicture(200) } { core.judge.record(game_with([row("household.host", .Host)]), of_a_mac, .ThisRun)?.report }
+    assert report.record().outcomes[0].text == "the log is of Linux, and the record of macOS"
 }
 
 test "a black frame and a scene with a third or too many of its draws fail the whole run" {
