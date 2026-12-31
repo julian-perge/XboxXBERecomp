@@ -147,7 +147,7 @@ priv fn verdict(tool: core.compare.Tool, case: core.compare.Case, places: Places
     let files = inputs(case, places)?
     let input = digest(case, files)
     let old = side(case, places, files, "old", case.old)?
-    let new = side(case, places, files, "new", new_words(case)?)?
+    let new = side(case, places, files, "new", own_words(case.new)?)?
 
     let folder = if case.needs_game() { std.path.join(places.kept ?? "", tool.name) } else { places.records.clone() }
     let path = std.path.join(folder, "${case.name}.json")
@@ -191,30 +191,35 @@ priv fn changes(before: Map<str, State>, after: Map<str, State>) -> Vec<core.com
     out
 }
 
-/// The words of the new side. Its program is this one.
-priv fn new_words(case: core.compare.Case) -> Vec<str> needs { std.sys.Process } fails { core.Problem } {
+/// A command of this program, as the new side runs it.
+priv fn own_words(after_name: Vec<str>) -> Vec<str> needs { std.sys.Process } fails { core.Problem } {
     let words = [std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail core.Problem { why: "this program does not know its own path" } }]
-    for word in case.new { words.push(word.clone()) }
+    words.append_cloned(after_name)
     words
 }
 
 /// One side in a new copy of the game folder, ready to start.
 priv struct Setting { game: str, start: str, line: Vec<str> }
 
-priv fn setting(case: core.compare.Case, places: Places, files: Vec<Input>, below: str, words: Vec<str>) -> Setting needs { std.sys.Fs } fails { core.Problem } {
+priv fn setting(case: core.compare.Case, places: Places, files: Vec<Input>, below: str, words: Vec<str>) -> Setting needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let folder = std.path.join(places.root, below)
     host.files.remove(folder)?
     host.files.make_folder(folder)?
     for file in files { host.files.write(std.path.join(folder, file.path), file.bytes)? }
     let (start, game) = if case.start_in is .Game { (folder.clone(), ".") } else { (places.root.clone(), below.clone()) }
-    Setting { game: folder, start, line: [word.replace("{game}", game).replace("{sdk}", places.sdk).replace("{repo}", places.root) for word in words] }
+    if !case.prepare.is_empty() { let _ = host.program.must(filled(own_words(case.prepare)?, places, game), start, TERMINAL)? }
+    Setting { game: folder, start, line: filled(words, places, game) }
+}
+
+priv fn filled(words: Vec<str>, places: Places, game: str) -> Vec<str> {
+    [word.replace("{game}", game).replace("{sdk}", places.sdk).replace("{repo}", places.root) for word in words]
 }
 
 /// Runs both sides in turn, each time in a new copy of the game folder.
 priv fn timed(case: core.compare.Case, places: Places) -> core.Verdict needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     if case.needs_game() && places.kept.is_none() { return .NotRun(core.compare.NO_GAME) }
     let files = inputs(case, places)?
-    let words = new_words(case)?
+    let words = own_words(case.new)?
     let pairs: Vec<(core.compare.Time, core.compare.Time)> = []
     for _ in 0..core.compare.TIMED_RUNS {
         let old = time(setting(case, places, files, "$RUN/old", case.old)?)?
@@ -246,7 +251,18 @@ priv fn side(case: core.compare.Case, places: Places, files: Vec<Input>, name: s
         .NotStarted(why) => return .NotStarted(why.clone()),
         .Ended(ended) => ended.clone(),
     }
-    .Ran(ran(ended, places, below, changes(before, states(s.game)?)))
+    let written = [as_text(file, case, places, below, s.game)? for file in changes(before, states(s.game)?)]
+    .Ran(ran(ended, places, below, written))
+}
+
+/// A file of `Case.texts` with its text in place of its size and hash.
+priv fn as_text(file: core.compare.Written, case: core.compare.Case, places: Places, below: str, folder: str) -> core.compare.Written needs { std.sys.Fs } fails { core.Problem } {
+    if !case.texts.contains(file.path) || file.sha256 == "removed" { return file.clone() }
+    // JSON doubles the `\\` of a path of Windows.
+    let text = host.files.read_text(std.path.join(folder, file.path))?
+    let text = plain_text(if std.os.target() is .Windows { text.replace("\\\\", "\\") } else { text }, places, below)
+    if text.is_empty() { fail core.Problem { why: "${file.path} is empty" } }
+    core.compare.Written { path: file.path.clone(), size: 0, sha256: "", text }
 }
 
 /// What the comparison sees of a program that ended.

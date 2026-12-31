@@ -78,6 +78,25 @@ test "a wanted difference passes only with the old text of the record and the ne
     assert fails_with(judged(empty, stored, did(old), did(old)), "the same text twice")
 }
 
+test "a wanted difference of one line needs that line exactly once, and the rest must be equal" {
+    let old = ran(0, "head\nby old\nend\n")
+    let want = a_case([Difference { part: .Stdout, old: "by old", new: "by new", why: "a reason", one_line: true }])
+    assert judged(want, record_of(old), did(old), did(ran(0, "head\nby new\nend\n"))) == .passed(3)
+    assert fails_with(judged(want, record_of(old), did(old), did(old)), "stdout: line 2 is `by old`, want `by new`")
+    assert fails_with(judged(want, record_of(old), did(old), did(ran(0, "head\nby new\nEND\n"))), "stdout: line 3 is `END`, want `end`")
+    let counts: Vec<(str, u64)> = [("head\n", 0), ("by old\nby old\n", 2)]
+    for (text, count) in counts {
+        let other = ran(0, text)
+        assert fails_with(judged(want, record_of(other), did(other), did(other)), "the old line of a wanted difference stands $count times in stdout: `by old`")
+    }
+}
+
+test "a written file that is compared as text names its first other line" {
+    let old = Ran { written: [Written { path: "a.md", size: 0, sha256: "", text: "one\ntwo\n" }], ..ran(0, "a\n") }
+    let new = Ran { written: [Written { path: "a.md", size: 0, sha256: "", text: "one\n2\n" }], ..ran(0, "a\n") }
+    assert fails_with(judged(a_case([]), record_of(old), did(old), did(new)), "the written files: line 3 is `2`, want `two`")
+}
+
 test "a case in which the old tool leaves no text and no file fails" {
     let quiet = Ran { exit: 0, stdout: "", stderr: "", written: [] }
     assert fails_with(judged(a_case([]), record_of(quiet), did(quiet), did(quiet)), "the case compares nothing")

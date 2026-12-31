@@ -45,6 +45,9 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 - A case with a file from a game needs `RECOMP_RECORDS`, a folder outside the repository that holds the file and the record. It is `not run` when the variable is not set.
 - `--time` runs each side of the cases with `timed: true` 5 times in turn. It fails when the median of the new tool is above the one of the old tool, or when the two did not both run.
 - A tool of a game names it in `game`. Its checkout is that game with the SDK that the commit pins in `sdk`.
+- `prepare` is a command of `recomp` that both sides run first in their folder, such as `xbe stand-in {game}`.
+- `texts` lists the written files that are compared as text, because they name the game folder. Its folder becomes `{game}` in them.
+- A wanted difference with `one_line` names one line of the output, which must stand there exactly once. The rest must be equal.
 - `history` makes the game folder a Git repository, from commits that the case lists.
 - A new tool is one file in `tools/blood/recomp/cases` and one line in `all.blood` there.
 
