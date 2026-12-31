@@ -31,7 +31,7 @@ pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.s
     tools().build(place.sdk)?
 }
 
-priv fn tools() -> live.blood_program.Program { live.blood_program.of_a_game("visit", [("tests/visit/values.blood", "tools/game/values.blood")]) }
+priv fn tools() -> live.blood_program.Program { live.blood_program.of_a_game("visit", [("tests/visit/values.blood", "tools/game/values.blood"), ("tests/visit/modes.blood", "tools/game/modes.blood")]) }
 
 priv struct Scene { folder: str, checkout: str, checker: str }
 
@@ -44,6 +44,7 @@ priv fn Scene.of(place: live.place.Place, name: str) -> Scene needs { std.sys.En
     for (file, text) in [("$built/$library", "a library"), ("$built/build.ninja", BUILD_FILES), ("$checkout/assets/default.xbe", "a made-up XBE"), ("$checkout/tools/states.toml", states()), ("$checkout/workspace.blood", ""), ("$checkout/tools/game/values.blood", ""), ("$checkout/.gitignore", "/out/\n")] {
         host.files.write(file, text)?
     }
+    for (name, text) in [("xbe_recomp", "a translator"), ("Game_host.cpp", "int host;\n"), ("include/cpu/x86_ops.h", "int header;\n")] { host.files.write("$built/compiler/$name", text)? }
     host.program.must(["git", "init", "--quiet", "."], checkout, [])?
     host.program.must(["git", "add", "--all", "."], checkout, [])?
     host.program.must(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "--quiet", "--message", "a game"], checkout, [])?
@@ -132,6 +133,35 @@ pub fn the_display_rows(place: live.place.Place, mut c: live.checks.Checks, want
     c.equal("$mode: the pictures of the boxes", std.text.join(boxes, " "), std.text.join(wanted.boxes, " "))
     for file in boxes { c.that(host.files.is_file("${scene.evidence()}/$file")?, "$mode: the evidence has no $file") }
     c.that(!host.files.is_there("${scene.stage(mode)}/game.pid")?, "$mode: the pid of the game is left")
+}
+
+pub struct Mode { pub name: str, pub rows: u64, pub logs: Vec<str> }
+
+pub const MODES: Vec<Mode> = [
+    Mode { name: "pad", rows: 16, logs: ["run.log"] },
+    Mode { name: "firststart", rows: 12, logs: ["run.log", "second.log"] },
+    Mode { name: "interrupt", rows: 13, logs: ["run.log", "kill.log", "finish.log", "other-xbe.log"] },
+    Mode { name: "update", rows: 4, logs: ["run.log", "host.log", "header.log"] },
+]
+
+pub fn a_mode(place: live.place.Place, mut c: live.checks.Checks, mode: Mode) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, mode.name)?
+    let ended = place.ended(scene.call(mode.name, []))?
+    let other = [line.clone() for line in ended.stdout.lines() if !line.starts_with("PASS ")]
+    c.that(ended.exit == 0 && ended.stdout.contains("VERDICT pass: ${mode.rows} passed, 0 failed, 0 could not be judged"), "${mode.name} ended with ${ended.exit}, and not with ${mode.rows} rows that pass: ${std.text.join(other, "; ")} ${ended.stderr}")
+    let kept = [name.clone() for name in host.files.names(scene.evidence())? if name.ends_with(".log")]
+    let wanted = mode.logs.clone()
+    kept.sort()
+    wanted.sort()
+    c.equal("${mode.name}: the logs of its starts", std.text.join(kept, " "), std.text.join(wanted, " "))
+    for name in kept { c.that(!host.files.read_text("${scene.evidence()}/$name")?.contains(scene.folder), "${mode.name}: $name names the folder of the run") }
+    c.that(!host.files.is_there("${scene.stage(mode.name)}/game.pid")?, "${mode.name}: the pid of the game is left")
+}
+
+priv fn compilers_that_stay(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "compilers-that-stay")?
+    let ended = place.ended(scene.call("interrupt", [("STAND_IN_FAULT", "leaves-its-compilers")]))?
+    c.that(ended.exit == 1 && has_line(ended, "FAIL Game interrupt.quit_no_compiler: ", "after the quit 1 compilers still run"), "a game that leaves its compilers: the check ended with ${ended.exit}: ${shown(ended)}")
 }
 
 priv fn a_wrong_box(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -268,6 +298,8 @@ pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.C
     if c.starts("a room that draws late") { a_room_that_draws_late(place, mut c)? }
     if c.starts("the display rows") { the_display_rows(place, mut c, DisplayRows { mode: "display", rows: 15, commands: COMMANDS_OF_THE_DISPLAY_ROWS, boxes: BOXES })? }
     if c.starts("a wrong box") { a_wrong_box(place, mut c)? }
+    for mode in MODES { if c.starts("the mode ${mode.name}") { a_mode(place, mut c, mode)? } }
+    if c.starts("compilers that stay") { compilers_that_stay(place, mut c)? }
     if c.starts("a package") { a_package(place, mut c)? }
     if c.starts("a package that does not start") { a_package_that_does_not_start(place, mut c)? }
 }

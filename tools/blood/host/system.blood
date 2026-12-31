@@ -8,12 +8,15 @@ pub struct Window { pub id: u64, pub box: values.Box, pub is_on_screen: bool }
 pub enum Windows { Listed { windows: Vec<Window> }, CannotTell { why: str } }
 
 @derive(Eq, Show)
-pub struct Process { pub pid: u64, pub program: str }
+pub struct Process { pub pid: u64, pub program: str, pub parent: u64 = 0 }
 
 pub service System {
     fn ask_to_end(pid: u64, how: values.Stop) fails { core.Problem }
     fn exit_code(mut child: std.sys.IoChild) -> Option<u64> fails { core.Problem }
+    fn kill(pid: u64) fails { core.Problem }
     fn processes() -> Vec<Process> fails { core.Problem }
+    /// The words of each program that runs on the computer.
+    fn command_lines() -> Vec<str> fails { core.Problem }
     fn load() -> Option<f64>
     fn os() -> Option<str>
     fn windows(pid: u64) -> Windows fails { core.Problem }
@@ -36,6 +39,12 @@ pub layer System.Native: System needs { host.macos.Api, host.windows.Api, std.sy
     }
     fn processes() -> Vec<Process> fails { core.Problem } {
         match std.os.target() { .MacOs => host.macos.processes()?, .Linux => host.linux.processes()?, .Windows | .Wasm => host.windows.processes()? }
+    }
+    fn kill(pid: u64) fails { core.Problem } {
+        match std.os.target() { .MacOs | .Linux => host.posix.kill(pid)?, .Windows | .Wasm => host.windows.kill(pid)? }
+    }
+    fn command_lines() -> Vec<str> fails { core.Problem } {
+        match std.os.target() { .MacOs | .Linux => host.posix.command_lines()?, .Windows | .Wasm => host.windows.command_lines()? }
     }
     fn load() -> Option<f64> {
         match std.os.target() { .MacOs => host.macos.load(), .Linux => host.linux.load(), .Windows | .Wasm => host.windows.load() }

@@ -1,13 +1,93 @@
 namespace host.acts
 
+/// What an act without the bridge reads.
+pub struct Setting { pub game: values.Game, pub check: values.Check, pub run: values.Run, pub visit: values.Visit, pub folder: str }
+
 const BETWEEN_TWO_LOOKS: values.Seconds = values.Seconds { count: 0.2 }
+const BETWEEN_TWO_LOOKS_AT_THE_COMPILERS: values.Seconds = values.Seconds { count: 0.5 }
 const HALF_WRITTEN: str = ".tmp"
+const FINISHED: str = "final.bmp"
+const DRAW_LIST: str = "frame.txt"
 
 pub fn needs_the_bridge(act: values.Act) -> bool {
     match act {
-        .WaitForLine(_) | .KeepPicture { .. } | .Build(.LookAtFiles(_)) => false,
+        .WaitForLine(_) | .KeepPicture { .. } | .Stay(_) | .NewestCapture(_) | .Build(_) => false,
+        .Pad(pad) => pad is .PressUntil { .. },
         _ => true,
     }
+}
+
+pub fn act(act: values.Act, setting: Setting, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    match act {
+        .WaitForLine(line) => wait_for_line(line, mut running)?,
+        .KeepPicture { picture, file } => keep_picture(picture, file, running.stage(), setting.folder, mut start)?,
+        .Stay(time) => stay(time, mut running, mut start)?,
+        .NewestCapture(picture) => if newest_capture(setting, running)? is .Some(newest) { keep(newest, picture, .None, setting.folder, mut start)? },
+        .Build(one) => build(one, setting, mut running, mut start)?,
+        .Pad(one) => host.pad.act(one, setting, mut running, mut start)?,
+        _ => fail core.Problem { why: "nothing drives this act yet" },
+    }
+}
+
+priv fn build(act: values.BuildAct, setting: Setting, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    match act {
+        .LookAtFiles(when) => look_at_files(when, running.stage(), mut start)?,
+        .LookAtWindows(when) => look_at_windows(when, mut running, mut start)?,
+        .LookAtCompilers(when) => look_at_compilers(when, setting.check, mut running, mut start)?,
+        .AskToEnd => start.signalled = .Some(running.ask_to_end(values.Seconds { count: core.criteria.deadline(setting.check, .Signal)?.value })?),
+        .Kill => running.kill()?,
+    }
+}
+
+priv fn stay(time: values.Seconds, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let began = std.sys.Clock.now()
+    let _ = running.wait_for_end(time)?
+    start.stayed = .Some((start.stayed ?? 0.0) + (std.sys.Clock.now() - began).to_f64() / 1000000000.0)
+    if running.why_it_stopped()? is .Some(why) { fail core.Problem { why } }
+}
+
+priv fn look_at_windows(when: str, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    let is_running = running.why_it_stopped()?.is_none()
+    let listed: Vec<host.system.Window> = match host.system.System.windows(running.pid())? { .Listed(windows) => windows.clone(), .CannotTell(why) => fail core.Problem { why: why.clone() } }
+    let sizes = [values.Size { width: window.box.width, height: window.box.height } for window in listed if window.is_on_screen]
+    let windows = start.windows.clone() ?? []
+    windows.push(core.record.WindowsSeen { when: when.clone(), is_running, sizes })
+    start.windows = .Some(windows)
+}
+
+/// Without a limit in the row this is one look, and with one it looks until no compiler runs.
+priv fn look_at_compilers(when: str, check: values.Check, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let work = running.stage().work_folder()
+    let within: Option<f64> = if (try core.criteria.deadline(check, .Compilers(when.clone()))) is .Ok(limit) { .Some(limit.value) } else { .None }
+    let looks: u64 = 0
+    let (after, count): (f64, u64) = (0.0, 0)
+    loop {
+        if within.is_some() { running.sleep(BETWEEN_TWO_LOOKS_AT_THE_COMPILERS)? }
+        let .Some(since) = running.since_its_end() else { fail core.Problem { why: "the game still runs, so its compilers may run too" } }
+        count = 0
+        for words in host.system.System.command_lines()? { if words.contains(work) { count += 1 } }
+        after = since
+        looks += 1
+        if count == 0 || since >= (within ?? 0.0) { break }
+    }
+    let compilers = start.compilers.clone() ?? []
+    compilers.push(core.record.CompilersSeen { when: when.clone(), after, count, looks })
+    start.compilers = .Some(compilers)
+}
+
+pub fn newest_capture(setting: Setting, running: host.run.Running) -> Option<host.captures.Capture> needs { std.sys.Fs } fails { core.Problem } {
+    let all = host.captures.finished(running.stage().captures(), setting.run.kept_captures.on(.here()))?
+    if all.is_empty() { .None } else { .Some(all[all.len() - 1].clone()) }
+}
+
+pub fn keep(capture: host.captures.Capture, name: str, seen_after: Option<f64>, folder: str, mut start: core.record.Start) needs { std.sys.Fs } fails { core.Problem } {
+    let (file, list) = ("$name.png", "$name.txt")
+    host.visit.save_as_png(std.path.join(capture.folder, FINISHED), std.path.join(folder, file))?
+    let source = std.path.join(capture.folder, DRAW_LIST)
+    let has_list = host.files.is_file(source)?
+    if has_list { host.files.copy(source, std.path.join(folder, list))? }
+    let draws: Option<u64> = if has_list { .Some(host.captures.draws(capture)?) } else { .None }
+    start.pictures.push(core.record.Picture { name: name.clone(), file, taken_as: .Capture, draws: if has_list { .Some(list) } else { .None }, draw_count: draws, shown: .None, seen_after })
 }
 
 priv fn stands_there(wanted: values.LogLine, log: [core.log.Line]) -> bool fails { core.Problem } {

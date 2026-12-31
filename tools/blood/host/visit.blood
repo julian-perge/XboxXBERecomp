@@ -8,6 +8,7 @@ pub struct Tools {
     pub hands: host.walker.Hands
     pub panel: host.panel.Panel
     pub round: host.walker.Round
+    pub setting: host.acts.Setting
 }
 
 pub struct Driven { pub start: core.record.Start, pub ended_early: Option<str>, pub did_all_acts: bool }
@@ -23,9 +24,7 @@ const BETWEEN_TWO_CAPTURES: values.Seconds = values.Seconds { count: 0.2 }
 const BETWEEN_TWO_DRAW_COUNTS: values.Seconds = values.Seconds { count: 0.5 }
 const CAPTURES_WITH_THE_PANEL: u64 = 3
 const ONE_FRAME: values.Frames = values.Frames { count: 1 }
-const FINISHED: str = "final.bmp"
 const PRESENTED: str = "present.bmp"
-const DRAW_LIST: str = "frame.txt"
 const CURSOR: [(str, bool); 3] = [("close", false), ("open", true), ("close", false)]
 
 priv fn states(game: values.Game) -> str needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
@@ -62,6 +61,7 @@ pub fn drive(game: values.Game, check: values.Check, visit: values.Visit, stagin
     let .Some(run) = game.run else { fail core.Problem { why: "the values of ${game.program} do not say how a check runs it" } }
     let states = states(game)?
     set_up(mut stage, staging, run)?
+    host.pad.lay_out(game, visit, stage)?
     let start = core.record.Start.with_nothing(visit.start)
     start.stage = .Some(core.record.Staged { folder: stage.folder(), has_library: .Some(stage.builds_code_first() || host.files.is_file(stage.library())?) })
     if visit.hard_disk_of.is_some() { start.has_saved_game = .Some(host.files.is_there(std.path.join(stage.hard_disk(), SAVED_GAMES))?) }
@@ -77,7 +77,7 @@ pub fn drive(game: values.Game, check: values.Check, visit: values.Visit, stagin
     let written = running.log_file()
     let last = running.stop()
     if ended is .Some(.Interrupted(signal)) { fail core.run.Interrupted { signal } }
-    start.stopped = .Some(how_it_ended(last.stopped, start.quit))
+    start.stopped = .Some(how_it_ended(last.stopped, if start.signalled.is_some() { start.signalled } else { start.quit }))
     start.disturbed = last.disturbed.clone()
     if stage.builds_code_first() {
         keep_log(std.path.join(stage.data(), host.run.PREPARED), std.path.join(folder, host.run.PREPARED), stage)?
@@ -97,9 +97,10 @@ priv fn how_it_ended(stopped: core.run.Stopped, quit: Option<core.record.Quit>) 
 }
 
 priv fn visit_it(game: values.Game, check: values.Check, run: values.Run, visit: values.Visit, states: str, round: host.walker.Round, folder: str, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let setting = host.acts.Setting { game: game.clone(), check: check.clone(), run: run.clone(), visit: visit.clone(), folder: folder.clone() }
     let done: u64 = 0
     while done < visit.acts.len() && !host.acts.needs_the_bridge(visit.acts[done]) {
-        without_the_bridge(visit.acts[done], folder, mut running, mut start)?
+        host.acts.act(visit.acts[done], setting, mut running, mut start)?
         done += 1
     }
     if done == visit.acts.len() { return true }
@@ -113,18 +114,9 @@ priv fn visit_it(game: values.Game, check: values.Check, run: values.Run, visit:
         core.run.Interrupted { signal } => fail core.run.Interrupted { signal },
     }
     let panel = host.panel.Panel.of(running.stage(), hands)
-    let tools = Tools { game: game.clone(), check: check.clone(), run: run.clone(), folder: folder.clone(), hands, panel, round: round.clone() }
+    let tools = Tools { game: game.clone(), check: check.clone(), run: run.clone(), folder: folder.clone(), hands, panel, round: round.clone(), setting }
     for one in visit.acts[done..] { if !act(one, mut tools, mut running, mut start)? { return false } }
     true
-}
-
-priv fn without_the_bridge(act: values.Act, folder: str, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
-    match act {
-        .WaitForLine(line) => host.acts.wait_for_line(line, mut running)?,
-        .KeepPicture { picture, file } => host.acts.keep_picture(picture, file, running.stage(), folder, mut start)?,
-        .Build(.LookAtFiles(when)) => host.acts.look_at_files(when, running.stage(), mut start)?,
-        _ => fail core.Problem { why: "nothing drives this act yet" },
-    }
 }
 
 pub fn act(act: values.Act, mut tools: Tools, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
@@ -132,8 +124,9 @@ pub fn act(act: values.Act, mut tools: Tools, mut running: host.run.Running, mut
         .Walk(walk) => walk_or_note_why_not(walk, tools, mut running, mut start)?,
         .Measure(speed) => host.measure.speed(speed, mut tools, mut running, mut start)?,
         .DisplayRows(display) => host.display.rows(display, mut tools, mut running, mut start)?,
+        .Pad(.PressUntil { button, until, times }) => host.pad.press_until(button, until, times, tools.setting, tools.hands, mut running, mut start)?,
         .WaitForLine { .. } | .KeepPicture { .. } | .Stay { .. } | .NewestCapture { .. } | .Pad { .. } | .Build { .. } | .Turns { .. } | .OpenPauseMenu { .. } => {
-            without_the_bridge(act, tools.folder, mut running, mut start)?
+            host.acts.act(act, tools.setting, mut running, mut start)?
             true
         }
         .Frame { .. } | .AskState { .. } | .PauseCaptures { .. } | .Capture { .. } | .WaitForDraws { .. } | .PanelPicture { .. } | .Cursor | .Quit => {
@@ -161,7 +154,7 @@ priv fn small(act: values.Act, mut tools: Tools, mut running: host.run.Running, 
         .Frame(picture) => frame(picture, tools, mut start),
         .AskState { name, state } => ask_state(name, state, tools, mut running, mut start)?,
         .PauseCaptures(paused) => host.captures.pause(captures, paused)?,
-        .Capture(picture) => if host.captures.take_now(mut running, A_CAPTURE_WITHIN)? is .Some(capture) { keep(capture, picture, .None, tools.folder, mut start)? },
+        .Capture(picture) => if host.captures.take_now(mut running, A_CAPTURE_WITHIN)? is .Some(capture) { host.acts.keep(capture, picture, .None, tools.folder, mut start)? },
         .WaitForDraws { picture, limits } => wait_for_draws(picture, limits, tools, mut running, mut start)?,
         .PanelPicture(picture) => panel_picture(picture, mut tools, mut running, mut start)?,
         .Cursor => cursor(mut tools, mut running, mut start)?,
@@ -198,21 +191,6 @@ pub fn save_as_png(bmp: str, png: str) needs { std.sys.Fs } fails { core.Problem
 
 pub fn Tools.time_for(t: Tools, what: core.criteria.Timed) -> values.Seconds fails { core.Problem } { values.Seconds { count: core.criteria.deadline(t.check, what)?.value } }
 
-priv fn keep(capture: host.captures.Capture, name: str, seen_after: Option<f64>, folder: str, mut start: core.record.Start) needs { std.sys.Fs } fails { core.Problem } {
-    let (file, list) = ("$name.png", "$name.txt")
-    save_as_png(std.path.join(capture.folder, FINISHED), std.path.join(folder, file))?
-    let source = std.path.join(capture.folder, DRAW_LIST)
-    let has_list = host.files.is_file(source)?
-    if has_list { host.files.copy(source, std.path.join(folder, list))? }
-    let draws: Option<u64> = if has_list { .Some(host.captures.draws(capture)?) } else { .None }
-    start.pictures.push(core.record.Picture { name: name.clone(), file, taken_as: .Capture, draws: if has_list { .Some(list) } else { .None }, draw_count: draws, shown: .None, seen_after })
-}
-
-priv fn is_allowed(draws: u64, limits: Vec<values.Limit>) -> bool {
-    for limit in limits { if !limit.allows(draws.to_f64()) { return false } }
-    true
-}
-
 priv fn wait_for_draws(name: str, limits: Vec<values.Limit>, tools: Tools, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let began = tools.hands.now()
     let until = began + tools.time_for(.Picture(name.clone()))?.count
@@ -221,8 +199,8 @@ priv fn wait_for_draws(name: str, limits: Vec<values.Limit>, tools: Tools, mut r
         let all = host.captures.finished(running.stage().captures(), tools.run.kept_captures.on(.here()))?
         if !all.is_empty() {
             let newest = all[all.len() - 1].clone()
-            let is_right = is_allowed(host.captures.draws(newest)?, limits)
-            if is_last || is_right { keep(newest, name, .Some(tools.hands.now() - began), tools.folder, mut start)?; return }
+            let is_right = host.pad.shows(host.captures.draws(newest)?, limits, [])
+            if is_last || is_right { host.acts.keep(newest, name, .Some(tools.hands.now() - began), tools.folder, mut start)?; return }
         }
         if is_last { return }
         let _ = running.wait_for_end(BETWEEN_TWO_DRAW_COUNTS)?
