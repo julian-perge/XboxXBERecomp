@@ -296,7 +296,7 @@ The dumps are game data. They are not in the repo. The default folder is `~/.loc
 To make them:
 
 1. In a worktree of the game repo, apply the capture patch to the SDK and build: `git -C sdk apply <this checkout>/tests/shader_oracle/capture_state.patch`, then `build.bat`. Do not commit the patch there. It makes `CaptureShaders` write a `.state` file beside each shader of a captured frame.
-2. Run the walk of the game with frame captures, with the sound off: `tools/check_windows.sh household vulkan` in bustinout-recomp, `tools/check_windows.sh city vulkan` in urbz-recomp.
+2. Run the walk of the game with frame captures, with the sound off: `blood run recomp.main -- check household --renderer vulkan` in bustinout-recomp, `blood run recomp.main -- check city --renderer vulkan` in urbz-recomp.
 3. Collect: `uv run tests/shader_oracle/run.py --collect <game worktree>/out/check --game bustinout` (or `--game urbz`). The walk of The Urbz keeps only the newest 12 captured frames, so run this command each few seconds while that walk runs. The walk of Bustin' Out keeps all its frames, so run the command once after it. The command copies each new state once, named by its hash.
 
 On 2026-12-05 the two walks gave 609 states of Bustin' Out and 1841 of The Urbz: 2361 vertex programs and 89 pixel states, all 89 programmable.
@@ -433,13 +433,6 @@ blood run recomp.main -- test round
 It runs `recomp round` over two made-up checkouts, with stand-ins for `blood`, `build.bat` and `ninja`: a round that passes, a step with a cold failure, a failed build, an old build that must be cleaned, and a round with a mode that a game does not have.
 Run it before you merge a change in `recomp round`. It runs on Windows only and starts no game.
 
-```
-uv run tests/windows_round/run.py
-```
-
-It checks that `tools/windows_round.py` stops before its first build when it calls a mode that `tools/check_windows.sh` of a game does not have, or when an `--only` matches no step.
-Run it before you merge a change in `tools/windows_round.py`. It needs `uv`, starts no game and takes less than a second.
-
 ## Parts of the renderers
 
 ```
@@ -455,7 +448,7 @@ What it checks:
 - The list comes back from its file in the same order. A file with one changed byte, a shorter file and no file give an empty list.
 - The pipelines of the last run come first, and a full list drops the ones that were not needed for the longest time.
 
-It does not make a pipeline or a texture. How long a frame takes with them shows only in a game: `tools/check_windows.sh household` of bustinout-recomp counts the late frames in Direct3D 12.
+It does not make a pipeline or a texture. How long a frame takes with them shows only in a game: `recomp check household` in bustinout-recomp counts the late frames in Direct3D 12.
 
 ## Guest memory
 
