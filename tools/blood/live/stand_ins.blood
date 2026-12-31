@@ -1,0 +1,38 @@
+namespace live.stand_ins
+
+const FOLDER: str = "out/stand_ins"
+/// Without the rest of `core`, so that a fault planted there stays out of the scene.
+const SOURCES: [str; 4] = ["package.lock", "tools/blood/stand_ins", "tools/blood/host", "tools/blood/core/json.blood"]
+
+/// The program of tools/blood/stand_ins. It is built when its sources changed.
+pub fn program(sdk: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = std.path.join(sdk, FOLDER)
+    let program = std.path.join(folder, live.cxx.file_name("stand_ins"))
+    let key_file = std.path.join(folder, "sources.sha256")
+    let key = key(sdk)?
+    if is_built(key_file, key)? && host.files.is_there(program)? { return program }
+    host.files.make_folder(folder)?
+    if std.sys.Env.var_non_empty(live.place.BUILT) is .Some(built) {
+        let there = std.path.join(built, FOLDER)
+        if is_built(std.path.join(there, "sources.sha256"), key)? {
+            host.files.copy(std.path.join(there, live.cxx.file_name("stand_ins")), program)?
+            host.files.write(key_file, key)?
+            return program
+        }
+    }
+    let _ = host.program.must(["blood", "--frozen", "build", "stand_ins.main", "-o", program.clone()], sdk, [])?
+    host.files.write(key_file, key)?
+    program
+}
+
+priv fn is_built(key_file: str, key: str) -> bool needs { std.sys.Fs } fails { core.Problem } { host.files.is_there(key_file)? && host.files.read_text(key_file)? == key }
+
+priv fn key(sdk: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let all = std.crypto.Sha256.new()
+    for source in SOURCES {
+        let path = std.path.join(sdk, source)
+        let files: Vec<str> = if host.files.stat(path)?.kind is .Dir { [ "$path/$name" for name in host.files.below(path)? ] } else { [path] }
+        for file in files { all.update("$file\n".replace(sdk, "")); all.update(host.files.read(file)?) }
+    }
+    std.enc.hex_str(all.finish())
+}

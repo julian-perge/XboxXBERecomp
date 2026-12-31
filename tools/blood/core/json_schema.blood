@@ -1,0 +1,173 @@
+/// Checks a document against the part of JSON Schema draft 7 that recomplauncher.schema.json uses. A keyword outside
+/// that part stops the check, so that a new schema of the launcher cannot pass unread.
+namespace core.json_schema
+
+pub struct Failure { pub path: str, pub why: str }
+
+pub struct Checked { pub failures: Vec<Failure> = [], pub rules: u64 = 0 }
+
+pub fn check(schema: std.json.Value, document: std.json.Value) -> Checked fails { core.Problem } {
+    let out = Checked {}
+    walk(schema, schema, document, "", mut out)?
+    out
+}
+
+priv fn fits(root: std.json.Value, rules: std.json.Value, value: std.json.Value) -> bool fails { core.Problem } {
+    let out = Checked {}
+    walk(root, rules, value, "", mut out)?
+    out.failures.is_empty()
+}
+
+priv fn below(path: str, key: str) -> str { if path.is_empty() { key.clone() } else { "$path/$key" } }
+
+/// Equal as JSON: the order of an object and the way a number is written do not count.
+priv fn same(a: std.json.Value, b: std.json.Value) -> bool {
+    if a.is_number() && b.is_number() { return a.as_f64() == b.as_f64() }
+    if a.is_array() && b.is_array() {
+        let (x, y) = (core.json.items(a), core.json.items(b))
+        if x.len() != y.len() { return false }
+        for i in 0..x.len() { if !same(x[i], y[i]) { return false } }
+        return true
+    }
+    if a.is_object() && b.is_object() {
+        let mine = core.json.members(a)
+        if mine.len() != core.json.members(b).len() { return false }
+        for (name, value) in mine {
+            let .Some(other) = b.get_view(name) else { return false }
+            if !same(value, other) { return false }
+        }
+        return true
+    }
+    a == b
+}
+
+priv fn is_type(value: std.json.Value, name: str) -> bool {
+    match name {
+        "object" => value.is_object(),
+        "array" => value.is_array(),
+        "string" => value.is_str(),
+        "boolean" => value.is_bool(),
+        "null" => value.is_null(),
+        "number" => value.is_number(),
+        "integer" => if value.as_f64() is .Some(n) { value.is_number() && n == std.f64.floor(n) } else { false },
+        _ => false,
+    }
+}
+
+priv fn is_any(value: std.json.Value, list: std.json.Value) -> bool {
+    for item in core.json.items(list) { if same(item, value) { return true } }
+    false
+}
+
+priv fn matches(pattern: str, text: str) -> bool fails { core.Problem } {
+    let matcher = regex.compile_pcre(pattern) catch {
+        regex.Refused { why, .. } => fail core.Problem { why: "the schema has the pattern $pattern, which cannot be read: $why" },
+    }
+    matcher.find(std.bytes.of_str(text)).is_some()
+}
+
+priv fn is_known(object: std.json.Value, name: str) -> bool {
+    if object.get_view("properties") is .Some(properties) { properties.get_view(name).is_some() } else { false }
+}
+
+priv fn number(value: std.json.Value) -> f64 { value.as_f64() ?? 0.0 }
+
+priv fn walk(root: std.json.Value, rules: std.json.Value, value: std.json.Value, path: str, mut out: Checked) fails { core.Problem } {
+    if rules.as_bool() is .Some(allowed) {
+        out.rules += 1
+        if !allowed { out.failures.push(Failure { path: path.clone(), why: "nothing is allowed here" }) }
+        return
+    }
+    if rules.get_view("$$ref") is .Some(reference) {
+        let name = (reference.as_str() ?? "").replace("#/definitions/", "")
+        let .Some(definitions) = root.get_view("definitions") else { fail core.Problem { why: "the schema has no definitions" } }
+        let .Some(target) = definitions.get_view(name) else { fail core.Problem { why: "the schema has no definition $name" } }
+        walk(root, target, value, path, mut out)?
+        return
+    }
+    if !rules.is_object() { fail core.Problem { why: "a rule of the schema at `$path` is no object" } }
+    for (keyword, rule) in core.json.members(rules) {
+        out.rules += 1
+        let wrong: Option<str> = match keyword {
+            "description" | "title" | "default" | "examples" | "$$schema" | "$$id" | "$$comment" | "definitions" | "format" | "then" | "else" => .None,
+            "type" => {
+                let names = if rule.is_array() { core.json.items(rule) } else { [rule.clone()].to_vec() }
+                let fits = [name.clone() for name in names if is_type(value, name.as_str() ?? "")]
+                when(fits.is_empty(), "${value.encode()} is not of type ${rule.encode()}")
+            }
+            "enum" => when(!is_any(value, rule), "${value.encode()} is not one of ${rule.encode()}"),
+            "const" => when(!same(rule, value), "${rule.encode()} was expected"),
+            "pattern" => match value.as_str() {
+                .Some(text) => when(!matches(rule.as_str() ?? "", text)?, "${value.encode()} does not match ${rule.as_str() ?? ""}"),
+                .None => .None,
+            },
+            "minLength" => match value.as_str() {
+                .Some(text) => when(std.text.char_count(text).to_f64() < number(rule), "${value.encode()} is too short"),
+                .None => .None,
+            },
+            "minimum" => when(value.is_number() && number(value) < number(rule), "${value.encode()} is less than ${rule.encode()}"),
+            "maximum" => when(value.is_number() && number(value) > number(rule), "${value.encode()} is greater than ${rule.encode()}"),
+            "exclusiveMinimum" => when(value.is_number() && number(value) <= number(rule), "${value.encode()} is not above ${rule.encode()}"),
+            "minItems" => when(value.is_array() && value.len().to_f64() < number(rule), "it has less than ${rule.encode()} items"),
+            "maxItems" => when(value.is_array() && value.len().to_f64() > number(rule), "it has more than ${rule.encode()} items"),
+            "uniqueItems" => when(rule.as_bool() == .Some(true) && repeats(core.json.items(value)), "it has an item twice"),
+            "items" => {
+                let list = core.json.items(value)
+                for i in 0..list.len() { walk(root, rule, list[i], below(path, "$i"), mut out)? }
+                .None
+            }
+            "required" => {
+                if value.is_object() {
+                    for name in core.json.items(rule) {
+                        let name = name.as_str() ?? ""
+                        if value.get_view(name).is_none() { out.failures.push(Failure { path: path.clone(), why: "'$name' is a required property" }) }
+                    }
+                }
+                .None
+            }
+            "properties" => {
+                for (name, inner) in core.json.members(value) {
+                    if rule.get_view(name) is .Some(own) { walk(root, own, inner, below(path, name), mut out)? }
+                }
+                .None
+            }
+            "additionalProperties" => {
+                for (name, inner) in core.json.members(value) {
+                    if is_known(rules, name) { continue }
+                    if rule.as_bool() == .Some(false) {
+                        out.failures.push(Failure { path: path.clone(), why: "the property '$name' is not allowed" })
+                    } else { walk(root, rule, inner, below(path, name), mut out)? }
+                }
+                .None
+            }
+            "propertyNames" => {
+                for (name, _) in core.json.members(value) { walk(root, rule, .Str(name.clone()), path, mut out)? }
+                .None
+            }
+            "allOf" => {
+                for part in core.json.items(rule) { walk(root, part, value, path, mut out)? }
+                .None
+            }
+            "anyOf" => {
+                let fits_one = false
+                for part in core.json.items(rule) { if fits(root, part, value)? { fits_one = true } }
+                when(!fits_one, "it fits none of ${rule.encode()}")
+            }
+            "not" => when(fits(root, rule, value)?, "it must not fit ${rule.encode()}"),
+            "if" => {
+                let branch = if fits(root, rule, value)? { "then" } else { "else" }
+                if rules.get_view(branch) is .Some(then) { walk(root, then, value, path, mut out)? }
+                .None
+            }
+            _ => fail core.Problem { why: "the schema has the keyword `$keyword`, which this check does not know" },
+        }
+        if wrong is .Some(why) { out.failures.push(Failure { path: path.clone(), why: why.clone() }) }
+    }
+}
+
+priv fn when(wrong: bool, why: str) -> Option<str> { if wrong { .Some(why.clone()) } else { .None } }
+
+priv fn repeats(list: Vec<std.json.Value>) -> bool {
+    for i in 0..list.len() { for j in 0..i { if same(list[i], list[j]) { return true } } }
+    false
+}

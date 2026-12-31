@@ -1,0 +1,223 @@
+/// Which file of a release RecompLauncher takes for a system: a port of `pick` in its src-tauri/src/assets.rs at 54c8697,
+/// for x64 on Windows and Linux and for Apple silicon.
+namespace core.release_file
+
+@derive(Copy, Eq)
+pub enum System { Windows, Linux, MacOs }
+
+pub fn System.name(s: System) -> str { match s { .Windows => "windows", .Linux => "linux", .MacOs => "macos" } }
+
+pub fn System.named(name: str) -> System fails { core.Problem } {
+    match name { "windows" => .Windows, "linux" => .Linux, "macos" => .MacOs, _ => fail core.Problem { why: "$name is no system of the launcher" } }
+}
+
+const WINDOWS_WORDS: str = "windows win win64 win32 win10 msvc pc"
+const LINUX_WORDS: str = "linux appimage ubuntu debian steamdeck deck"
+const MACOS_WORDS: str = "macos mac osx darwin apple dmg universal"
+const ARM64: str = "arm64 aarch64 arm"
+const ARM32: str = "armhf armhfp armel armv6 armv7 armv7l armv7hl"
+const X64: str = "x64 amd64 win64 64bit"
+
+const ENDINGS: [(str, str); 13] = [
+    (".tar.gz", "tar"), (".tgz", "tar"), (".tar.xz", "tar"), (".txz", "tar"), (".tar.zst", "tar"), (".tzst", "tar"),
+    (".zip", "zip"), (".7z", "7z"), (".rar", "rar"), (".appimage", "appimage"), (".exe", "exe"), (".msi", "msi"), (".dmg", "dmg"),
+]
+const NOT_A_BUILD_ENDINGS: [str; 4] = [".sha256", ".sig", ".asc", ".pdb"]
+const NOT_A_BUILD: str = "symbols debugsymbols debugsyms pdb debug dbg source sources src devel toolchain toolchains"
+const DEPENDENCY: str = r"^(?:llvm-mingw|mingw-w64|msys2-|w64devkit|vulkansdk|vulkan-sdk|fidelityfx-sdk|dxsdk|winlibs-|clang\+llvm-|(?:llvm|cmake)-[0-9]|ninja-(?:linux|win|mac)|(?:cmake|ninja)\.zip$)"
+const TOOL_WORDS: str = "config configure settings setting options xlate translate translator shader shaders compiler compile deps patcher patch extractor extract converter convert dumper packer unpacker server dedicated relay benchmark configurator keygen sdk"
+const TOOL_ENDINGS: [str; 3] = ["tool", "tools", "bktr"]
+const BESIDE_THE_GAME: str = "server dedicated srv editor tools toolkit sdk modkit devkit"
+const OTHER_PLATFORM_ENDINGS: [str; 9] = [".apk", ".ipa", ".nro", ".vpk", ".pkg", ".nsp", ".xci", ".nsz", ".xcz"]
+const OTHER_PLATFORMS: str = "switch switch2 nx nsp xci nro android apk aab ios ipa ps4 ps5 vita psp 3ds wiiu wii xbox vpk"
+const VERSION: str = r"(?:^|[^a-z0-9])(?:v?[0-9]+(?:\.[0-9]+)+|v[0-9]+)"
+const VERSION_PART: str = "^[vV]?[0-9.]*[0-9][0-9.]*$"
+
+priv fn found(pattern: str, text: str) -> Option<regex.Captures> fails { core.Problem } {
+    let matcher = regex.Matcher.compile(pattern, regex.CompileOptions { budget: .Runtime }) catch {
+        regex.Refused { .. } => fail core.Problem { why: "the pattern $pattern does not compile" },
+    }
+    matcher.captures(text)
+}
+
+priv fn runs(text: str, is_part: (u8) -> bool) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..=text.len() {
+        if i < text.len() && is_part(text.byte(i)) { continue }
+        if i > start { out.push(text[start..i].clone()) }
+        start = i + 1
+    }
+    out
+}
+
+priv fn is_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
+
+priv fn is_word(byte: u8) -> bool { is_digit(byte) || (byte >= 'a' && byte <= 'z') }
+
+priv fn words(name: str) -> Vec<str> { runs(std.text.lower(name).replace("x86_64", "x64").replace("x86-64", "x64"), is_word) }
+
+priv fn any(has: Vec<str>, list: str) -> bool {
+    for word in list.split(" ") { if has.contains(word) { return true } }
+    false
+}
+
+priv fn ends_with_any(name: str, endings: [str]) -> bool {
+    for ending in endings { if name.ends_with(ending) { return true } }
+    false
+}
+
+priv fn kind(name: str) -> Option<str> {
+    let low = std.text.lower(name)
+    for (ending, kind) in ENDINGS { if low.ends_with(ending) { return .Some(kind.clone()) } }
+    .None
+}
+
+priv fn not_a_build(name: str) -> bool fails { core.Problem } {
+    let low = std.text.lower(name)
+    ends_with_any(low, NOT_A_BUILD_ENDINGS) || any(words(name), NOT_A_BUILD) || found(DEPENDENCY, low)?.is_some()
+}
+
+priv fn for_other_platform(name: str) -> bool fails { core.Problem } {
+    let low = std.text.lower(name)
+    if ends_with_any(low, OTHER_PLATFORM_ENDINGS) { return true }
+    let .Some(version) = found(VERSION, low)? else { return false }
+    let .Some((_, end)) = version.group(0) else { return false }
+    any(words(low[end..].clone()), OTHER_PLATFORMS)
+}
+
+priv fn kind_points(system: System, kind: str) -> Option<i64> {
+    match system {
+        .Windows => match kind { "zip" => .Some(12), "7z" => .Some(10), "exe" => .Some(6), "rar" => .Some(4), "msi" => .Some(2), _ => .None },
+        .Linux => match kind { "appimage" => .Some(14), "tar" => .Some(12), "zip" => .Some(8), "7z" | "rar" => .Some(4), _ => .None },
+        .MacOs => match kind { "zip" => .Some(12), "7z" | "rar" => .Some(4), "dmg" => .Some(-20), _ => .None },
+    }
+}
+
+priv fn system_words(system: System) -> str { match system { .Windows => WINDOWS_WORDS, .Linux => LINUX_WORDS, .MacOs => MACOS_WORDS } }
+
+/// How well the name fits the system. Without points the launcher never takes the file there.
+priv fn score(name: str, system: System) -> Option<i64> fails { core.Problem } {
+    let has = words(name)
+    let file_kind = kind(name) ?? ""
+    let by_kind = kind_points(system, file_kind)
+    if system == .Windows && file_kind == "tar" && any(has, "windows win win64 win32") { by_kind = .Some(4) }
+    let .Some(points) = by_kind else { return .None }
+    let (mine, other) = if system == .MacOs { (ARM64, X64) } else { (X64, ARM64) }
+    let names_system = any(has, system_words(system))
+    let names_another = !names_system && (any(has, WINDOWS_WORDS) || any(has, LINUX_WORDS) || any(has, MACOS_WORDS))
+    let names_mine = any(has, mine)
+    let other_processor = any(has, ARM32) || (any(has, other) && !names_mine)
+    if names_another || other_processor || not_a_build(name)? || for_other_platform(name)? { return .None }
+    if names_system { points += 50 }
+    if names_mine { points += 20 }
+    if has.contains("flatpak") { points -= 40 }
+    if any(has, "setup installer install") { points -= 15 }
+    if has.contains("playtest") { points -= 5 }
+    if any(has, BESIDE_THE_GAME) { points -= 60 }
+    .Some(points)
+}
+
+/// The names that no tool word marks. A word in every build of the release is the name of the game.
+priv fn without_tools(names: Vec<str>, release: Vec<str>) -> Vec<str> fails { core.Problem } {
+    let builds: Vec<Vec<str>> = []
+    for name in release { if kind(name).is_some() && !not_a_build(name)? { builds.push(words(name)) } }
+    let out: Vec<str> = []
+    for name in names {
+        let is_tool = false
+        for word in words(name) {
+            let shared = !builds.is_empty()
+            for build in builds { if !build.contains(word) { shared = false } }
+            if !shared && (any([word.clone()], TOOL_WORDS) || ends_with_any(word, TOOL_ENDINGS)) { is_tool = true }
+        }
+        if !is_tool { out.push(name.clone()) }
+    }
+    out
+}
+
+/// Whether the whole text fits a pattern with `*` and `?`.
+priv fn like(pattern: str, text: str) -> bool {
+    let chars = [c for c in std.text.lower(text).chars()]
+    let ends: Vec<bool> = Vec.filled(chars.len() + 1, false)
+    ends[0] = true
+    for p in std.text.lower(pattern).chars() {
+        let next: Vec<bool> = Vec.filled(chars.len() + 1, false)
+        if p == '*' { next[0] = ends[0] }
+        for i in 0..chars.len() {
+            next[i + 1] = if p == '*' { ends[i + 1] || next[i] } else { ends[i] && (p == '?' || p == chars[i]) }
+        }
+        ends = next
+    }
+    ends[chars.len()]
+}
+
+priv fn one_separator(text: str) -> str { text.replace(".", "-").replace("_", "-").replace(" ", "-") }
+
+/// The name with each number as one 0.
+priv fn shape(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let low = std.text.lower(text)
+    for i in 0..low.len() {
+        let digit = is_digit(low.byte(i))
+        if digit && i > 0 && is_digit(low.byte(i - 1)) { continue }
+        out.push_byte(if digit { '0' } else { low.byte(i) })
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn matching(names: Vec<str>, pattern: str) -> Vec<str> {
+    let exact = [name.clone() for name in names if like(pattern, name)]
+    if !exact.is_empty() { return exact }
+    let loose = [name.clone() for name in names if like(one_separator(pattern), one_separator(name))]
+    if !loose.is_empty() || pattern.contains("*") || pattern.contains("?") { return loose }
+    [name.clone() for name in names if shape(name) == shape(pattern)]
+}
+
+/// Whether a part of the name is a version, and the name without it.
+priv fn without_version(name: str) -> (bool, str) fails { core.Problem } {
+    let parts = name.replace("_", "-").replace(" ", "-").split("-")
+    let rest: Vec<str> = []
+    for part in parts { if found(VERSION_PART, part)?.is_none() { rest.push(part.clone()) } }
+    (rest.len() < parts.len(), std.text.lower(std.text.join(rest, "-")))
+}
+
+/// One name for each file that was uploaded with and without its version, the versioned one.
+priv fn without_copies(names: Vec<str>) -> Vec<str> fails { core.Problem } {
+    let kept: Vec<str> = []
+    for name in names {
+        let (versioned, rest) = without_version(name)?
+        let copy: Option<u64> = .None
+        for i in 0..kept.len() { if copy.is_none() && without_version(kept[i])? == (!versioned, rest.clone()) { copy = .Some(i) } }
+        match copy { .None => kept.push(name.clone()), .Some(i) => { if versioned { kept[i] = name.clone() } } }
+    }
+    kept
+}
+
+priv fn top(names: Vec<str>, system: System) -> Vec<str> fails { core.Problem } {
+    let out: Vec<str> = []
+    let highest = std.i64.MIN
+    for name in names {
+        let .Some(points) = score(name, system)? else { continue }
+        if points > highest { highest = points; out.clear() }
+        if points == highest && !out.contains(name) { out.push(name.clone()) }
+    }
+    out
+}
+
+/// The files of a release that fit the system best, more than one when they are equal.
+pub fn best(names: Vec<str>, system: System, pattern: Option<str>) -> Vec<str> fails { core.Problem } {
+    if pattern is .Some(listed) && !listed.is_empty() {
+        let named = matching(names, listed)
+        let games = without_tools(named, names)?
+        let out = top(if games.is_empty() { named.clone() } else { games }, system)?
+        if !out.is_empty() || named.is_empty() { return out }
+    }
+    top(without_tools(names, names)?, system)?
+}
+
+/// The file of a release that the launcher takes. `pattern` is the file name of the listing. Of equal files it takes the
+/// last one in `names`.
+pub fn pick(names: Vec<str>, system: System, pattern: Option<str>) -> Option<str> fails { core.Problem } {
+    let kept = without_copies(best(names, system, pattern)?)?
+    if kept.is_empty() { .None } else { .Some(kept[kept.len() - 1].clone()) }
+}

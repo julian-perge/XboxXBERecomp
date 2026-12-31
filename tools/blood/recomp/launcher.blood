@@ -1,0 +1,33 @@
+namespace recomp.launcher
+
+@derive(cli.Command)
+pub enum Command {
+    /// Check the recomplauncher.json in a release package, a .zip or a .tar.zst
+    CheckFile {
+        /// The package, in a folder that holds every file of its release and nothing else
+        @cli.Command(positional: true)
+        package: str
+        /// A settings.toml that the game saved. Every key of the manifest must be in it
+        settings: Option<str>
+    }
+}
+
+const SCHEMA: str = "tools/launcher/recomplauncher.schema.json"
+
+pub fn run(command: Command) -> recomp.Done needs { std.sys.Fs } fails { core.Problem } {
+    match command { .CheckFile { package, settings } => .Judged(check_file(package, settings)?) }
+}
+
+priv fn check_file(path: str, settings: Option<str>) -> core.Report needs { std.sys.Fs } fails { core.Problem } {
+    let schema_file = std.path.join(host.sdk.folder()?, SCHEMA)
+    let text = host.files.read_text(schema_file)?
+    let schema = std.json.Value.parse(text) catch { bad => fail core.Problem { why: "$schema_file: $bad" } }
+    let saved: Option<toml.Value> = match settings { .Some(file) => .Some(table(file)?), .None => .None }
+    let package = host.package_file.read(path)?
+    core.Report.of(package.name, core.launcher_file.criteria(), core.launcher_file.judge(package, schema, saved)?)
+}
+
+priv fn table(path: str) -> toml.Value needs { std.sys.Fs } fails { core.Problem } {
+    let text = host.files.read_text(path)?
+    toml.parse(text) catch { toml.Error { line, msg, .. } => fail core.Problem { why: "$path:$line: $msg" } }
+}

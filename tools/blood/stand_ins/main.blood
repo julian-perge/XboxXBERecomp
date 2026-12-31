@@ -1,0 +1,41 @@
+/// Sets the scene for a tool, runs it, and shows what it did. `recomp compare` and `recomp test` put it before the words
+/// of a tool that needs another program, such as a launcher or a game.
+namespace stand_ins
+
+/// Sets the scene for a tool of the tests
+@derive(cli.Command)
+pub enum Command {
+    /// Put the package of a release in a folder, then run a command
+    Pack(stand_ins.pack.Options)
+}
+
+priv fn run(command: Command) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    match command {
+        .Pack(options) => stand_ins.pack.run(options)?,
+    }
+}
+
+/// Runs the command to its end and passes on what it printed. `plain` takes out of a text what differs between two runs.
+pub fn passed_on(words: Vec<str>, plain: (str) -> str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    if words.is_empty() { fail core.Problem { why: "no command to run" } }
+    match host.program.start(host.program.Call { words: words.clone() })? {
+        .NotStarted(why) => fail core.Problem { why: why.clone() },
+        .Ended(ended) => {
+            try {
+                std.sys.Stdio.write_err_bytes(plain(ended.stderr))?
+                std.sys.Stdio.write_out(plain(ended.stdout))?
+            } catch { _ => fail core.Problem { why: "the output cannot be written" } }
+            ended.exit.to_u8()
+        }
+    }
+}
+
+/// Another code than the ones of the tools, so that a broken scene is not taken for a result.
+const BROKEN_SCENE: u8 = 99
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    try { run(cli.parse_versioned<Command>("stand_ins", "", std.os.args())?)? } catch {
+        core.Problem { why } => { std.sys.Stdio.eprintln("the scene is broken: $why"); BROKEN_SCENE }
+        usage => { let _ = cli.report(usage); BROKEN_SCENE }
+    }
+}
