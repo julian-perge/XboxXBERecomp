@@ -1,33 +1,31 @@
-name: build
-on:
-  pull_request:
+name: scratch
+on: [pull_request]
 permissions:
   contents: read
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  windows:
-    name: windows
-    uses: ./.github/workflows/system.yml
-    with:
-      runner: windows-2025
-  linux:
-    name: linux
-    uses: ./.github/workflows/system.yml
-    with:
-      runner: ubuntu-24.04
-  windows-status:
-    name: recomp-build/windows
-    needs: windows
-    if: always()
+  docs:
+    strategy:
+      fail-fast: false
+      matrix:
+        fault: [none, dead-link]
+    name: docs ${{ matrix.fault }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
-      - run: test '${{ needs.windows.result }}' = success
-  linux-status:
-    name: recomp-build/linux
-    needs: linux
-    if: always()
-    runs-on: ubuntu-24.04
-    steps:
-      - run: test '${{ needs.linux.result }}' = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: julian-perge/urbz-recomp
+          fetch-depth: 2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: sdk
+          fetch-depth: 2
+      - shell: bash
+        run: |
+          git config --global user.name scratch && git config --global user.email scratch@example.invalid
+          mv sdk ../sdk-kept && git am ../sdk-kept/twin/*.patch && rm -rf sdk && mv ../sdk-kept sdk
+          cp sdk/package.lock . && cp sdk/templates/game/workspace.blood .
+          git add package.lock workspace.blood && git commit -qm lock
+          if [ "${{ matrix.fault }}" = dead-link ]; then echo '[a](gone.md)' >> docs/building.md; else echo >> docs/building.md; fi
+          git add docs && git commit -qm docs
+      - uses: ./sdk/.github/actions/build-game

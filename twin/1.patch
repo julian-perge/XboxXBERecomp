@@ -1,0 +1,475 @@
+From 05aa7b204a61b95da7d69f87b1a4721ffd436abe Mon Sep 17 00:00:00 2001
+From: scratch <scratch@example.invalid>
+Date: Wed, 30 Dec 2026 21:09:42 -0500
+Subject: [PATCH] feat(tools): hold the values and limits of the game in
+ tools/game
+
+The shared Blood tools of the SDK read the names, the hashes, the modes and the
+limits from here. recomp facts holds the checks, the build scripts and the docs
+equal to them, and each limit says who accepted it or that nobody did.
+This needs an sdk pin that has recomp facts.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .gitattributes           |   1 +
+ docs/building.md         |  17 ++++
+ package.lock             |  62 +++++++++++++
+ tools/game/limits.blood  | 190 +++++++++++++++++++++++++++++++++++++++
+ tools/game/package.blood |   5 ++
+ tools/game/values.blood  | 114 +++++++++++++++++++++++
+ workspace.blood          |   8 ++
+ 7 files changed, 397 insertions(+)
+ create mode 100644 package.lock
+ create mode 100644 tools/game/limits.blood
+ create mode 100644 tools/game/package.blood
+ create mode 100644 tools/game/values.blood
+ create mode 100644 workspace.blood
+
+diff --git a/.gitattributes b/.gitattributes
+index 3f39e85..76324fd 100644
+--- a/.gitattributes
++++ b/.gitattributes
+@@ -1,2 +1,3 @@
+ * text=auto
+ *.bat text eol=crlf
++*.blood text eol=lf
+diff --git a/docs/building.md b/docs/building.md
+index 45b5da9..21de116 100644
+--- a/docs/building.md
++++ b/docs/building.md
+@@ -267,6 +267,23 @@ after `build.bat`.
+ The head of the script lists the options of `perf` and `ab`. `tools/windows_drive.py` does the
+ work.
+ 
++### tools/game
++
++`tools/game/values.blood` holds what the shared tools of the SDK must know about this game: its names,
++the SHA-1 of its XBE, its modes, and each place that repeats one of these values.
++`tools/game/limits.blood` holds each limit of the checks, with who accepted it and where. Start the
++tools in the root of this repository with Blood 0.0.28:
++
++- `blood run recomp.main -- facts --check` fails when a place says something else than the values.
++  `--write` writes the values into the places. With the real `assets/default.xbe` it also takes the
++  SHA-1 from the file itself.
++- `blood run recomp.main -- pins` fails when `workspace.blood` or `package.lock` is not the copy that
++  the `sdk` pin needs. After a move of the pin, copy `sdk/templates/game/workspace.blood` and
++  `sdk/package.lock` to the root.
++- `blood run recomp.main -- rules` fails when a commit changes or removes a limit without a new quote
++  and a line `Accepted: <place>, <date>` in its message.
++- `blood test` runs the tests of the tools.
++
+ ### tools/check_python.sh
+ 
+ Checks the Python tools on macOS, Linux and in Git Bash on Windows: `ruff format --check`,
+diff --git a/package.lock b/package.lock
+new file mode 100644
+index 0000000..d31c7c3
+--- /dev/null
++++ b/package.lock
+@@ -0,0 +1,62 @@
++Lock {
++  deps: [
++    LockedDep {
++      name: "diff"
++      url: "https://github.com/anomalyco/blood.git"
++      version: "0.1.0"
++      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
++      hash: "blake3:615409beae03968662ab6605b38d0682b446933a7bf88fbef67a185589aad404"
++      path: "pkg/diff"
++      allow_ffi: true
++      allow_callbacks: ["blood_diff_abi_version", "blood_diff_lines", "blood_diff_patch", "blood_diff_unified", "blood_differ_free", "blood_differ_lines", "blood_differ_new", "blood_differ_unified", "blood_edit_find", "blood_edit_replace"]
++    }
++    LockedDep {
++      name: "git"
++      url: "https://github.com/anomalyco/blood.git"
++      version: "0.1.0"
++      ref: "refs/tags/v0.0.28"
++      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
++      hash: "blake3:1231f8738987641b0894d674b06898ff9273ce77c364f0fea5b5385406f786bb"
++      path: "pkg/git"
++      deps: ["diff", "git.config", "walk"]
++      caps: [.Env, .Fs]
++    }
++    LockedDep {
++      name: "git.config"
++      url: "https://github.com/anomalyco/blood.git"
++      version: "0.1.0"
++      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
++      hash: "blake3:605c1f19e66b497aed0265e78c966ce176ecb62d7a61b64650867d07958554c6"
++      path: "pkg/git/config"
++    }
++    LockedDep {
++      name: "regex"
++      url: "https://github.com/anomalyco/blood.git"
++      version: "0.1.0"
++      ref: "refs/tags/v0.0.28"
++      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
++      hash: "blake3:4e403bb44039226f861fe18384b2f20dc3f049853fe9547b1a1c4ae54596886c"
++      path: "pkg/regex"
++    }
++    LockedDep {
++      name: "toml"
++      url: "https://github.com/anomalyco/blood.git"
++      version: "0.1.0"
++      ref: "refs/tags/v0.0.28"
++      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
++      hash: "blake3:8b3f303c8b4fbc3ea24d7c42f94b2920a6966a402181104258ab8a4759dbf10f"
++      path: "pkg/toml"
++    }
++    LockedDep {
++      name: "walk"
++      url: "https://github.com/anomalyco/blood.git"
++      version: "0.1.0"
++      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
++      hash: "blake3:41075f68f1def9439e35bf22432bd85d72929512f40332120df19d60df666bd8"
++      path: "pkg/walk"
++      deps: ["git.config"]
++      caps: [.Env, .Fs]
++      allow_ffi: true
++    }
++  ]
++}
+diff --git a/tools/game/limits.blood b/tools/game/limits.blood
+new file mode 100644
+index 0000000..eea93f2
+--- /dev/null
++++ b/tools/game/limits.blood
+@@ -0,0 +1,190 @@
++namespace game
++
++pub const ROOM_DRAWS: values.Limit = values.Limit {
++    value: 550.0
++    direction: .AtLeast
++    accepted: .NotAccepted
++    limits: "draws in a frame of the Create-an-Urb room"
++}
++
++pub const HAIR_DRAWS: values.Limit = values.Limit {
++    value: 450.0
++    direction: .Below
++    accepted: .NotAccepted
++    limits: "draws in a frame of the Hair page"
++}
++
++pub const CITY_DRAWS: values.Limit = values.Limit {
++    value: 700.0
++    direction: .AtLeast
++    accepted: .NotAccepted
++    limits: "draws in a frame of the city. A frame of the room has fewer"
++}
++
++pub const MOVIE_DRAWS: values.Limit = values.Limit {
++    value: 6.0
++    direction: .AtMost
++    accepted: .NotAccepted
++    limits: "draws in a frame of the movie, on macOS"
++}
++
++pub const TITLE_DRAWS: values.Limit = values.Limit {
++    value: 30.0
++    direction: .AtMost
++    accepted: .NotAccepted
++    limits: "draws in a frame of the title, on macOS"
++}
++
++pub const MENU_DRAWS: values.Limit = values.Limit {
++    value: 40.0
++    direction: .AtLeast
++    accepted: .NotAccepted
++    limits: "draws in a frame of the main menu, on macOS"
++}
++
++pub const LIT_PART: values.Limit = values.Limit {
++    value: 0.5
++    direction: .AtLeast
++    accepted: .NotAccepted
++    limits: "part of the pixels of a picture with luma above 24"
++}
++
++pub const MEAN_LUMA_ON_WINDOWS: values.Limit = values.Limit {
++    value: 20.0
++    direction: .AtLeast
++    accepted: .NotAccepted
++    limits: "mean luma of a picture, on Windows"
++}
++
++pub const COLOURS: values.Limit = values.Limit {
++    value: 1000.0
++    direction: .AtLeast
++    accepted: .NotAccepted
++    limits: "colours in a picture"
++}
++
++pub const PANEL_ONE_COLOUR: values.Limit = values.Limit {
++    value: 0.6
++    direction: .AtLeast
++    accepted: .NotAccepted
++    limits: "part of the middle of the panel picture that has one colour, on Windows"
++}
++
++pub const STILL_PIXELS: values.Limit = values.Limit {
++    value: 0.02
++    direction: .AtMost
++    accepted: .NotAccepted
++    limits: "part of the pixels that differ from the first frame of a scene that holds still"
++}
++
++pub const STILL_DRAWS: values.Limit = values.Limit {
++    value: 0.02
++    direction: .AtMost
++    accepted: .NotAccepted
++    limits: "part by which the draws change in a scene that holds still"
++}
++
++pub const DRAWS_FROM_REFERENCE: values.Limit = values.Limit {
++    value: 0.01
++    direction: .AtMost
++    accepted: .NotAccepted
++    limits: "part by which the draws are away from --draws, in perf on Windows and in ab on macOS"
++}
++
++pub const DRAWS_FROM_REFERENCE_WINDOWS_AB: values.Limit = values.Limit {
++    value: 0.2
++    direction: .AtMost
++    accepted: .NotAccepted
++    limits: "part by which the draws are away from --draws, in ab on Windows, which scales the medians"
++}
++
++pub const STEADY_MS: values.Limit = values.Limit {
++    value: 0.2
++    direction: .AtMost
++    accepted: .NotAccepted
++    limits: "milliseconds between the medians of two windows on macOS, or STEADY_PART when that is more"
++}
++
++pub const STEADY_PART: values.Limit = values.Limit {
++    value: 0.15
++    direction: .AtMost
++    accepted: .NotAccepted
++    limits: "part of the lower median between two windows on macOS, or STEADY_MS when that is more"
++}
++
++pub const DISC_LOOK_PART: values.Limit = values.Limit {
++    value: 0.25
++    direction: .AtLeast
++    accepted: .NotAccepted
++    limits: "part of the home page of the launcher that changes with the disc"
++}
++
++pub const LAUNCHER_SCRIPT_S: values.Limit = values.Limit {
++    value: 240.0
++    direction: .AtMost
++    accepted: .NotAccepted
++    limits: "seconds of the launcher script"
++}
++
++pub const VERIFY_S: values.Limit = values.Limit {
++    value: 20.0
++    direction: .AtLeast
++    accepted: .NotAccepted
++    limits: "seconds in the city in which the log must name no unmarked change, on macOS"
++}
++
++pub const CURSOR_S: values.Limit = values.Limit {
++    value: 5.0
++    direction: .AtMost
++    accepted: .Quote { who: "Julian", date: "2026-12-29", place: "https://github.com/julian-perge/urbz-recomp/pull/123", text: "The cursor must change within 5 seconds and the game must end within 8 seconds. Julian accepted both limits on 2026-12-29." }
++    limits: "seconds until the mouse cursor changes"
++}
++
++pub const QUIT_S: values.Limit = values.Limit {
++    value: 8.0
++    direction: .AtMost
++    accepted: .Quote { who: "Julian", date: "2026-12-29", place: "https://github.com/julian-perge/urbz-recomp/pull/123", text: "The cursor must change within 5 seconds and the game must end within 8 seconds. Julian accepted both limits on 2026-12-29." }
++    limits: "seconds from the panel command quit to the end of the game"
++}
++
++pub const HUD_RATE: values.Limit = values.Limit {
++    value: 0.05
++    direction: .Within
++    accepted: .NotAccepted
++    limits: "part by which the HUD clock is away from its rate at 60 fps"
++}
++
++pub const GAME_SPEED: values.Limit = values.Limit {
++    value: 0.01
++    direction: .Within
++    accepted: .NotAccepted
++    limits: "game seconds per second, away from 1"
++}
++
++pub const SOUND_RATE: values.Limit = values.Limit {
++    value: 0.05
++    direction: .Within
++    accepted: .Quote { who: "Julian", date: "2026-12-30", place: "docs/building.md", text: "Julian accepted this limit on 2026-12-30" }
++    limits: "part by which the sound scripts are away from the frame rate, or from 60 above it"
++}
++
++pub const CAMERA_FRAMES: values.Limit = values.Limit {
++    value: 1.0
++    direction: .Within
++    accepted: .NotAccepted
++    limits: "frames of the slower run by which zoom, turn and menu moves are away from the ones at 60 fps"
++}
++
++pub const EXECUTABLE_BYTES: values.Limit = values.Limit {
++    value: 16000000.0
++    direction: .Below
++    accepted: .NotAccepted
++    limits: "bytes of the executable without the code of the game"
++}
++
++pub const MACOS_FLOOR: values.Limit = values.Limit {
++    value: 12.0
++    direction: .AtMost
++    accepted: .NotAccepted
++    limits: "oldest macOS that the executable asks for"
++}
+diff --git a/tools/game/package.blood b/tools/game/package.blood
+new file mode 100644
+index 0000000..7662a99
+--- /dev/null
++++ b/tools/game/package.blood
+@@ -0,0 +1,5 @@
++Package {
++    name: "game"
++    caps: []
++    deps: [Dep { name: "values", caps: [] }]
++}
+diff --git a/tools/game/values.blood b/tools/game/values.blood
+new file mode 100644
+index 0000000..7aa9c49
+--- /dev/null
++++ b/tools/game/values.blood
+@@ -0,0 +1,114 @@
++/// The values of this game for the shared tools in sdk/tools/blood.
++namespace game
++
++const PROGRAM: str = "Urbz"
++const TITLE: str = "The Urbz: Sims in the City"
++const REPO: str = "julian-perge/urbz-recomp"
++const APP: values.App = values.App { name: "The Urbz", identifier: "io.github.julian-perge.urbz-recomp" }
++const RETAIL: str = "5712b6a3e2eaaacfcae228cf6154ade499a0033c"
++const ENV_PREFIX: str = "URBZ_"
++
++const WALK: str = "tools/scene_walk.py"
++const MACOS: str = "tools/macos_drive.py"
++const WINDOWS: str = "tools/windows_drive.py"
++
++pub const GAME: values.Game = values.Game {
++    program: PROGRAM
++    title: TITLE
++    repo: REPO
++    app: APP
++    xbe: values.Xbe { sha1: RETAIL, also_accepted: [] }
++    env_prefix: ENV_PREFIX
++    modes: values.PerSystem {
++        macos: ["build", "scene", "speed", "pad", "display", "firststart", "interrupt", "update", "tools", "package", "ab", "verify"]
++        windows: ["build", "city", "scene", "speed", "display", "launcher", "perf", "ab"]
++        linux: ["build", "scene", "speed"]
++    }
++    walks_per_round: values.PerSystem { macos: .None, windows: .None, linux: .None }
++    limits: [
++        ROOM_DRAWS, HAIR_DRAWS, CITY_DRAWS, MOVIE_DRAWS, TITLE_DRAWS, MENU_DRAWS, LIT_PART, MEAN_LUMA_ON_WINDOWS, COLOURS,
++        PANEL_ONE_COLOUR, STILL_PIXELS, STILL_DRAWS, DRAWS_FROM_REFERENCE, DRAWS_FROM_REFERENCE_WINDOWS_AB, STEADY_MS, STEADY_PART,
++        DISC_LOOK_PART, LAUNCHER_SCRIPT_S, VERIFY_S, CURSOR_S, QUIT_S, HUD_RATE, GAME_SPEED, SOUND_RATE, CAMERA_FRAMES,
++        EXECUTABLE_BYTES, MACOS_FLOOR,
++    ]
++    places: [
++        text(".recomp.json", ("\"sha1\": \"", "\""), RETAIL),
++        text("tools/check_linux.sh", ("WANT_SHA1=\"$${URBZ_XBE_SHA1:-", "}\""), RETAIL),
++        text("tools/check_macos.sh", ("WANT_SHA1=\"$${URBZ_XBE_SHA1:-", "}\""), RETAIL),
++        text("tools/check_windows.sh", ("WANT_SHA1=\"$${URBZ_XBE_SHA1:-", "}\""), RETAIL),
++        text("docs/building.md", ("3,035,136 bytes, SHA-1 `", "`"), RETAIL),
++        text("docs/iso-extract.md", ("magic `XBEH`, SHA-1 `", "`"), RETAIL),
++        text("docs/status.md", ("retail, XDK 5849, SHA-1 `", "`"), RETAIL),
++        text("docs/xbe-analysis.md", ("| SHA-1 | `", "`"), RETAIL),
++        text("src/common/game_info.cpp", ("    .title = L\"", "\""), TITLE),
++        text("src/common/game_info.cpp", ("    .name = L\"", "\""), PROGRAM),
++        text("src/common/game_info.cpp", (".images = {{\"default.xbe\", \"", "\"}}"), PROGRAM),
++        text("CMakeLists.txt", ("add_xbe_image(", " "), PROGRAM),
++        text("config/game.toml", ("library = \"", ".dll\""), PROGRAM),
++        text("build.sh", ("GAME_EXE=\"", "\""), PROGRAM),
++        text("build.bat", ("set \"GAME_EXE=", "\""), PROGRAM),
++        text("build.bat", ("set \"GAME_TITLE=", "\""), TITLE),
++        text("release.bat", ("set \"GAME_EXE=", "\""), PROGRAM),
++        text("release.sh", ("\nEXE=\"", "\""), PROGRAM),
++        text("release.sh", ("--name \"", "\""), APP.name),
++        text("release.sh", ("--identifier ", " "), APP.identifier),
++        text("tools/release/release.py", ("\nEXE = \"", "\""), PROGRAM),
++        text("tools/release/recomplauncher-linux.json", ("\"repo\": \"", "\""), REPO),
++        text("tools/release/recomplauncher-macos.json", ("\"repo\": \"", "\""), REPO),
++        text("tools/release/recomplauncher-windows.json", ("\"repo\": \"", "\""), REPO),
++        text("tools/check_linux.sh", ("\nBIN=\"out/build/linux-release/", "\""), PROGRAM),
++        text("tools/check_macos.sh", ("\nBIN=\"$${URBZ_BIN:-out/build/$${PRESET}/", "}\""), PROGRAM),
++        text("tools/check_windows.sh", ("\nBIN=\"out/build/release/", ".exe\""), PROGRAM),
++        text("tools/check_linux.sh", ("WANT_SHA1=\"$${", "XBE_SHA1:-"), ENV_PREFIX),
++        text("tools/check_macos.sh", ("WANT_SHA1=\"$${", "XBE_SHA1:-"), ENV_PREFIX),
++        text("tools/check_windows.sh", ("WANT_SHA1=\"$${", "XBE_SHA1:-"), ENV_PREFIX),
++        number(MACOS, ("\nMOVIE_MAX_DRAWS = ", "\n"), MOVIE_DRAWS.value),
++        number(MACOS, ("\nTITLE_MAX_DRAWS = ", "\n"), TITLE_DRAWS.value),
++        number(MACOS, ("\nMENU_MIN_DRAWS = ", "\n"), MENU_DRAWS.value),
++        number(MACOS, ("\nSCENE_MIN_DRAWS = ", "\n"), ROOM_DRAWS.value),
++        number(WINDOWS, ("\nROOM_MIN_DRAWS = ", "\n"), ROOM_DRAWS.value),
++        number(MACOS, ("\nHAIR_MAX_DRAWS = ", "\n"), HAIR_DRAWS.value),
++        number(WINDOWS, ("\nHAIR_MAX_DRAWS = ", "\n"), HAIR_DRAWS.value),
++        number(MACOS, ("\nCITY_MIN_DRAWS = ", "\n"), CITY_DRAWS.value),
++        number(WINDOWS, ("\nCITY_MIN_DRAWS = ", "\n"), CITY_DRAWS.value),
++        number(MACOS, ("max(recent) - min(recent) <= ", " * min(recent)"), STILL_DRAWS.value),
++        number(WINDOWS, ("max(recent) - min(recent) <= ", " * min(recent)"), STILL_DRAWS.value),
++        number(WALK, ("\nCURSOR_SECONDS = ", "\n"), CURSOR_S.value),
++        number(WALK, ("\nQUIT_SECONDS = ", "\n"), QUIT_S.value),
++        number(WALK, ("abs(rate - baseline) <= ", " * baseline"), HUD_RATE.value),
++        number(WALK, ("and all(", " <= s <= "), 1.0 - GAME_SPEED.value),
++        number(WALK, (" <= s <= ", " for s in steps)"), 1.0 + GAME_SPEED.value),
++        number(WALK, ("abs(sound - console_fps) <= ", " * console_fps"), SOUND_RATE.value),
++        number(MACOS, ("\nVERIFY_STAY_SECONDS = ", "\n"), VERIFY_S.value),
++        number(WINDOWS, ("\nMIN_MEAN_LUMA = ", "\n"), MEAN_LUMA_ON_WINDOWS.value),
++        number(MACOS, ("\nMIN_LIT_FRACTION = ", "  #"), LIT_PART.value),
++        number(WINDOWS, ("\nMIN_LIT_FRACTION = ", "  #"), LIT_PART.value),
++        number(MACOS, ("\nMIN_COLOURS = ", "\n"), COLOURS.value),
++        number(WINDOWS, ("\nMIN_COLOURS = ", "\n"), COLOURS.value),
++        number(WINDOWS, ("return dark and even >= ", ", text"), PANEL_ONE_COLOUR.value),
++        number(MACOS, ("\nSTILL_MAX_CHANGE = ", "\n"), STILL_PIXELS.value),
++        number(WINDOWS, ("\nSTILL_MAX_CHANGE = ", "\n"), STILL_PIXELS.value),
++        number(MACOS, ("counts[-1] - counts[0] > ", " * counts[0]"), STILL_DRAWS.value),
++        number(WINDOWS, ("counts[-1] - counts[0] > ", " * counts[0]"), STILL_DRAWS.value),
++        number(MACOS, ("abs(count_draws(first) - args.draws) > ", " * args.draws"), DRAWS_FROM_REFERENCE.value),
++        number(MACOS, ("abs(middle - args.draws) > ", " * args.draws"), DRAWS_FROM_REFERENCE.value),
++        number(WINDOWS, ("abs(middle - args.draws) > ", " * args.draws"), DRAWS_FROM_REFERENCE.value),
++        number(WINDOWS, ("\nDRAWS_MAX_OFF = ", "\n"), DRAWS_FROM_REFERENCE_WINDOWS_AB.value),
++        number(MACOS, ("\nSTEADY_MS = ", "\n"), STEADY_MS.value),
++        number(MACOS, ("\nSTEADY_PART = ", "\n"), STEADY_PART.value),
++        number(WINDOWS, ("\nMIN_DISC_LOOK_SHARE = ", "\n"), DISC_LOOK_PART.value),
++        number(WINDOWS, ("\nLAUNCHER_SCRIPT_SECONDS = ", "\n"), LAUNCHER_SCRIPT_S.value),
++        number("tools/check_macos.sh", ("\nMAX_EXE_BYTES=", "\n"), EXECUTABLE_BYTES.value),
++        number("tools/release/release.py", ("\nMAX_EXE_BYTES = ", "\n"), EXECUTABLE_BYTES.value),
++        number("tools/check_macos.sh", ("\nWANT_MINOS=\"", "\""), MACOS_FLOOR.value),
++        number("tools/release/release.py", ("\nMACOS_FLOOR = \"", "\""), MACOS_FLOOR.value),
++    ]
++}
++
++priv fn text(file: str, around: (str, str), value: str) -> values.Place {
++    values.Place { file: file.clone(), before: around.0.clone(), fact: .Text(value.clone()), after: around.1.clone() }
++}
++
++priv fn number(file: str, around: (str, str), value: f64) -> values.Place {
++    values.Place { file: file.clone(), before: around.0.clone(), fact: .Number(value), after: around.1.clone() }
++}
+diff --git a/workspace.blood b/workspace.blood
+new file mode 100644
+index 0000000..f2f5ebe
+--- /dev/null
++++ b/workspace.blood
+@@ -0,0 +1,8 @@
++Workspace {
++    members: ["tools/*", "sdk/tools/blood/*"]
++    toolchain: "0.0.28"
++    grants: [
++        Grant { via: ["git", "walk"], source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
++        Grant { via: ["git", "diff"], source: .Blood, allow_ffi: true, allow_callbacks: ["blood_diff_abi_version", "blood_diff_lines", "blood_diff_patch", "blood_diff_unified", "blood_differ_free", "blood_differ_lines", "blood_differ_new", "blood_differ_unified", "blood_edit_find", "blood_edit_replace"] }
++    ]
++}
+-- 
+2.54.0 (Apple Git-157)
+
