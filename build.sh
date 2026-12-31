@@ -89,6 +89,18 @@ built_from() {
     printf 'built from commit %s with sdk %s\nbuilt from a checkout %s\n' "$game" "$sdk" "$changes"
 }
 
+built_files() {
+    local name library_suffix=".so" hash="shasum -a 256"
+    case "$(uname -s)" in
+        Darwin) library_suffix=".dylib" ;;
+        MINGW*|MSYS*) library_suffix=".dll" ;;
+    esac
+    if command -v sha256sum >/dev/null 2>&1; then hash="sha256sum"; fi
+    for name in "${GAME_EXE}${EXE_SUFFIX}" "${GAME_EXE}${library_suffix}"; do
+        if [ -f "${OUT}/${name}" ]; then printf 'built %s %s\n' "$(${hash} < "${OUT}/${name}" | cut -d ' ' -f 1)" "$name"; fi
+    done
+}
+
 echo "[2/3] XDK symbols"
 BUILT_WITH="${OUT}/built_with.txt"
 BUILT_FROM="$(built_from)"
@@ -116,7 +128,7 @@ fi
 echo "[3/3] Game code"
 echo "      first build recompiles ${GAME_XBE}, expect a long build ..."
 cmake --build --preset "${PRESET}"
-if [ -n "$BUILT_FROM" ] && [ "$(built_from)" = "$BUILT_FROM" ]; then printf '%s\n' "$BUILT_FROM" >> "$BUILT_WITH"; fi
+if [ -n "$BUILT_FROM" ] && [ "$(built_from)" = "$BUILT_FROM" ]; then printf '%s\n%s\n' "$BUILT_FROM" "$(built_files)" >> "$BUILT_WITH"; fi
 
 echo
 echo "  ${GAME_TITLE} built."

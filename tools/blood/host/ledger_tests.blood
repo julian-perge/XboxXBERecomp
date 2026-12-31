@@ -37,19 +37,21 @@ priv fn Scene.of(root: str) -> Scene needs { std.sys.Env, std.sys.Fs, std.sys.Pr
 
 priv fn Scene.program(s: Scene) -> str { std.path.join(build_folder(s.game), "Game") }
 
-priv fn Scene.link(s: Scene) needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
-    std.sys.Clock.sleep(std.time.millis(30))
-    for file in [s.program(), library_of(s.program())] { host.files.write(file, "a program")? }
-}
+priv fn Scene.files(s: Scene) -> Vec<str> { [s.program(), library_of(s.program())] }
 
-priv fn Scene.build(s: Scene) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    s.link()?
-    std.sys.Clock.sleep(std.time.millis(30))
+priv fn Scene.build_with(s: Scene, text: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let at = checkout_at(s.game)?
     let source = "built from commit ${at.commit} with sdk ${git_in("${s.game}/sdk", ["rev-parse", "HEAD"])?}"
     let changes = if at.has_changes { "with changes" } else { "without changes" }
-    host.files.write(std.path.join(build_folder(s.game), core.ledger.NOTE), "$COMPILER\n$source\nbuilt from a checkout $changes\n")?
+    let note = "$COMPILER\n$source\nbuilt from a checkout $changes\n"
+    for file in s.files() {
+        host.files.write(file, text)?
+        note.push("built ${host.files.sha256(file)?} ${host.files.name(file)}\n")
+    }
+    host.files.write(std.path.join(build_folder(s.game), core.ledger.NOTE), note)?
 }
+
+priv fn Scene.build(s: Scene) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { s.build_with("a program")? }
 
 priv fn report(verdict: core.Verdict) -> core.Report {
     core.Report.of("Game", [core.Criterion { id: "speed.walk" }], [core.Line { criterion: "speed.walk", verdict: verdict.clone() }])
@@ -59,10 +61,19 @@ priv fn Scene.check(s: Scene, mode: values.Mode, verdict: core.Verdict, again: O
     if plan(s.game, "Game", s.program(), mode, [], again)? is .Proven(_) { return SKIPPED }
     let made = made(s.game, s.program())?
     let record = core.record.Record { version: core.record.VERSION, writer: .Driver, mode, system: .here(), game: "Game", options: [], made: .None, build: .None, starts: [] }
+    if !(verdict is .Pass(_)) { withdraw(s.game, "Game", s.program(), mode, [], "out/evidence/run", report(verdict).verdict_line(), again)? }
     if note(made, record, "out/evidence/run", report(verdict), again)? is .Some(why) { "$RAN: $why" } else { RAN }
 }
 
 priv fn Scene.speed(s: Scene) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { s.check(.Speed, .passed(1), .None)? }
+
+const OLDER_THAN_THE_BUILD_AND_NEWER: [i64; 2] = [0, 4000000000]
+
+priv fn passes() -> Vec<core.ledger.Pass> needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let out: Vec<core.ledger.Pass> = []
+    for entry in read()? { if entry is .Passed(pass) { out.push(pass.clone()) } }
+    out
+}
 
 priv fn home_in(root: str) -> std.sys.EnvPatch fails { std.Malformed } {
     std.sys.EnvPatch.new().set("HOME", root)?.set("LOCALAPPDATA", root)?.set("XDG_STATE_HOME", std.path.join(root, "state"))?
@@ -85,7 +96,7 @@ test "a program that was built at A proves nothing at B, also after a build of B
             let why = "the program was built from commit ${first[..12]}, and the checkout is at ${second[..12]}"
             assert s.check(.Household, .passed(1), .None)? == "$RAN: $why"
             assert plan(s.game, "Game", s.program(), .Build, [], .None)? == .Run(.Some(why))
-            assert [pass.key.mode for pass in read()?] == [.Build]
+            assert [pass.key.mode for pass in passes()?] == [.Build]
         }
     }
 }
@@ -172,12 +183,74 @@ test "a program or a library that somebody linked by hand: no line and no skip" 
             let s = Scene.of(host.files.absolute(temp.path())?)?
             s.build()?
             assert s.speed()? == RAN
-            s.link()?
-            assert s.speed()?.contains("changed after built_with.txt was written")
+            for file in s.files() {
+                for time in OLDER_THAN_THE_BUILD_AND_NEWER {
+                    host.files.write(file, "other bytes")?
+                    host.files.set_modified(file, time)?
+                    assert s.speed()? == "$RAN: ${host.files.name(file)} is not the file that its build wrote"
+                    host.files.write(file, "a program")?
+                    host.files.set_modified(file, time)?
+                    assert s.speed()? == SKIPPED
+                }
+                host.files.remove_file(file)?
+                assert s.speed()? == "$RAN: ${host.files.name(file)} is gone"
+                s.build()?
+            }
+            assert passes()?.len() == 1
+        }
+    }
+}
+
+test "another program beside the one of the build: no line and no skip, whatever its time" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-ledger")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { std.sys.Env.Overlay(home_in(temp.path())?) } {
+            let s = Scene.of(host.files.absolute(temp.path())?)?
             s.build()?
+            assert s.speed()? == RAN
+            let another = std.path.join(build_folder(s.game), "Another")
+            for text in ["a program", "other bytes"] {
+                for file in [another.clone(), library_of(another)] {
+                    host.files.write(file, text)?
+                    host.files.set_modified(file, 0)?
+                }
+                let why = "built_with.txt does not name Another as a file of its build"
+                assert plan(s.game, "Game", another, .Speed, [], .None)? == .Run(.Some(why.clone()))
+                assert core.ledger.unproven(made(s.game, another)?) == .Some(why)
+            }
+        }
+    }
+}
+
+test "a build of the same commit that writes other bytes keeps the pass" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-ledger")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { std.sys.Env.Overlay(home_in(temp.path())?) } {
+            let s = Scene.of(host.files.absolute(temp.path())?)?
+            s.build()?
+            assert s.speed()? == RAN
+            s.build_with("a program with another time stamp")?
             assert s.speed()? == SKIPPED
-            host.files.remove_file(library_of(s.program()))?
-            assert s.speed()?.contains("is gone, or changed after")
+        }
+    }
+}
+
+test "a run that failed or could not be judged withdraws the pass, and the next plain run runs" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-ledger")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { std.sys.Env.Overlay(home_in(temp.path())?) } {
+            let s = Scene.of(host.files.absolute(temp.path())?)?
+            s.build()?
+            for verdict in [core.Verdict.Fail("black"), .CouldNotJudge("a compiler ran")] {
+                assert s.speed()? == RAN && s.speed()? == SKIPPED
+                assert s.check(.Speed, verdict, .Some("a doubt"))? == RAN
+            }
+            assert s.check(.Speed, .Fail("black"), .None)? == RAN
+            assert read()?.len() == 4 && passes()?.len() == 2
+            assert s.speed()? == RAN && s.speed()? == SKIPPED
         }
     }
 }
@@ -250,7 +323,7 @@ test "a proven mode runs again only for a reason, and the reason is in the ledge
             assert s.speed()? == RAN
             for blank in ["", "  "] { assert (try s.check(.Speed, .passed(1), .Some(blank.clone()))) == .Err(core.Problem { why: "--again needs a reason, which goes into the ledger" }) }
             assert s.check(.Speed, .passed(1), .Some("the display was off"))? == RAN
-            assert [pass.again.clone() for pass in read()?] == [.None, .Some("the display was off")]
+            assert [pass.again.clone() for pass in passes()?] ==[.None, .Some("the display was off")]
         }
     }
 }
