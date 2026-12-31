@@ -4,28 +4,59 @@ namespace host.program
 /// A program that ended by itself, also with another exit code than 0.
 pub struct Ended { pub exit: u64, pub stdout: str, pub stderr: str }
 
+/// `NotStarted` is also a program that a signal or its time limit stopped, because it has no exit code.
 pub enum Start { Ended { ended: Ended }, NotStarted { why: str } }
 
-/// Runs a program in a folder until it ends. `env` replaces variables of this program. Texts have `\n` at line ends.
-pub fn run(words: [str], folder: str, env: [(str, str)]) -> Start needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+pub struct Call {
+    pub words: Vec<str>
+    /// Where the program starts.
+    pub folder: str = "."
+    /// Variables that replace the ones of this program.
+    pub env: Vec<(str, str)> = []
+    /// Variables of this program that the other one does not get.
+    pub unset: Vec<str> = []
+    /// 0 for no limit.
+    pub limit_s: u64 = 0
+    /// Puts stderr into `stdout`, in the order of the writes.
+    pub merged: bool = false
+}
+
+/// The program with its folder, its variables and its time limit.
+pub fn command(call: Call) -> std.sys.Command needs { std.sys.Env } fails { core.Problem } {
     // std.sys.argv_command drops stdout.
-    let command = std.sys.command(words[0])
-    for word in words[1..] { std.sys.arg(mut command, word) }
-    std.sys.in_dir(mut command, folder)
+    let command = std.sys.command(call.words[0])
+    for word in call.words[1..] { std.sys.arg(mut command, word) }
+    std.sys.in_dir(mut command, call.folder)
+    if call.limit_s > 0 { std.sys.timeout(mut command, call.limit_s * 1000000000) }
     let patch = std.sys.EnvPatch.new()
-    for (name, value) in env {
+    for name in call.unset { patch = patch.unset(name) }
+    for (name, value) in call.env {
         patch = patch.set(name, value) catch { std.Malformed { .. } => fail core.Problem { why: "$name is no variable" } }
     }
     provide { std.sys.Env.Overlay(move patch) } {
         command.env = .Some([ "$name=$value" for (name, value) in std.sys.Env.vars() if !name.is_empty() ])
     }
+    if call.merged { command.stderr = .MergeStdout }
+    command
+}
+
+/// Runs a program until it ends. Texts have `\n` at line ends.
+pub fn start(call: Call) -> Start needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let program = call.words[0]
+    let command = command(call)?
     let out = std.sys.Process.run_status(command) catch {
-        std.sys.IoError { kind: .NotFound, .. } => return .NotStarted("${words[0]} is not on PATH"),
-        std.sys.IoError { .. } => return .NotStarted("${words[0]} does not start"),
+        std.sys.IoError { kind: .NotFound, .. } => return .NotStarted("$program is not on PATH"),
+        std.sys.IoError { kind: .TimedOut, .. } => return .NotStarted("$program still ran after ${call.limit_s} s"),
+        std.sys.IoError { .. } => return .NotStarted("$program does not start"),
     }
-    let .Code(code) = out.status else { return .NotStarted("${words[0]} was stopped by a signal") }
+    let .Code(code) = out.status else { return .NotStarted("$program was stopped by a signal") }
     let (stdout, stderr) = (out.stdout.replace("\r\n", "\n"), out.stderr.replace("\r\n", "\n"))
     .Ended(Ended { exit: code.to_u64(), stdout, stderr })
+}
+
+/// Runs a program in a folder until it ends. `env` replaces variables of this program.
+pub fn run(words: [str], folder: str, env: [(str, str)]) -> Start needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    start(Call { words: words.to_vec(), folder: folder.clone(), env: env.to_vec() })?
 }
 
 /// Runs a program that must end with 0.

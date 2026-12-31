@@ -32,3 +32,24 @@ test "must gives a problem with the command and its error" {
         assert failed is .Err(core.Problem { why }) && why.starts_with("git no-such-command ended with 1: git: 'no-such-command'")
     }
 }
+
+test "a variable can be taken away, and stderr can go into stdout" {
+    provide { std.sys.Host } {
+        let set: Vec<(str, str)> = [("GIT_AUTHOR_NAME", "someone")]
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("GIT_AUTHOR_DATE", "not a date")?) } {
+            let words: Vec<str> = ["git", "var", "GIT_AUTHOR_IDENT"]
+            let .Ended(bad) = start(Call { words: words.clone(), env: [("GIT_AUTHOR_EMAIL", "a@example.com"), set[0].clone()], merged: true })? else { assert false; return }
+            assert bad.exit == 128 && bad.stderr == ""
+            assert bad.stdout.contains("invalid date format: not a date")
+            let .Ended(good) = start(Call { words, env: [("GIT_AUTHOR_EMAIL", "a@example.com"), set[0].clone()], unset: ["GIT_AUTHOR_DATE"] })? else { assert false; return }
+            assert good.exit == 0 && good.stdout.starts_with("someone <a@example.com>")
+        }
+    }
+}
+
+test "a program that runs past its limit has no exit code" {
+    provide { std.sys.Host } {
+        let words: Vec<str> = ["git", "-c", "alias.wait=!sleep 30", "wait"]
+        assert start(Call { words, limit_s: 1 })? is .NotStarted("git still ran after 1 s")
+    }
+}
