@@ -1,0 +1,256 @@
+namespace core.ab
+
+const SWITCHES: [(str, str); 2] = [("no_state_dirty", "XBE_NO_STATE_DIRTY"), ("no_draw_reuse", "XBE_NO_DRAW_REUSE")]
+const SWITCHED: str = r"^perf: from here XBE_NO_STATE_DIRTY is (on|off) and XBE_NO_DRAW_REUSE is (on|off)$"
+const FRAME: str = r"^perf: [\d.]+ fps [\d.]+ ms/frame \| host [\d.]+ \(draw ([\d.]+):"
+const TITLE_THREAD: str = r"^perf: title thread per frame: recording [\d.]+ ms \(state ([\d.]+)\)"
+const CAPTURED: str = "frame captured to "
+const A_CAPTURE_BEFORE: f64 = 1.5
+const TURNS_OF_A_WINDOW: u64 = 2
+pub const FRAMES: str = "frame "
+pub const WANTED_DRAWS: str = "--draws"
+pub const SECONDS: str = "--seconds"
+pub const WINDOWS: str = "--windows"
+pub const SWITCH: str = "--switch"
+
+@derive(Copy)
+pub struct Sample { pub at: Option<f64>, pub state: f64, pub draw: f64, pub draws: u64, pub made: u64 }
+
+pub struct Turn { pub line: u64, pub is_old: bool, pub samples: Vec<Sample> }
+
+priv fn number(digits: Option<str>) -> f64 { if digits is .Some(text) { std.num.parse_f64(text) catch { std.Malformed { .. } => 0.0 } } else { 0.0 } }
+
+priv fn first_group(matcher: regex.Matcher, text: str) -> Option<f64> {
+    let found = matcher.captures(text)?
+    .Some(number(if found.text(text, 1) is .Some(digits) { .Some(digits.clone()) } else { .None }))
+}
+
+priv struct Reading { at: Option<f64>, draw: Option<f64>, state: Option<f64> }
+
+pub fn samples(log: [core.log.Line]) -> Vec<Sample> fails { core.Problem } {
+    let (frame, title) = (core.rules.matcher(FRAME)?, core.rules.matcher(TITLE_THREAD)?)
+    let out: Vec<Sample> = []
+    let now = Reading { at: .None, draw: .None, state: .None }
+    for line in log {
+        if first_group(frame, line.text) is .Some(draw) { now = Reading { at: line.at, draw: .Some(draw), state: .None }; continue }
+        if now.draw.is_some() && first_group(title, line.text) is .Some(state) { now.state = .Some(state); continue }
+        if now.draw is .Some(draw) && now.state is .Some(state) && core.log.seconds([line.clone()]).get_cloned(0) is .Some(second) && second.made is .Some(made) {
+            out.push(Sample { at: now.at, state, draw, draws: second.draws, made: made.shaders + made.pipelines })
+            now = Reading { at: .None, draw: .None, state: .None }
+        }
+    }
+    out
+}
+
+pub fn option_number(options: Vec<str>, name: str) -> Option<u64> {
+    for i in 0..options.len() { if options[i] == name && i + 1 < options.len() { return (try std.num.parse_u64(options[i + 1])).ok() } }
+    .None
+}
+
+pub fn with_options(turns: values.Turns, options: Vec<str>) -> values.Turns {
+    let named = [options[i + 1].clone() for i in 0..options.len() if options[i] == SWITCH && i + 1 < options.len()]
+    values.Turns { switches: if named.is_empty() { turns.switches.clone() } else { named }, seconds: option_number(options, SECONDS) ?? turns.seconds, windows: option_number(options, WINDOWS) ?? turns.windows }
+}
+
+priv fn turns_of(check: values.Check, options: Vec<str>) -> values.Turns fails { core.Problem } {
+    for act in check.acts() { if act is .Turns(turns) { return with_options(turns, options) } }
+    fail core.Problem { why: "the mode ${check.mode.name()} turns no code on and off" }
+}
+
+priv struct Switched { line: u64, is_on: Vec<bool> }
+
+priv fn switched(log: [core.log.Line]) -> Vec<Switched> fails { core.Problem } {
+    let matcher = core.rules.matcher(SWITCHED)?
+    let out: Vec<Switched> = []
+    for i in 0..log.len() {
+        if matcher.captures(log[i].text) is .Some(found) { out.push(Switched { line: i, is_on: [found.text(log[i].text, group) == .Some("on") for group in 1..=SWITCHES.len()] }) }
+    }
+    out
+}
+
+priv fn wanted_switches(turns: values.Turns, is_old: bool) -> Vec<bool> { [is_old && turns.switches.contains(name) for (name, _) in SWITCHES] }
+
+priv struct Run { turns: values.Turns, seen: Vec<Turn>, log: Vec<core.log.Line> }
+
+priv fn state_text(is_on: Vec<bool>) -> str { std.text.join(["${SWITCHES[i].1} ${if is_on[i] { "on" } else { "off" }}" for i in 0..is_on.len()], ", ") }
+
+priv fn run(input: core.judge.Input, log: Vec<core.log.Line>) -> Result<Run, str> fails { core.Problem } {
+    let turns = turns_of(input.check, input.record.options)?
+    let seen = switched(log)?
+    let count = TURNS_OF_A_WINDOW * turns.windows
+    if seen.len() != count { return .Err("the log names the switches ${seen.len()} times, and the run has $count turns") }
+    let out: Vec<Turn> = []
+    for i in 0..seen.len() {
+        let is_old = i % TURNS_OF_A_WINDOW == 0
+        let wanted = wanted_switches(turns, is_old)
+        if seen[i].is_on != wanted { return .Err("turn ${i + 1} has ${state_text(seen[i].is_on)}, and not ${state_text(wanted)}") }
+        let end = if i + 1 < seen.len() { seen[i + 1].line } else { log.len() }
+        let all = samples(log[seen[i].line..end])?
+        out.push(Turn { line: seen[i].line, is_old, samples: all.slice(std.num.min(1, all.len()), std.num.min(1 + turns.seconds, all.len())) })
+    }
+    .Ok(Run { turns, seen: out, log: log.clone() })
+}
+
+priv fn Run.every(r: Run) -> Vec<Sample> {
+    let out: Vec<Sample> = []
+    for turn in r.seen { out.append_cloned(turn.samples) }
+    out
+}
+
+priv fn Run.short(r: Run) -> Option<str> {
+    for i in 0..r.seen.len() { if r.seen[i].samples.len() != r.turns.seconds { return .Some("turn ${i + 1} has ${r.seen[i].samples.len()} of ${r.turns.seconds} measured seconds") } }
+    if r.seen.is_empty() || r.turns.seconds == 0 { .Some("no second was measured") } else { .None }
+}
+
+priv fn Run.draws(r: Run) -> (u64, u64) {
+    let every = r.every()
+    let (least, most) = (every[0].draws, every[0].draws)
+    for one in every { least = std.num.min(least, one.draws); most = std.num.max(most, one.draws) }
+    (least, most)
+}
+
+priv fn draws_hold(r: Run, least: values.Limit, change: values.Limit) -> core.Verdict {
+    let (low, high) = r.draws()
+    let floor = core.measured.one(low.to_f64(), .Count("draws"), [least.clone()])
+    let moved = core.measured.one(if low == 0 { std.f64.INFINITY } else { (high - low).to_f64() / low.to_f64() }, .Share, [change.clone()])
+    let shown = "$low to $high draws in ${r.every().len()} seconds: ${floor.text}, change ${moved.text}"
+    if floor.holds() && moved.holds() { core.Verdict.passed(r.every().len()).saw(shown) } else { .Fail("the scene did not hold: $shown") }
+}
+
+priv fn draws_wanted(r: Run, input: core.judge.Input, off: values.Limit) -> core.Verdict fails { core.evidence.Absent } {
+    let wanted = core.record.needed(option_number(input.record.options, WANTED_DRAWS), "the number behind $WANTED_DRAWS")?
+    if wanted == 0 { return .Fail("$WANTED_DRAWS 0 names no scene") }
+    let first = core.record.needed(input.start.picture("${FRAMES}0")?.draw_count, "the draws of the first frame")?
+    let middle = core.rates.median([one.draws.to_f64() for one in r.every()])
+    let part: fn(f64, u64) -> f64 = { draws, wanted => std.f64.abs(draws - wanted.to_f64()) / wanted.to_f64() }
+    let got = core.measured.each([("the first frame", part(first.to_f64(), wanted)), ("the median", part(middle, wanted))], .Share, [off.clone()])
+    if got.holds() { core.Verdict.passed(r.every().len()).saw("${got.text} off the $wanted draws") } else { .Fail("$first draws in the first frame and a median of ${values.number_text(middle)}, not $wanted: ${std.text.join(got.wrong, ", ")}") }
+}
+
+priv fn steady(r: Run, ms: values.Limit, part: values.Limit) -> core.Verdict {
+    let (shown, wrong): (Vec<str>, Vec<str>) = ([], [])
+    for (code, is_old) in [("old", true), ("new", false)] {
+        for (column, is_state) in [("state", true), ("draw", false)] {
+            let middles = [core.rates.median([if is_state { one.state } else { one.draw } for one in turn.samples]) for turn in r.seen if turn.is_old == is_old]
+            let (low, high) = (middles[0], middles[0])
+            for one in middles { low = std.f64.min(low, one); high = std.f64.max(high, one) }
+            let larger = values.Limit { value: std.f64.max(ms.value, part.value * low), ..ms.clone() }
+            let apart = core.measured.one(high - low, .Number(3), [larger])
+            let text = "$code code, $column ${std.text.fmt_f64_fixed(low, 2)} to ${std.text.fmt_f64_fixed(high, 2)} ms, ${apart.text} apart"
+            shown.push(text.clone())
+            if !apart.holds() { wrong.push(text) }
+        }
+    }
+    if wrong.is_empty() { core.Verdict.passed(shown.len()).saw(std.text.join(shown, "; ")) } else { .Fail("the machine was not quiet: ${std.text.join(wrong, "; ")}") }
+}
+
+priv fn no_capture(r: Run) -> core.Verdict fails { core.evidence.Absent } {
+    let taken: Vec<f64> = []
+    for line in r.log { if line.text.contains(CAPTURED) { taken.push(core.logged.time_of(line)?) } }
+    for i in 0..r.seen.len() {
+        let measured = r.seen[i].samples.clone()
+        let from = core.record.needed(measured[0].at, "the time of a measured second")? - A_CAPTURE_BEFORE
+        let to = core.record.needed(measured[measured.len() - 1].at, "the time of a measured second")?
+        for at in taken { if at >= from && at <= to { return .Fail("the game took a capture at ${std.text.fmt_f64_fixed(at, 1)} s, in the measured seconds of turn ${i + 1}") } }
+    }
+    core.Verdict.passed(r.every().len()).saw("${taken.len()} captures, and none in the ${r.every().len()} measured seconds")
+}
+
+priv fn frames(input: core.judge.Input, turns: u64) -> Vec<core.record.Picture> fails { core.evidence.Absent } { [input.start.picture("$FRAMES$i")? for i in 0..=turns] }
+
+priv fn pixels(picture: core.record.Picture) -> image.Image needs { core.evidence.Evidence } fails { core.evidence.Absent } { core.evidence.Evidence.picture(picture.file)? }
+
+pub fn changed_pixels(a: view image.Image, b: view image.Image) -> f64 {
+    if a.w != b.w || a.h != b.h || a.pixels.is_empty() { return 1.0 }
+    let count = a.pixels.len() / 4
+    let changed: u64 = 0
+    for i in 0..count { if a.pixels[4 * i] != b.pixels[4 * i] || a.pixels[4 * i + 1] != b.pixels[4 * i + 1] || a.pixels[4 * i + 2] != b.pixels[4 * i + 2] { changed += 1 } }
+    changed.to_f64() / count.to_f64()
+}
+
+pub fn draw_lines(list: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in list.lines() {
+        let digits = std.text.skip_bytes(line, 0) { b => b >= '0' && b <= '9' }
+        let rest = line[digits..].clone()
+        if digits > 0 && (rest.starts_with(" draw ") || rest.starts_with(" clear ")) { out.push(line.trim_end()) }
+    }
+    out
+}
+
+pub fn changed_lines(a: Vec<str>, b: Vec<str>) -> u64 {
+    let same = std.num.min(a.len(), b.len())
+    let changed = std.num.max(a.len(), b.len()) - same
+    for i in 0..same { if a[i] != b[i] { changed += 1 } }
+    changed
+}
+
+pub fn list_of(picture: core.record.Picture) -> Vec<str> needs { core.evidence.Evidence } fails { core.evidence.Absent } {
+    draw_lines(core.evidence.Evidence.text(core.record.needed(picture.draws, "the list of draws of `${picture.name}`")?)?)
+}
+
+priv fn still_pixels(all: Vec<core.record.Picture>, limit: values.Limit) -> core.Verdict needs { core.evidence.Evidence } fails { core.evidence.Absent } {
+    let first = pixels(all[0])?
+    let moved: Vec<(str, f64)> = []
+    for i in 1..all.len() { moved.push((all[i].name.clone(), changed_pixels(first, pixels(all[i])?))) }
+    let got = core.measured.each(moved, .Share, [limit.clone()])
+    if got.holds() { core.Verdict.passed(moved.len()).saw("${got.text} of the pixels changed") } else { .Fail("the scene moved: ${std.text.join(got.wrong, ", ")} of the pixels changed") }
+}
+
+priv fn still_lines(all: Vec<core.record.Picture>) -> core.Verdict needs { core.evidence.Evidence } fails { core.evidence.Absent } {
+    let first = list_of(all[0])?
+    if first.is_empty() { return .Fail("the list of draws of the first frame is empty") }
+    for i in 1..all.len() {
+        let changed = changed_lines(first, list_of(all[i])?)
+        if changed > 0 { return .Fail("the scene moved: $changed of ${first.len()} draw lines changed in ${all[i].name}") }
+    }
+    core.Verdict.passed(first.len()).saw("the same ${first.len()} draw lines in ${all.len()} frames")
+}
+
+pub fn judge(part: values.AbPart, input: core.judge.Input, log: Vec<core.log.Line>) -> core.Verdict needs { core.evidence.Evidence } fails { core.Problem, core.evidence.Absent } {
+    if part is .SwitchedInTime(within) {
+        let turns = core.record.needed(input.start.turns, "the turns")?
+        let wanted = TURNS_OF_A_WINDOW * turns_of(input.check, input.record.options)?.windows
+        if turns.len() != wanted { return .Fail("the record has ${turns.len()} turns, not $wanted") }
+        let times = core.measured.each([("turn ${i + 1}:", turns[i].logged_after) for i in 0..turns.len()], .Seconds, [within.clone()])
+        return times.or("the log named the switches too late: ${std.text.join(times.wrong, ", ")}")
+    }
+    let r = match run(input, log)? { .Ok(r) => r, .Err(why) => return if part is .Switched { .Fail(why) } else { .CouldNotJudge(why) } }
+    if part is .Switched { return core.Verdict.passed(r.seen.len()).saw("${r.seen.len()} turns, old and new code by turns: ${std.text.join(r.turns.switches, ", ")}") }
+    if r.short() is .Some(why) { return if part is .Seconds { .Fail(why) } else { .CouldNotJudge(why) } }
+    match part {
+        .Switched | .SwitchedInTime(_) => .passed(0),
+        .Seconds => core.Verdict.passed(r.every().len()).saw("${r.seen.len()} turns of ${r.turns.seconds} s"),
+        .DrawsHold { least, change } => draws_hold(r, least, change),
+        .DrawsWanted(off) => draws_wanted(r, input, off)?,
+        .NoShaderBuilt => {
+            let made: u64 = 0
+            for one in r.every() { made += one.made }
+            if made == 0 { core.Verdict.passed(r.every().len()).saw("no shader and no pipeline built in ${r.every().len()} measured seconds") } else { .Fail("the game built $made shaders or pipelines in the measured seconds") }
+        }
+        .NoCapture => no_capture(r)?,
+        .Steady { ms, part } => steady(r, ms, part),
+        .LastFrame { rule, screen } => {
+            let last = pixels(frames(input, r.seen.len())?[r.seen.len()])?
+            let look = core.picture.judge(core.picture.look(last, rule)?, rule, .Whole)
+            if look is .Pass(_) && screen is .Some(wanted) {
+                let shown = core.screen.word(last)
+                if shown == wanted { look.saw("${look.text()}, and it shows $shown") } else { .Fail("the last frame shows $shown, and not $wanted") }
+            } else { look }
+        }
+        .LastFrameDraws(limit) => core.picture.judge_draws(list_of(frames(input, r.seen.len())?[r.seen.len()])?.len(), [limit.clone()]),
+        .StillPixels(limit) => still_pixels(frames(input, r.seen.len())?, limit)?,
+        .StillDrawLines => still_lines(frames(input, r.seen.len())?)?,
+    }
+}
+
+pub fn judge_still(start: core.record.Start, names: (str, str), draws: values.Limit, limit: values.Limit, bars: values.Bars) -> core.Verdict needs { core.evidence.Evidence } fails { core.evidence.Absent } {
+    let (first, then) = (start.picture(names.0)?, start.picture(names.1)?)
+    let count = core.picture.judge_draws(core.record.needed(then.draw_count, "the draws of `${then.name}`")?, [draws.clone()])
+    if count is .Fail(why) { return .Fail("the menu is not over the city: $why") }
+    if core.picture.has_bars(pixels(then)?, bars) { return .Fail("${then.name} has the bars of a cutscene") }
+    let (moved, lines) = (still_pixels([first.clone(), then.clone()], limit)?, still_lines([first, then])?)
+    if moved is .Fail(_) { return moved }
+    if lines is .Fail(_) { return lines }
+    core.Verdict.passed(1).saw("${count.text()}, ${moved.text()}, ${lines.text()}, no bars")
+}

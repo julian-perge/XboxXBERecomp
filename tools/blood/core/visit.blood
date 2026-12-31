@@ -43,6 +43,12 @@ priv fn host(input: core.judge.Input) -> core.Verdict fails { core.evidence.Abse
     is_right(named == system, "the log is of ${named.name()}", "the log is of ${named.name()}, and the record of ${system.name()}")
 }
 
+pub fn judge_stage_to_build(stage: core.record.Staged) -> core.Verdict fails { core.evidence.Absent } {
+    if !stage.folder.replace("\\", "/").contains(STAGES) { return .Fail("the game ran in ${stage.folder}, and a stage lies in out/check") }
+    if core.record.needed(stage.has_library, "the library with the game code in the stage")? { return .Fail("the library with the game code lay beside the program before the first start") }
+    core.Verdict.passed(2).saw("a stage in out/check, without the library of the game code")
+}
+
 priv fn stage(stage: core.record.Staged) -> core.Verdict fails { core.evidence.Absent } {
     if !stage.folder.replace("\\", "/").contains(STAGES) { return .Fail("the game ran in ${stage.folder}, and a stage lies in out/check") }
     if !core.record.needed(stage.has_library, "the library with the game code in the stage")? { return .Fail("the library with the game code was not beside the program") }
@@ -68,7 +74,7 @@ priv fn ended(start: core.record.Start, walk: str) -> core.record.WalkEnd fails 
 }
 
 priv fn step_count(check: values.Check, name: str) -> u64 {
-    for walk in core.criteria.walks(if check.visit is .Some(visit) { visit.acts.clone() } else { [] }) { if walk.name == name { return walk.steps.len() } }
+    for walk in core.criteria.walks(check.acts()) { if walk.name == name { return walk.steps.len() } }
     0
 }
 
@@ -110,7 +116,9 @@ priv fn reached(input: core.judge.Input, name: str) -> Vec<str> {
     let waits = each_wait(input.start.calls ?? [])
     let at: u64 = 0
     let out: Vec<str> = []
-    for walk in core.criteria.walks(if input.check.visit is .Some(visit) { visit.acts.clone() } else { [] }) {
+    let acts: Vec<values.Act> = []
+    for visit in input.check.visits() { if visit.start == input.start.name || input.check.later.is_empty() { acts.append_cloned(visit.acts) } }
+    for walk in core.criteria.walks(acts) {
         for state in core.walk.states_of(walk) {
             while at < waits.len() && waits[at].state != state { at += 1 }
             if at == waits.len() { return out }

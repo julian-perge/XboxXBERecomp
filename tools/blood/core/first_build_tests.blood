@@ -42,13 +42,20 @@ test "files that nobody looked at cannot be judged" {
 
 const TEN: values.Limit = limit(10.0, .AtMost)
 
-priv fn compilers(after: f64, count: u64) -> core.Verdict fails { core.evidence.Absent } { judge_compilers(core.record.Start { compilers: .Some([core.record.CompilersSeen { when: "after the kill", after, count }]), ..NOTHING }, "after the kill", TEN)? }
+priv fn compilers(after: f64, count: u64) -> core.Verdict fails { core.evidence.Absent } { judge_compilers(core.record.Start { compilers: .Some([core.record.CompilersSeen { when: "after the kill", after, count, looks: 3 }]), ..NOTHING }, "after the kill", .Some(TEN))? }
+
+priv fn at_once(count: u64, looks: u64) -> core.Verdict fails { core.evidence.Absent } { judge_compilers(core.record.Start { compilers: .Some([core.record.CompilersSeen { when: "after the quit", after: 0.1, count, looks }]), ..NOTHING }, "after the quit", .None)? }
+
+test "without a time the first look must find no compiler" {
+    assert at_once(0, 1)? == core.Verdict.passed(1).saw("no compiler after the quit, at the first look")
+    assert at_once(0, 2)? == .Fail("after the quit the first look found a compiler, and look 2 found none") && at_once(3, 1)? == .Fail("after the quit 3 compilers still run")
+}
 
 test "no compiler is left in time" {
     assert compilers(10.0, 0)? == core.Verdict.passed(1).saw("10.00 s (at most 10 s)")
     assert compilers(10.1, 0)? == .Fail("after the kill the compilers ended after 10.10 s (at most 10 s)")
     assert compilers(10.0, 2)? == .Fail("after the kill 2 compilers still run after 10.00 s (at most 10 s)")
-    assert (try judge_compilers(NOTHING, "after the kill", TEN)) == .Err(core.evidence.Absent { field: "the compilers that still run" })
+    assert (try judge_compilers(NOTHING, "after the kill", .Some(TEN))) == .Err(core.evidence.Absent { field: "the compilers that still run" })
 }
 
 test "the game ends in time after the signal" {
