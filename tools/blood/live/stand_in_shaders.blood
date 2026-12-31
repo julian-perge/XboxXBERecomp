@@ -1,0 +1,127 @@
+namespace live.stand_in_shaders
+
+/// Compares the stand-in shaders with the generated shaders on a Vulkan device
+@derive(cli.Command)
+pub struct Options {
+    /// Read the dumped states from this folder (default: XBE_SHADER_DUMPS, or .local/share/xbe-shader-oracle/dumps in the home folder)
+    @cli.Command(last_wins: true, value_name: "FOLDER")
+    dumps: Option<str>
+    /// Run only the groups whose name holds the text
+    @cli.Command(last_wins: true, default: "", value_name: "TEXT")
+    only: str
+    /// The number that the random states start from
+    @cli.Command(allow_hyphen_values: true, last_wins: true, default: "1", value_name: "NUMBER")
+    seed: i64
+    /// Differences to print for each group
+    @cli.Command(allow_hyphen_values: true, last_wins: true, default: "3", value_name: "COUNT")
+    show: i64
+    /// Compilers at the same time (default: one per processor)
+    @cli.Command(last_wins: true, value_name: "COUNT")
+    jobs: Option<u64>
+    /// Stop the test after this time, without the build
+    @cli.Command(last_wins: true, default: "600", value_name: "SECONDS")
+    timeout: u64
+}
+
+const BREW_PACKAGES: Vec<str> = ["glslang", "molten-vk", "vulkan-loader"]
+const UNDER_TEST: Vec<str> = ["shaders", "spirv", "stand_in", "vertex", "backend_common"]
+const TEST: Vec<str> = ["test", "gpu", "stubs"]
+const HEADERS: str = r"GIT_REPOSITORY (\S+/Vulkan-Headers\.git) GIT_TAG ([^\s)]+)"
+
+pub fn run(options: Options, work: Option<str>) -> live.shader_host.Told needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+    compared(options, work) catch { core.Problem { why } => fail core.Problem { why: "stand-in test: $why" } }
+}
+
+priv fn homebrew() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    live.shader_host.must_have(["brew", "clang", "clang++"])?
+    let prefix = live.shader_host.output_of(["brew", "--prefix"])?.trim()
+    let missing: Vec<str> = []
+    for name in BREW_PACKAGES { if !host.files.is_there(std.path.join(prefix, "opt/$name"))? { missing.push(name.clone()) } }
+    if !missing.is_empty() { fail core.Problem { why: "Homebrew packages are missing: brew install ${std.text.join(missing, " ")}" } }
+    prefix
+}
+
+pub struct Pin { pub url: str, pub tag: str }
+
+pub fn pin_of(cmake: str) -> Pin fails { core.Problem } {
+    let .Some(found) = core.rules.matcher(HEADERS)?.captures(cmake) else { fail core.Problem { why: "cmake/XbeRecomp.cmake no longer pins Vulkan-Headers by GIT_REPOSITORY and GIT_TAG" } }
+    Pin { url: found.text(cmake, 1) ?? "", tag: found.text(cmake, 2) ?? "" }
+}
+
+/// The headers that the game is built with: those of Homebrew no longer have VK_KHR_portability_subset, which MoltenVK needs.
+priv fn vulkan_headers(sdk: str, work: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let pin = pin_of(host.files.read_text(std.path.join(sdk, "cmake/XbeRecomp.cmake"))?)?
+    let folder = std.path.join(work, "vulkan-headers-${pin.tag}")
+    if !host.files.is_there(folder)? {
+        let partial = std.path.join(work, "vulkan-headers-partial")
+        host.files.remove(partial)?
+        let _ = live.shader_host.output_of(["git", "-c", "advice.detachedHead=false", "clone", "--quiet", "--depth", "1", "--branch", pin.tag.clone(), pin.url.clone(), partial.clone()])?
+        host.files.rename(partial, folder)?
+    }
+    std.path.join(folder, "include")
+}
+
+pub struct Folders { pub sdk: str, pub stage: str, pub headers: str, pub prefix: str }
+
+pub fn host_program(folders: Folders) -> live.shader_host.Host {
+    let Folders { sdk, stage, headers, prefix } = folders.clone()
+    let sources: Vec<live.shader_host.Source> = [live.shader_host.Source { path: std.path.join(stage, core.shader.INTERPRETER), compiler: "clang", flags: ["-O2", "-w", "-ffp-contract=off"] }]
+    let paths = ["runtime/gpu/$name.cpp" for name in UNDER_TEST]
+    paths.append_move(["tests/stand_in/$name.cpp" for name in TEST])
+    for path in paths {
+        sources.push(live.shader_host.Source { path: std.path.join(sdk, path), compiler: "clang++", flags: ["-std=c++20", "-O1", "-g", "-fno-strict-aliasing", "-DNDEBUG"] })
+    }
+    let libraries = std.path.join(prefix, "lib")
+    live.shader_host.Host {
+        sources, flags: [],
+        includes: [std.path.join(sdk, "runtime"), std.path.join(sdk, live.shader_host.REFERENCE), headers.clone(), std.path.join(prefix, "include")],
+        link: ["-Wl,-dead_strip", "-L", libraries.clone(), "-lvulkan", "-lglslang", "-lglslang-default-resource-limits", "-Wl,-rpath,$libraries"],
+        program: std.path.join(stage, "stand-in-test"),
+    }
+}
+
+pub fn words_of(options: Options, program: str, sdk: str, dumps: str) -> Vec<str> {
+    [program.clone(), "--cases", std.path.join(sdk, live.shader_host.CASES), "--dumps", dumps.clone(), "--only", options.only.clone(), "--seed", "${options.seed}", "--show", "${options.show}"]
+}
+
+priv fn ended(words: Vec<str>, folder: str, limit_s: u64, output: str) -> core.shader.End needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let to_file = std.sys.Stream.File { path: output.clone(), append: true }
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: to_file.clone(), stderr: to_file, own_group: false, reset_sigpipe: true }
+    let command = host.program.command(host.program.Call { words: words.clone(), folder: folder.clone() })?
+    let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail core.Problem { why: "${words[0]} does not start" } }
+    let done = child.wait_within(limit_s * 1000000000) catch { std.sys.IoError { .. } => { std.sys.IoChild.abort(move child); fail core.Problem { why: "${words[0]} is lost" } } }
+    if done is .None {
+        std.sys.IoChild.abort(move child)
+        return .StillRunning(limit_s)
+    }
+    match std.sys.IoChild.close_exit(move child) catch { std.sys.IoError { .. } => fail core.Problem { why: "${words[0]} is lost" } } {
+        .Code(code) => .Exit(code.to_u64()),
+        .Signal(number) => .Signal(number.to_u64()),
+        .Unknown => fail core.Problem { why: "${words[0]} is lost" },
+    }
+}
+
+priv fn compared(options: Options, given_work: Option<str>) -> live.shader_host.Told needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+    if !(std.os.target() is .MacOs) { fail core.Problem { why: "the build finds Vulkan and glslang in Homebrew, so it needs macOS" } }
+    let sdk = host.sdk.folder()?
+    let work = given_work ?? std.path.join(sdk, "out/stand_in")
+    let stage = std.path.join(work, "build")
+    let prefix = homebrew()?
+    let reference = host.files.read_text(std.path.join(sdk, "${live.shader_host.REFERENCE}/${core.shader.INTERPRETER}"))?
+    host.files.write(std.path.join(stage, core.shader.INTERPRETER), std.bytes.of_str(core.shader.corrected_interpreter(reference, .RccAlone)?))?
+    let program = host_program(Folders { sdk: sdk.clone(), stage: stage.clone(), headers: vulkan_headers(sdk, work)?, prefix })
+    program.build(stage, options.jobs ?? std.tasks.Tasks.width())?
+    let failures = std.path.join(work, "failures")
+    host.files.remove(failures)?
+    host.files.make_folder(failures)?
+    let dumps = live.shader_host.resolved(live.shader_host.dumps_folder(options.dumps)?)?
+    let found = [path.clone() for path in host.files.below(dumps)? if path.ends_with(".state")].len()
+    let from = if found == 0 { "NONE: $dumps holds no .state file" } else { "from $dumps" }
+    let file = std.path.join(work, "output.txt")
+    host.files.remove_file(file)?
+    let end = ended(words_of(options, program.program, sdk, dumps), failures, options.timeout, file)?
+    let output = host.files.read_text(file)?
+    let text = "stand-in test: dumped states $found $from\n$output"
+    if end.told() is .Some(why) { text.push("FAIL: $why\n") }
+    live.shader_host.Told { text, outcome: core.shader.stand_in_verdict(output, end) }
+}
