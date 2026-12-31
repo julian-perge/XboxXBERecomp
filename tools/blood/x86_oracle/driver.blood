@@ -1,4 +1,4 @@
-namespace oracle
+namespace x86_oracle
 
 /// Checks xbe_recomp's x86 translation against Unicorn: the conformance cases of sp00nznet/xboxrecomp, their fixed-seed fuzz cases, the SDK's own cases and a wide fixed-seed fuzz run. Exits 0 when every mismatch is listed in tests/x86_oracle/known_mismatches.toml.
 @derive(cli.Command)
@@ -37,15 +37,15 @@ pub struct Options {
 
 const LEDGER: str = "tests/x86_oracle/known_mismatches.toml"
 
-priv fn tools(options: Options, sdk: str, work: str) -> oracle.stage.Tools needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+priv fn tools(options: Options, sdk: str, work: str) -> x86_oracle.stage.Tools needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
     let width = std.tasks.Tasks.width()
     let jobs = options.jobs ?? (if width > 16 { 16 } else { width })
     if jobs == 0 { fail core.Problem { why: "--jobs 0 compiles nothing" } }
-    if options.recomp is .Some(given) { return oracle.stage.Tools { sdk: sdk.clone(), recomp: host.files.absolute(given)?, jobs } }
+    if options.recomp is .Some(given) { return x86_oracle.stage.Tools { sdk: sdk.clone(), recomp: host.files.absolute(given)?, jobs } }
     let place = live.place.Place { sdk: sdk.clone(), out: work.clone() }
     let folder = std.path.join(work, "host-tools")
     live.cxx.host_tool(mut place, "xbe_recomp", folder)?
-    oracle.stage.Tools { sdk: sdk.clone(), recomp: std.path.join(folder, live.cxx.file_name("xbe_recomp")), jobs }
+    x86_oracle.stage.Tools { sdk: sdk.clone(), recomp: std.path.join(folder, live.cxx.file_name("xbe_recomp")), jobs }
 }
 
 priv fn cases(options: Options, work: str) -> Vec<core.x86.Case> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -56,28 +56,22 @@ priv fn cases(options: Options, work: str) -> Vec<core.x86.Case> needs { std.sys
         }
         return out
     }
-    let written = core.x86.conformance_cases()?
-    written.append_move(core.x86.local_cases())
-    let count = written.len()
-    written.append_move(core.x86.wide_cases(options.seed, options.wide_cases))
-    let assembled = oracle.stage.assemble(written, work)?
-    let out = assembled[..count].to_vec()
-    out.append_move(core.x86.reference_cases(options.seed, options.reference_cases)?)
-    out.append_move(assembled[count..].to_vec())
+    let out = core.x86.generated_cases(options.seed, options.reference_cases, options.wide_cases)?
+    x86_oracle.stage.assemble(mut out, work)?
     out
 }
 
 priv struct Kept { snippets: Vec<core.x86.Snippet>, skipped: Vec<str> }
 
-priv fn keep_what_unicorn_can_judge(options: Options, cases: [core.x86.Case], ledger: core.x86.Ledger, mut o: oracle.engine.Oracle) -> Kept needs { capstone.Capstone, unicorn.Unicorn } fails { core.Problem } {
+priv fn keep_what_unicorn_can_judge(options: Options, cases: [core.x86.Case], ledger: core.x86.Ledger, mut o: x86_oracle.engine.Oracle) -> Kept needs { core.emulator.Cpu, core.x86.Decoder } fails { core.Problem } {
     let snippets: Vec<core.x86.Snippet> = []
     let not_xbox = 0u64
     let unreliable = 0u64
-    let dropped = oracle.engine.Dropped {}
+    let dropped = x86_oracle.engine.Dropped {}
     for case in cases {
         if options.only is .Some(text) && !case.name.contains(text) { continue }
         let s = core.x86.Snippet.of(case)
-        o.decode(mut s)?
+        x86_oracle.engine.decode(mut s)?
         if s.uses_sse2() { not_xbox += 1; continue }
         o.settle(mut s, mut dropped)?
         let reliable = [run.clone() for run in s.runs if !ledger.wrong_runs.contains_str("${s.name} [${run.input.label}]")]
@@ -96,9 +90,9 @@ priv fn keep_what_unicorn_can_judge(options: Options, cases: [core.x86.Case], le
 
 priv struct Prefix { mismatch: u64, count: u64, snippet: core.x86.Snippet }
 
-priv fn find_the_first_differing_instructions(t: oracle.stage.Tools, work: str, mut o: oracle.engine.Oracle, snippets: [core.x86.Snippet], mut mismatches: Vec<core.x86.Mismatch>) needs { capstone.Capstone, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks, unicorn.Unicorn } fails { core.Problem } {
+priv fn find_the_first_differing_instructions(t: x86_oracle.stage.Tools, work: str, mut o: x86_oracle.engine.Oracle, snippets: [core.x86.Snippet], mut mismatches: Vec<core.x86.Mismatch>) needs { core.emulator.Cpu, core.x86.Decoder, std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
     let prefixes: Vec<Prefix> = []
-    let dropped = oracle.engine.Dropped {}
+    let dropped = x86_oracle.engine.Dropped {}
     for m in 0..mismatches.len() {
         let s = snippets[mismatches[m].snippet].clone()
         if !core.x86.Mismatch.guess_instruction_and_tell_if_prefixes_can_find_a_better_one(mut mismatches[m], s) { continue }
@@ -113,7 +107,7 @@ priv fn find_the_first_differing_instructions(t: oracle.stage.Tools, work: str, 
     }
     if prefixes.is_empty() { return }
     let all = [p.snippet.clone() for p in prefixes]
-    let _ = oracle.stage.execute(t, std.path.join(work, "localize"), mut all)?
+    let _ = x86_oracle.stage.execute(t, std.path.join(work, "localize"), mut all)?
     for i in 0..prefixes.len() {
         let (m, count) = (prefixes[i].mismatch, prefixes[i].count)
         if !mismatches[m].in_sequence { continue }
@@ -145,7 +139,7 @@ priv fn write_failures(folder: str, f: core.x86.Findings, by_key: Map<str, Vec<u
         let group = by_key.lookup_str(key) ?? []
         for i in 0..group.len() {
             if i >= f.show { break }
-            let m = f.mismatches[group[i]].clone()
+            let m = f.comparison.mismatches[group[i]].clone()
             let s = f.snippets[m.snippet].clone()
             host.files.write(std.path.join(folder, "${folder_of(key)}/$i.json"), std.bytes.of_str(core.x86.case_json(s, s.runs[m.run].input)))?
         }
@@ -157,26 +151,25 @@ priv fn first_two_lines(text: str) -> str {
     std.text.join(lines[..if lines.len() < 2 { lines.len() } else { 2 }].to_vec(), ", ")
 }
 
-pub fn every_mismatch_is_known(options: Options) -> bool needs { capstone.Capstone, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, unicorn.Unicorn } fails { core.Problem } {
+priv fn every_mismatch_is_known(options: Options) -> bool needs { core.emulator.Cpu, core.x86.Decoder, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { core.Problem } {
     let sdk = host.sdk.folder()?
     let work = host.files.absolute(options.work ?? std.path.join(sdk, "out/x86_oracle"))?
     host.files.make_folder(work)?
     let t = tools(options, sdk, work)?
-    let ledger = core.x86.Ledger.parse(host.files.read_text(std.path.join(sdk, LEDGER))?, oracle.stage.platform())?
-    let o = oracle.engine.Oracle.open(ledger.wrong_flags)?
+    let ledger = core.x86.Ledger.parse(host.files.read_text(std.path.join(sdk, LEDGER))?, x86_oracle.stage.platform())?
+    let o = x86_oracle.engine.Oracle.new(ledger.wrong_flags)?
     let Kept { snippets, skipped } = keep_what_unicorn_can_judge(options, cases(options, work)?, ledger, mut o)?
     let forms = o.forms.items()
     forms.sort()
     let _ = core.x86.count_runs(snippets)?
 
-    let stats = oracle.stage.execute(t, work, mut snippets)?
+    let stats = x86_oracle.stage.execute(t, work, mut snippets)?
     if options.states is .Some(path) { host.files.write(path, std.bytes.of_str(core.x86.states(snippets)))? }
-    let mismatches = core.x86.mismatches_of(snippets)
-    find_the_first_differing_instructions(t, work, mut o, snippets, mut mismatches)?
-    o.close()?
+    let comparison = core.x86.Comparison.of(snippets)
+    find_the_first_differing_instructions(t, work, mut o, snippets, mut comparison.mismatches)?
 
     let narrowed = !options.case.is_empty() || options.only is .Some(_)
-    let findings = core.x86.Findings { ledger, snippets, mismatches, forms, recompiler: first_two_lines(stats), skipped, narrowed, show: options.show }
+    let findings = core.x86.Findings { ledger, snippets, comparison, forms, recompiler: first_two_lines(stats), skipped, narrowed, show: options.show }
     let verdict = findings.judged()?
     let failures = std.path.join(work, "failures")
     write_failures(failures, findings, verdict.by_key)?
@@ -185,4 +178,18 @@ pub fn every_mismatch_is_known(options: Options) -> bool needs { capstone.Capsto
     if verdict.new_keys > 0 { lines.push("Cases are in $failures") }
     std.sys.Stdio.write_out("${std.text.join(lines, "\n")}\n") catch { std.sys.IoError { .. } => fail core.Problem { why: "stdout cannot be written" } }
     verdict.new_keys == 0
+}
+
+pub fn told(why: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("x86 oracle: $why")
+    1
+}
+
+pub fn exit_code(words: Vec<str>) -> u8 needs { core.emulator.Cpu, core.x86.Decoder, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    try {
+        if every_mismatch_is_known(cli.parse_versioned<Options>("oracle", "", words)?)? { 0 } else { 1 }
+    } catch {
+        core.Problem { why } => told(why),
+        usage => cli.report(usage),
+    }
 }

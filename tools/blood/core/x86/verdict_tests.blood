@@ -28,7 +28,7 @@ priv fn fields_when(got: State) -> Vec<str> {
 }
 
 priv fn findings(ledger: str, snippets: Vec<Snippet>) -> Findings fails { core.Problem } {
-    Findings { ledger: Ledger.parse(ledger, "x86-64")?, snippets: snippets.clone(), mismatches: mismatches_of(snippets), forms: ["inc r32"], recompiler: "functions 1, instructions 1" }
+    Findings { ledger: Ledger.parse(ledger, "x86-64")?, snippets: snippets.clone(), comparison: Comparison.of(snippets), forms: ["inc r32"], recompiler: "functions 1, instructions 1" }
 }
 
 test "each flag that the oracle defines is compared" {
@@ -80,6 +80,17 @@ test "a list without a case or without a run fails" {
         let f = findings(ONE_KNOWN, snippets)?
         let why = try { f.judged()?.lines[0].clone() } catch { core.Problem { why } => why }
         assert why == "no snippet is left to run"
+    }
+}
+
+test "a verdict over fewer runs than there are fails" {
+    let same = ended(Regs { eax: 42 }, 0)
+    let snippet = inc_eax(same, ALL, .Ended(same.clone()))
+    let f = findings(NONE_KNOWN, [snippet.clone(), snippet])?
+    assert f.judged()?.lines[3] == "PASS: 2 runs, 0 of them mismatch and all are known"
+    for (compared, count) in [(0u64, "0"), (1, "1")] {
+        let told = try Findings { comparison: Comparison.of(f.snippets[..compared]), ..f.clone() }.judged()
+        assert told is .Err(problem) && problem.why == "$count of 2 runs were compared"
     }
 }
 
@@ -156,6 +167,37 @@ test "an entry that could never match is refused" {
     assert refusal_of("[[oracle_defect]]\ninstructions = [\"shl\"]\nflags = [\"xf\"]") == "known_mismatches.toml: no flag `xf`"
 }
 
+test "a platform that is no known name is refused, also when it is no text" {
+    for (given, shown) in [("17", "17"), ("true", "true"), ("[\"arm64\"]", "[\"arm64\"]"), ("\"\"", "''"), ("\"ARM64\"", "'ARM64'")] {
+        assert refusal_of("[[known]]\nissue = 3\nsummary = \"s\"\nkeys = [\"a\"]\nplatform = $given") == "known #3 names the platform $shown: the platforms are arm64 and x86-64"
+    }
+}
+
+test "each field of the ledger with a wrong type is refused by its name" {
+    for (field, wrong, wanted) in [
+        ("issue", "\"3\"", "`issue` of known 1 must be a whole number"),
+        ("summary", "3", "`summary` of known #3 must be a text"),
+        ("keys", "\"a\"", "`keys` of known #3 must be a list of texts"),
+        ("snippets", "\"local/inc\"", "`snippets` of known #3 must be a list of texts"),
+        ("snippets", "[1]", "`snippets` of known #3 must be a list of texts"),
+        ("sign_bits_only", "\"true\"", "`sign_bits_only` of known #3 must be true or false"),
+        ("sign_bits_only", "1", "`sign_bits_only` of known #3 must be true or false"),
+    ] {
+        let lines = ["$name = ${if name == field { wrong } else { right }}" for (name, right) in [("issue", "3"), ("summary", "\"s\""), ("keys", "[\"a\"]"), ("snippets", "[\"b\"]"), ("sign_bits_only", "true")]]
+        assert refusal_of("[[known]]\n${std.text.join(lines, "\n")}") == "known_mismatches.toml: $wanted"
+    }
+    for (lines, wanted) in [
+        ("known = 5", "`known` of the file must be a list of tables"),
+        ("known = [5]", "`known` of the file must be a list of tables"),
+        ("oracle_defect = \"none\"", "`oracle_defect` of the file must be a list of tables"),
+        ("[[oracle_defect]]\nreason = 1", "`reason` of oracle_defect 1 must be a text"),
+        ("[[oracle_defect]]\nruns = \"a\"", "`runs` of oracle_defect 1 must be a list of texts"),
+        ("[[oracle_defect]]\ninstructions = \"inc\"\nflags = [\"zf\"]", "`instructions` of oracle_defect 1 must be a list of texts"),
+        ("[[oracle_defect]]\ninstructions = [\"inc\"]\nflags = \"zf\"", "`flags` of oracle_defect 1 must be a list of texts"),
+        ("[[oracle_defect]]\ninstructions = [\"inc\"]", "oracle_defect 1 has `instructions` without `flags`"),
+    ] { assert refusal_of(lines) == "known_mismatches.toml: $wanted" }
+}
+
 test "a pattern fits a whole text" {
     for (text, pattern) in [("rcl r32,imm:of", "rc? *:of"), ("abab", "*ab"), ("", "*"), ("a", "a")] { assert fits(text, pattern) }
     for (text, pattern) in [("rcl r32,imm:cf", "rc? *:of"), ("ab", "a"), ("a", "ab"), ("A", "a"), ("", "?")] { assert !fits(text, pattern) }
@@ -195,6 +237,73 @@ test "a case of a failure reads back as the same case" {
     assert again.xmm == input.xmm
     assert again.mm == input.mm
     assert case_json(s, again) == text
+}
+
+const OLD_CASE: str = """
+    {
+      "name": "fpu_fprem_completion",
+      "code": "dd4010dd00",
+      "entry_eip": 69632,
+      "stop": {"instructions": 2},
+      "state": {"eax": 33024, "ecx": 0, "edx": 0, "ebx": 0, "esp": 45056, "ebp": 0, "esi": 0, "edi": 0, "eflags": 514},
+      "memory": [{"address": 33024, "data": "0000000000001e40"}],
+      "calls": [],
+      "oracle": {
+        "fill": 0,
+        "xmm": ["0", "0", "0", "0", "0", "0", "0", "3f800000"],
+        "mm": ["0", "0", "0", "0", "0", "0", "0", "1"],
+        "fcw": 639,
+        "tol": 0.0
+      }
+    }
+    """
+
+test "a case file of the old tool reads" {
+    let case = parse_case(OLD_CASE)?
+    assert case.name == "case/fpu_fprem_completion"
+    assert case.code == [0xDD, 0x40, 0x10, 0xDD, 0x00]
+    let input = case.inputs[0].clone()
+    assert input.patches == [Patch { address: 0x8100, bytes: [0, 0, 0, 0, 0, 0, 0x1E, 0x40] }]
+    assert input.xmm[7] == Xmm { lanes: [0x3F800000, 0, 0, 0] }
+    assert input.mm == [0, 0, 0, 0, 0, 0, 0, 1]
+    assert input.fcw == 0x027F
+    let no_memory = parse_case(OLD_CASE.replace("[{\"address\": 33024, \"data\": \"0000000000001e40\"}]", "[]"))?
+    assert no_memory.inputs[0].patches == []
+}
+
+priv fn refusal_of_case(old: str, new: str) -> str {
+    let text = OLD_CASE.replace(old, new)
+    if text == OLD_CASE { return "`$old` is not in the case" }
+    try { let _ = parse_case(text)?; "accepted" } catch { core.Problem { why } => why }
+}
+
+test "a case file that lacks a field is refused by the name of the field" {
+    for (field, what) in [
+        ("name", "text"), ("code", "text"), ("data", "text"), ("memory", "list"), ("xmm", "list"), ("mm", "list"), ("tol", "number"),
+        ("eax", "whole number"), ("ecx", "whole number"), ("edx", "whole number"), ("ebx", "whole number"), ("esp", "whole number"), ("ebp", "whole number"),
+        ("esi", "whole number"), ("edi", "whole number"), ("eflags", "whole number"), ("address", "whole number"), ("fill", "whole number"), ("fcw", "whole number"),
+    ] { assert refusal_of_case("\"$field\":", "\"other\":") == "the case has no $what `$field`" }
+    assert refusal_of_case("\"oracle\":", "\"other\":") == "the case has no whole number `fill`"
+}
+
+test "a case file with a short list or a wrong type is refused by the name of the field" {
+    let xmm = "[\"0\", \"0\", \"0\", \"0\", \"0\", \"0\", \"0\", \"3f800000\"]"
+    let mm = "[\"0\", \"0\", \"0\", \"0\", \"0\", \"0\", \"0\", \"1\"]"
+    for (old, new, why) in [
+        (xmm.clone(), "[]", "`xmm` of the case has 0 registers, not 8"),
+        (mm, "[]", "`mm` of the case has 0 registers, not 8"),
+        ("\"0\", \"3f800000\"", "\"3f800000\"", "`xmm` of the case has 7 registers, not 8"),
+        ("\"0\", \"1\"", "\"1\"", "`mm` of the case has 7 registers, not 8"),
+        ("\"3f800000\"", "1", "`xmm` of the case has a register that is no text"),
+        ("\"1\"", "null", "`mm` of the case has a register that is no text"),
+        ("\"1\"", "\"\"", "`mm` of the case has an empty register"),
+        (xmm, "\"0\"", "the case has no list `xmm`"),
+        ("[{\"address\": 33024, \"data\": \"0000000000001e40\"}]", "{}", "the case has no list `memory`"),
+        ("\"0000000000001e40\"", "0", "the case has no text `data`"),
+        ("\"eax\": 33024", "\"eax\": \"33024\"", "the case has no whole number `eax`"),
+        ("\"fcw\": 639", "\"fcw\": \"639\"", "the case has no whole number `fcw`"),
+        ("\"tol\": 0.0", "\"tol\": \"0.0\"", "the case has no number `tol`"),
+    ] { assert refusal_of_case(old, new) == why }
 }
 
 priv fn status_for_run_4(line: str) -> str {

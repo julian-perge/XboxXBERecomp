@@ -1,11 +1,9 @@
-namespace oracle.engine
+namespace x86_oracle.engine
 
 const CODE_SIZE: u64 = 0x10000
 const NOPS_BEHIND: u64 = 16
 
 pub struct Oracle {
-    priv uc: unicorn.Engine
-    priv decoder: capstone.Decoder
     priv wrong_flags: Map<str, u32>
     priv fills: Map<u32, Vec<u8>>
     pub forms: Set<str>
@@ -14,25 +12,17 @@ pub struct Oracle {
 @derive(Copy)
 pub struct Dropped { pub fault: u64 = 0, pub timeout: u64 = 0, pub undefined_flag: u64 = 0 }
 
-priv fn problem(refused: unicorn.Refused) -> core.Problem { core.Problem { why: "Unicorn: ${refused.call} gives ${refused.code}" } }
+pub fn problem(refused: core.emulator.Refused) -> core.Problem { core.Problem { why: "Unicorn: ${refused.call} gives ${refused.code}" } }
 
-pub fn Oracle.open(wrong_flags: Map<str, u32>) -> Oracle needs { capstone.Capstone, unicorn.Unicorn } fails { core.Problem } {
-    let decoder = capstone.Decoder.open()?
-    let uc = try {
-        let uc = unicorn.Engine.open()?
-        uc.map(core.x86.TEXT.to_u64(), CODE_SIZE)?
-        uc.map(core.x86.DATA.to_u64(), core.x86.DATA_SIZE.to_u64())?
-        uc
+pub fn Oracle.new(wrong_flags: Map<str, u32>) -> Oracle needs { core.emulator.Cpu } fails { core.Problem } {
+    try {
+        core.emulator.Cpu.map(core.x86.TEXT.to_u64(), CODE_SIZE)?
+        core.emulator.Cpu.map(core.x86.DATA.to_u64(), core.x86.DATA_SIZE.to_u64())?
     } catch { refused => fail problem(refused) }
-    Oracle { uc, decoder, wrong_flags: wrong_flags.clone(), fills: Map.new(), forms: Set.new() }
+    Oracle { wrong_flags: wrong_flags.clone(), fills: Map.new(), forms: Set.new() }
 }
 
-pub fn Oracle.close(o: Oracle) needs { capstone.Capstone, unicorn.Unicorn } fails { core.Problem } {
-    o.decoder.close()
-    try { o.uc.close()? } catch { refused => fail problem(refused) }
-}
-
-pub fn Oracle.decode(o: Oracle, mut s: core.x86.Snippet) needs { capstone.Capstone } fails { core.Problem } { s.insns = o.decoder.all(s.name, s.code)? }
+pub fn decode(mut s: core.x86.Snippet) needs { core.x86.Decoder } fails { core.Problem } { s.insns = core.x86.Decoder.all(s.name, s.code)? }
 
 priv fn Oracle.memory_before(mut o: Oracle, input: core.x86.Input) -> Vec<u8> {
     if !o.fills.contains(input.fill) { o.fills.insert(input.fill, core.x86.fill_bytes(input.fill)) }
@@ -44,32 +34,32 @@ priv fn Oracle.memory_before(mut o: Oracle, input: core.x86.Input) -> Vec<u8> {
     out
 }
 
-priv fn load(uc: unicorn.Engine, code: [u8]) needs { unicorn.Unicorn } fails { unicorn.Refused } {
+priv fn load(code: [u8]) needs { core.emulator.Cpu } fails { core.emulator.Refused } {
     let bytes = code.to_vec()
     bytes.append_move(Vec.filled(NOPS_BEHIND, 0x90))
-    uc.write(core.x86.TEXT.to_u64(), bytes)?
-    uc.forget_code(core.x86.TEXT.to_u64(), core.x86.TEXT.to_u64() + bytes.len())?
+    core.emulator.Cpu.write(core.x86.TEXT.to_u64(), bytes)?
+    core.emulator.Cpu.forget_code(core.x86.TEXT.to_u64(), core.x86.TEXT.to_u64() + bytes.len())?
 }
 
-const REGS: [unicorn.Reg; 8] = [.Eax, .Ecx, .Edx, .Ebx, .Esp, .Ebp, .Esi, .Edi]
+const REGS: [core.emulator.Reg; 8] = [.Eax, .Ecx, .Edx, .Ebx, .Esp, .Ebp, .Esi, .Edi]
 
-priv fn write_state(uc: unicorn.Engine, input: core.x86.Input) needs { unicorn.Unicorn } fails { unicorn.Refused } {
+priv fn write_state(input: core.x86.Input) needs { core.emulator.Cpu } fails { core.emulator.Refused } {
     let words = input.regs.words()
-    for i in 0..8 { uc.set_u32(REGS[i], words[i])? }
-    uc.set_u32(.Eflags, 0x202 | input.flags)?
+    for i in 0..8 { core.emulator.Cpu.set_u32(REGS[i], words[i])? }
+    core.emulator.Cpu.set_u32(.Eflags, 0x202 | input.flags)?
     for i in 0..8 {
         let mm = std.bytes.Bytes.new()
         mm.push_u64_le(input.mm[i])
         mm.push_u16_le(0xFFFF)
-        uc.set(.Fp(i), mm.into_vec())?
+        core.emulator.Cpu.set(.Fp(i), mm.into_vec())?
         let xmm = std.bytes.Bytes.new()
         for lane in input.xmm[i].lanes { xmm.push_u32_le(lane) }
-        uc.set(.Xmm(i), xmm.into_vec())?
+        core.emulator.Cpu.set(.Xmm(i), xmm.into_vec())?
     }
-    uc.set_u16(.Fpcw, input.fcw.to_u16())?
-    uc.set_u16(.Fpsw, 0)?
-    uc.set_u16(.Fptag, 0xFFFF)?
-    uc.set_u32(.Mxcsr, 0x1F80)?
+    core.emulator.Cpu.set_u16(.Fpcw, input.fcw.to_u16())?
+    core.emulator.Cpu.set_u16(.Fpsw, 0)?
+    core.emulator.Cpu.set_u16(.Fptag, 0xFFFF)?
+    core.emulator.Cpu.set_u32(.Mxcsr, 0x1F80)?
 }
 
 priv fn number(bytes: [u8]) -> u64 {
@@ -85,19 +75,19 @@ priv fn changed(before: [u8], after: [u8]) -> Vec<(u32, u8)> requires before.len
     out
 }
 
-priv fn read_state(uc: unicorn.Engine, before: [u8]) -> core.x86.State needs { unicorn.Unicorn } fails { unicorn.Refused } {
+priv fn read_state(before: [u8]) -> core.x86.State needs { core.emulator.Cpu } fails { core.emulator.Refused } {
     let words: Vec<u32> = []
-    for reg in REGS { words.push(uc.get_u32(reg)?) }
-    let status = uc.get_u32(.Fpsw)?
-    let tags = uc.get_u32(.Fptag)?
+    for reg in REGS { words.push(core.emulator.Cpu.get_u32(reg)?) }
+    let status = core.emulator.Cpu.get_u32(.Fpsw)?
+    let tags = core.emulator.Cpu.get_u32(.Fptag)?
     let top = (status >> 11) & 7
     let (mm, xmm): (Vec<u64>, Vec<core.x86.Xmm>) = ([], [])
     let physical: Vec<u64> = []
     for i in 0..8 {
-        let fp = uc.get(.Fp(i))?
+        let fp = core.emulator.Cpu.get(.Fp(i))?
         mm.push(number(fp[..8]))
         physical.push(core.x86.double_bits_of(number(fp[..8]), number(fp[8..]).to_u32()))
-        let x = uc.get(.Xmm(i))?
+        let x = core.emulator.Cpu.get(.Xmm(i))?
         xmm.push(core.x86.Xmm { lanes: [number(x[0..4]).to_u32(), number(x[4..8]).to_u32(), number(x[8..12]).to_u32(), number(x[12..16]).to_u32()] })
     }
     let st: Vec<Option<u64>> = []
@@ -105,41 +95,41 @@ priv fn read_state(uc: unicorn.Engine, before: [u8]) -> core.x86.State needs { u
         let at = (top + i) & 7
         st.push(if (tags >> (2 * at)) & 3 == 3 { .None } else { .Some(physical[at.to_u64()]) })
     }
-    let after = uc.read(core.x86.DATA.to_u64(), core.x86.DATA_SIZE.to_u64())?
-    core.x86.State { regs: core.x86.Regs.of_words(words), flags: uc.get_u32(.Eflags)? & core.x86.MODELLED_FLAGS, top, condition: status & 0x4500, st, mm, xmm, dirty: changed(before, after) }
+    let after = core.emulator.Cpu.read(core.x86.DATA.to_u64(), core.x86.DATA_SIZE.to_u64())?
+    core.x86.State { regs: core.x86.Regs.of_words(words), flags: core.emulator.Cpu.get_u32(.Eflags)? & core.x86.MODELLED_FLAGS, top, condition: status & 0x4500, st, mm, xmm, dirty: changed(before, after) }
 }
 
 @overflow(wrap)
-priv fn Oracle.expect(mut o: Oracle, s: core.x86.Snippet, input: core.x86.Input) -> core.x86.Expect needs { unicorn.Unicorn } fails { unicorn.Refused } {
+priv fn Oracle.expect(mut o: Oracle, s: core.x86.Snippet, input: core.x86.Input) -> core.x86.Expect needs { core.emulator.Cpu } fails { core.emulator.Refused } {
     let text = core.x86.TEXT
     let before = o.memory_before(input)
-    o.uc.write(core.x86.DATA.to_u64(), before)?
-    write_state(o.uc, input)?
+    core.emulator.Cpu.write(core.x86.DATA.to_u64(), before)?
+    write_state(input)?
     let end = text + s.code.len().to_u32()
-    let ended = o.uc.start(text.to_u64(), end.to_u64(), core.x86.INSTRUCTION_LIMIT)
+    let ended = core.emulator.Cpu.start(text.to_u64(), end.to_u64(), core.x86.INSTRUCTION_LIMIT)
     let steps = [(step.address - text, step.ecx) for step in ended.steps]
     let replay = core.x86.replay(s.insns, steps, o.wrong_flags, mut o.forms)
     if replay.undefined_read is .Some(at) {
-        load(o.uc, s.code)?
+        load(s.code)?
         return .UndefinedFlag(at)
     }
-    let eip = o.uc.get_u32(.Eip)?
+    let eip = core.emulator.Cpu.get_u32(.Eip)?
     if ended.code != 0 || eip != end {
         let at = eip - text
         let divides = false
         for insn in s.insns { if insn.address == at && insn.divides() { divides = true } }
         let is_over = replay.executed >= core.x86.INSTRUCTION_LIMIT
-        if divides && (ended.code == 0 || ended.code == unicorn.EXCEPTION) && !is_over { return .DivideError(at) }
+        if divides && (ended.code == 0 || ended.code == core.emulator.EXCEPTION) && !is_over { return .DivideError(at) }
         return if ended.code == 0 && is_over { .Timeout } else { .Fault(at) }
     }
-    .Ended { state: read_state(o.uc, before)?, defined: replay.defined, condition_defined: replay.condition_defined }
+    .Ended { state: read_state(before)?, defined: replay.defined, condition_defined: replay.condition_defined }
 }
 
-pub fn Oracle.settle(mut o: Oracle, mut s: core.x86.Snippet, mut dropped: Dropped) needs { capstone.Capstone, unicorn.Unicorn } fails { core.Problem } {
+pub fn Oracle.settle(mut o: Oracle, mut s: core.x86.Snippet, mut dropped: Dropped) needs { core.emulator.Cpu, core.x86.Decoder } fails { core.Problem } {
     if s.code.len() + NOPS_BEHIND > CODE_SIZE { fail core.Problem { why: "${s.name}: code is larger than the oracle's code pages" } }
     loop {
-        o.decode(mut s)?
-        try { load(o.uc, s.code)? } catch { refused => fail problem(refused) }
+        decode(mut s)?
+        try { load(s.code)? } catch { refused => fail problem(refused) }
         let cut: Option<u32> = .None
         for i in 0..s.runs.len() {
             let expect = try { o.expect(s, s.runs[i].input)? } catch { refused => fail problem(refused) }

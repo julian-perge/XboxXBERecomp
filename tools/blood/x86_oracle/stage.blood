@@ -1,4 +1,4 @@
-namespace oracle.stage
+namespace x86_oracle.stage
 
 const HOST_SOURCE: str = "tests/x86_oracle/host.cpp"
 const HOST_LIMIT_S: u64 = 300
@@ -10,16 +10,15 @@ pub fn platform() -> str { if std.os.host_cpu() == .Aarch64 { "arm64" } else { "
 
 priv fn flags_of_platform() -> str { if platform() == "arm64" { "-ffp-contract=off" } else { "-march=x86-64-v2" } }
 
-pub fn assemble(cases: Vec<core.x86.Case>, work: str) -> Vec<core.x86.Case> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+pub fn assemble(mut cases: Vec<core.x86.Case>, work: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let (source, object) = (std.path.join(work, "snippets.s"), std.path.join(work, "snippets.o"))
-    host.files.write(source, std.bytes.of_str(core.x86.listing(cases)))?
+    let written = [i for i in 0..cases.len() if !cases[i].asm.is_empty()]
+    host.files.write(source, std.bytes.of_str(core.x86.listing([cases[i].clone() for i in written])))?
     let words = core.x86.ASSEMBLER.to_vec()
     words.append_move([source, "-o", object.clone()])
     let _ = host.program.must(words, ".", [])?
-    let codes = core.x86.codes(host.files.read(object)?, cases.len())?
-    let out = cases.clone()
-    for i in 0..out.len() { out[i].code = codes[i].clone() }
-    out
+    let codes = core.x86.codes(host.files.read(object)?, written.len())?
+    for i in 0..written.len() { cases[written[i]].code = codes[i].clone() }
 }
 
 priv fn problem_of(words: Vec<str>, vars: std.sys.EnvMap) -> Option<str> needs { std.sys.Process } {
@@ -75,16 +74,14 @@ struct Place { snippet: u64, run: u64 }
 priv enum End { Clean, Crash, Hang }
 
 priv fn started(program: str, runs: str, first: u64, answers: str) -> End needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
-    let command = host.program.command(host.program.Call { words: [program.clone(), runs.clone(), "$first"] })?
-    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: answers.clone() }, stderr: .Inherit, own_group: false, reset_sigpipe: true }
-    let child = std.sys.spawn_io(command, options) catch { std.sys.IoError { .. } => fail core.Problem { why: "$program does not start" } }
-    let ended = child.wait_within(HOST_LIMIT_S * 1000000000) catch { std.sys.IoError { .. } => { std.sys.IoChild.abort(move child); fail core.Problem { why: "$program is lost" } } }
-    if ended is .None {
-        std.sys.IoChild.abort(move child)
-        return .Hang
+    let command = host.program.command(host.program.Call { words: [program.clone(), runs.clone(), "$first"], limit_s: HOST_LIMIT_S })?
+    command.stdout = .File { path: answers.clone() }
+    command.stderr = .Inherit
+    let ended = std.sys.Process.run_status(command) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => return .Hang,
+        std.sys.IoError { .. } => fail core.Problem { why: "$program does not start" },
     }
-    let exit = std.sys.IoChild.close_exit(move child) catch { std.sys.IoError { .. } => fail core.Problem { why: "$program is lost" } }
-    if exit == .Code(0) { .Clean } else { .Crash }
+    if ended.status == .Code(0) { .Clean } else { .Crash }
 }
 
 priv fn run_all(program: str, runs: str, answers: str, mut snippets: Vec<core.x86.Snippet>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {

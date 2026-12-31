@@ -14,9 +14,6 @@ pub extern service Capstone {
     priv fn decode(decoder: u64, code: [u8], address: u32, mut line: Line, mut operands: [RawOperand], mut text: [u8]) -> u32 = "x86_decode"
 }
 
-@derive(Copy)
-pub struct Decoder { priv handle: u64 }
-
 const MOST_OPERANDS: u64 = 8
 const LONGEST_TEXT: u64 = 512
 
@@ -30,19 +27,19 @@ priv fn operand(raw: RawOperand, register: str) -> core.x86.Operand {
     }
 }
 
-pub fn Decoder.open() -> Decoder needs { Capstone } fails { core.Problem } {
+priv fn opened() -> u64 needs { Capstone } fails { core.Problem } {
     let handle = Capstone.open()
     if handle == 0 { fail core.Problem { why: "capstone does not open" } }
-    Decoder { handle }
+    handle
 }
 
-pub fn Decoder.close(d: Decoder) needs { Capstone } { Capstone.close(d.handle) }
+priv fn close(handle: u64) needs { Capstone } { Capstone.close(handle) }
 
-priv fn Decoder.at(d: Decoder, code: [u8], address: u64) -> Option<core.x86.Insn> needs { Capstone } {
+priv fn decoded(handle: u64, code: [u8], address: u64) -> Option<core.x86.Insn> needs { Capstone } {
     let line = Line {}
     let operands = Vec.filled(MOST_OPERANDS, RawOperand {})
     let text: Vec<u8> = Vec.filled(LONGEST_TEXT, 0)
-    let size = Capstone.decode(d.handle, code, address.to_u32(), mut line, mut operands, mut text).to_u64()
+    let size = Capstone.decode(handle, code, address.to_u32(), mut line, mut operands, mut text).to_u64()
     if size == 0 { return .None }
     let words = std.text.from_utf8_lossy(text[..size]).split("\n")
     .Some(core.x86.Insn {
@@ -52,13 +49,8 @@ priv fn Decoder.at(d: Decoder, code: [u8], address: u64) -> Option<core.x86.Insn
     })
 }
 
-pub fn Decoder.all(d: Decoder, name: str, code: [u8]) -> Vec<core.x86.Insn> needs { Capstone } fails { core.Problem } {
-    let out: Vec<core.x86.Insn> = []
-    let at = 0u64
-    while at < code.len() {
-        let .Some(insn) = d.at(code, at) else { fail core.Problem { why: "$name: capstone decodes $at of ${code.len()} bytes" } }
-        at += insn.size.to_u64()
-        out.push(insn)
-    }
-    out
+pub layer Live: core.x86.Decoder needs { Capstone } fails { core.Problem } {
+    let handle: u64 = opened()?
+    defer close(handle)
+    fn at(code: [u8], address: u64) -> Option<core.x86.Insn> { decoded(handle, code, address) }
 }
