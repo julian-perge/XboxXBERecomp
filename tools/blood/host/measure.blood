@@ -65,8 +65,7 @@ priv fn set_limit(setting: u64, when: str, speed: values.Speed, mut tools: host.
     true
 }
 
-@derive(Copy)
-pub struct HudCount { turn: f64, previous: Option<f64> = .None, read_at: f64 = 0.0, moved_at: f64 = 0.0, seconds: f64 = 0.0, advanced: f64 = 0.0 }
+pub struct HudCount { turn: f64, previous: Option<f64> = .None, read_at: f64 = 0.0, moved_at: f64 = 0.0, seconds: f64 = 0.0, advanced: f64 = 0.0, not_judged: Option<str> = .None }
 
 pub fn HudCount.begin(mut h: HudCount, now: f64) {
     h.previous = .None
@@ -77,7 +76,10 @@ pub fn HudCount.see(mut h: HudCount, now: f64, current: f64) fails { host.meter.
     if h.previous is .Some(previous) {
         let more = core.rates.step_of_the_hud_clock(previous, current, h.turn) catch { core.Problem { why } => fail .Fault(why) }
         h.advanced += more
-        h.seconds += now - h.read_at
+        match (try core.clock.between("a read of the HUD clock", h.read_at, "the next one", now)) {
+            .Ok(seconds) => { h.seconds += seconds }
+            .Err(core.Problem { why }) => { h.not_judged = .Some(why.clone()) }
+        }
         if more > 0.0 { h.moved_at = now }
     } else { h.moved_at = now }
     h.previous = .Some(current)
@@ -146,12 +148,13 @@ priv fn read_the_clock(speed: values.Speed, at: values.GuestNumber, each: values
 priv fn hud_run(speed: values.Speed, pace: values.Pace, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> core.record.HudRun needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
     let (turn, per_minute): (f64, f64) = match speed.hud { .Waited { .. } => (MINUTES_OF_AN_HOUR, 1.0), .Read { .. } => (SECONDS_OF_A_DAY, SECONDS_OF_A_MINUTE) }
     let count = HudCount { turn }
+    let began = m.now()
     let ran = match speed.hud {
         .Waited { minute, .. } => try wait_for_minutes(speed, minute, pace, mut count, mut m, rest),
         .Read { at, each, visible } => try read_the_clock(speed, at, each, visible, mut count, mut m, rest),
     }
     let fault: Option<str> = match ran { .Ok(_) => .None, .Err(.Fault(why)) => .Some(why.clone()), .Err(halt) => fail halt }
-    core.record.HudRun { minutes: count.advanced / per_minute, seconds: count.seconds, fault }
+    core.record.HudRun { minutes: count.advanced / per_minute, seconds: count.seconds, fault, watched: .Some(m.now() - began), not_judged: count.not_judged.clone() }
 }
 
 priv fn close_with_a(pace: values.Pace, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) needs { std.sys.Clock, std.sys.Net } fails { host.meter.Halt } {

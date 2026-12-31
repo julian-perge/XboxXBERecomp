@@ -696,6 +696,7 @@ priv fn hud(calls: Vec<core.record.Call>, speed: values.Speed) -> Option<core.re
     let (minutes, seconds): (f64, f64) = (0.0, 0.0)
     let previous: Option<f64> = .None
     let ticked: Option<f64> = .None
+    let (first_asked, last_read): (Option<f64>, Option<f64>) = (.None, .None)
     let reads: u64 = 0
     for call in calls {
         let asked = call.words.get(2) ?? ""
@@ -704,10 +705,13 @@ priv fn hud(calls: Vec<core.record.Call>, speed: values.Speed) -> Option<core.re
             continue
         }
         reads += 1
+        let now = call.at + call.took
+        let _ = core.clock.between("a read of the HUD clock", last_read ?? now, "the next one", now) catch { core.Problem { why } => return .Some(core.record.HudRun { minutes, seconds, fault: .None, not_judged: .Some(why) }) }
+        last_read = .Some(now)
+        first_asked = .Some(first_asked ?? call.at)
         let .Some(value) = number_in(call.reply, "value") else { continue }
         if !asked[clock.len()..].starts_with("!=") { previous = .Some(value); continue }
         if !matched(call) { continue }
-        let now = call.at + call.took
         if ticked is .Some(before) && previous is .Some(minute) {
             minutes += core.rates.step_of_the_hud_clock(minute, value, 60.0) catch { core.Problem { why } => return .Some(core.record.HudRun { minutes, seconds, fault: .Some(why) }) }
             seconds += now - before
@@ -717,7 +721,7 @@ priv fn hud(calls: Vec<core.record.Call>, speed: values.Speed) -> Option<core.re
     }
     if reads == 0 { return .None }
     let has_run = seconds >= speed.hud_runs.count
-    .Some(core.record.HudRun { minutes, seconds, fault: if has_run { .None } else { .Some("the HUD clock ran for ${std.text.fmt_f64_fixed(seconds, 1)} s, and not for ${values.number_text(speed.hud_runs.count)} s") } })
+    .Some(core.record.HudRun { minutes, seconds, watched: .Some((last_read ?? 0.0) - (first_asked ?? 0.0)), fault: if has_run { .None } else { .Some("the HUD clock ran for ${std.text.fmt_f64_fixed(seconds, 1)} s, and not for ${values.number_text(speed.hud_runs.count)} s") } })
 }
 
 priv fn counts(calls: Vec<core.record.Call>, number: values.GuestNumber) -> Option<Vec<core.record.Counted>> {
