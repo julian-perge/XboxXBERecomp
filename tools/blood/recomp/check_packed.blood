@@ -1,21 +1,21 @@
 namespace recomp.check_packed
 
 const FOLDER: str = "unpacked"
-const TAG_OF_A_TEST: str = "v0.0.0-jp.0"
 
-priv struct Package { name: str, zip: str, unpacked: str, program: str, staged_app: str }
+priv struct Package { recomp: str, name: str, zip: str, unpacked: str, program: str, staged_app: str }
 
-priv fn Package.of(place: recomp.check_mode.Place, folder: str) -> Package fails { core.Problem } {
+priv fn Package.of(place: recomp.check_mode.Place, folder: str) -> Package needs { std.sys.Process } fails { core.Problem } {
     let .Some(stage) = place.stage else { fail core.Problem { why: "a packed app has no stage" } }
-    let (name, app) = ("${place.game.program}-$TAG_OF_A_TEST-macos-arm64.zip", "${place.game.program}.app")
-    Package { zip: "$folder/$name", unpacked: "$folder/app", program: "$folder/app/$app/Contents/MacOS/${place.game.program}", staged_app: "${stage.folder()}/$app", name }
+    let recomp = std.sys.Process.self_path() catch { std.sys.IoError { .. } => fail core.Problem { why: "this program does not know its own path" } }
+    let (name, app) = (core.release.System.Macos.package(place.game.program, host.release_pack.TAG_OF_A_TEST), "${place.game.program}.app")
+    Package { recomp, zip: "$folder/$name", unpacked: "$folder/app", program: "$folder/app/$app/Contents/MacOS/${place.game.program}", staged_app: "${stage.folder()}/$app", name }
 }
 
-priv fn words_of_the_release_tools_of_the_game(step: values.ReleaseStep, p: Package) -> Vec<str> {
+priv fn words(step: values.ReleaseStep, p: Package) -> Vec<str> {
     match step {
-        .Release => ["./release.sh", "macos"],
+        .Release => [p.recomp.clone(), "release", "pack", "macos", "--tag", host.release_pack.TAG_OF_A_TEST],
         .Unpack => ["/usr/bin/ditto", "-x", "-k", p.zip.clone(), p.unpacked.clone()],
-        .ReleaseCheck => ["uv", "run", "tools/release/release.py", "check", p.zip.clone()],
+        .ReleaseCheck => [p.recomp.clone(), "release", "check", p.zip.clone()],
         .Signature => ["/usr/bin/codesign", "--verify", "--deep", "--strict", p.staged_app.clone()],
     }
 }
@@ -23,12 +23,8 @@ priv fn words_of_the_release_tools_of_the_game(step: values.ReleaseStep, p: Pack
 priv fn log_of(step: values.ReleaseStep) -> str { match step { .Release => "release.log", .Unpack => "unpack.log", .ReleaseCheck => "release-check.log", .Signature => "signature.log" } }
 
 priv fn take(step: values.ReleaseStep, p: Package, place: recomp.check_mode.Place) -> core.record.StepSeen needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
-    let exit = recomp.check_build.with_a_log(place, words_of_the_release_tools_of_the_game(step, p), log_of(step))?
-    if step is .Release && exit == 0 {
-        let written = "${place.checkout}/${p.name}"
-        if !host.files.is_file(written)? { fail core.Problem { why: "${core.packaged.name(step)} ended with 0 and wrote no ${p.name}" } }
-        host.files.rename(written, p.zip)?
-    }
+    let exit = recomp.check_build.with_a_log(place, words(step, p), log_of(step))?
+    if step is .Release && exit == 0 { host.files.rename("${place.checkout}/${p.name}", p.zip)? }
     if step is .Unpack && exit == 0 && !host.files.is_file(p.program)? { fail core.Problem { why: "${p.name} holds no ${host.files.name(p.staged_app)} with the program ${host.files.name(p.program)}" } }
     core.record.StepSeen { step, exit }
 }

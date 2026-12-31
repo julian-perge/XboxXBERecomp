@@ -64,6 +64,7 @@ int main(int count, char** words) {
     const fs::path contents = fs::path(words[0]).parent_path().parent_path();
     Log("OS: macOS 27.3 (kernel 27.3.0 arm64)");
     Log(g_made_from);
+    Log("options of recomplauncher.json: --game --prepare");
     for (const char* folder : {"/Library/Developer", "/usr/local"}) {
         std::error_code error;
         fs::directory_iterator names(folder, error);
