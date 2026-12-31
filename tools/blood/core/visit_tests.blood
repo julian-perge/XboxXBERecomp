@@ -247,8 +247,22 @@ priv fn setting(key: str, value: str) -> values.Setting { values.Setting { key: 
 const CHANGES_OF_THE_DISPLAY: values.Act = .DisplayRows(values.Display { at_start: [], opens_with: ["open", "vsync=0"], panel_picture: "panel", changes: [setting("aspect_ratio", "4:3"), setting("ultrawide", "1")], saved_as: "display" })
 
 priv fn took(acts: Vec<values.Act>, batches: Vec<str>) -> str {
+    took_on(.None, acts, batches)
+}
+
+priv fn took_on(display: Option<core.record.HdrDisplay>, acts: Vec<values.Act>, batches: Vec<str>) -> str {
     let calls = [core.record.PanelCall { at: 1.0, commands: batch.split(" "), answered_after: .Some(0.1) } for batch in batches]
-    try { panel(calls, commands_asked(acts), limit(10.0, .AtMost))?.text() } catch { core.Problem { why } => why.clone() }
+    try { panel(calls, commands_asked(acts, display)?, limit(10.0, .AtMost))?.text() } catch { core.Problem { why } => why.clone(), core.evidence.Absent { field } => "absent: $field" }
+}
+
+test "the panel takes the HDR rows of the display that the check found" {
+    let one = values.HdrStep { commands: [], logged: "a", says: "b", picture: .Some("on") }
+    let two = values.HdrStep { commands: ["hdr=auto", "peak=200"], logged: "a", says: "b" }
+    let acts: Vec<values.Act> = [.HdrRows(values.Hdr { before: "before", on_hdr_display: [one.clone(), two], on_sdr_display: [one], saved_as: "hdr" })]
+    let (hdr, sdr) = (core.record.HdrDisplay { is_there: true, has_window: true }, core.record.HdrDisplay { is_there: false, has_window: false })
+    assert took_on(.Some(hdr), acts, ["open", "close", "open hdr=auto peak=200 apply close", "open save close"]).starts_with("open 0.10 s, close 0.10 s, open hdr=auto peak=200 apply close 0.10 s, ")
+    assert took_on(.Some(sdr), acts, ["open", "close", "open save close"]).starts_with("open 0.10 s, ") && took_on(.Some(hdr), acts, ["open", "close", "open save close"]) == "panel command 4 is `save`, and the check asks for `hdr=auto`"
+    assert took_on(.None, acts, ["open"]) == "absent: the look at the displays"
 }
 
 test "the panel takes each command of the table in its order: the opening ones, each change, Save and the look at the cursor" {
