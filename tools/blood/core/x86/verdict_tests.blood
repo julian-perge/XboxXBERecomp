@@ -162,7 +162,7 @@ priv fn refusal_of(ledger: str) -> str {
 
 test "an entry that could never match is refused" {
     let entry = "[[known]]\nissue = 3\nsummary = \"s\"\n"
-    assert refusal_of("${entry}keys = []") == "known #3 has no keys"
+    assert refusal_of("${entry}keys = []") == "known_mismatches.toml: known #3 has no keys"
     assert refusal_of("${entry}keys = [\"a\"]\nplatform = \"arm\"") == "known #3 names the platform 'arm': the platforms are arm64 and x86-64"
     assert refusal_of("[[oracle_defect]]\ninstructions = [\"shl\"]\nflags = [\"xf\"]") == "known_mismatches.toml: no flag `xf`"
 }
@@ -171,6 +171,17 @@ test "a platform that is no known name is refused, also when it is no text" {
     for (given, shown) in [("17", "17"), ("true", "true"), ("[\"arm64\"]", "[\"arm64\"]"), ("\"\"", "''"), ("\"ARM64\"", "'ARM64'")] {
         assert refusal_of("[[known]]\nissue = 3\nsummary = \"s\"\nkeys = [\"a\"]\nplatform = $given") == "known #3 names the platform $shown: the platforms are arm64 and x86-64"
     }
+}
+
+test "an unknown field of the ledger is refused by its name" {
+    let known = "[[known]]\nissue = 3\nsummary = \"s\"\nkeys = [\"a\"]\n"
+    assert refusal_of(known) == "nothing"
+    for (lines, wanted) in [
+        ("${known}snippet = [\"local/inc\"]", "known #3 has no field `snippet`: its fields are issue, summary, keys, snippets, sign_bits_only, platform"),
+        ("${known}platfrom = \"arm64\"", "known #3 has no field `platfrom`: its fields are issue, summary, keys, snippets, sign_bits_only, platform"),
+        ("[[oracle_defect]]\nreason = \"r\"\nrun = [\"a\"]", "oracle_defect 1 has no field `run`: its fields are reason, runs, instructions, flags"),
+        ("[[oracle_defects]]\nreason = \"r\"", "the file has no field `oracle_defects`: its fields are oracle_defect, known"),
+    ] { assert refusal_of(lines) == "known_mismatches.toml: $wanted" }
 }
 
 test "each field of the ledger with a wrong type is refused by its name" {

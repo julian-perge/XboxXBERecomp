@@ -195,7 +195,7 @@ The Blood oracle differs from `run.py` on purpose in these points:
 
 - `--seed` takes only a number that fits into 64 bits.
 - A negative count, a shortened option name, such as `--wide`, and `--jobs -1`, with which `run.py` never ends, are errors.
-- A field of `known_mismatches.toml` with a wrong type is an error that names the field.
+- A field of `known_mismatches.toml` with a wrong type or an unknown name is an error that names the field.
 - A case file needs every field that the oracle reads: `name`, `code`, `state`, `memory` and `oracle` with `fill`, `xmm`, `mm`, `fcw` and `tol`. `run.py` puts its own values in place of a missing `oracle` field, and so runs a file of sp00nznet/xboxrecomp without `oracle`. The Blood oracle refuses that file.
 - `--states` is new.
 
@@ -326,8 +326,8 @@ When you fix a known issue, remove its `[[known]]` entry in the same change. A d
 blood run recomp.main -- oracle shaders
 ```
 
-It has the options, the states, the texts and the files of `run.py`, and reads the same `known_mismatches.toml`. The row `shader_oracle_blood` of the table runs it on Windows beside `run.py`, until `run.py` goes. `.github/workflows/shaders.yml` compares the two on Windows, also with planted faults.
-It also keeps each question to the host program and its answer in the folder `answers` of the work folder. `--answers <folder>` judges kept answers on any system. It refuses the answers to other states or another seed.
+It has the options, the states, the texts and the files of `run.py`, and reads the same `known_mismatches.toml`. A field there with a wrong type or an unknown name is an error, where `run.py` passes over the unknown one. The row `shader_oracle_blood` of the table runs it on Windows beside `run.py`, until `run.py` goes. `.github/workflows/shaders.yml` compares the two on Windows, also with planted faults.
+It also keeps each question to the host program and its answer in the folder `answers` of the work folder. `--answers <folder>` judges kept answers on any system. It refuses the answers to other states or another seed. A state file with other spaces is another state, because the host draws its samples from the text of the file.
 A correction of the reference stands in `tools/blood/core/shader/reference.blood` too.
 
 ### Vendored files

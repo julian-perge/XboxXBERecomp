@@ -1,27 +1,11 @@
 namespace core.shader
 
-const LEDGER: str = "known_mismatches.toml"
-
 pub struct Known { pub issue: i64, pub summary: str, pub keys: Vec<str>, pub states: Vec<str> }
 
-priv fn texts(entry: toml.Value, key: str) -> Vec<str> fails { core.Problem } {
-    let .Some(values) = entry.get_array(key) else { return [] }
-    let out: Vec<str> = []
-    for value in values {
-        let .Str(text) = value else { fail core.Problem { why: "$LEDGER: `$key` holds something that is no text" } }
-        out.push(text.clone())
-    }
-    out
-}
-
 pub fn known_of(text: str) -> Vec<Known> fails { core.Problem } {
-    let table = toml.parse(text) catch { toml.Error { line, msg, .. } => fail core.Problem { why: "$LEDGER:$line: $msg" } }
     let out: Vec<Known> = []
-    for entry in table.get_array("known") ?? [] {
-        let (.Some(issue), .Some(summary)) = (entry.get_int("issue"), entry.get_str("summary")) else { fail core.Problem { why: "$LEDGER: an entry has no issue or no summary" } }
-        let keys = texts(entry, "keys")?
-        if keys.is_empty() { fail core.Problem { why: "$LEDGER: known #$issue has no keys" } }
-        out.push(Known { issue, summary, keys, states: texts(entry, "states")? })
+    for one in core.ledger.known(core.ledger.parse(text, ["known"])?, ["states"])? {
+        out.push(Known { issue: one.issue, summary: one.summary.clone(), keys: one.keys.clone(), states: one.entry.texts("states")? })
     }
     out
 }

@@ -196,9 +196,32 @@ test "an entry holds only for its states" {
     assert entry_of(known, "pixel:stage.rgb.dot", "case/made") == .Some(1)
 }
 
+priv fn refusal_of(ledger: str) -> str { try { let _ = known_of(ledger)?; "nothing" } catch { core.Problem { why } => why } }
+
 test "an entry without keys is refused" {
-    let told = try { let _ = known_of("[[known]]\nissue = 3\nsummary = \"x\"\n")?; "" } catch { core.Problem { why } => why }
-    assert told == "known_mismatches.toml: known #3 has no keys"
+    assert refusal_of("[[known]]\nissue = 3\nsummary = \"x\"\n") == "known_mismatches.toml: known #3 has no keys"
+}
+
+test "a field of an entry with a wrong type is refused by its name" {
+    for (field, wrong, wanted) in [
+        ("issue", "\"3\"", "`issue` of known 1 must be a whole number"),
+        ("summary", "3", "`summary` of known #3 must be a text"),
+        ("keys", "\"a\"", "`keys` of known #3 must be a list of texts"),
+        ("states", "7", "`states` of known #3 must be a list of texts"),
+        ("states", "\"case/*\"", "`states` of known #3 must be a list of texts"),
+        ("states", "[7]", "`states` of known #3 must be a list of texts"),
+    ] {
+        let lines = ["$name = ${if name == field { wrong } else { right }}" for (name, right) in [("issue", "3"), ("summary", "\"s\""), ("keys", "[\"a\"]"), ("states", "[\"b\"]")]]
+        assert refusal_of("[[known]]\n${std.text.join(lines, "\n")}") == "known_mismatches.toml: $wanted"
+    }
+    assert refusal_of("known = 5") == "known_mismatches.toml: `known` of the file must be a list of tables"
+}
+
+test "an unknown field of an entry and an unknown list are refused by their names" {
+    let entry = "[[known]]\nissue = 3\nsummary = \"s\"\nkeys = [\"a\"]\n"
+    assert refusal_of(entry) == "nothing"
+    assert refusal_of("${entry}state = [\"case/*\"]") == "known_mismatches.toml: known #3 has no field `state`: its fields are issue, summary, keys, states"
+    assert refusal_of("[[knwon]]\nissue = 3") == "known_mismatches.toml: the file has no field `knwon`: its fields are known"
 }
 
 test "a pattern fits as fnmatchcase of Python fits it" {
