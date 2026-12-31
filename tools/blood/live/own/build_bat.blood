@@ -39,6 +39,7 @@ priv fn did(run: live.build_scripts.Run, case: live.build_scripts.Case, script: 
     host.files.write("${run.folder}/$LIBRARY_HEADER", wants("22"))?
     live.build_scripts.write_with_line_ends_of_its_shell("${run.folder}/$VISUAL_STUDIO/Common7/Tools/VsDevCmd.bat", "@set \"VCToolsInstallDir=%~dp0..\\..\\VC\\Tools\\MSVC\\14.44.35207\\\"\n@exit /b 0\n")?
     live.build_scripts.lay_out(run, case, "build.bat", script)?
+    for (name, program) in case.env { if name == "STAND_IN_GAME" { live.build_scripts.put_missing_stand_ins(run, "game/out/build/release", [program.clone()])? } }
 
     let folder = live.place.native(run.folder)
     let system = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
@@ -84,7 +85,7 @@ pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.s
     live.build_scripts.keep_old_results(place, OWN_TEST, results)?
 }
 
-pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let run = live.build_scripts.Run.of(place)?
     let old = live.build_scripts.OldResults.read(place)?
     if c.starts("the names of The Urbz") { live.build_scripts.compare_the_names_of_urbz(place, mut c, "build.bat")? }
@@ -109,6 +110,35 @@ pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.s
     asks_nobody(mut c, run, live.build_scripts.Case { env: [NOBODY], ..plain("nobody at the computer") }, new, 0, "Play now?", " built.\n")?
     let no_clang = live.build_scripts.Case { env: [NOBODY], without: ["$VS_LLVM/clang++.exe", "scoop/clang++.exe", "msys2/clang++.exe"], ..plain("nobody at the computer, and no clang") }
     asks_nobody(mut c, run, no_clang, new, 1, "install the missing components?", "Install by hand")?
+    for (answer, starts_the_game) in [("Y", true), ("N", false), ("1", false), ("-1", false)] { answers(mut c, place, run, new, answer, starts_the_game)? }
+}
+
+const HAS_SOMEBODY: live.build_scripts.WantedChange = live.build_scripts.WantedChange { old: "\"%SystemRoot%\\System32\\timeout.exe\" /t 0 >nul 2>nul && set", new: "set" }
+
+priv fn answers(mut c: live.checks.Checks, place: live.place.Place, run: live.build_scripts.Run, new: str, answer: str, starts_the_game: bool) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let name = "build.bat: a question that ${if ["Y", "N"].to_vec().contains(answer) { "gets the answer" } else { "is ended with" }} $answer"
+    if !c.starts(name) { return }
+    let program = live.build_scripts.BUSTIN_OUT.program
+    let with_somebody = live.build_scripts.changed(host.files.read_text(std.path.join(place.sdk, "build.bat"))?.replace("\r\n", "\n"), HAS_SOMEBODY)?.replace("\n", "\r\n")
+    live.build_scripts.put_missing_stand_ins(run, "answers", ["choice"])?
+    let folder = live.place.native("${run.folder}/answers")
+    let system = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
+    let base = live.place.native(run.folder)
+    let case = live.build_scripts.Case {
+        env: [NOBODY, ("STAND_IN_CHOICE", answer.clone()), ("STAND_IN_GAME", program.clone()), ("PATH", "$folder;$base\\msys2;$base\\scoop;$system\\System32;$system")]
+        files: [("game/sdk/build.bat", with_somebody)]
+        ..plain("")
+    }
+    let got = did(run, case, new)?
+    c.that(got.exit == 0 && got.stdout.contains(" built.\n"), "$name: it ends with ${got.exit} and prints ${std.text.fmt_quoted(got.stdout)}")
+    let log = "${run.folder}/game/calls.txt"
+    let until = std.sys.Clock.now() + if starts_the_game { 30000000000 } else { 3000000000 }
+    let has_started = false
+    while !has_started && std.sys.Clock.now() < until {
+        std.sys.Clock.sleep(std.time.millis(50))
+        has_started = host.files.read_text(log)?.lines().contains(program)
+    }
+    c.that(has_started == starts_the_game, "$name: it ${if has_started { "starts" } else { "does not start" }} the game")
 }
 
 priv fn asks_nobody(mut c: live.checks.Checks, run: live.build_scripts.Run, case: live.build_scripts.Case, new: str, exit: u64, question: str, said: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {

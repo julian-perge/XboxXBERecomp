@@ -25,7 +25,11 @@ priv fn Numbers.at_no_limit(n: Numbers) -> core.record.CameraAtCap { core.record
 
 priv fn numbers_in(file: str) -> Numbers needs { std.sys.Fs } fails { core.Problem } {
     let text = host.files.read_text(file)?
-    std.json.decode<Numbers>(text) catch { e => fail core.Problem { why: "$file holds no numbers of a camera: $e" } }
+    let numbers = std.json.decode<Numbers>(text) catch { e => fail core.Problem { why: "$file holds no numbers of a camera: $e" } }
+    for (field, value) in [("fps", numbers.fps), ("zoom", numbers.zoom), ("turn", numbers.turn), ("menu_moves", numbers.menu_moves)] {
+        if !std.f64.is_finite(value) || value <= 0.0 { fail core.Problem { why: "$file is no base for a camera: its $field is ${values.number_text(value)}, and not a number above 0" } }
+    }
+    numbers
 }
 
 pub struct Job { check: values.Check, speed: values.Speed, camera: values.Camera }
@@ -44,29 +48,27 @@ priv fn Job.start(j: Job, seen: Seen) -> core.record.Start {
     core.record.Start { speed: .Some(core.record.Speed { caps: [], trip: .None, camera: .Some(camera) }), disturbed: .Some(seen.disturbed.clone()), ..core.record.Start.with_nothing(j.check.mode.name()) }
 }
 
-pub fn judge(j: Job, seen: Seen, base: Option<core.record.CameraAtCap>, program: str) -> (core.Report, Vec<str>) {
+pub fn judge(j: Job, seen: Seen, base: Option<core.record.CameraAtCap>, program: str) -> core.Report {
     let start = j.start(seen)
     let without_a_base = values.Reason.OptionNotGiven { option: "--base" }.text()
     let criteria: Vec<core.Criterion> = []
     let lines: Vec<core.Line> = []
-    let told: Vec<str> = []
     for row in j.check.rows {
         let .Speed(part) = row.judge else { continue }
         let verdict: core.Verdict = match part {
             .CameraMotion | .CameraInterruptions { .. } | .MenuHoldTime { .. } => core.rates.judge(part, j.speed, start, []) catch { core.evidence.Absent { field } => .CouldNotJudge("the record has no $field") },
             .CameraZoom { .. } | .CameraTurn { .. } | .CameraMenu { .. } => {
                 if base is .Some(before) && core.rates.camera_change(part, j.camera, seen.one, before) is .Some((is_right, change)) {
-                    told.push(change.clone())
-                    if is_right { core.Verdict.passed(1) } else { .Fail(change.clone()) }
+                    if is_right { core.Verdict.passed(1).saw(change) } else { .Fail(change.clone()) }
                 } else { .NotRun(without_a_base.clone()) }
             }
             _ => continue,
         }
         let may_skip: Option<str> = if base.is_none() { .Some(without_a_base.clone()) } else { .None }
         criteria.push(core.Criterion { id: row.id.clone(), may_skip })
-        lines.push(core.Line { criterion: row.id.clone(), verdict: core.rates.undisturbed(start, verdict) })
+        lines.push(core.Line { criterion: row.id.clone(), verdict: core.rates.undisturbed(start, verdict.must_say()) })
     }
-    (core.Report.of(program, criteria, lines), told)
+    core.Report.of(program, criteria, lines)
 }
 
 priv linear struct Beside { signals: std.sys.SignalWatcher, watch: host.turn.Watch }
@@ -125,11 +127,9 @@ pub fn camera(options: Camera) -> core.Report needs { host.system.System, std.sy
     let seen: Seen = match done { .Ok(seen) => seen.clone(), .Err(broken) => broken.raise()? }
     let numbers = std.json.encode(Numbers.of(seen.one))
     recomp.say(numbers)?
-    let (report, told) = judge(j, seen, base, game.GAME.program)
-    for change in told { recomp.say(change)? }
     if options.out is .Some(file) {
-        let (alone, _) = judge(j, seen, .None, game.GAME.program)
+        let alone = judge(j, seen, .None, game.GAME.program)
         if alone.exit_code() == 0 { host.files.write(file, "$numbers\n")? } else { recomp.say("$file is not written, because these numbers are no base for another run")? }
     }
-    report
+    judge(j, seen, base, game.GAME.program)
 }

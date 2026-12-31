@@ -82,13 +82,13 @@ priv fn colours(picture: view image.Image, step: u64) -> u64 {
     count
 }
 
-priv struct Floor { part: values.PicturePart, fault: str, what: str, unit: str, measured: f64, limit: values.Limit }
+priv struct Floor { part: values.PicturePart, fault: str, what: str, kind: core.measured.Kind, measured: f64, limit: values.Limit }
 
 priv fn floors(look: Look, rule: values.PictureRule) -> Vec<Floor> {
     match rule {
         .EveryPixel { lit, luma, colours } => [
             lit_floor(look, lit),
-            Floor { part: .Luma, fault: "dark", what: "mean luma", unit: "", measured: look.luma ?? 0.0, limit: luma.clone() },
+            Floor { part: .Luma, fault: "dark", what: "mean luma ", kind: .Number(1), measured: look.luma ?? 0.0, limit: luma.clone() },
             colour_floor(look, colours),
         ],
         .SmallCopy { lit, colours } => [lit_floor(look, lit), colour_floor(look, colours)],
@@ -96,26 +96,22 @@ priv fn floors(look: Look, rule: values.PictureRule) -> Vec<Floor> {
 }
 
 priv fn lit_floor(look: Look, limit: values.Limit) -> Floor {
-    Floor { part: .Lit, fault: "black", what: "lit", unit: "", measured: look.lit, limit: limit.clone() }
+    Floor { part: .Lit, fault: "black", what: "lit ", kind: .Number(2), measured: look.lit, limit: limit.clone() }
 }
 
 priv fn colour_floor(look: Look, limit: values.Limit) -> Floor {
-    Floor { part: .Colours, fault: "flat", what: "it", unit: " colours", measured: look.colours.to_f64(), limit: limit.clone() }
-}
-
-priv fn wanted(limit: values.Limit) -> str {
-    let words = match limit.direction { .AtLeast => "at least ", .AtMost => "at most ", .Below => "less than ", _ => "within the limit " }
-    "$words${limit.text()}"
+    Floor { part: .Colours, fault: "flat", what: "", kind: .Count("colours"), measured: look.colours.to_f64(), limit: limit.clone() }
 }
 
 pub fn judge(look: Look, rule: values.PictureRule, part: values.PicturePart) -> core.Verdict {
-    let compared: u64 = 0
+    let shown: Vec<str> = []
     for one in floors(look, rule) {
         if part != .Whole && part != one.part { continue }
-        if !one.limit.allows(one.measured) { return .Fail("${one.fault} frame (${look.text()}; ${one.what} must be ${wanted(one.limit)}${one.unit})") }
-        compared = (look.size.width * look.size.height).to_u64()
+        let got = core.measured.one(one.measured, one.kind, [one.limit.clone()])
+        if !got.holds() { return .Fail("${one.fault} frame (${look.text()}): ${one.what}${got.text}") }
+        shown.push(if part is .Whole { "${one.what}${got.text}" } else { got.text })
     }
-    core.Verdict.passed(compared)
+    core.Verdict.passed(shown.len() * (look.size.width * look.size.height).to_u64()).saw(std.text.join(shown, ", "))
 }
 
 pub fn draws_in(list: str) -> u64 {
@@ -129,10 +125,8 @@ pub fn draws_in(list: str) -> u64 {
 }
 
 pub fn judge_draws(draws: u64, limits: Vec<values.Limit>) -> core.Verdict {
-    for limit in limits {
-        if !limit.allows(draws.to_f64()) { return .Fail("$draws draws, and there must be ${wanted(limit)}") }
-    }
-    core.Verdict.passed(if limits.is_empty() { 0 } else { draws })
+    let counted = core.measured.one(draws.to_f64(), .Count("draws"), limits)
+    if counted.holds() { core.Verdict.passed(if limits.is_empty() { 0 } else { draws }).saw(counted.text) } else { .Fail(counted.text) }
 }
 
 pub fn lit_box(picture: view image.Image) -> Option<values.Box> {
@@ -160,17 +154,18 @@ pub fn box_text(box: values.Box) -> str { "${box.width}x${box.height} at x=${box
 
 pub fn judge_box(found: Option<values.Box>, expected: values.Box, rule: values.BoxRule) -> core.Verdict {
     let .Some(got) = found else { return .Fail("the window is black, expected a picture of ${box_text(expected)}") }
-    for (name, distance, limit) in [
-        ("x is $AFTER", got.x - expected.x, rule.offset.clone()),
-        ("y is $AFTER", got.y - expected.y, rule.offset.clone()),
-        ("width is $SMALLER", expected.width - got.width, rule.smaller.clone()),
-        ("height is $SMALLER", expected.height - got.height, rule.smaller.clone()),
+    let shown: Vec<str> = []
+    for (side, name, distance, limit) in [
+        ("x", "is $AFTER", got.x - expected.x, rule.offset.clone()),
+        ("y", "is $AFTER", got.y - expected.y, rule.offset.clone()),
+        ("width", "is $SMALLER", expected.width - got.width, rule.smaller.clone()),
+        ("height", "is $SMALLER", expected.height - got.height, rule.smaller.clone()),
     ] {
-        if distance < 0 || !limit.allows(distance.to_f64()) {
-            return .Fail("picture ${box_text(got)}, expected ${box_text(expected)}: its $name by $distance pixels, allowed are 0 to ${limit.text()}")
-        }
+        let pixels = core.measured.one(distance.to_f64(), .Count("pixels"), [limit.clone()])
+        if distance < 0 || !pixels.holds() { return .Fail("picture ${box_text(got)}, expected ${box_text(expected)}: its $side $name by ${pixels.text}, and less than 0 fails too") }
+        shown.push("$side ${pixels.text}")
     }
-    core.Verdict.passed(4)
+    core.Verdict.passed(shown.len()).saw(std.text.join(shown, ", "))
 }
 
 pub fn is_chosen(picture: view image.Image, control: values.Control) -> bool {

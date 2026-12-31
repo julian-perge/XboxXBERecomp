@@ -77,10 +77,10 @@ priv fn outcomes(j: Judged) -> Vec<str> { ["${one.word} ${one.criterion}: ${one.
 test "each criterion has its line, and the late frames are told" {
     let got = judged([criterion("household.play", play(66.7)), criterion("household.waits", .Waits { limit: limit(0.0, .AtMost), borders: borders() }), criterion("household.marks", .StateMarks), criterion("household.logged", .LateFramesLogged(borders()))], [start("first")])?
     assert outcomes(got) == [
-        "FAIL household.play: frames on time: play: a frame of 66.7 ms or more: frame 2200 80.0 ms",
-        "PASS household.waits: 1 compared",
-        "PASS household.marks: 4 compared",
-        "PASS household.logged: 2 compared",
+        "FAIL household.play: frames on time: play: the longest 80.0 ms (below 66.7 ms): frame 2200 80.0 ms",
+        "PASS household.waits: 0 waits (at most 0), counted in 1 seconds of the log",
+        "PASS household.marks: no change without a mark in 4 lines of the log",
+        "PASS household.logged: 2 late frames in the log",
     ]
     assert got.told == [
         "late frames, menus: 0", "late frames, loading screen: 0", "late frames, play: 1, the longest frame 2200 80.0 ms",
@@ -91,7 +91,7 @@ test "each criterion has its line, and the late frames are told" {
 test "a build passes with 0 only, and one that did not run is not judged" {
     let game = game_with([criterion("household.exit", .BuildExit)])
     let cases: Vec<(Option<u64>, str)> = [
-        (.Some(0), "PASS household.exit: 1 compared"),
+        (.Some(0), "PASS household.exit: exit code 0"),
         (.Some(7), "FAIL household.exit: ./build.sh exited 7"),
         (.None, "COULD NOT JUDGE household.exit: the record has no exit code of the build"),
     ]
@@ -104,7 +104,7 @@ test "a build passes with 0 only, and one that did not run is not judged" {
 
 test "a late frame that fails nothing is a warning" {
     let got = judged([criterion("household.play", play(80.1))], [start("first")])?
-    assert outcomes(got) == ["PASS household.play: 2 compared"]
+    assert outcomes(got) == ["PASS household.play: the longest 80.0 ms (below 80.1 ms)"]
     assert got.told.contains("WARN: frames on time: play: frame 2200 80.0 ms")
 }
 
@@ -135,9 +135,9 @@ test "a picture that is not there or is cut is not judged" {
 
 test "a row must hold in each start that it names" {
     let both = values.Row { starts: ["second", "first"], ..criterion("household.play", play(66.7)) }
-    assert outcomes(judged([both.clone()], [start("first"), start("second")])?) == ["FAIL household.play: start first: frames on time: play: a frame of 66.7 ms or more: frame 2200 80.0 ms"]
+    assert outcomes(judged([both.clone()], [start("first"), start("second")])?) == ["FAIL household.play: start first: frames on time: play: the longest 80.0 ms (below 66.7 ms): frame 2200 80.0 ms"]
     assert outcomes(judged([both.clone()], [start("second")])?) == ["COULD NOT JUDGE household.play: start first: the record has no start `first`"]
-    assert outcomes(judged([values.Row { judge: .StateMarks, ..both }], [start("first"), start("second")])?) == ["PASS household.play: 8 compared"]
+    assert outcomes(judged([values.Row { judge: play(80.1), ..both }], [start("first"), start("second")])?) == ["PASS household.play: start second: the longest 10.0 ms (below 80.1 ms); start first: the longest 80.0 ms (below 80.1 ms)"]
 }
 
 test "a pass of a disturbed run is not judged, and a failure stays one" {

@@ -3,8 +3,8 @@ namespace core
 @derive(Eq, Show)
 pub struct Problem { pub why: str }
 
-@derive(Copy, Eq, Show)
-pub struct Compared { priv count: u64 }
+@derive(Eq, Show)
+pub struct Compared { priv count: u64, priv saw: Option<str> = .None }
 
 @derive(Eq, Show)
 pub enum Verdict {
@@ -16,6 +16,18 @@ pub enum Verdict {
 
 pub fn Verdict.passed(count: u64) -> Verdict {
     if count == 0 { .Fail("it compared nothing") } else { .Pass(Compared { count }) }
+}
+
+pub fn Verdict.saw(v: Verdict, what: str) -> Verdict {
+    if v is .Pass(compared) { .Pass(Compared { count: compared.count, saw: if what.trim().is_empty() { .None } else { .Some(what.clone()) } }) } else { v.clone() }
+}
+
+pub fn Verdict.must_say(v: Verdict) -> Verdict {
+    if v is .Pass(compared) && compared.saw.is_none() { .Fail("it passed, and it does not say what it measured") } else { v.clone() }
+}
+
+pub fn Verdict.text(v: Verdict) -> str {
+    match v { .Pass(compared) => if compared.saw is .Some(saw) { saw.clone() } else { "${compared.count} compared" },.Fail(why) => why.clone(), .NotRun(why) => why.clone(), .CouldNotJudge(why) => why.clone() }
 }
 
 pub struct Criterion {
@@ -86,13 +98,8 @@ pub struct Outcome { pub criterion: str, pub word: str, pub text: str }
 pub struct Record { pub program: str, pub exit: u64, pub outcomes: Vec<Outcome> }
 
 priv fn outcome(line: Line) -> Outcome {
-    let (word, text) = match line.verdict {
-        .Pass(compared) => ("PASS", "${compared.count} compared"),
-        .Fail(why) => ("FAIL", why.clone()),
-        .NotRun(why) => ("NOT RUN", why.clone()),
-        .CouldNotJudge(why) => ("COULD NOT JUDGE", why.clone()),
-    }
-    Outcome { criterion: line.criterion.clone(), word, text }
+    let word = match line.verdict { .Pass(_) => "PASS", .Fail(_) => "FAIL", .NotRun(_) => "NOT RUN", .CouldNotJudge(_) => "COULD NOT JUDGE" }
+    Outcome { criterion: line.criterion.clone(), word, text: line.verdict.text() }
 }
 
 pub fn Report.record(r: Report) -> Record {

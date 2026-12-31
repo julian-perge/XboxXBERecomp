@@ -35,8 +35,9 @@ if not defined VSDIR (
 call :setuptools
 if not defined TOOLS_OK if not defined SOMEBODY goto :byhand
 if not defined TOOLS_OK (
-    choice /c YN /n /t 600 /d N /m "      Let Visual Studio install the missing components? [Y/N] "
-    if errorlevel 2 goto :byhand
+    choice /c NY /n /t 600 /d N /m "      Let Visual Studio install the missing components? [Y/N] "
+    if not errorlevel 2 goto :byhand
+    if errorlevel 3 goto :byhand
     echo       Close Visual Studio if it is open, it will be shut down anyway.
     echo       Installing. Accept the admin prompt, then wait for the installer.
     powershell -NoProfile -Command "Start-Process -Verb RunAs -Wait -FilePath '%VSINST%\setup.exe' -ArgumentList 'modify','--installPath','%VSDIR%','--add','Microsoft.VisualStudio.Component.VC.Llvm.Clang','--add','Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset','--add','Microsoft.VisualStudio.Component.VC.CMake.Project','--passive','--norestart','--force'"
@@ -97,8 +98,8 @@ echo   %GAME_TITLE% built.
 echo   out\build\release\%GAME_EXE%.exe
 echo.
 if not defined SOMEBODY exit /b 0
-choice /c YN /n /t 600 /d N /m "  Play now? [Y/N] "
-if not errorlevel 2 start "" /d "%OUT%" "%OUT%\%GAME_EXE%.exe"
+choice /c NY /n /t 600 /d N /m "  Play now? [Y/N] "
+if "%errorlevel%"=="2" start "" /d "%OUT%" "%OUT%\%GAME_EXE%.exe"
 exit /b 0
 
 :note_file
