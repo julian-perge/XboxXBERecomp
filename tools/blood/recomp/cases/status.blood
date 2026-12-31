@@ -43,7 +43,6 @@ case "$call" in
     *) echo "$call did its work" ;;
 esac
 "#
-const NO_VALUES_YET: str = r#"case "$call" in *"pins --copy "*-recomp) exit 4 ;; esac"#
 
 const SHA: str = "1111111111111111111111111111111111111111"
 const FIRST_CLONE: str = "git -C {game} clone --quiet --depth 1 https://github.com/julian-perge/bustinout-recomp.git {game}/out/games/bustinout-recomp, in {game}"
@@ -55,7 +54,7 @@ const STATUS_PARSER: str = "the text is the one of cli.Command and not of argpar
 const STATUS_SENTENCE: str = "one sentence with the cause, and not a traceback"
 const GIT_SENTENCE: str = "one sentence with the command, its exit code and what git said"
 
-const VALUES_MUST_BE_THERE: str = "only a game that has no Blood values yet may skip its tools, and the old tool let the template skip them too"
+const VALUES_MUST_BE_THERE: str = "each game has Blood values now, and the old tool let a game without them skip its tools"
 
 const STEPS: [str; 25] = [
     "bustinout-recomp", "bustinout-recomp-copy", "bustinout-recomp-tools-test", "bustinout-recomp-facts", "bustinout-recomp-pins",
@@ -64,18 +63,13 @@ const STEPS: [str; 25] = [
     "blood-fetch", "blood-check", "blood-lint", "blood-test", "blood-build", "rules", "facts", "pins", "compare", "tests", "mutations",
 ]
 
-@derive(Copy)
-priv enum Values { All, Template }
-
-priv fn status_report(values: Values, failed: str, why: str) -> str {
+priv fn status_report(failed: str, why: str) -> str {
     let out = ""
     let (passed, not_run): (u64, u64) = (0, 0)
     let is_over = false
     for step in STEPS {
-        let lacks_values = match values { .All => false, .Template => step.contains("-recomp-") }
         if is_over { out.push("NOT RUN Game status.$step: an earlier step failed\n"); not_run += 1 }
         else if step == failed { out.push("FAIL Game status.$step: $why\n"); is_over = true }
-        else if lacks_values { out.push("NOT RUN Game status.$step: this game has no Blood values yet\n"); not_run += 1 }
         else { out.push("PASS Game status.$step: 1 compared\n"); passed += 1 }
     }
     let verdict = if is_over { "fail: $passed passed, 1 failed" } else { "pass: $passed passed, 0 failed" }
@@ -99,7 +93,7 @@ priv fn posts(state: str, report: str) -> Vec<core.compare.Difference> { [logs_i
 priv fn failed_with(exit: u64, log: str) -> str { "it ended with $exit, the log is {game}/out/$log.log" }
 
 priv struct Scene {
-    breaks: str = NO_VALUES_YET
+    breaks: str = ""
     scene: str = ""
     changes: str = ""
     words: Vec<str> = []
@@ -127,7 +121,27 @@ priv fn status_case(name: str, s: Scene, wanted: Vec<core.compare.Difference>) -
     }
 }
 
-const RUN_IT: str = "\"$$@\"\ncode=$$?\n"
+const FAULTS_CALL: str = "blood --frozen run recomp.main -- mutations"
+const REACH_THE_FAULTS: Vec<str> = [
+    "passes", "no_status_with_changes", "another_folder_of_games", "a_later_run", "links_of_an_older_tool", "a_status_that_github_refuses",
+    "the_last_step_fails", "the_head_moves", "the_head_moves_without_a_status", "changes_during_the_run",
+]
+const FAULTS_OF_GITHUB: str = "GitHub plants a fault whose check runs on Windows or Linux, so the Mac plants only the others"
+
+priv fn stand_in_log(call: str) -> str {
+    let text = "$call did its work\n"
+    "out/mutations.log ${text.len()} ${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text)))}"
+}
+
+priv fn plants_what_github_cannot(case: core.compare.Case, writes_a_log: bool) -> core.compare.Case {
+    let new = "$FAULTS_CALL --not-on-github"
+    let wanted = case.wanted.clone()
+    wanted.push(core.compare.Difference { part: .Stdout, old: "$FAULTS_CALL, in {game}", new: "$new, in {game}", why: FAULTS_OF_GITHUB, one_line: true })
+    if writes_a_log { wanted.push(core.compare.Difference { part: .Written, old: stand_in_log(FAULTS_CALL), new: stand_in_log(new), why: FAULTS_OF_GITHUB, one_line: true }) }
+    core.compare.Case { wanted, ..case.clone() }
+}
+
+const RUN_IT: str ="\"$$@\"\ncode=$$?\n"
 const SHOW_ONLY_THE_RESULT: str = r#""$@" > all
 code=$?
 grep '^FAIL' all
@@ -146,7 +160,7 @@ priv fn no_values_found(name: str, breaks: str, failed: str) -> core.compare.Cas
             differs(
                 .Stdout,
                 result.replace("STATE", "success").replace("TEXT", "Both games from the real XBE, and the tests"),
-                "FAIL Game status.$failed-copy: it found no Blood values, and $failed must have them\n${result.replace("STATE", "failure").replace("TEXT", "FAIL in $failed")}",
+                "FAIL Game status.$failed-copy: it ended with 4\n${result.replace("STATE", "failure").replace("TEXT", "FAIL in $failed")}",
                 VALUES_MUST_BE_THERE,
             ),
         ],
@@ -223,7 +237,7 @@ ln -s "$STAGE/elsewhere" out/games/bustinout-recomp"#
 
 const LINT: str = "\"blood --frozen lint,\"*"
 
-priv fn when(calls: str, does: str) -> str { "case \"$$call, in $$PWD\" in $calls) $does ;; esac\n$NO_VALUES_YET" }
+priv fn when(calls: str, does: str) -> str { "case \"$$call, in $$PWD\" in $calls) $does ;; esac" }
 
 const OLD_STATUS_HELP: str = """
     usage: post_macos.py [-h] [--games DIR] [--no-status]
@@ -260,12 +274,11 @@ const NEW_STATUS_HELP: str = """
     """
 
 pub fn status() -> core.compare.Tool {
-    let passed = status_report(.Template, "", "")
+    let passed = status_report("", "")
     let cases: Vec<core.compare.Case> = [
         core.compare.Case { timed: true, ..status_case("passes", Scene {}, posts("success", passed)) },
-        status_case("games_with_values", Scene { breaks: "" }, posts("success", status_report(.All, "", ""))),
-        no_values_found("the_template_finds_no_values", r#"case "$call" in *"pins --copy "*) exit 4 ;; esac"#, "template"),
-        no_values_found("a_game_with_values_finds_none", "case \"$$call\" in *\"pins --copy \"*/urbz-recomp) mkdir -p \"$$STAGE/out/games/urbz-recomp/tools/game\"; echo values > \"$$STAGE/out/games/urbz-recomp/tools/game/values.blood\" ;; esac\n$NO_VALUES_YET", "urbz-recomp"),
+        no_values_found("the_template_finds_no_values", r#"case "$call" in *"pins --copy "*/template) exit 4 ;; esac"#, "template"),
+        no_values_found("a_game_finds_no_values", r#"case "$call" in *"pins --copy "*/urbz-recomp) exit 4 ;; esac"#, "urbz-recomp"),
         status_case("no_status_with_changes", Scene { changes: CHANGED, words: ["--no-status"] }, [reports_after(LAST_STEP, passed)]),
         status_case("another_folder_of_games", Scene { scene: "mv library other", words: ["--games", "other", "--no-status"] }, [reports_after(LAST_STEP, passed)]),
         status_case("a_later_run", Scene { scene: LATER_RUN }, [
@@ -286,14 +299,14 @@ pub fn status() -> core.compare.Tool {
         ]),
         status_case("a_status_that_github_refuses", Scene { breaks: when("\"gh api\"*", "echo HTTP 422 >&2; exit 1") }, [logs_in()]),
 
-        status_case("a_build_fails", Scene { breaks: when("build.sh*", "seq 40; exit 7") }, posts("failure", status_report(.Template, "bustinout-recomp", failed_with(7, "bustinout-recomp")))),
-        status_case("a_signal_stops_a_build", Scene { breaks: when("build.sh*/urbz-recomp", "kill -9 $$$$") }, posts("failure", status_report(.Template, "urbz-recomp", "a signal stopped it, the log is {game}/out/urbz-recomp.log"))),
-        status_case("the_files_of_the_sdk_do_not_go_in", Scene { breaks: "case \"$$call\" in *\"pins --copy \"*/urbz-recomp) exit 1 ;; esac" }, posts("failure", status_report(.All, "urbz-recomp-copy", "it ended with 1"))),
-        status_case("a_tool_of_a_game_fails", Scene { breaks: "case \"$$call, in $$PWD\" in *facts*/urbz-recomp) echo 1 is wrong; exit 1 ;; esac" }, posts("failure", status_report(.All, "urbz-recomp-facts", failed_with(1, "urbz-recomp-facts")))),
-        status_case("a_tool_of_the_template_fails", Scene { breaks: when("*pins,*/template", "exit 1") }, posts("failure", status_report(.Template, "template-pins", failed_with(1, "template-pins")))),
-        status_case("a_step_fails", Scene { breaks: when(LINT, "echo a finding >&2; exit 1") }, posts("failure", status_report(.Template, "blood-lint", failed_with(1, "blood-lint")))),
-        status_case("the_last_step_fails", Scene { breaks: when("*mutations,*", "exit 3"), words: ["--no-status"] }, [
-            reports_after("FAIL mutations, the log is {game}/out/mutations.log", status_report(.Template, "mutations", failed_with(3, "mutations"))),
+        status_case("a_build_fails", Scene { breaks: when("build.sh*", "seq 40; exit 7") }, posts("failure", status_report("bustinout-recomp", failed_with(7, "bustinout-recomp")))),
+        status_case("a_signal_stops_a_build", Scene { breaks: when("build.sh*/urbz-recomp", "kill -9 $$$$") }, posts("failure", status_report("urbz-recomp", "a signal stopped it, the log is {game}/out/urbz-recomp.log"))),
+        status_case("the_files_of_the_sdk_do_not_go_in", Scene { breaks: "case \"$$call\" in *\"pins --copy \"*/urbz-recomp) exit 1 ;; esac" }, posts("failure", status_report("urbz-recomp-copy", "it ended with 1"))),
+        status_case("a_tool_of_a_game_fails", Scene { breaks: "case \"$$call, in $$PWD\" in *facts*/urbz-recomp) echo 1 is wrong; exit 1 ;; esac" }, posts("failure", status_report("urbz-recomp-facts", failed_with(1, "urbz-recomp-facts")))),
+        status_case("a_tool_of_the_template_fails", Scene { breaks: when("*pins,*/template", "exit 1") }, posts("failure", status_report("template-pins", failed_with(1, "template-pins")))),
+        status_case("a_step_fails", Scene { breaks: when(LINT, "echo a finding >&2; exit 1") }, posts("failure", status_report("blood-lint", failed_with(1, "blood-lint")))),
+        status_case("the_last_step_fails", Scene { breaks: when("*mutations*,*", "exit 3"), words: ["--no-status"] }, [
+            reports_after("FAIL mutations, the log is {game}/out/mutations.log", status_report("mutations", failed_with(3, "mutations"))),
         ]),
 
         status_case("the_head_moves", Scene { breaks: when(LINT, "echo 2222 > \"$$STAGE/head\"") }, [logs_in()]),
@@ -334,5 +347,8 @@ pub fn status() -> core.compare.Tool {
             name: "another_system", input: .Empty, systems: [.Linux, .Windows], old: ["uv", "run", "--quiet", "--python", "3.15", "{sdk}/tools/post_macos.py"], new: ["status", "macos"],
         },
     ]
-    core.compare.Tool { name: "status", commit: STATUS_COMMIT, cases }
+    core.compare.Tool {
+        name: "status", commit: STATUS_COMMIT,
+        cases: [if REACH_THE_FAULTS.contains(case.name) { plants_what_github_cannot(case, case.name != "the_last_step_fails") } else { case.clone() } for case in cases],
+    }
 }

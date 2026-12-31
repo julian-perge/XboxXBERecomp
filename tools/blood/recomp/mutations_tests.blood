@@ -1,0 +1,48 @@
+namespace recomp.mutations
+
+test "a test that the VM of Blood cannot run is run natively, and one that does not compile is not" {
+    let too_large = r#"{"name": "a.large", "why": "VM byte cap spent (67108864)"}"#
+    let foreign = r#"{"name": "a.foreign", "why": "these calls require native execution"}"#
+    let broken = r#"{"name": "a.broken", "why": "[check] rejected type_mismatch"}"#
+    assert refused_by_the_vm("{\"refusals\": [$too_large, $foreign], \"choices\": []}")? == ["a.large", "a.foreign"]
+    for json in ["{\"refusals\": [$too_large, $broken], \"choices\": []}", "{\"refusals\": [$broken], \"choices\": []}", "{\"refusals\": [], \"choices\": []}"] {
+        assert refused_by_the_vm(json)?.is_empty()
+    }
+}
+
+test "nothing is built for a fault whose test or case does not run on this system, and it adds no time to a part" {
+    provide { std.sys.Host } {
+        let all = read_all(host.sdk.folder()?)?
+        for system in core.status.SYSTEMS {
+            let systems = Systems.known(system)
+            let started = [m.name.clone() for m in that_start(all, systems)]
+            assert !started.is_empty() && started.len() < all.len()
+            for m in all { if !systems.of(m).contains(system) && !(m.check is .UnitTest(_)) && systems.elsewhere(m).is_some() { assert !started.contains(m.name) } }
+            for row in live.table() {
+                let faults = [m.clone() for m in all if m.checks_row(row.name)]
+                if faults.is_empty() { continue }
+                assert [m.name.clone() for m in faults if started.contains(m.name)].is_empty() == row.why_not_on(system).is_some()
+                let blocks = blocks(faults, systems)
+                assert blocks.len() == 1 && (blocks[0].seconds == 0) == row.why_not_on(system).is_some()
+            }
+        }
+    }
+}
+
+test "a copied store has the files of the first one, and only its owner may read or write it" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-store")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let (store, copy) = ("${temp.path()}/store", "${temp.path()}/copy")
+        host.files.write("$store/objects/one", "compiled")?
+        copy_store(store, copy)?
+        assert host.files.read_text("$copy/objects/one")? == "compiled"
+        if std.os.target() is .Windows { return }
+        for path in [copy.clone(), "$copy/objects", "$copy/objects/one"] { assert host.files.stat(path)?.mode % 64 == 0 }
+    }
+}
+
+test "a test that is too slow in the VM of Blood is run natively, and one that fails there is not" {
+    let ended = [r#"{"name": "a.STOP", "refusal": "", "observation": {"stop": "STOP"}}"#.replace("STOP", stop) for stop in ["Complete", "Timeout", "Failure"]]
+    assert refused_by_the_vm("{\"refusals\": [], \"choices\": [${std.text.join(ended, ", ")}]}")? == ["a.Timeout"]
+}

@@ -1,0 +1,49 @@
+namespace recomp.check_all
+
+const TWO_WALKS: values.Limit = values.Limit { value: 2.0, direction: .AtMost, accepted: .NotAccepted, limits: "walks" }
+
+priv fn everywhere<T: std.Clone>(value: T) -> values.PerSystem<T> { values.PerSystem { macos: value.clone(), windows: value.clone(), linux: value.clone() } }
+
+priv fn my_game(modes: Vec<str>, walks: Option<values.Limit>) -> values.Game {
+    let checks = [values.Check { mode, rows: [values.Row { id: "a", judge: .Host }] } for mode in [values.Mode.Build, values.Mode.Household, values.Mode.Speed]]
+    values.Game { program: "MyGame", modes: everywhere(modes), checks: everywhere(checks), walks_per_round: everywhere(walks), ..game.GAME.clone() }
+}
+
+priv fn refusal(modes: Vec<str>) -> str {
+    match (try modes_of(my_game(modes, .None))) { .Ok(_) => "none", .Err(usage) => usage.message.clone() }
+}
+
+test "a round has the modes of the values in their order, and speed only when they name it" {
+    assert modes_of(my_game(["household", "build"], .None))? == [.Household, .Build]
+}
+
+test "a round without a mode, with an unknown one, with one twice or with one without criteria does not start" {
+    assert refusal([]).contains("MyGame has no mode for a round on ")
+    assert refusal(["build", "bild"]).contains("the mode bild, which no check has")
+    assert refusal(["build", "build"]).contains("the mode build twice")
+    assert refusal(["build", "scene"]).contains("the mode scene for a round")
+}
+
+priv fn text(exits: Vec<(values.Mode, u8)>, walks: u64, limit: Option<values.Limit>) -> (str, u8) {
+    let report = judge(my_game([], limit), [.Build, .Household, .Speed], [Ended { mode, exit } for (mode, exit) in exits], walks)
+    (report.text(), report.exit_code())
+}
+
+test "a mode that ends with another code than 0, or does not run, fails the round and is named" {
+    let (all, passed) = text([(.Build, 0), (.Household, 0), (.Speed, 0)], 2, .Some(TWO_WALKS))
+    assert passed == 0 && all.contains("PASS MyGame all.modes: build, household, speed ended with 0") && all.contains("PASS MyGame all.walks: 2 walks in this round (at most 2)")
+    let (some, failed) = text([(.Build, 0), (.Household, 3)], 1, .Some(TWO_WALKS))
+    assert failed == 1 && some.contains("FAIL MyGame all.modes: household ended with 3, speed ran 0 times, not once")
+}
+
+test "the walks of all modes are counted together" {
+    let (told, exit) = text([(.Build, 0), (.Household, 0), (.Speed, 0)], 3, .Some(TWO_WALKS))
+    assert exit == 1 && told.contains("FAIL MyGame all.walks: 3 walks in this round (at most 2)")
+    let (without, passed) = text([(.Build, 0), (.Household, 0), (.Speed, 0)], 3, .None)
+    assert passed == 0 && without.contains("NOT RUN MyGame all.walks: $NO_LIMIT_FOR_WALKS")
+}
+
+test "each mode gets the reason and a folder of its own" {
+    let options = recomp.check_mode.Options { replay: .None, again: .Some("a reason"), evidence: .Some("/out"), package: .None }
+    assert words_of(.Scene, options) == ["check", "scene", "--again", "a reason", "--evidence", "/out/scene"]
+}

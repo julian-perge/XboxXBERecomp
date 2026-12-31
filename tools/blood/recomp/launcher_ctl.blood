@@ -253,6 +253,10 @@ priv fn free_port() -> u64 needs { std.sys.Net } fails { core.Problem } {
     } catch { std.sys.IoError { .. } => fail core.Problem { why: "this computer has no free port" } }
 }
 
+priv fn refuse_a_home_on(system: std.os.Os, home: Option<str>) fails { core.Problem } {
+    if system is .Windows && home.is_some() { fail core.Problem { why: "On Windows the launcher takes its data folder from the system, so --home would start it with your own data. Use Windows Sandbox for a clean start" } }
+}
+
 priv fn at_home(options: Start) -> Vec<(str, str)> needs { std.sys.Fs } fails { core.Problem } {
     let .Some(given) = options.home else { return [] }
     host.files.make_folder(given)?
@@ -286,6 +290,7 @@ priv fn ready(mut launcher: host.test_control.Launcher, first_run: bool) -> Opti
 }
 
 priv fn start(options: Start) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { core.Problem } {
+    refuse_a_home_on(std.os.target(), options.home)?
     host.files.make_folder(options.state)?
     let port = free_port()?
     let token = std.enc.hex_str(std.sys.Random.bytes(16) catch { std.os.Errno { .. } => fail core.Problem { why: "the system gives no random bytes" } })

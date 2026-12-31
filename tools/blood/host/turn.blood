@@ -5,6 +5,8 @@ pub const FILE: str = "turn"
 const STEPS: str = "steps"
 const HOLDER: str = "turn.json"
 const SECOND_NS: u64 = 1000000000
+const A_MINUTE: std.time.Duration = std.time.Duration { ns: 60000000000 }
+const A_SHORT_WAIT: std.time.Duration = std.time.Duration { ns: 200000000 }
 
 @derive(Copy, Eq, Show)
 pub enum Kind { Timed, Beside }
@@ -27,13 +29,16 @@ pub fn state_folder() -> str needs { std.sys.Env } fails { core.Problem } {
 }
 
 @derive(Eq, Show, std.Json)
-pub struct Holder { pub id: str, pub what: str }
+pub struct Holder { pub id: str, pub game: str, pub what: str, pub folder: str, pub since: str }
+
+/// The check that wants the turn. The ones that wait for it are told these words.
+pub struct Claim { pub game: str, pub what: str, pub folder: str }
 
 pub linear struct Turn { priv lock: std.sys.Fs.Lock, priv id: str, priv is_borrowed: bool }
 
-pub fn take(what: str, checkout: str) -> Turn needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    let turn = wait_for_turn(what)?
-    let left = host.stage.games_left(checkout) catch { e => { turn.release(); fail e } }
+pub fn take(claim: Claim) -> Turn needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let turn = wait_for_turn(claim)?
+    let left = host.stage.games_left(claim.folder) catch { e => { turn.release(); fail e } }
     if !left.is_empty() {
         turn.release()
         fail core.Problem { why: "a game of an earlier run still runs: ${std.text.join(["${game.program} (pid ${game.pid})" for game in left], ", ")}. Close it first" }
@@ -41,18 +46,42 @@ pub fn take(what: str, checkout: str) -> Turn needs { host.system.System, std.sy
     turn
 }
 
-pub fn wait_for_turn(what: str) -> Turn needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+pub fn wait_for_turn(claim: Claim, tells_each: std.time.Duration = A_MINUTE) -> Turn needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let folder = state_folder()?
     host.files.make_folder(folder)?
     let path = std.path.join(folder, FILE)
     let free = std.sys.Fs.try_lock_path(path) catch { e => fail host.files.problem(e) }
     match move free {
-        .Some(lock) => own(move lock, what, folder)?,
+        .Some(lock) => own(move lock, claim, folder, tells_each)?,
         .None => match borrow(folder)? {
             .Some(turn) => turn,
-            .None => own(std.sys.Fs.lock_path(path) catch { e => fail host.files.problem(e) }, what, folder)?,
+            .None => own(locked(path, folder, tells_each)?, claim, folder, tells_each)?,
         },
     }
+}
+
+priv fn locked_within(path: str, time: std.time.Duration) -> Option<std.sys.Fs.Lock> needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    match try std.sys.Fs.lock_path_within(path, time) {
+        .Ok(lock) => .Some(move lock),
+        .Err(e) => if e.kind == .TimedOut { .None } else { fail host.files.problem(e) },
+    }
+}
+
+priv fn locked(path: str, folder: str, tells_each: std.time.Duration) -> std.sys.Fs.Lock needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    if locked_within(path, A_SHORT_WAIT)? is .Some(lock) { return lock }
+    loop {
+        std.sys.Stdio.eprintln(waits_for(noted_holder(folder)?))
+        if locked_within(path, tells_each)? is .Some(lock) { return lock }
+    }
+}
+
+priv fn waits_for(holder: Option<Holder>) -> str needs { std.sys.Clock } {
+    let .Some(holder) = holder else { return "Waiting: another check has the turn. This check starts when that one ends" }
+    let now = std.sys.Clock.wall()
+    let since = std.time.parse_rfc3339(holder.since) catch { std.Malformed { .. } => now }
+    let clock = std.time.format_civil(std.time.local(since) ?? std.time.utc(since), "%Y-%m-%d %H:%M:%S")
+    let minutes = std.num.max(now.ns - since.ns, 0) / A_MINUTE.ns
+    "Waiting: ${holder.game} check ${holder.what} in ${holder.folder} has the turn since $clock, for $minutes min. This check starts when that one ends"
 }
 
 priv fn borrow(folder: str) -> Option<Turn> needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
@@ -64,10 +93,11 @@ priv fn borrow(folder: str) -> Option<Turn> needs { std.sys.Env, std.sys.Fs } fa
     .None
 }
 
-priv fn own(move lock: std.sys.Fs.Lock, what: str, folder: str) -> Turn needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+priv fn own(move lock: std.sys.Fs.Lock, claim: Claim, folder: str, tells_each: std.time.Duration) -> Turn needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let id = "${std.sys.Process.pid()}-${std.sys.Clock.wall().ns}"
-    let no_step_of_an_owner_before_runs = std.sys.Fs.lock_path(std.path.join(folder, STEPS)) catch { e => { lock.release(); fail host.files.problem(e) } }
-    let noted = try host.files.write(std.path.join(folder, HOLDER), std.json.encode(Holder { id: id.clone(), what: what.clone() }))
+    let no_step_of_an_owner_before_runs = locked(std.path.join(folder, STEPS), folder, tells_each) catch { e => { lock.release(); fail e } }
+    let holder = Holder { id: id.clone(), game: claim.game.clone(), what: claim.what.clone(), folder: claim.folder.clone(), since: std.time.format_rfc3339(std.sys.Clock.wall()) }
+    let noted = try host.files.write(std.path.join(folder, HOLDER), std.json.encode(holder))
     no_step_of_an_owner_before_runs.release()
     if noted is .Err(problem) { lock.release(); fail problem.clone() }
     Turn { lock: move lock, id, is_borrowed: false }
@@ -94,8 +124,10 @@ pub fn Turn.release(move t: Turn) needs { std.sys.Fs } {
     lock.release()
 }
 
-const COMPILERS: [str; 20] = ["ar", "c++", "cc", "cc1", "cc1plus", "cl", "clang", "clang++", "clang-cl", "cmake", "g++", "gcc", "ld", "ld.lld", "link", "lld-link", "make", "ninja", "rustc", "xbe_recomp"]
+const COMPILERS_OF_A_TARGET: [str; 10] = ["ar", "c++", "cc", "clang", "clang++", "g++", "gcc", "ld", "ld.bfd", "ld.lld"]
+const OTHER_BUILD_PROGRAMS: [str; 11] = ["cc1", "cc1plus", "cl", "clang-cl", "cmake", "link", "lld-link", "make", "ninja", "rustc", "xbe_recomp"]
 const GAMES: [str; 2] = ["SimsBustinOut", "Urbz"]
+const HYPHEN: u8 = 45
 
 pub linear struct Watch { priv game: str, priv from_ns: u64, priv next_ns: u64, priv seen: Vec<core.record.Disturbance> }
 
@@ -108,10 +140,18 @@ priv fn disturbs(program: str, game: str) -> bool {
     let name = host.files.name(program)
     if name.ends_with(".exe") { name = name[..name.len() - 4].clone() }
     if name == game { return true }
-    let version = name.find("-")catch { NotFound { .. } => name.len() }
-    let is_versioned = version + 1 < name.len() && std.text.is_ascii_digit(name.byte(version + 1))
-    if is_versioned { name = name[..version].clone() }
-    COMPILERS.to_vec().contains(name) || GAMES.to_vec().contains(name)
+    if is_one_of(name, OTHER_BUILD_PROGRAMS) || is_one_of(name, GAMES) || is_one_of(name, COMPILERS_OF_A_TARGET) { return true }
+    for i in 1..name.len() { if name.byte(i - 1) == HYPHEN && is_one_of(name[i..], COMPILERS_OF_A_TARGET) { return true } }
+    false
+}
+
+priv fn is_one_of(name: str, programs: [str]) -> bool {
+    for program in programs {
+        let Ok(rest) = try std.text.strip_prefix(name, program) else { continue }
+        let has_a_version = rest.len() > 1 && rest.byte(0) == HYPHEN && std.text.is_ascii_digit(rest.byte(1))
+        if rest.is_empty() || has_a_version { return true }
+    }
+    false
 }
 
 pub fn Watch.look(mut w: Watch, own: Vec<u64>) needs { host.system.System, std.sys.Clock } fails { core.Problem } {

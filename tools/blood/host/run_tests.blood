@@ -62,10 +62,46 @@ test "a line that a game writes just before its end is seen is found" {
         let (waited, stopped) = provide { WritesBeforeItsEndIsSeen("${stage.data()}/run.log") } {
             let r = start(game(.Names([])), stage, Start { through: ["git", "hash-object"] }) catch { _ => { assert false; return } }
             let waited: Option<core.run.Waited> = try r.wait(.Text(LAST_LINE), 0, values.Seconds { count: 20.0 })
-            (waited, r.stop())
+            (waited, r.stop().stopped)
         }
         assert waited == .Some(.Found(LAST_LINE))
         assert stopped == .Gone(0)
+    }
+}
+
+priv fn disturbed_in(root: str, kind: host.turn.Kind) -> Option<Vec<core.record.Disturbance>> needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let stage = host.stage.Stage.of("$root/checkout", "household")?
+    stage.wipe()?
+    stage.fill(host.stage.Contents { program: "$root/built/Game" }, .Cold)?
+    let r = start(game(.Names([])), stage, Start { through: ["git", "hash-object"], kind })?
+    let waited: Option<core.run.Waited> = try r.wait_for_end(values.Seconds { count: 20.0 })
+    let last = r.stop()
+    if waited is .None { fail core.Problem { why: "the made-up game did not end" } }
+    last.disturbed
+}
+
+layer BesideNinja: host.system.System needs { host.system.System } {
+    fn processes() -> Vec<host.system.Process> fails { core.Problem } { [host.system.Process { pid: 1, program: "/usr/bin/ninja" }] }
+    ..
+}
+
+test "a timed mode tells what ran beside its game, and a mode that may run beside others tells nothing" {
+    provide { std.sys.Host, host.system.System.Native, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let library = match std.os.target() { .MacOs => "Game.dylib", .Windows => "Game.dll", _ => "Game.so" }
+        host.files.write("$root/built/Game", "a program that git reads")?
+        host.files.write("$root/built/$library", "a library")?
+        host.files.make_folder("$root/checkout/assets")?
+        provide { WritesBeforeItsEndIsSeen("$root/checkout/${host.stage.ALLOWED}/household/run.log") } {
+            provide { BesideNinja } {
+                let seen = disturbed_in(root, .Timed)? ?? []
+                assert !seen.is_empty() && seen[0].programs == ["/usr/bin/ninja"]
+                assert disturbed_in(root, .Beside)? is .None
+            }
+        }
     }
 }
 

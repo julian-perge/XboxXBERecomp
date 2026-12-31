@@ -49,6 +49,21 @@ pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.s
     a_round(place, mut c)?
     a_killed_owner(place, mut c)?
     a_foreign_id(place, mut c)?
+    a_wait_that_is_told(place, mut c)?
+}
+
+priv fn a_wait_that_is_told(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let s = Scene.of(place, "a wait")?
+    let owner = s.start(["owner", "--holds", "2000"], "")?
+    s.wait_for("owner begins") catch { e => { owner.abort(); fail e } }
+    let other = s.start(["other", "--holds", "10", "--tells-each", "400"], "") catch { e => { owner.abort(); fail e } }
+    c.that(both_end(move owner, move other), "a run that waits: one of the two does not end with 0")
+    let told = host.files.read_text("${s.state}/output.txt")?.lines()
+    c.that(told.len() >= 3, "a run that waits says it at the start and then again and again, not ${told.len()} times: $told")
+    for line in told {
+        let is_whole = line.starts_with("Waiting: Game check owner in /a/checkout has the turn since 20") && line.ends_with(", for 0 min. This check starts when that one ends")
+        c.that(is_whole, "a run that waits does not name the game, the mode, the folder and the time of the owner: $line")
+    }
 }
 
 priv fn two_starts_at_once(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {

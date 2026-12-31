@@ -73,7 +73,13 @@ If `launcher vm start` fails, make a new clone before trying again.
 
 ## Check setup and an update
 
-In the local catalog, click Details, Add to Library, then Install.
+Open the page of the game in the local catalog. The home page can show "Details" twice, and `click` refuses a label that two controls have:
+
+```sh
+out/recomp launcher vm rl call ui_navigate '{"page": "game", "id": "local-urbz-recomp"}'
+```
+
+Click Add to Library, then Install.
 In the guest file picker, choose `/Users/Shared/share/game.iso` and run Easy Setup.
 Click Game Settings. Use `snap --text` to read the labels on each page. Try two choices and check that they stick.
 

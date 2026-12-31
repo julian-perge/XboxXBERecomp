@@ -8,6 +8,30 @@ test "this program is in the list of the processes, with its path" {
     }
 }
 
+test "a process of Linux that has ended is none, also when its parent does not ask how" {
+    assert host.linux.has_ended("7 (ninja) Z 1 7 7 0") && host.linux.has_ended("7 (a) Z) X 1 7 7 0") && host.linux.has_ended("")
+    assert !host.linux.has_ended("7 (ninja) S 1 7 7 0") && !host.linux.has_ended("7 (a) Z) R 1 7 7 0")
+}
+
+@target(os: "linux")
+test "on Linux, a program that has ended leaves the list before its parent asks how it ended" {
+    provide { std.sys.Host, System.Native } {
+        let quiet = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }
+        let command = std.sys.command("git")
+        std.sys.arg(mut command, "version")
+        let child = std.sys.spawn_io(command, quiet)?
+        let pid = child.pid().to_u64()
+        let until = std.sys.Clock.now() + 5000000000
+        let is_listed = true
+        while is_listed && std.sys.Clock.now() < until {
+            let all = System.processes() catch { core.Problem { .. } => continue }
+            is_listed = [process.pid for process in all].contains(pid)
+        }
+        child.abort()
+        assert !is_listed
+    }
+}
+
 test "a copy keeps the time, the links and the right to start" {
     provide { std.sys.Host, System.Native, host.windows.Api } {
         let dir = std.r#test.TempDir.new()?

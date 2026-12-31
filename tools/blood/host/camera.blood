@@ -1,0 +1,294 @@
+namespace host.camera
+
+const THE_GAME_REACTS_WITHIN: f64 = 10.0
+const CONTROL_COMES_BACK_WITHIN: f64 = 20.0
+const THE_TARGET_SETTLES_WITHIN: f64 = 20.0
+const BETWEEN_TWO_TARGETS: values.Seconds = values.Seconds { count: 1.0 }
+const BETWEEN_TWO_LOOKS: values.Seconds = values.Seconds { count: 0.05 }
+const BETWEEN_TWO_LOOKS_IN_A_HOLD: f64 = 0.01
+const BETWEEN_TWO_LOOKS_AT_THE_MENU: values.Seconds = values.Seconds { count: 0.005 }
+const THE_BUTTON_AGAIN_AFTER: f64 = 3.0
+const A_TAP: values.Frames = values.Frames { count: 8 }
+const LETTING_GO: values.Frames = values.Frames { count: 30 }
+const AFTER_A_HOLD: values.Frames = values.Frames { count: 4 }
+const FPS_OVER: values.Seconds = values.Seconds { count: 1.0 }
+const BYTES_OF_A_TARGET: u64 = 12
+const HALF_A_TURN: f64 = 180.0
+const FULL_STICK: i64 = 32767
+const NOTHING_HELD: str = "buttons="
+const PAD_IS_ATTACHED: str = "input: virtual pad attached, states come from "
+const PAD_TOOK: str = "input: virtual pad seq="
+const LARGEST_NUMBER_OF_A_STATE: u64 = 1000000000
+const NS_PER_MS: i64 = 1000000
+
+pub struct Stick {
+    priv file: str
+    priv number: u64 = 0
+    priv line: u64 = 0
+    pub interruptions: u64 = 0
+    priv most: Option<values.Limit> = .None
+}
+
+pub fn Stick.of(log: str, most: Option<values.Limit>) -> Stick needs { std.sys.Fs } fails { host.meter.Halt } {
+    let text = std.text.from_utf8_lossy(host.files.read(log) catch { core.Problem { why } => fail host.meter.problem(why) })
+    for line in core.log.lines(text) {
+        if (try std.text.strip_prefix(line.text, PAD_IS_ATTACHED)) is .Ok(file) { return Stick { file: file.trim(), most: if most is .Some(limit) { .Some(limit.clone()) } else { .None } } }
+    }
+    fail .Fault("the game has no virtual pad: start it with XBE_VIRTUAL_PAD")
+}
+
+pub fn log_of(m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> str needs { std.sys.Clock, std.sys.Net } fails { host.meter.Halt } {
+    let status = m.ask(["status"], rest)?
+    let file: Option<str> = if status.get_view("log") is .Some(log) { log.as_str() } else { .None }
+    if file is .Some(path) { path.clone() } else { fail host.meter.problem("the bridge does not name the log of the game") }
+}
+
+priv fn next_number(before: u64, wall_ns: i64) -> u64 { std.num.max(before + 1, (wall_ns / NS_PER_MS).to_u64() % LARGEST_NUMBER_OF_A_STATE) }
+
+priv fn number_taken(text: str) -> Option<u64> {
+    let rest = std.text.strip_prefix(text, PAD_TOOK) catch { NotFound { .. } => return .None }
+    (try std.num.parse_u64(rest.split(" ")[0])).ok()
+}
+
+priv fn Stick.taken_at(mut s: Stick, answer: std.json.Value) -> Option<f64> {
+    if answer.get_view("next") is .Some(next) { s.line = next.as_u64() ?? s.line }
+    let .Some(lines) = answer.get_view("lines") else { return .None }
+    for i in 0..lines.len() {
+        let text = if lines.at_view(i) is .Some(one) && one.get_view("text") is .Some(words) { words.as_str() ?? "" } else { "" }
+        for line in core.log.lines(text) { if number_taken(line.text) == .Some(s.number) { return line.at } }
+    }
+    .None
+}
+
+priv fn Stick.write(mut s: Stick, state: str) needs { std.sys.Clock, std.sys.Fs } fails { host.meter.Halt } {
+    s.number = next_number(s.number, std.sys.Clock.wall().ns)
+    host.files.write(s.file, "seq=${s.number} $state\n") catch { core.Problem { why } => fail host.meter.problem(why) }
+}
+
+priv fn Stick.hold(mut s: Stick, state: str, m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> f64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    s.write(state)?
+    let until = m.now() + THE_GAME_REACTS_WITHIN
+    while m.now() < until {
+        if s.taken_at(m.ask(["log", "${s.line}"], rest)?) is .Some(at) { return at }
+        rest(.Nap)?
+    }
+    fail .Fault("the game did not take a state from ${s.file}")
+}
+
+priv struct Scene { camera: values.Camera, message: values.Message }
+
+pub fn tap(mut m: host.meter.Meter, button: values.Button, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) needs { std.sys.Clock, std.sys.Net } fails { host.meter.Halt } {
+    m.press(.Some(button), A_TAP, rest)?
+    m.press(.None, LETTING_GO, rest)?
+}
+
+pub fn dismiss(mut m: host.meter.Meter, message: values.Message, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    let until = m.now() + THE_GAME_REACTS_WITHIN
+    while m.sees(message, rest)? {
+        if m.now() > until { fail .Fault("A did not close the message") }
+        tap(mut m, .A, rest)?
+    }
+}
+
+priv fn Scene.is_busy(s: Scene, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    !m.passes(s.camera.free, rest)? || m.sees(s.message, rest)?
+}
+
+priv fn Scene.require_control(s: Scene, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    if s.is_busy(mut m, rest)? { fail .TakenOver }
+}
+
+priv fn Scene.wait_in_control(s: Scene, time: values.Seconds, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    let until = m.now() + time.count
+    s.require_control(mut m, rest)?
+    loop {
+        let left = until - m.now()
+        if left <= 0.0 { return }
+        m.sleep(values.Seconds { count: std.f64.min(left, BETWEEN_TWO_LOOKS_IN_A_HOLD) }, rest)?
+        s.require_control(mut m, rest)?
+    }
+}
+
+priv fn Scene.held_for(s: Scene, state: str, time: values.Seconds, mut stick: Stick, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> f64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    let began = stick.hold(state, m, rest)?
+    s.wait_in_control(time, mut m, rest)?
+    stick.hold(NOTHING_HELD, m, rest)? - began
+}
+
+priv fn known(m: host.meter.Meter, number: values.GuestNumber, name: str, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> f64 needs { std.sys.Clock, std.sys.Net } fails { host.meter.Halt } {
+    let value = m.number(number, rest)?
+    if value is .Some(there) { there } else { fail .Fault("the game has no $name of the camera") }
+}
+
+priv fn Scene.zoomed(s: Scene, mut stick: Stick, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> f64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    let nearest = known(m, s.camera.nearest, "nearest view", rest)?
+    let _ = stick.hold("ry=${-FULL_STICK - 1}", m, rest)?
+    let until = m.now() + THE_GAME_REACTS_WITHIN
+    while known(m, s.camera.distance, "distance", rest)? != nearest {
+        s.require_control(mut m, rest)?
+        if m.now() > until { fail .Fault("the camera did not zoom in to its nearest view") }
+    }
+    let _ = stick.hold(NOTHING_HELD, m, rest)?
+    match s.camera.neutral {
+        .Seconds(time) => s.wait_in_control(time, mut m, rest)?,
+        .Frames(time) => m.press(.None, time, rest)?,
+    }
+    let held = s.held_for("ry=$FULL_STICK", s.camera.zoom, mut stick, mut m, rest)?
+    m.press(.None, AFTER_A_HOLD, rest)?
+    in_the_time_of_a_hold(known(m, s.camera.distance, "distance", rest)? - nearest, s.camera.zoom, held)?
+}
+
+priv fn in_the_time_of_a_hold(moved: f64, time: values.Seconds, held: f64) -> f64 fails { host.meter.Halt } {
+    if held <= 0.0 { fail .Fault("the log of the game gives a hold no time") }
+    moved * time.count / held
+}
+
+priv fn away_from_the_end_of_a_turn(yaw: f64) -> i64 { if yaw < HALF_A_TURN { 1 } else { -1 } }
+
+priv fn Scene.turned(s: Scene, mut stick: Stick, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> f64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    let before = known(m, s.camera.yaw, "yaw", rest)?
+    let way = away_from_the_end_of_a_turn(before)
+    let held = s.held_for("rx=${FULL_STICK * way}", s.camera.turn, mut stick, mut m, rest)?
+    m.press(.None, AFTER_A_HOLD, rest)?
+    in_the_time_of_a_hold((known(m, s.camera.yaw, "yaw", rest)? - before) * way.to_f64(), s.camera.turn, held)?
+}
+
+priv fn Scene.wait_for_control(s: Scene, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    let until = m.now() + CONTROL_COMES_BACK_WITHIN
+    while s.is_busy(mut m, rest)? {
+        if m.now() > until { fail .Fault("the player did not regain control of the camera") }
+        dismiss(mut m, s.message, rest)?
+        m.sleep(BETWEEN_TWO_LOOKS, rest)?
+    }
+}
+
+@derive(Copy)
+priv enum Motion { Zoom, Turn }
+
+priv fn Scene.one_hold(s: Scene, motion: Motion, mut stick: Stick, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> f64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    let moved = match motion { .Zoom => s.zoomed(mut stick, mut m, rest)?, .Turn => s.turned(mut stick, mut m, rest)? }
+    s.require_control(mut m, rest)?
+    moved
+}
+
+pub fn Stick.count_interruption(mut s: Stick) fails { host.meter.Halt } {
+    s.interruptions += 1
+    if s.most is .Some(limit) && !limit.allows(s.interruptions.to_f64()) { fail .Fault("${s.interruptions} interrupted camera holds") }
+}
+
+priv fn Scene.mean_of(s: Scene, motion: Motion, mut stick: Stick, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> f64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    let sum = 0.0
+    let holds: u64 = 0
+    while holds < s.camera.holds {
+        s.wait_for_control(mut m, rest)?
+        match (try s.one_hold(motion, mut stick, mut m, rest)) {
+            .Ok(moved) => { sum += moved; holds += 1 }
+            .Err(.TakenOver) => {
+                let _ = stick.hold(NOTHING_HELD, m, rest)?
+                stick.count_interruption()?
+            }
+            .Err(halt) => fail halt,
+        }
+    }
+    if holds == 0 { fail .Fault("the values of the game name no hold of the camera") }
+    sum / holds.to_f64()
+}
+
+priv fn Scene.has_the_menu(s: Scene, m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> bool needs { std.sys.Clock, std.sys.Net } fails { host.meter.Halt } {
+    !(m.passes(s.camera.ready, rest)? && m.passes(s.camera.free, rest)?)
+}
+
+priv fn Scene.menu(s: Scene, button: values.Button, wanted: bool, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) needs { std.sys.Clock, std.sys.Net } fails { host.meter.Halt } {
+    let until = m.now() + THE_GAME_REACTS_WITHIN
+    let next_tap = m.now()
+    while s.has_the_menu(m, rest)? != wanted {
+        let now = m.now()
+        if now > until { fail .Fault("${button.name()} did not ${if wanted { "open" } else { "close" }} the pause menu") }
+        if now >= next_tap {
+            tap(mut m, button, rest)?
+            next_tap = m.now() + THE_BUTTON_AGAIN_AFTER
+        } else { m.sleep(BETWEEN_TWO_LOOKS, rest)? }
+    }
+}
+
+@derive(Copy)
+pub struct Repeats { last: f64, count: u64 = 0 }
+
+pub fn Repeats.see(mut r: Repeats, now: f64, falls: bool) {
+    if (if falls { now < r.last } else { now != r.last }) { r.count += 1 }
+    r.last = now
+}
+
+priv fn name_on_the_pad(button: values.Button) -> str { match button { .Up | .Down | .Left | .Right => "dp${button.name()}", _ => button.name() } }
+
+@derive(Copy)
+priv struct MenuRun { moves: u64, held: f64 }
+
+priv fn Scene.menu_moves(s: Scene, mut stick: Stick, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> MenuRun needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    s.menu(.Start, true, mut m, rest)?
+    let (number, button, falls) = match s.camera.menu { .Falls { number, button } => (number.clone(), button, true), .Changes { number, button } => (number.clone(), button, false) }
+    let repeats = Repeats { last: if falls { 0.0 } else { known(m, number, "menu of the pause", rest)? } }
+    let began = stick.hold("buttons=${name_on_the_pad(button)}", m, rest)?
+    let until = m.now() + s.camera.menu_time.count
+    while m.now() < until {
+        repeats.see(known(m, number, "menu of the pause", rest)?, falls)
+        m.sleep(BETWEEN_TWO_LOOKS_AT_THE_MENU, rest)?
+    }
+    let held = stick.hold(NOTHING_HELD, m, rest)? - began
+    s.menu(.B, false, mut m, rest)?
+    MenuRun { moves: repeats.count, held }
+}
+
+priv fn Scene.settle(s: Scene, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    let .Some(target) = s.camera.target else { return dismiss(mut m, s.message, rest)? }
+    let .Some(at) = m.address_of(target, rest)? else { fail .Fault("the game has no target of the camera") }
+    let until = m.now() + THE_TARGET_SETTLES_WITHIN
+    loop {
+        dismiss(mut m, s.message, rest)?
+        let before = m.read(at, BYTES_OF_A_TARGET, rest)?
+        m.sleep(BETWEEN_TWO_TARGETS, rest)?
+        if before == m.read(at, BYTES_OF_A_TARGET, rest)? { return }
+        if m.now() > until { fail .Fault("the camera target did not settle") }
+    }
+}
+
+@derive(Copy)
+priv struct Clocked { frames: f64, uptime: f64 }
+
+priv fn clocked(m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> Clocked needs { std.sys.Clock, std.sys.Net } fails { host.meter.Halt } {
+    let status = m.ask(["status"], rest)?
+    let frames: Option<f64> = if status.get_view("frames") is .Some(count) { count.as_f64() } else { .None }
+    let uptime: Option<f64> = if status.get_view("uptime_s") is .Some(time) { time.as_f64() } else { .None }
+    let (.Some(frames), .Some(uptime)) = (frames, uptime) else { fail host.meter.problem("the bridge does not say how many frames the game drew") }
+    Clocked { frames, uptime }
+}
+
+priv fn fps(m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> f64 needs { std.sys.Clock, std.sys.Net } fails { host.meter.Halt } {
+    let before = clocked(m, rest)?
+    m.sleep(FPS_OVER, rest)?
+    let after = clocked(m, rest)?
+    if after.uptime <= before.uptime || after.frames <= before.frames { fail .Fault("the game drew no frame in one second") }
+    (after.frames - before.frames) / (after.uptime - before.uptime)
+}
+
+priv fn Scene.measured(s: Scene, setting: u64, mut stick: Stick, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> core.record.CameraAtCap needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    if !m.passes(s.camera.ready, rest)? { fail .Fault("the game is not where its camera can be measured") }
+    s.settle(mut m, rest)?
+    let fps = fps(m, rest)?
+    let zoom = s.mean_of(.Zoom, mut stick, mut m, rest)?
+    let turn = s.mean_of(.Turn, mut stick, mut m, rest)?
+    let menu = s.menu_moves(mut stick, mut m, rest)?
+    core.record.CameraAtCap { setting, fps, zoom, turn, menu_moves: menu.moves.to_f64(), menu_held: .Some(menu.held) }
+}
+
+pub fn measure(camera: values.Camera, message: values.Message, setting: u64, mut stick: Stick, mut m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> core.record.CameraAtCap needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    let scene = Scene { camera: camera.clone(), message: message.clone() }
+    let measured = try scene.measured(setting, mut stick, mut m, rest)
+    if measured is .Err(_) { stick.write(NOTHING_HELD)? }
+    measured?
+}
+
+pub fn most_interruptions(checks: Vec<values.Check>) -> Option<values.Limit> {
+    for check in checks { for row in check.rows { if row.judge is .Speed(.CameraInterruptions(limit)) { return .Some(limit.clone()) } } }
+    .None
+}

@@ -24,13 +24,11 @@ pub fn Round.walks(r: Round) -> Vec<str> needs { std.sys.Fs } fails { core.Probl
 pub fn Round.add(r: Round, walk: str) needs { std.sys.Fs } fails { core.Problem } {
     let before = r.walks()?
     if r.limit is .Some(limit) && !limit.allows((before.len() + 1).to_f64()) {
-        fail core.Problem { why: "the walk $walk is number ${before.len() + 1} of this round, and a round has at most ${values.number_text(limit.value)} (before it: ${std.text.join(before, ", ")})" }
+        fail core.Problem { why: "the walk $walk is number ${before.len() + 1} of this round, and a round has ${core.measured.wanted(limit, .Count("walks"))} (before it: ${std.text.join(before, ", ")})" }
     }
     host.files.make_folder(host.files.parent(r.file))?
     host.files.append(r.file, "$walk\n")?
 }
-
-priv fn secs(ns: u64) -> f64 { ns.to_f64() / SECOND.to_f64() }
 
 priv fn ns(time: values.Seconds) -> u64 { (time.count * SECOND.to_f64()).to_u64() }
 
@@ -48,6 +46,8 @@ pub fn connect(mut game: host.run.Running, run: values.Run, states: str) -> Hand
         game.sleep(BETWEEN_TWO_TRIES)?
     }
 }
+
+pub fn Hands.now(h: Hands) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - h.began).to_f64() / SECOND.to_f64() }
 
 priv fn condition(until: str, states: str) -> str needs { std.sys.Fs } fails { host.bridge.Refusal } {
     for operator in ["=", "!", "<", ">"] { if until.contains(operator) { return host.bridge.Condition.written(until).text() } }
@@ -110,12 +110,12 @@ priv fn exchange(session: host.bridge.Session, words: Vec<str>, mut game: host.r
 
 pub fn Hands.ask(h: Hands, call: core.walk.Call, mut game: host.run.Running, mut start: core.record.Start) -> core.walk.Got needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let words = words_of(call, h.states) catch { refusal => return .Refused(refusal.why.clone()) }
-    let asked = std.sys.Clock.now()
+    let at = h.now()
     let heard = exchange(h.session, words, mut game)?
-    let took = secs(std.sys.Clock.now() - asked)
+    let took = h.now() - at
     let (reply, is_answer): (str, bool) = match heard { .Reply(value) => (value.encode(), true), .Refused(why) => (why.clone(), false), .Stopped(why) => (why.clone(), false) }
     let calls = start.calls.clone() ?? []
-    calls.push(core.record.Call { at: secs(asked - h.began), took, words: call.words(), reply, is_answer })
+    calls.push(core.record.Call { at, took, words: call.words(), reply, is_answer })
     start.calls = .Some(calls)
     if heard is .Stopped(why) { return .Stopped(why.clone()) }
     if heard is .Refused(_) { let _ = game.wait_for_end(if call == .Status { BETWEEN_TWO_TRIES } else { THE_END_IS_SEEN_WITHIN })? }
@@ -165,7 +165,7 @@ priv fn Eyes.look_for(mut e: Eyes, controls: Vec<values.Control>, captures: u64,
     if game.why_it_stopped()? is .Some(why) { .Stopped(why) } else { .Chosen(.None) }
 }
 
-priv fn look_back(captures: u64, bars: Option<values.Bars>, kept: values.KeptCaptures, mut game: host.run.Running) -> core.walk.Got needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+priv fn look_back(captures: u64, bars: Option<values.Bars>, kept: values.KeptCaptures, mut game: host.run.Running) -> core.walk.Got needs { host.system.System, std.sys.Clock, std.sys.Fs } fails { core.Problem } {
     if game.why_it_stopped()? is .Some(why) { return .Stopped(why) }
     let all = host.captures.finished(game.stage().captures(), kept)?
     let last = all[all.len() - std.num.min(captures, all.len())..]
@@ -178,7 +178,7 @@ priv fn mark(name: str, h: Hands, game: host.run.Running, mut start: core.record
     let calls = start.calls.clone() ?? []
     let ahead = if core.frames.ahead(calls) is .Some(a) { a.at_least } else { 0.0 }
     let marks = start.marks.clone() ?? []
-    marks.push(core.record.Mark { name: name.clone(), log_line: game.log()?.len(), at: secs(std.sys.Clock.now() - h.began) + ahead })
+    marks.push(core.record.Mark { name: name.clone(), log_line: game.log()?.len(), at: h.now() + ahead })
     start.marks = .Some(marks)
 }
 
@@ -188,7 +188,7 @@ pub fn take(walk: values.Walk, run: values.Run, mut game: host.run.Running, hand
     let eyes = Eyes {}
     let got: core.walk.Got = .Nothing
     loop {
-        got = match walker.next(secs(std.sys.Clock.now() - hands.began), got) {
+        got = match walker.next(hands.now(), got) {
             .Ask(call) => hands.ask(call, mut game, mut start)?,
             .Sleep(time) => rested(mut game, time)?,
             .Mark(name) => {

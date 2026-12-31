@@ -5,21 +5,13 @@ const NOT_ON_WINDOWS: str = "steps.changes.outputs.docs_only != 'true' && runner
 const WITH_CODE: str = "steps.changes.outputs.docs_only != 'true'"
 const DOCS_OF_A_GAME: str = "inputs.changes-in == '.' && runner.os == 'Linux'"
 const FAULTS: str = r"blood --frozen run --dev recomp.main -- mutations --part ${{ matrix.part }}/${{ strategy.job-total }}"
+const TESTS: str = r"blood --frozen run recomp.main -- test --part ${{ matrix.part }}/${{ strategy.job-total }}"
 const RUNNER_OF_THE_CALLER: str = r"${{ inputs.runner }}"
 const PARTS: str = "        part: $${{ fromJSON(inputs.parts) }}\n"
+const TEST_PARTS: str = "        part: $${{ fromJSON(inputs.test-parts) }}\n"
+const TESTS_JOB: str = "    name: tests $${{ matrix.part }}\n"
 const LINT: str = "      - run: blood --frozen lint\n"
-const DOCS: str = r#"
-    if [ ! -f tools/game/values.blood ]; then
-      echo "not run: this game has no Blood values yet"
-      exit 0
-    fi
-    blood --frozen run recomp.main -- docs
-    "#
 const TOOLS_START: str = r#"
-    if [ "${{ inputs.may-lack-values }}" = true ] && [ ! -f tools/game/values.blood ]; then
-      echo "not run: this game has no Blood values yet"
-      exit 0
-    fi
     if [ "${{ inputs.changes-in }}" = sdk ]; then
       (cd sdk && blood --frozen run recomp.main -- pins --copy ..)
     fi
@@ -46,37 +38,33 @@ priv fn does(what: str) -> core.workflow.Step { core.workflow.Step { does: what.
 
 priv fn only_when(condition: str, what: str) -> core.workflow.Step { core.workflow.Step { condition: condition.clone(), ..does(what) } }
 
-priv fn build_yml(parts: Vec<u64>) -> Vec<core.workflow.Job> {
+priv fn one_to_the_last(key: str, parts: Vec<u64>, system: u64) -> str { "$key: [${std.text.join(["$part" for part in 1..=(parts.get(system) ?? 1)], ", ")}]" }
+
+priv fn build_yml(build: str) -> Vec<core.workflow.Job> {
     let out: Vec<core.workflow.Job> = []
     let systems: Vec<(str, str)> = [("windows", "windows-2025"), ("linux", "ubuntu-24.04")]
     for i in 0..systems.len() {
         let (id, runner) = systems[i].clone()
-        let one_to_the_last = std.text.join(["$part" for part in 1..=(parts.get(i) ?? 1)], ", ")
-        out.push(core.workflow.Job { id: id.clone(), title: id, uses: "./.github/workflows/system.yml", inputs: ["runner: $runner", "parts: [$one_to_the_last]"] })
+        let inputs: Vec<str> = ["runner: $runner", one_to_the_last("test-parts", parts_in(build, "test-parts"), i), one_to_the_last("parts", parts_in(build, "parts"), i)]
+        out.push(core.workflow.Job { id: id.clone(), title: id, uses: "./.github/workflows/system.yml", inputs })
     }
     for id in ["windows", "linux"] { out.push(core.workflow.status_job("$id-status", "recomp-build/$id", id)) }
     out
 }
 
-priv fn parts_in(build: str) -> Vec<u64> { [std.text.count(line, ",") + 1 for line in build.lines() if line.starts_with("      parts: ")] }
+priv fn parts_in(build: str, key: str) -> Vec<u64> { [std.text.count(line, ",") + 1 for line in build.lines() if line.starts_with("      $key: ")] }
 
 priv fn system_yml() -> Vec<core.workflow.Job> {
     let (blood, compilers) = (does("./.github/actions/blood"), does("./.github/actions/compilers"))
-    let tests: Vec<core.workflow.Step> = [blood.clone()]
-    let compare: Vec<core.workflow.Step> = [blood.clone(), compilers.clone()]
+    let compare: Vec<core.workflow.Step> = [blood.clone()]
     for own in core.status.in_sdk() {
-        let line = does(std.text.join(own.words, " "))
-        match own.name {
-            "mutations" => {}
-            "blood-check" | "blood-lint" | "blood-test" => { tests.push(line) }
-            "tests" => { tests.push(compilers.clone()); tests.push(line) }
-            _ => { compare.push(line) }
-        }
+        if own.name == "blood-build" { compare.push(compilers.clone()) }
+        if own.name != "tests" && own.name != "mutations" { compare.push(does(std.text.join(own.words, " "))) }
     }
-    let game = core.workflow.Step { inputs: ["changes-in: sdk", r"may-lack-values: ${{ matrix.game != 'templates/game' }}"], ..does("./sdk/.github/actions/build-game") }
+    let game = core.workflow.Step { inputs: ["changes-in: sdk"],..does("./sdk/.github/actions/build-game") }
     let jobs: Vec<core.workflow.Job> = [
         core.workflow.Job { id: "game", matrix: ["game: bustinout-recomp urbz-recomp templates/game"], steps: [game] },
-        core.workflow.Job { id: "tests", steps: tests },
+        core.workflow.Job { id: "tests", matrix: [TEST_PARTS.trim()], steps: [blood.clone(), compilers.clone(), does(TESTS)] },
         core.workflow.Job { id: "compare", steps: compare },
         core.workflow.Job { id: "mutations", matrix: [PARTS.trim()], steps: [blood, compilers, does(FAULTS)] },
     ]
@@ -87,7 +75,7 @@ priv fn build_game() -> Vec<core.workflow.Job> {
     let tools = "$TOOLS_START${std.text.join(lines_of(core.status.in_game()), "\n")}$TOOLS_END"
     [core.workflow.Job { id: "runs", steps: [
         core.workflow.Step { inputs: ["sdk: sdk"], ..only_when("$WITH_CODE || ($DOCS_OF_A_GAME)", "./sdk/.github/actions/blood") },
-        only_when(DOCS_OF_A_GAME, DOCS),
+        only_when(DOCS_OF_A_GAME, "blood --frozen run recomp.main -- docs"),
         core.workflow.Step { folder: "sdk", ..only_when(WITH_CODE, "blood --frozen run recomp.main -- xbe stand-in ..") },
         only_when(ON_WINDOWS, r"call .\build.bat || call .\build.bat"),
         only_when(NOT_ON_WINDOWS, "bash build.sh || bash build.sh"),
@@ -126,7 +114,7 @@ priv fn wrong_in(name: str, content: str, wanted: Vec<core.workflow.Job>) -> Vec
 }
 
 priv fn wrong(github: Github) -> Vec<str> {
-    let out = wrong_in("build.yml", github.build, build_yml(parts_in(github.build)))
+    let out = wrong_in("build.yml", github.build, build_yml(github.build))
     out.append_cloned(wrong_in("system.yml", github.system, system_yml()))
     out.append_cloned(wrong_in("build-game", github.game, build_game()))
     for (name, content) in [("blood", github.blood.clone()), ("compilers", github.compilers.clone())] { out.append_cloned(wrong_in(name, content, [core.workflow.Job { id: "runs" }])) }
@@ -146,6 +134,35 @@ test "GitHub runs every step of the Mac status, and no failure of one can be a s
     provide { std.sys.Host } { assert std.text.join(wrong(read_github()?), "\n") == "" }
 }
 
+priv fn without_a_status(parts_on_github: Vec<u64>, on_macos: Vec<core.status.Step>) -> Vec<str> needs { std.sys.Fs } fails { cli.Usage, core.Problem } {
+    let all = recomp.mutations.read_all(host.sdk.folder()?)?
+    let planted: Set<str> = Set.new()
+    for i in 0..parts_on_github.len() {
+        let systems = recomp.mutations.Systems.known(core.status.ON_GITHUB[i])
+        for number in 1..=parts_on_github[i] {
+            let part = recomp.mutations.Options { names: [], part: .Some("$number/${parts_on_github[i]}"), not_on_github: false }
+            for m in recomp.mutations.chosen(part, all, systems)? { if systems.of(m).contains(core.status.ON_GITHUB[i]) { planted.insert(m.name.clone()) } }
+        }
+    }
+    let systems = recomp.mutations.Systems.known(.MacOs)
+    for step in on_macos {
+        if step.name != "mutations" { continue }
+        let options = recomp.mutations.Options { names: [], part: .None, not_on_github: step.words.contains("--not-on-github") }
+        for m in recomp.mutations.chosen(options, all, systems)? { if systems.of(m).contains(.MacOs) { planted.insert(m.name.clone()) } }
+    }
+    [m.name.clone() for m in all if !planted.contains(m.name)]
+}
+
+test "each fault has a required status that plants it, and the one of macOS plants those that GitHub cannot" {
+    provide { std.sys.Host } {
+        let parts = parts_in(read_github()?.build, "parts")
+        assert parts.len() == core.status.ON_GITHUB.len()
+        assert std.text.join(without_a_status(parts, core.status.in_sdk())?, ", ") == ""
+        let only_macos = without_a_status(parts, [])?
+        assert only_macos.contains("status_context") && only_macos.contains("guest_disk_detached") && !only_macos.contains("disc_two_names")
+    }
+}
+
 test "a workflow that leaves a check out, or passes over its failure, is refused" {
     provide { std.sys.Host } {
         let good = read_github()?
@@ -157,9 +174,11 @@ test "a workflow that leaves a check out, or passes over its failure, is refused
             (LINT, "$LINT        env:\n          BLOOD_TEST: 0\n"),
             (LINT, "      - run: blood --frozen lint || true\n"),
             (LINT, "      - run: |\n          blood --frozen lint\n          exit 0\n"),
-            ("    name: tests\n", "    name: tests\n    if: github.actor == 'a'\n"),
-            ("    name: tests\n", "    name: tests\n    continue-on-error: true\n"),
-            ("    name: tests\n", "    name: tests\n    needs: game\n"),
+            (TESTS_JOB, "$TESTS_JOB    if: github.actor == 'a'\n"),
+            (TESTS_JOB, "$TESTS_JOB    continue-on-error: true\n"),
+            (TESTS_JOB, "$TESTS_JOB    needs: game\n"),
+            (TEST_PARTS, "        part: [1]\n"),
+            (TEST_PARTS, PARTS),
             ("urbz-recomp, templates/game]", "urbz-recomp]"),
             (PARTS, "        part: [1, 2]\n"),
             (PARTS, "        exclude: [part: 2]\n$PARTS"),
@@ -167,10 +186,10 @@ test "a workflow that leaves a check out, or passes over its failure, is refused
             ("    name: compare\n", "    name: compare\n    if: github.actor == 'a'\n"),
             ("      - run: blood --frozen run recomp.main -- compare\n", ""),
             ("      - uses: ./sdk/.github/actions/build-game\n", "      - uses: ./sdk/.github/actions/build-game\n        if: matrix.game == 'urbz-recomp'\n"),
-            ("matrix.game != 'templates/game' }}\n", "true }}\n"),
+            ("          changes-in: sdk\n", "          changes-in: .\n"),
             ("permissions:\n", "defaults:\n  run:\n    shell: bash {0}\npermissions:\n"),
         ]
-        for name in [r"${{ matrix.game }}", "tests", "compare", r"mutations ${{ matrix.part }}"] {
+        for name in [r"${{ matrix.game }}", r"tests ${{ matrix.part }}", "compare", r"mutations ${{ matrix.part }}"] {
             let from_its_name = good.system[good.system.find("    name: $name\n")?..]
             let up_to_its_runner = from_its_name[..from_its_name.find("    runs-on: $RUNNER_OF_THE_CALLER\n")?]
             in_system.push(("$up_to_its_runner    runs-on: $RUNNER_OF_THE_CALLER\n", "$up_to_its_runner    runs-on: ubuntu-24.04\n"))
@@ -183,9 +202,10 @@ test "a workflow that leaves a check out, or passes over its failure, is refused
             ("      runner: windows-2025\n", "      runner: ubuntu-24.04\n"),
             ("      runner: ubuntu-24.04\n", "      runner: windows-2025\n"),
             ("    if: always()\n    runs-on: ubuntu-24.04\n", "    if: always()\n    runs-on: self-hosted\n"),
-            ("[1, 2, 3]", "[1, 1, 3]"),
-            ("[1, 2, 3]", "[2, 3]"),
-            ("      parts: \"[1, 2, 3]\"\n", ""),
+            ("[1, 2, 3, 4]", "[1, 1, 3, 4]"),
+            ("[1, 2, 3, 4]", "[2, 3, 4]"),
+            ("      parts: \"[1, 2, 3, 4]\"\n", ""),
+            ("      test-parts: \"[1, 2]\"\n", "      test-parts: \"[2]\"\n"),
             ("    needs: linux\n", "    needs: windows\n"),
             ("    needs: linux\n    if: always()\n", "    needs: linux\n"),
             ("needs.windows.result }}' = success", "needs.windows.result }}' != failure"),

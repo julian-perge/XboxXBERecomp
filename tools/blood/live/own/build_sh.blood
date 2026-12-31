@@ -105,12 +105,13 @@ priv fn link_programs_of_every_system(mut place: live.place.Place, folder: str) 
 pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let run = prepared(mut place)?
     let old = live.build_scripts.OldResults.read(place)?
-    live.build_scripts.compare_the_names_of_urbz(place, mut c, "build.sh")?
+    if c.starts("the names of The Urbz") { live.build_scripts.compare_the_names_of_urbz(place, mut c, "build.sh")? }
     for game in live.build_scripts.games() {
         let new = live.build_scripts.caller(place, game, "build.sh")?
         let script = "build.sh of ${game.program}"
-        live.build_scripts.builds_without_a_config(mut c, script, did(run, live.build_scripts.Case { name: "", config: .None }, new)?)
+        if c.starts("$script: a build without a config") { live.build_scripts.builds_without_a_config(mut c, script, did(run, live.build_scripts.Case { name: "", config: .None }, new)?) }
         for row in rows_for(game) {
+            if !c.starts("$script: ${row.case.name}") { continue }
             let got = did(run, row.case, new)?
             live.build_scripts.compare(mut c, "$script: ${row.case.name}", got, old.of("${game.program}: ${row.case.name}")?)
             if game.is_template() && row.old_template_did_the_same_work {
@@ -121,11 +122,17 @@ pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.s
                 c.equal("$name: config", got.config, before.config)
             }
         }
-        let no_config = old.of("${game.program}: $NO_CONFIG_UNCHANGED")?
-        c.that(no_config.exit == 1 && no_config.stderr.contains("--library"), "$script: the old script writes a config without --library, so the wanted change is none")
-        let no_sdk = did(run, live.build_scripts.Case { name: "", without: ["game/sdk"] }, new)?
-        live.build_scripts.stops_before_the_first_call(mut c, "$script: no SDK", no_sdk, "git submodule update --init")
-        let unknown_rule = did(run, live.build_scripts.Case { name: "" }, new.replace("CONFIG_RULE=\"${game.config_rule}\"", "CONFIG_RULE=\"keeps\""))?
-        c.that(unknown_rule.exit == 2 && unknown_rule.calls.is_empty() && unknown_rule.stderr.starts_with("usage: "), "$script: an unknown rule: exit code ${unknown_rule.exit}, prints ${std.text.fmt_quoted(unknown_rule.stderr)}")
+        if c.starts("$script: the old script") {
+            let no_config = old.of("${game.program}: $NO_CONFIG_UNCHANGED")?
+            c.that(no_config.exit == 1 && no_config.stderr.contains("--library"), "$script: the old script writes a config without --library, so the wanted change is none")
+        }
+        if c.starts("$script: no SDK") {
+            let no_sdk = did(run, live.build_scripts.Case { name: "", without: ["game/sdk"] }, new)?
+            live.build_scripts.stops_before_the_first_call(mut c, "$script: no SDK", no_sdk, "git submodule update --init")
+        }
+        if c.starts("$script: an unknown rule") {
+            let unknown_rule = did(run, live.build_scripts.Case { name: "" }, new.replace("CONFIG_RULE=\"${game.config_rule}\"", "CONFIG_RULE=\"keeps\""))?
+            c.that(unknown_rule.exit == 2 && unknown_rule.calls.is_empty() && unknown_rule.stderr.starts_with("usage: "), "$script: an unknown rule: exit code ${unknown_rule.exit}, prints ${std.text.fmt_quoted(unknown_rule.stderr)}")
+        }
     }
 }

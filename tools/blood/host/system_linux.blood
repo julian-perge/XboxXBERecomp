@@ -8,14 +8,22 @@ pub fn exit_code(mut child: std.sys.IoChild) -> Option<u64> fails { core.Problem
 
 priv fn program_of(folder: str) -> str needs { std.sys.Fs } {
     if host.files.link_target("$folder/exe") is .Some(path) { return std.text.strip_suffix(path, REMOVED) ?? path }
+    if has_ended(std.sys.Fs.read_text("$folder/stat") ?? "") { return "" }
     (std.sys.Fs.read_text("$folder/comm") ?? "").trim()
+}
+
+pub fn has_ended(stat: str) -> bool {
+    let end_of_the_name = std.text.rfind(stat, ") ") catch { NotFound { .. } => return true }
+    let state = stat[end_of_the_name + 2..]
+    state.starts_with("Z") || state.starts_with("X")
 }
 
 pub fn processes() -> Vec<host.system.Process> needs { std.sys.Fs } fails { core.Problem } {
     let out: Vec<host.system.Process> = []
     for name in host.files.names("/proc")? {
         let pid = std.num.parse_u64(name) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
-        out.push(host.system.Process { pid, program: program_of("/proc/$name") })
+        let program = program_of("/proc/$name")
+        if !program.is_empty() { out.push(host.system.Process { pid, program }) }
     }
     out
 }

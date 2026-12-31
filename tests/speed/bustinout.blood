@@ -1,0 +1,81 @@
+namespace game
+
+const HUD_CLOCK: u64 = 0x3DCE94
+const HUD: u64 = 0x310C54
+const THREE_WALKS: values.Limit = game.parts.limit(3.0, .AtMost, "walks in one round")
+const TEN_SECONDS: values.Limit = game.parts.limit(10.0, .AtMost, "seconds until the game takes a panel command")
+const SWITCHES: Vec<(str, str)> = [("XBE_BRIDGE", "1"), ("XBE_PERF", "1"), ("SIMSBO_PANEL", "panel.txt")]
+
+const TO_TRIP: values.Walk = values.Walk {
+    name: "trip"
+    steps: [.Press { button: .Back, until: "vehicle_trip", again: game.parts.s(1.0), limit: game.parts.s(10.0) }]
+}
+
+const TO_DESTINATION: values.Walk = values.Walk {
+    name: "destination"
+    steps: [.Press { button: .X, until: "trip_destination", again: game.parts.s(1.0), limit: game.parts.s(10.0) }]
+}
+
+const SPEED: values.Speed = values.Speed {
+    caps: game.parts.CAPS
+    hud: .Waited { hour: game.parts.number(.U16, HUD_CLOCK, [0x420]), minute: game.parts.number(.U16, HUD_CLOCK, [0x42A]) }
+    hud_runs: game.parts.s(2.0)
+    hud_within: game.parts.s(20.0)
+    hud_stands_still: game.parts.s(3.0)
+    message: .State("live_dialogue")
+    sound: game.parts.number(.U32, 0x3DFDC0, [0x14])
+    averages: .Medians
+    applied: .SettingsFile
+    trip: .Some(values.Trip {
+        walk: TO_TRIP
+        caps: [60, 240]
+        shot: game.parts.number(.U32, 0x321810, [])
+        shot_from: 66
+        shots: 5
+        shot_within: values.Frames { count: 7200 }
+        destination: TO_DESTINATION
+        arrived: "vehicle_arrived"
+        arrives_within: values.Frames { count: 14400 }
+        braking_distance: game.parts.number(.F32, 0x309A04, [])
+        braking_part_left: game.parts.number(.F32, 0x321824, [])
+    })
+}
+
+const CAMERA: values.Camera = values.Camera {
+    caps: [60, 144, 240]
+    ready: [values.MemoryTest { number: game.parts.number(.U32, HUD, []), is: .Not(0) }]
+    distance: game.parts.number(.F32, HUD, [0x130, 0x3A0])
+    nearest: game.parts.number(.F32, 0x308984, [])
+    yaw: game.parts.number(.F32, HUD, [0x130, 0x3A4])
+    free: [values.MemoryTest { number: game.parts.number(.U32, 0x322E8C, []), is: .Equal(0) }]
+    target: .None
+    menu: .Changes { number: game.parts.number(.F32, 0x310C28, [0x328]), button: .Right }
+    zoom: game.parts.s(0.12)
+    turn: game.parts.s(0.5)
+    menu_time: game.parts.s(2.0)
+    holds: 5
+    neutral: .Frames(values.Frames { count: 4 })
+}
+
+priv fn start_only(mode: values.Mode) -> values.Check {
+    values.Check { mode, rows: game.parts.of_the_start(mode.name()), visit: .Some(values.Visit { settings: "fps_cap = 60\n", switches: SWITCHES, acts: [.Walk(game.parts.TO_PLAY)] }) }
+}
+
+priv fn checks() -> Vec<values.Check> {
+    [
+        start_only(.Household),
+        start_only(.Scene),
+        values.Check {
+            mode: .Speed
+            rows: game.parts.joined([game.parts.of_the_start("speed"), game.parts.of_the_limits("speed"), game.parts.of_the_trip("speed"), [game.parts.row("speed.panel", .PanelTook(TEN_SECONDS))]])
+            visit: .Some(values.Visit { settings: "fps_cap = 60\n", switches: SWITCHES, acts: [.Walk(game.parts.TO_PLAY), .Measure(SPEED)] })
+        },
+        values.Check {
+            mode: .Camera
+            rows: game.parts.of_the_camera("camera")
+            visit: .Some(values.Visit { settings: "", switches: SWITCHES, acts: [.Measure(values.Speed { camera: .Some(CAMERA), ..SPEED })] })
+        },
+    ]
+}
+
+pub const GAME: values.Game = game.parts.game(["household", "scene", "speed"], checks(), game.walks.bustinout(), THREE_WALKS)

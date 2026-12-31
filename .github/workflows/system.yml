@@ -5,6 +5,10 @@ on:
       runner:
         required: true
         type: string
+      test-parts:
+        description: The jobs of `recomp test`, as a list of the numbers from 1 on.
+        required: true
+        type: string
       parts:
         description: The jobs of `recomp mutations`, as a list of the numbers from 1 on.
         required: true
@@ -35,9 +39,26 @@ jobs:
       - uses: ./sdk/.github/actions/build-game
         with:
           changes-in: sdk
-          may-lack-values: ${{ matrix.game != 'templates/game' }}
   tests:
-    name: tests
+    name: tests ${{ matrix.part }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.test-parts) }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - uses: ./.github/actions/blood
+      - uses: ./.github/actions/compilers
+      - run: blood --frozen run recomp.main -- test --part ${{ matrix.part }}/${{ strategy.job-total }}
+  compare:
+    name: compare
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 45
     steps:
@@ -51,20 +72,6 @@ jobs:
       - run: blood --frozen check
       - run: blood --frozen lint
       - run: blood --frozen test
-      - uses: ./.github/actions/compilers
-      - run: blood --frozen run recomp.main -- test
-  compare:
-    name: compare
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          enable-cache: false
-      - uses: ./.github/actions/blood
       - uses: ./.github/actions/compilers
       - run: blood --frozen build recomp.main -o out/recomp
       - run: blood --frozen run recomp.main -- rules

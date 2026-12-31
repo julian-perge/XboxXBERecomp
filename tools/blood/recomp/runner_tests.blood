@@ -76,6 +76,37 @@ test "a test that needs the build of another starts after it, and alone when tha
     assert lanes_of(table, ["after", "after"]) == [["after", "after (2)"]]
 }
 
+priv fn share(number: u64, of_all: u64) -> Vec<str> fails { cli.Usage } { chosen(Options { names: [], part: .Some("$number/$of_all"), case: .None }, live.table())? }
+
+test "the parts together hold each test once, and a test stays with the one whose build it needs" {
+    let known = [row.name.clone() for row in live.table()]
+    known.sort()
+    for of_all in 1..=6 {
+        let seen: Vec<str> = []
+        for number in 1..=of_all {
+            let share = share(number, of_all)?
+            for row in live.table() { if row.turn is .After(first) { assert share.contains(row.name) == share.contains(first) } }
+            seen.append_cloned(share)
+        }
+        seen.sort()
+        assert seen == known
+    }
+}
+
+test "a part without a test is refused, and so are a part beside a name and an unknown name" {
+    assert (try share(200, 200)).is_err()
+    for options in [Options { names: ["log"], part: .Some("1/2"), case: .None }, Options { names: ["lost"], part: .None, case: .None }, Options { names: [], part: .Some("3/2"), case: .None }] {
+        assert (try chosen(options, live.table())).is_err()
+    }
+}
+
+test "a case needs the name of one test" {
+    assert chosen(Options { names: ["log"], part: .None, case: .Some("a case") }, live.table())? == ["log"]
+    for options in [Options { names: [], part: .None, case: .Some("a case") }, Options { names: ["log", "log"], part: .None, case: .Some("a case") }, Options { names: [], part: .Some("1/2"), case: .Some("a case") }] {
+        assert (try chosen(options, live.table())).is_err()
+    }
+}
+
 test "a test that is named twice starts twice, one after the other, and each start has a line" {
     let table: Vec<live.Test> = [script("a"), script("b"), on(.MacOs, "mac")]
     assert lanes_of(table, ["a", "b", "a"]) == [["a", "a (2)"], ["b"]]
@@ -85,9 +116,18 @@ test "a test that is named twice starts twice, one after the other, and each sta
 }
 
 test "the table leaves out on each system what the old runner left out, and the tests of build.bat off Windows" {
-    assert left_out(.MacOs) == ["build_again_bat", "build_bat", "shader_oracle", "stage_real_folders", "windows_paths", "windows_start"]
-    assert left_out(.Windows) == ["driver_ends", "mac_app", "mac_package", "mac_start", "stand_in"]
+    assert left_out(.MacOs) == ["build_again_bat", "build_bat", "check_all", "shader_oracle", "speed", "stage_real_folders", "visit", "windows_paths", "windows_start"]
+    assert left_out(.Windows) == ["check_all", "driver_ends", "mac_app", "mac_package", "mac_start", "speed", "stand_in", "visit"]
     assert left_out(.Linux) == ["build_again_bat", "build_bat", "mac_app", "mac_package", "mac_start", "shader_oracle", "stage_real_folders", "stand_in", "windows_paths", "windows_start"]
+}
+
+test "a row runs on each system that the plan does not leave out, and on the usual disk of its kind" {
+    for system in core.status.SYSTEMS {
+        let left_out = left_out(system)
+        for row in live.table() { if row.disk == .Any { assert row.runs_on().contains(system) != left_out.contains(row.name) } }
+    }
+    assert live.Test { not_on: .Some(.Windows), ..script("posix") }.runs_on() == [.Linux, .MacOs]
+    assert live.Test { disk: .WithoutCase, ..script("names") }.runs_on() == [.Windows, .MacOs]
 }
 
 test "a test that needs a disk without case may be left out on the other kind, and only for that reason" {

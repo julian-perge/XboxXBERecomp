@@ -109,48 +109,61 @@ test "a file with a missing, an empty or an unknown key is refused, and so is on
     }
 }
 
+test "a fault of a test may name the one case that it starts, and no other fault may" {
+    let of_a_test = FILE.replace("rules.calls", "test.build_sh")
+    let whole = Mutation.parse("whole", of_a_test)?
+    let one = Mutation.parse("one", "$of_a_test\ncase = \"no config\"\n")?
+    assert whole.check is .Command { words, .. } && words == ["test", "build_sh"]
+    assert one.check is .Command { words, criterion } && words == ["test", "build_sh", "--case", "no config"] && criterion == "build_sh"
+    assert whole.start_of_the_check() != one.start_of_the_check() && one.checks_row("build_sh")
+    for text in ["$FILE\ncase = \"no config\"\n", "$of_a_test\ncase = \"\"\n", "$of_a_test\ncase = 1\n"] { assert (try Mutation.parse("bad", text)).is_err() }
+}
+
 priv fn numbered(count: u64) -> Vec<Mutation> fails { core.Problem } {
     let checks: Vec<str> = ["unit.a.a name", "test.log", "compare.disc.list", "test.gpu", "rules.calls"]
     [Mutation.parse("fault-$i", FILE.replace("rules.calls", checks[i * 7 % 5]))? for i in 0..count]
 }
 
-test "the parts of any number of faults together hold each fault once, in shares that differ by one at most" {
-    for count in [0u64, 1, 2, 3, 7, 12, 25] {
+priv fn blocks_of(all: Vec<Mutation>, size: u64) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for m in all {
+        if out.is_empty() || out[out.len() - 1].faults.len() == size { out.push(Block { faults: [], seconds: out.len() * 7 % 5 + 1 }) }
+        out[out.len() - 1].faults.push(m.clone())
+    }
+    out
+}
+
+test "the parts of any number of faults together hold each fault once, and no part has more to do than another by over one block" {
+    for (count, size) in [(0u64, 1u64), (1, 1), (2, 1), (3, 2), (7, 1), (12, 3), (25, 2), (25, 1)] {
         let all = numbered(count)?
+        let blocks = blocks_of(all, size)
         for of_all in 1..=4 {
             let seen: Vec<str> = []
+            let seconds: Vec<u64> = []
             for number in 1..=of_all {
-                let part = Part.parse("$number/$of_all")?.of(all, ["log"])
-                assert part.len() == count / of_all || part.len() == count / of_all + 1
-                for m in part { seen.push(m.name.clone()) }
+                let names = [m.name.clone() for m in share(core.part.Part.parse("$number/$of_all")?, blocks)]
+                let sum: u64 = 0
+                for block in blocks {
+                    let held = [m.name.clone() for m in block.faults if names.contains(m.name)].len()
+                    assert held == 0 || held == block.faults.len()
+                    if held > 0 { sum += block.seconds }
+                }
+                seconds.push(sum)
+                seen.append_cloned(names)
             }
             seen.sort()
             let names = [m.name.clone() for m in all]
             names.sort()
             assert seen == names
+            seconds.sort()
+            assert seconds[seconds.len() - 1] - seconds[0] <= 5
         }
     }
 }
 
-test "each part has its share of the faults that start a test, and of those whose test runs alone" {
-    let all = numbered(25)?
-    for part in ["1/3", "2/3", "3/3"] {
-        let share = Part.parse(part)?.of(all, ["log"])
-        let (tests, alone) = ([m.name.clone() for m in share if m.runs("test")].len(), [m.name.clone() for m in share if m.checks_row("log")].len())
-        assert tests == 3 || tests == 4
-        assert alone == 1 || alone == 2
-    }
-}
-
-test "a part that is none of its number is refused" {
-    for text in ["0/2", "3/2", "1/0", "1", "1/2/3", "a/2", "", "-1/2"] {
-        let parsed = try Part.parse(text)
-        assert parsed is .Err(_)
-    }
-}
-
-test "a check that needs another system is not run" {
+test "a check that needs another system is not run, and one that must run here fails when it does not" {
     let clean = report(["NOT RUN Game rules.calls: needs Windows"])
-    assert mutation()?.not_run_here(clean) == .Some("needs Windows")
-    assert mutation()?.not_run_here(both_pass()) == .None
+    assert mutation()?.not_run(clean, false) == .Some(.NotRun("needs Windows"))
+    assert mutation()?.not_run(clean, true) == .Some(.Fail("its check must run on this system, and says NOT RUN: needs Windows"))
+    for its_check_runs_here in [true, false] { assert mutation()?.not_run(both_pass(), its_check_runs_here) == .None }
 }

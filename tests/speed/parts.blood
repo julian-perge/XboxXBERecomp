@@ -1,0 +1,92 @@
+namespace game.parts
+
+pub const XBE: values.Xbe = values.Xbe { sha1: "509866399ae1623d7f363994627acf47ea60affc", also_accepted: [] }
+
+const ONE_PERCENT: values.Limit = limit(0.01, .Within, "part that a rate is off")
+const FIVE_PERCENT: values.Limit = limit(0.05, .Within, "part that a rate is off")
+const TRIP_GAP: values.Limit = limit(0.025, .AtMost, "units between the vehicle and its place")
+const INTERRUPTIONS: values.Limit = limit(10.0, .AtMost, "holds of the camera that the game interrupted")
+const ONE_FRAME: values.Limit = limit(1.0, .Within, "frames between two runs")
+const ONE_MOVE: values.Limit = limit(1.0, .Within, "menu moves between two runs")
+
+const CAPS: Vec<values.Cap> = [
+    values.Cap { setting: 60, label: "60 fps", rate: .FramesPerSecond(60) },
+    values.Cap { setting: 30, label: "30 fps", rate: .FramesPerSecond(30) },
+    values.Cap { setting: 120, label: "120 fps", rate: .FramesPerSecond(120) },
+    values.Cap { setting: 144, label: "144 fps", rate: .FramesPerSecond(144) },
+    values.Cap { setting: 240, label: "240 fps", rate: .FramesPerSecond(240) },
+    values.Cap { setting: 1, label: "display", rate: .OfTheDisplay },
+    values.Cap { setting: 0, label: "unlimited", rate: .NoLimit },
+]
+
+pub const TO_PLAY: values.Walk = values.Walk {
+    name: "play"
+    counts: true
+    steps: [
+        .Press { button: .Start, until: "title", again: s(1.0), limit: s(10.0) },
+        .Press { button: .A, until: "in_play", again: s(1.0), limit: s(10.0) },
+    ]
+}
+
+pub fn s(count: f64) -> values.Seconds { values.Seconds { count } }
+
+pub fn limit(value: f64, direction: values.Direction, limits: str) -> values.Limit { values.Limit { value, direction, accepted: .NotAccepted, limits: limits.clone() } }
+
+pub fn number(kind: values.NumberKind, base: u64, offsets: Vec<u64>) -> values.GuestNumber { values.GuestNumber { kind, base, offsets: offsets.clone() } }
+
+pub fn row(id: str, judge: values.Judge) -> values.Row { values.Row { id: id.clone(), judge: judge.clone() } }
+
+pub fn of_the_start(mode: str) -> Vec<values.Row> {
+    [row("$mode.bridge", .BridgeAnswers(limit(120.0, .AtMost, "seconds until the bridge answers"))), row("$mode.walk", .Walk(TO_PLAY.name)), row("$mode.no_crash", .NoCrash)]
+}
+
+pub fn of_the_limits(mode: str) -> Vec<values.Row> {
+    [
+        row("$mode.caps", .Speed(.CapSet)),
+        row("$mode.hud_runs", .Speed(.HudClockRuns)),
+        row("$mode.interval", .Speed(.IntervalLogged)),
+        row("$mode.cap_rate", .Speed(.CapRate(ONE_PERCENT))),
+        row("$mode.hud_rate", .Speed(.HudRate(FIVE_PERCENT))),
+        row("$mode.game_speed", .Speed(.GameSpeed(ONE_PERCENT))),
+        row("$mode.sound_rate", .Speed(.SoundRate(FIVE_PERCENT))),
+        row("$mode.picture", .PictureExists("speed-60")),
+    ]
+}
+
+pub fn of_the_trip(mode: str) -> Vec<values.Row> {
+    [
+        row("$mode.trip_walk", .Walk("trip")),
+        row("$mode.trip_shots", .Speed(.TripShots)),
+        row("$mode.trip_camera", .Speed(.TripCamera(FIVE_PERCENT))),
+        row("$mode.trip_destination", .Walk("destination")),
+        row("$mode.trip_arrives", .Speed(.TripArrives)),
+        row("$mode.trip_gap", .Speed(.TripGap(TRIP_GAP))),
+        row("$mode.trip_picture", .PictureExists("speed-trip")),
+    ]
+}
+
+pub fn of_the_camera(mode: str) -> Vec<values.Row> {
+    [
+        row("$mode.interruptions", .Speed(.CameraInterruptions(INTERRUPTIONS))),
+        row("$mode.motion", .Speed(.CameraMotion)),
+        row("$mode.zoom", .Speed(.CameraZoom(ONE_FRAME))),
+        row("$mode.turn", .Speed(.CameraTurn(ONE_FRAME))),
+        row("$mode.menu", .Speed(.CameraMenu(ONE_MOVE))),
+    ]
+}
+
+pub fn joined(parts: Vec<Vec<values.Row>>) -> Vec<values.Row> {
+    let all: Vec<values.Row> = []
+    for part in parts { all.append_cloned(part) }
+    all
+}
+
+pub fn game(modes: Vec<str>, checks: Vec<values.Check>, run: values.Run, walks: values.Limit) -> values.Game {
+    values.Game {
+        program: "Game", title: "Game", repo: "", app: values.App { name: "", identifier: "" }, xbe: XBE, env_prefix: "GAME_"
+        modes: values.PerSystem { macos: [], windows: [], linux: modes.clone() }
+        walks_per_round: values.PerSystem { macos: .None, windows: .None, linux: .Some(walks.clone()) }
+        limits: [], places: [], run: .Some(run.clone())
+        checks: values.PerSystem { macos: [], windows: [], linux: checks.clone() }
+    }
+}

@@ -96,10 +96,10 @@ priv fn Run.late_frames(r: Run) -> Vec<Late> fails { core.evidence.Absent } { la
 priv struct Seen { word: str, text: str }
 
 priv fn seen(late: Vec<Late>, others: Vec<core.Verdict>) -> Seen {
-    let all = others.clone()
+    let all = [one.must_say() for one in others]
     let warned: Vec<str> = []
     for part in JUDGED {
-        all.push(judge(late, part, limits(part), span()))
+        all.push(judge(late, part, limits(part), span()).must_say())
         warned.append_cloned(warnings(late, part, limits(part), span()))
     }
     let why = [failure(one) for one in all if one is .Fail(_)]
@@ -166,13 +166,20 @@ test "play at each border" {
 }
 
 test "a frame of 80 ms in play fails by its rule" {
-    assert started_late(frame(PLAY, 80.0)).judged()? == Seen { word: "FAIL", text: "frames on time: play: a frame of 66.7 ms or more: frame 2200 80.0 ms" }
+    assert started_late(frame(PLAY, 80.0)).judged()? == Seen { word: "FAIL", text: "frames on time: play: the longest 80.0 ms (below 66.7 ms): frame 2200 80.0 ms" }
+}
+
+test "a part in time says its frames beside each of its limits" {
+    let late = started_late(spread(PLAY, PLAY + 60, 5)).late_frames()?
+    assert judge(late, .Play, limits(.Play), span()).text() == "4 late frames in 60 frames (below 5), 5 late frames (below 6), the longest 30.0 ms (below 66.7 ms)"
+    assert judge(late, .Menus, limits(.Menus), span()).text() == "0 late frames in 60 frames (below 5)"
+    assert judge(late, .Loading, limits(.Loading), span()).text() == "0 late frames in 60 frames (below 5), the longest 0.0 ms (below 1000 ms)"
 }
 
 test "each broken limit of a part is named" {
     let got = started_late([Frame { number: PLAY + n, ms: 70.0 } for n in 0..12]).judged()?
     let listed = "${std.text.join(["frame ${PLAY + n} 70.0 ms" for n in 0..10], ", ")} and 2 more"
-    assert got.text == "frames on time: play: 12 late frames in 60 frames, 5 fail: $listed; frames on time: play: 12 late frames, 6 fail: $listed; frames on time: play: a frame of 66.7 ms or more: $listed"
+    assert got.text == "frames on time: play: 12 late frames in 60 frames (below 5): $listed; frames on time: play: 12 late frames (below 6): $listed; frames on time: play: the longest 70.0 ms (below 66.7 ms): $listed"
 }
 
 test "no late frame in a judged part passes with a count of each" {
@@ -234,7 +241,7 @@ test "play keeps its limits when rows stand before the closed message" {
 
 test "a draw that waits fails, and so does a log without a count of waits" {
     let waits = Run { perf: "893 stand-in draws 1 waits", ..started_late([]) }.judged()?
-    assert waits.word == "FAIL" && waits.text.starts_with("frames on time: 1 waits, 0 allowed")
+    assert waits.word == "FAIL" && waits.text.starts_with("frames on time: 1 waits (at most 0): ")
     let uncounted = Run { perf: "", ..started_late([]) }.judged()?
     assert uncounted.word == "FAIL" && uncounted.text.starts_with("frames on time: the log has no 'stand-in draws ... waits' count")
 }
@@ -245,7 +252,7 @@ priv fn between(from_line: u64, to_line: u64) -> core.record.Start {
 
 test "a wait before the load of the household and after the end does not count" {
     let log = core.log.lines(std.text.join(["[ 1.0] perf: per frame 9 draws (9 raw), 0 stand-in draws $waits waits" for waits in ["5", "0", "5"]], "\n"))
-    assert judge_waits(between(1, 2), log, limit(0.0, .AtMost), borders(.None))? == .passed(1)
+    assert judge_waits(between(1, 2), log, limit(0.0, .AtMost), borders(.None))? == core.Verdict.passed(1).saw("0 waits (at most 0), counted in 1 seconds of the log")
     assert judge_waits(between(0, 2), log, limit(0.0, .AtMost), borders(.None))? is .Fail(_)
     assert judge_waits(between(1, 3), log, limit(0.0, .AtMost), borders(.None))? is .Fail(_)
 }
@@ -300,7 +307,7 @@ priv fn Recorded.judged(r: Recorded) -> Seen fails { core.evidence.Absent } {
 test "the first frame of the household is play beside a build" {
     for run in BESIDE_A_BUILD {
         let got = run.judged()?
-        assert got.word == "FAIL" && got.text.contains("frames on time: play: a frame of 66.7 ms or more: ")
+        assert got.word == "FAIL" && got.text.contains("frames on time: play: the longest ") && got.text.contains(" ms (below 66.7 ms): frame ")
     }
 }
 
@@ -322,7 +329,7 @@ test "a frame before the wait is play when the state held already" {
 
 test "a change of draw state with no mark fails, and so does a log that never checked" {
     let on = "[ 0.1] render thread: XBE_STATE_VERIFY compares each state"
-    assert judge_state_marks(core.log.lines("$on\n[ 0.2] a")) == .passed(2)
+    assert judge_state_marks(core.log.lines("$on\n[ 0.2] a")) == core.Verdict.passed(2).saw("no change without a mark in 2 lines of the log")
     assert judge_state_marks(core.log.lines("[ 0.2] a")) is .Fail(why) && why.contains("XBE_STATE_VERIFY")
     assert judge_state_marks(core.log.lines("$on\n[ 0.2] d3d: state 7 changed with no mark")) == .Fail("1 log lines name a change of draw state with no mark: d3d: state 7 changed with no mark")
 }

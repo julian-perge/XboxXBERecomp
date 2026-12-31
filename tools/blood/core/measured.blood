@@ -1,0 +1,70 @@
+namespace core.measured
+
+@derive(Eq, Show)
+pub enum Kind { Seconds, Milliseconds, Share, Number { digits: u64 }, Count { of: str } }
+
+@derive(Eq, Show)
+pub struct Measured { pub text: str, pub wrong: Vec<str> }
+
+const TENTH_DIGIT: f64 = 10000000000.0
+const HUNDREDTHS: u64 = 2
+
+priv fn Kind.digits(k: Kind) -> u64 { match k { .Seconds | .Share => HUNDREDTHS,.Milliseconds => 1, .Number(digits) => digits, .Count { .. } => 0 } }
+
+priv fn Kind.scale(k: Kind) -> f64 { if k is .Share { 100.0 } else { 1.0 } }
+
+priv fn Kind.unit(k: Kind) -> str { match k { .Seconds => " s", .Milliseconds => " ms", .Share => " %", .Number(_) => "", .Count(of) => " $of" } }
+
+priv fn Kind.unit_of_a_limit(k: Kind) -> str { if k is .Count { .. } { "" } else { k.unit() } }
+
+priv fn read(shown: str) -> Option<f64> { (try std.num.parse_f64(shown)).ok() }
+
+priv fn Kind.scaled(k: Kind, number: f64) -> f64 { std.f64.round(number * k.scale() * TENTH_DIGIT) / TENTH_DIGIT }
+
+priv fn Kind.limit(k: Kind, limit: values.Limit) -> str {
+    let number = k.scaled(limit.value)
+    let short = std.text.fmt_f64_fixed(number, k.digits())
+    let is_whole = std.f64.floor(number) == number
+    if !is_whole && read(short) == .Some(number) { short } else { values.number_text(number) }
+}
+
+priv fn is_on_the_same_side(limits: [values.Limit], one: f64, other: f64) -> bool {
+    for limit in limits { if limit.allows(one) != limit.allows(other) { return false } }
+    true
+}
+
+// A rounded number must not stand on the other side of its limit: 0.5999 is no "0.60 (at least 0.60)".
+priv fn Kind.value(k: Kind, number: f64, limits: [values.Limit]) -> str {
+    let short = std.text.fmt_f64_fixed(k.scaled(number), k.digits())
+    let is_true = read(short) is .Some(shown) && is_on_the_same_side(limits, shown / k.scale(), number)
+    if is_true { short } else { values.number_text(number * k.scale()) }
+}
+
+pub fn wanted(limit: values.Limit, kind: Kind) -> str {
+    let words = match limit.direction { .AtLeast => "at least", .AtMost => "at most", .Below => "below", .Within => "within", .Exactly => "exactly" }
+    "$words ${kind.limit(limit)}${kind.unit_of_a_limit()}"
+}
+
+priv fn named(name: str, value: str) -> str { if name.is_empty() { value.clone() } else { "$name $value" } }
+
+pub fn each(these: Vec<(str, f64)>, kind: Kind, limits: [values.Limit]) -> Measured {
+    if these.is_empty() || limits.is_empty() { return Measured { text: "", wrong: [] } }
+    let words = std.text.join([wanted(limit, kind) for limit in limits], ", ")
+    let shown: Vec<str> = []
+    let wrong: Vec<str> = []
+    for (name, number) in these {
+        let one = named(name, "${kind.value(number, limits)}${kind.unit()}")
+        for limit in limits { if !limit.allows(number) { wrong.push("$one ($words)"); break } }
+        shown.push(one)
+    }
+    let each = if these.len() > 1 { "each " } else { "" }
+    Measured { text: "${std.text.join(shown, ", ")} ($each$words)", wrong }
+}
+
+pub fn one(number: f64, kind: Kind, limits: [values.Limit]) -> Measured { each([("", number)], kind, limits) }
+
+pub fn Measured.holds(m: Measured) -> bool { m.wrong.is_empty() }
+
+pub fn Measured.count(m: Measured) -> u64 { if m.text.is_empty() { 0 } else { 1 } }
+
+pub fn Measured.or(m: Measured, why: str) -> core.Verdict { if m.holds() { core.Verdict.passed(m.count()).saw(m.text) } else { .Fail(why.clone()) } }

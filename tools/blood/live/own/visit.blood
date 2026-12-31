@@ -1,0 +1,200 @@
+namespace live.own.visit
+
+const SECOND: u64 = 1000000000
+const WAIT_S: u64 = 20
+const SIGTERM: i32 = 15
+const LAST_PRESS_BESIDE_THE_COMPILER: str = "pad: press 4"
+const CHECKER: str = "recomp_of_the_game"
+const COMMANDS: Vec<str> = ["open", "close", "open", "close", "quit"]
+const BUILD_FILES: str = """
+    rule library
+      command = clang++ -shared $$in -o $$out
+    rule program
+      command = clang++ $$in -o $$out
+    build Game.so: library obj/x86_recomp.0.cpp.o
+    build Game: program obj/main.cpp.o
+
+    """
+
+priv fn state(name: str, op: str, presses: u64) -> str { "[$name]\ntype = \"u32\"\naddress = 0x00012000\nop = \"$op\"\nvalue = $presses\n" }
+
+priv fn states() -> str {
+    let all: Vec<(str, u64)> = [
+        ("title", 1), ("main_menu", 2), ("save_select", 3), ("name_keyboard", 4), ("cas", 5), ("cas_ready", 5), ("question", 9), ("household_loaded", 10), ("no_overlay", 10),
+        ("new_game", 3), ("confirm_new_game", 4), ("select_urb", 10), ("style_list", 11), ("no_loading_screen", 11), ("cas_room", 12),
+    ]
+    let text = std.text.join([state(name, ">=", presses) for (name, presses) in all], "\n")
+    "$text\n${state("live_dialogue", "==", 10)}"
+}
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    live.cxx.compile(mut place, "host", ["-pthread"], ["tests/visit/host.cpp", "runtime/bridge/bridge.cpp"])?
+    build_the_tools_as_a_game_does(mut place)?
+}
+
+priv fn build_the_tools_as_a_game_does(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let one_place_for_a_warm_build = std.path.join(std.sys.Env.var_non_empty(live.place.BUILT) ?? place.sdk, "out/tools-of-a-game")
+    host.files.make_folder(one_place_for_a_warm_build)?
+    let lock = std.sys.Fs.lock_path(std.path.join(one_place_for_a_warm_build, "build")) catch { std.sys.IoError { path, .. } => fail core.Problem { why: "$path: no lock for the build of the tools" } }
+    defer std.sys.Fs.Lock.release(move lock)
+    let game = std.path.join(one_place_for_a_warm_build, "game")
+    host.files.remove(game)?
+    let walks = host.files.read_text("${place.sdk}/tools/blood/stand_ins/walks.blood")?
+    host.files.write("$game/tools/game/walks.blood", walks.replace("namespace stand_ins.walks", "namespace game.walks"))?
+    for (from_path, to_path) in [("templates/game/workspace.blood", "workspace.blood"), ("templates/game/tools/game/package.blood", "tools/game/package.blood"), ("tests/visit/values.blood", "tools/game/values.blood"), ("package.lock", "package.lock")] {
+        host.files.copy("${place.sdk}/$from_path", "$game/$to_path")?
+    }
+    host.files.copy_folder("${place.sdk}/tools/blood", "$game/sdk/tools/blood", "")?
+    place.must(host.program.Call { words: ["blood", "--frozen", "build", "recomp.main", "-o", live.cxx.program(place, CHECKER)], folder: game })?
+}
+
+priv struct Scene { folder: str, checkout: str, checker: str }
+
+priv fn Scene.of(place: live.place.Place, name: str) -> Scene needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let folder = place.new_folder(name)?
+    let checkout = "$folder/checkout"
+    let built = host.ledger.build_folder(checkout)
+    host.files.copy(live.cxx.program(place, "host"), "$built/Game")?
+    for (file, text) in [("$built/Game.so", "a library"), ("$built/build.ninja", BUILD_FILES), ("$checkout/assets/default.xbe", "a made-up XBE"), ("$checkout/tools/states.toml", states()), ("$checkout/workspace.blood", ""), ("$checkout/tools/game/values.blood", ""), ("$checkout/.gitignore", "/out/\n")] {
+        host.files.write(file, text)?
+    }
+    host.program.must(["git", "init", "--quiet", "."], checkout, [])?
+    host.program.must(["git", "add", "--all", "."], checkout, [])?
+    host.program.must(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "--quiet", "--message", "a game"], checkout, [])?
+    Scene { folder, checkout, checker: live.cxx.program(place, CHECKER) }
+}
+
+priv fn Scene.evidence(s: Scene) -> str { "${s.folder}/evidence" }
+
+priv fn Scene.stage(s: Scene, mode: str) -> str { "${s.checkout}/out/check/$mode" }
+
+priv fn Scene.call(s: Scene, mode: str, more: Vec<(str, str)>) -> host.program.Call {
+    let env: Vec<(str, str)> = [("HOME", s.folder.clone()), ("XDG_STATE_HOME", "${s.folder}/state"), ("RECOMP_TURN", "")]
+    env.append_cloned(more)
+    host.program.Call { words: [s.checker.clone(), "check", mode.clone(), "--evidence", s.evidence()], folder: s.checkout.clone(), env, limit_s: 90 }
+}
+
+priv fn shown(ended: host.program.Ended) -> str { std.text.fmt_quoted("${ended.stdout}${ended.stderr}") }
+
+priv fn has_line(ended: host.program.Ended, start: str, has: str) -> bool {
+    for line in ended.stdout.lines() { if line.starts_with(start) && line.contains(has) { return true } }
+    false
+}
+
+priv fn Scene.record(s: Scene) -> core.record.Start needs { std.sys.Fs } fails { core.Problem } {
+    let record = core.record.read(host.files.read_text("${s.evidence()}/${core.record.FILE}")?)?
+    if record.starts.len() != 1 { fail core.Problem { why: "the record has ${record.starts.len()} starts, not 1" } }
+    record.starts[0].clone()
+}
+
+priv fn commands_in(log: str) -> Vec<str> {
+    let taken = "overlay: panel command "
+    [line.text[taken.len()..].clone() for line in core.log.lines(log) if line.text.starts_with(taken)]
+}
+
+priv fn has_ordered_times(calls: Vec<core.record.Call>) -> bool {
+    for i in 1..calls.len() { if calls[i].at < calls[i - 1].at + calls[i - 1].took { return false } }
+    calls.len() > 1
+}
+
+priv fn a_whole_visit(place: live.place.Place, mut c: live.checks.Checks, mode: str, rows: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, mode)?
+    let ended = place.ended(scene.call(mode, []))?
+    let failed = [line.clone() for line in ended.stdout.lines() if line.starts_with("FAIL ") || line.starts_with("COULD NOT JUDGE ")]
+    c.that(ended.exit == 0 && ended.stdout.contains("VERDICT pass: $rows passed, 0 failed, 0 could not be judged"), "a whole visit of $mode ended with ${ended.exit}, and not with $rows rows that pass: ${std.text.join(failed, "; ")} ${ended.stderr}")
+    c.that(![line.contains(" compared") for line in ended.stdout.lines() if line.starts_with("PASS ")].contains(true), "$mode: a pass says how many things it compared, and not what it measured: ${shown(ended)}")
+    c.that(has_line(ended, "PASS Game $mode.walk: ", " steps, title ") && has_line(ended, "PASS Game $mode.quit_time: ", " s (at most 8 s)"), "$mode: a pass does not show its values: ${shown(ended)}")
+    let start = scene.record()?
+    let log = host.files.read_text("${scene.evidence()}/run.log")?
+    c.that(commands_in(log) == COMMANDS, "$mode: the game got the panel commands ${std.text.join(commands_in(log), ", ")}, not ${std.text.join(COMMANDS, ", ")}")
+    let calls = start.panel ?? []
+    c.that([call.commands[0].clone() for call in calls] == COMMANDS && [call.commands.len() for call in calls] == [1, 1, 1, 1, 1], "$mode: the record has other panel commands than the game got")
+    c.that(has_ordered_times(start.calls ?? []), "$mode: a call of the bridge begins before the one before it ended")
+    c.that(!host.files.is_there("${scene.stage(mode)}/game.pid")?, "$mode: the pid of the game is left")
+    c.that(start.disturbed == .Some([]), "$mode: the record does not say that nothing ran beside the game")
+}
+
+priv fn beside_a_compiler_in_the_walk(place: live.place.Place, scene: Scene, more: Vec<(str, str)>) -> host.program.Ended needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let compiler = "${scene.folder}/ninja"
+    host.files.copy(live.cxx.program(place, "host"), compiler)?
+    let ends_in_the_walk = host.program.Call { words: [compiler, "until", "${scene.stage("household")}/run.log", LAST_PRESS_BESIDE_THE_COMPILER] }
+    let beside = host.program.in_background(ends_in_the_walk, "${scene.folder}/ninja.log")?
+    let ended = try place.ended(scene.call("household", more))
+    beside.abort()
+    ended?
+}
+
+priv fn a_compiler_beside_the_walk(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "beside")?
+    let ended = beside_a_compiler_in_the_walk(place, scene, [])?
+    let why = "a compiler or a game ran beside the measurement: ${scene.folder}/ninja at 0 s"
+    c.that(ended.exit == 3 && ended.stdout.contains("VERDICT could not judge: 0 passed, 0 failed, 23 could not be judged"), "a household beside a program named ninja ended with ${ended.exit}, not 3: ${shown(ended)}")
+    c.that(has_line(ended, "COULD NOT JUDGE Game household.walk: ", why), "a household beside a program named ninja does not name it: ${shown(ended)}")
+    let failing = Scene.of(place, "beside-and-ends")?
+    let failed = beside_a_compiler_in_the_walk(place, failing, [("STAND_IN_FAULT", "ends")])?
+    c.that(failed.exit == 1 && has_line(failed, "FAIL Game household.no_crash: ", "the game exited with code 3"), "a game that ends beside a program named ninja: the check ended with ${failed.exit}, not 1: ${shown(failed)}")
+    c.that(has_line(failed, "COULD NOT JUDGE Game household.bridge: ", "a compiler or a game ran beside the measurement"), "a game that ends beside a program named ninja: a pass of that run stays one: ${shown(failed)}")
+}
+
+priv fn a_game_that(place: live.place.Place, mut c: live.checks.Checks, fault: str, why: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, fault)?
+    let ended = place.ended(scene.call("household", [("STAND_IN_FAULT", fault.clone())]))?
+    c.that(ended.exit == 1, "a game that $fault: the check ended with ${ended.exit}, not 1")
+    for row in ["household.walk: the walk `new_family` missed step 4 of 13: ", "household.no_crash: "] { c.that(has_line(ended, "FAIL Game $row", why), "a game that $fault: ${row}does not fail with `$why`: ${shown(ended)}") }
+    for (row, saw) in [("household.bridge", " s (at most 120 s)"), ("household.prerequisites", "a stage in out/check, with the library")] { c.that(has_line(ended, "PASS Game $row: ", saw),"a game that $fault: $row does not pass: ${shown(ended)}") }
+    let start = scene.record()?
+    c.that((start.calls ?? []).len() > 4 && start.log.is_some() && start.quit.is_none(), "a game that $fault: the record does not hold what came before the end")
+}
+
+priv fn a_room_that_draws_late(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "late")?
+    let ended = place.ended(scene.call("scene", [("STAND_IN_FAULT", "draws-its-room-late")]))?
+    c.that(has_line(ended, "PASS Game scene.draws: ", " draws (at least 550, below 700)"), "a room that draws late: the last look does not find its draws: ${shown(ended)}")
+    c.that(ended.exit == 1 && has_line(ended, "FAIL Game scene.draws_in_time: the picture `room` was seen after 1", " s (at most 1 s)"), "a room that draws late: the check ended with ${ended.exit}, not 1: ${shown(ended)}")
+}
+
+priv fn a_walk_too_many(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "walks")?
+    host.files.write("${scene.folder}/walks.txt", "an earlier walk\n")?
+    let ended = place.ended(scene.call("scene", [("GAME_WALKS", "${scene.folder}/walks.txt")]))?
+    let why = "the walk room is number 2 of this round, and a round has at most 1"
+    c.that(ended.exit == 1 && has_line(ended, "FAIL Game scene.walk: ", why) && has_line(ended, "The visit ended early: ", why), "a walk too many: the check ended with ${ended.exit}: ${shown(ended)}")
+    c.that(scene.record()?.stopped == .Some(.Closed(0)), "a walk too many: the record does not say that the check closed the game")
+}
+
+priv fn pid_in(file: str) -> u64 needs { std.sys.Clock, std.sys.Fs } fails { core.Problem } {
+    let until = std.sys.Clock.now() + WAIT_S * SECOND
+    while std.sys.Clock.now() < until {
+        if host.files.is_there(file)? && (try std.json.decode<host.stage.Left>(host.files.read_text(file)?)) is .Ok(left) { return left.pid }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    fail core.Problem { why: "no game started: $file is not there" }
+}
+
+priv fn a_driver_that_gets_sigterm(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "sigterm")?
+    let command = host.program.command(scene.call("household", [("STAND_IN_FAULT", "takes-no-button")]))?
+    let driver = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true }) catch { std.sys.IoError { .. } => fail core.Problem { why: "the check does not start" } }
+    let game = pid_in("${scene.stage("household")}/game.pid") catch { core.Problem { why } => { driver.abort(); fail core.Problem { why: why.clone() } } }
+    std.sys.Clock.sleep(std.time.millis(500))
+    let is_told = (try std.sys.Process.kill(driver.pid().to_u64(), SIGTERM)).is_ok()
+    let exit = driver.wait_within(WAIT_S * SECOND) ?? .None
+    driver.abort()
+    let is_left = live.made_up_game.lives(game)
+    if is_left { live.made_up_game.kill(game) }
+    c.that(is_told, "the check ended before it got SIGTERM, so this shows nothing")
+    c.that(!is_left, "a check that gets SIGTERM in a walk leaves its game")
+    c.that(exit == .Some(.Code(143)), "a check that gets SIGTERM in a walk does not end with 143")
+    c.that(!host.files.is_there("${scene.stage("household")}/game.pid")? && !host.files.is_there("${scene.evidence()}/${core.record.FILE}")?, "a check that gets SIGTERM in a walk leaves the pid of its game or a record")
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if c.starts("household") { a_whole_visit(place, mut c, "household", 23)? }
+    if c.starts("scene") { a_whole_visit(place, mut c, "scene", 22)? }
+    if c.starts("a game that ends") { a_game_that(place, mut c, "ends", "the game exited with code 3")? }
+    if c.starts("a game that crashes") { a_game_that(place, mut c, "crashes", "the game log reports a crash: guest trap at 0x00012340")? }
+    if c.starts("a walk too many") { a_walk_too_many(place, mut c)? }
+    if c.starts("a check that gets SIGTERM") { a_driver_that_gets_sigterm(place, mut c)? }
+    if c.starts("a compiler beside the walk") { a_compiler_beside_the_walk(place, mut c)? }
+    if c.starts("a room that draws late") { a_room_that_draws_late(place, mut c)? }
+}

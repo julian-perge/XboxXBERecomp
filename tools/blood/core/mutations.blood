@@ -8,6 +8,7 @@ pub enum Check {
 pub struct Mutation {
     pub name: str
     pub check: Check
+    pub case: Option<str>
     pub file: str
     pub search: str
     pub replace: str
@@ -17,6 +18,7 @@ pub struct Mutation {
 
 pub const BUILD_FAILED: str = "its build: "
 const KEYS: [str; 6] = ["check", "file", "search", "replace", "expect", "why"]
+const CASE: str = "case"
 
 priv fn after_dot(name: str, check: str) -> (str, str) fails { core.Problem } {
     let at = check.find(".") catch { NotFound { .. } => fail core.Problem { why: "$name: check `$check` is not <command>.<criterion>" } }
@@ -37,10 +39,22 @@ priv fn check_of(name: str, check: str) -> Check fails { core.Problem } {
     }
 }
 
+priv fn with_case(name: str, check: Check, case: Option<str>) -> Check fails { core.Problem } {
+    let .Some(case) = case else { return check.clone() }
+    if check is .Command { words, criterion } && words[0] == "test" && !case.is_empty() { return .Command { words: ["test", criterion.clone(), "--case", case.clone()], criterion: criterion.clone() } }
+    fail core.Problem { why: "$name: `$CASE` is the name of a case of `test.<row>`" }
+}
+
 pub fn Mutation.parse(name: str, text: str) -> Mutation fails { core.Problem } {
     let table = toml.parse(text) catch { toml.Error { line, msg, .. } => fail core.Problem { why: "$name:$line: $msg" } }
     let .Table(entries) = table else { fail core.Problem { why: "$name: it is no table" } }
-    for entry in entries { if !KEYS.to_vec().contains(entry.key) { fail core.Problem { why: "$name: no key `${entry.key}`" } } }
+    let case: Option<str> = .None
+    for entry in entries {
+        if entry.key != CASE { continue }
+        let .Some(value) = table.get_str(CASE) else { fail core.Problem { why: "$name: `$CASE` is no text" } }
+        case = .Some(value)
+    }
+    for entry in entries { if entry.key != CASE && !KEYS.to_vec().contains(entry.key) { fail core.Problem { why: "$name: no key `${entry.key}`" } } }
     let values: Vec<str> = []
     for key in KEYS {
         let .Some(value) = table.get_str(key) else { fail core.Problem { why: "$name: `$key` is not there or is no text" } }
@@ -49,7 +63,7 @@ pub fn Mutation.parse(name: str, text: str) -> Mutation fails { core.Problem } {
     }
     if values[2] == values[3] { fail core.Problem { why: "$name: `replace` is `search`, so it plants no fault" } }
     Mutation {
-        name: name.clone(), check: check_of(name, values[0])?, file: values[1].clone(), search: values[2].clone(),
+        name: name.clone(), check: with_case(name, check_of(name, values[0])?, case)?, case, file: values[1].clone(), search: values[2].clone(),
         replace: values[3].clone(), expect: values[4].clone(), why: values[5].clone(),
     }
 }
@@ -84,6 +98,9 @@ pub fn Mutation.criterion(m: Mutation) -> str {
     match m.check { .Command { criterion, .. } => criterion.clone(), .UnitTest(name) => name.clone() }
 }
 
+/// Faults with the same text share the run without a fault.
+pub fn Mutation.start_of_the_check(m: Mutation) -> str { if m.case is .Some(case) { "${m.criterion()}, $case" } else { m.criterion() } }
+
 priv fn outcome_of(run: Vec<core.Outcome>, criterion: str) -> Option<core.Outcome> {
     for outcome in run { if outcome.criterion == criterion { return .Some(outcome.clone()) } }
     .None
@@ -93,10 +110,11 @@ pub fn Mutation.own_part(m: Mutation, run: Run) -> Run {
     if run is .Ended(outcomes) { .Ended([outcome.clone() for outcome in outcomes if outcome.criterion == m.criterion()]) } else { run.clone() }
 }
 
-pub fn Mutation.not_run_here(m: Mutation, clean: Run) -> Option<str> {
+pub fn Mutation.not_run(m: Mutation, clean: Run, its_check_runs_here: bool) -> Option<core.Verdict> {
     let .Ended(outcomes) = clean else { return .None }
     let .Some(mine) = outcome_of(outcomes, m.criterion()) else { return .None }
-    if mine.word == "NOT RUN" { .Some(mine.text) } else { .None }
+    if mine.word != "NOT RUN" { return .None }
+    .Some(if its_check_runs_here { .Fail("its check must run on this system, and says NOT RUN: ${mine.text}") } else { .NotRun(mine.text) })
 }
 
 priv fn passing(m: Mutation, clean: Run) -> Vec<core.Outcome> fails { core.Problem } {
@@ -138,22 +156,20 @@ pub fn Mutation.runs(m: Mutation, command: str) -> bool { if m.check is .Command
 
 pub fn Mutation.checks_row(m: Mutation, row: str) -> bool { m.runs("test") && m.criterion() == row }
 
-@derive(Copy, Eq, Show)
-pub struct Part { priv number: u64, priv of_all: u64 }
+/// Faults that share the run without a fault, so they stay in one part, and the seconds that they add to it.
+pub struct Block { pub faults: Vec<Mutation>, pub seconds: u64 }
 
-pub fn Part.parse(text: str) -> Part fails { core.Problem } {
-    let numbers = [std.num.parse_u64(word) catch { std.Malformed { .. } | std.Overflow { .. } => 0 } for word in text.split("/")]
-    if numbers.len() != 2 || numbers[0] == 0 || numbers[0] > numbers[1] { fail core.Problem { why: "`$text` is no part such as 2/3" } }
-    Part { number: numbers[0], of_all: numbers[1] }
-}
-
-priv fn cost_order(m: Mutation, tests_that_run_alone: Vec<str>) -> str {
-    let kind: u64 = if m.runs("test") { if tests_that_run_alone.contains(m.criterion()) { 0 } else { 1 } } else if m.check is .Command { .. } { 2 } else { 3 }
-    "$kind ${m.criterion()} ${m.name}"
-}
-
-pub fn Part.of(p: Part, mutations: Vec<Mutation>, tests_that_run_alone: Vec<str>) -> Vec<Mutation> {
-    let sorted = mutations.clone()
-    std.sort.sort_by_key(mut sorted) { m => cost_order(m, tests_that_run_alone) }
-    [sorted[i].clone() for i in 0..sorted.len() if i % p.of_all + 1 == p.number]
+/// The longest block goes first, each into the part that has the least to do.
+pub fn share(part: core.part.Part, blocks: Vec<Block>) -> Vec<Mutation> {
+    let sorted = blocks.clone()
+    sorted.sort_by() { (a: Block, b: Block) -> std.Ordering => if a.seconds == b.seconds { a.faults[0].name.cmp(b.faults[0].name) } else { b.seconds.cmp(a.seconds) } }
+    let seconds: Vec<u64> = Vec.filled(part.count(), 0)
+    let out: Vec<Mutation> = []
+    for block in sorted {
+        let least: u64 = 0
+        for i in 1..seconds.len() { if seconds[i] < seconds[least] { least = i } }
+        seconds[least] += block.seconds
+        if part.holds(least) { out.append_cloned(block.faults) }
+    }
+    out
 }

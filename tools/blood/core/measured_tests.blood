@@ -1,0 +1,40 @@
+namespace core.measured
+
+priv fn limit(value: f64, direction: values.Direction) -> values.Limit { values.Limit { value, direction, accepted: .NotAccepted, limits: "a" } }
+
+const LIT: values.Limit = values.Limit { value: 0.6, direction: .AtLeast, accepted: .NotAccepted, limits: "a" }
+
+test "a measured value stands beside each of its limits" {
+    assert one(0.7812, .Number(2), [LIT]) == Measured { text: "0.78 (at least 0.60)", wrong: [] }
+    assert one(585.0, .Count("draws"), [limit(570.0, .AtLeast), limit(600.0, .Below)]).text == "585 draws (at least 570, below 600)"
+    assert one(0.5, .Seconds, [limit(8.0, .AtMost)]).text == "0.50 s (at most 8 s)"
+    assert one(31.24, .Milliseconds, [limit(66.7, .Below)]).text == "31.2 ms (below 66.7 ms)"
+    assert one(0.0042, .Share, [limit(0.01, .Within)]).text == "0.42 % (within 1 %)"
+    assert one(0.02, .Share, [limit(0.07, .Within)]).text == "2.00 % (within 7 %)"
+    assert one(12.0, .Number(1), [limit(12.0, .Exactly)]).text == "12.0 (exactly 12)"
+    assert one(0.02, .Seconds, [limit(0.025, .AtMost)]).text == "0.02 s (at most 0.025 s)"
+}
+
+test "several values share the words of their limit, and each wrong one is named with it" {
+    let got = each([("open", 0.2), ("close", 11.0)], .Seconds, [limit(10.0, .AtMost)])
+    assert got == Measured { text: "open 0.20 s, close 11.00 s (each at most 10 s)", wrong: ["close 11.00 s (at most 10 s)"] }
+}
+
+test "a rounded value never stands on the other side of its limit" {
+    assert one(0.5996, .Number(2), [LIT]) == Measured { text: "0.5996 (at least 0.60)", wrong: ["0.5996 (at least 0.60)"] }
+    assert one(8.004, .Seconds, [limit(8.0, .AtMost)]).wrong == ["8.004 s (at most 8 s)"]
+    assert one(7.996, .Seconds, [limit(8.0, .Below)]).text == "7.996 s (below 8 s)"
+    assert one(0.6, .Number(2), [LIT]).text == "0.60 (at least 0.60)"
+}
+
+test "a value at its limit is judged by the limit and not by its text" {
+    let cases: Vec<(f64, bool)> = [(569.0, false), (570.0, true), (599.0, true), (600.0, false)]
+    for (number, is_right) in cases {
+        assert one(number, .Count("draws"), [limit(570.0, .AtLeast), limit(600.0, .Below)]).holds() == is_right
+    }
+}
+
+test "no value and no limit compare nothing" {
+    assert each([], .Seconds, [LIT]).or("") == .Fail("it compared nothing")
+    assert one(1.0, .Seconds, []).or("") == .Fail("it compared nothing")
+}

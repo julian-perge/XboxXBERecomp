@@ -20,6 +20,9 @@ set "VSINST=%PF86%\Microsoft Visual Studio\Installer"
 set "VSWHERE=%VSINST%\vswhere.exe"
 set "OUT=%CD%\out\build\release"
 
+set "SOMEBODY="
+if not defined CI "%SystemRoot%\System32\timeout.exe" /t 0 >nul 2>nul && set "SOMEBODY=1"
+
 if not exist assets\%GAME_XBE% goto :nogame
 
 echo [1/3] Toolchain
@@ -30,10 +33,11 @@ if not defined VSDIR (
     goto :fail
 )
 call :setuptools
-if not defined TOOLS_OK if defined CI goto :byhand
+if not defined TOOLS_OK if not defined SOMEBODY goto :byhand
 if not defined TOOLS_OK (
-    choice /c YN /n /m "      Let Visual Studio install the missing components? [Y/N] "
-    if errorlevel 2 goto :byhand
+    choice /c NY /n /t 600 /d N /m "      Let Visual Studio install the missing components? [Y/N] "
+    if not errorlevel 2 goto :byhand
+    if errorlevel 3 goto :byhand
     echo       Close Visual Studio if it is open, it will be shut down anyway.
     echo       Installing. Accept the admin prompt, then wait for the installer.
     powershell -NoProfile -Command "Start-Process -Verb RunAs -Wait -FilePath '%VSINST%\setup.exe' -ArgumentList 'modify','--installPath','%VSDIR%','--add','Microsoft.VisualStudio.Component.VC.Llvm.Clang','--add','Microsoft.VisualStudio.Component.VC.Llvm.ClangToolset','--add','Microsoft.VisualStudio.Component.VC.CMake.Project','--passive','--norestart','--force'"
@@ -93,9 +97,9 @@ echo.
 echo   %GAME_TITLE% built.
 echo   out\build\release\%GAME_EXE%.exe
 echo.
-if defined CI exit /b 0
-choice /c YN /n /m "  Play now? [Y/N] "
-if not errorlevel 2 (start "" /d "%OUT%" "%OUT%\%GAME_EXE%.exe") else (pause)
+if not defined SOMEBODY exit /b 0
+choice /c NY /n /t 600 /d N /m "  Play now? [Y/N] "
+if "%errorlevel%"=="2" start "" /d "%OUT%" "%OUT%\%GAME_EXE%.exe"
 exit /b 0
 
 :note_file
@@ -194,5 +198,5 @@ goto :fail
 echo.
 echo   BUILD FAILED. Read the last message above.
 echo.
-if not defined CI pause
+if defined SOMEBODY "%SystemRoot%\System32\timeout.exe" /t 600
 exit /b 1

@@ -54,6 +54,17 @@ test "compilers of each system and another game disturb, and other programs do n
     }
 }
 
+test "a compiler with a target before its name and a version after it disturbs, and a part of another word does not" {
+    let compilers: Vec<str> = [
+        "/usr/bin/x86_64-linux-gnu-g++-14", "x86_64-linux-gnu-ld.bfd", "aarch64-linux-gnu-gcc", "x86_64-w64-mingw32-gcc-13-posix", "arm-none-eabi-ar.exe", "llvm-ar-18", "avr-gcc", "ld.lld-18", "clang-cl-18.exe", "lld-link", "link.exe",
+        "cc1",
+    ]
+    for program in compilers { provide { std.sys.Clock.Test } { provide { Computer(program) } { assert seen_in_ten_seconds()?.len() == 2 } } }
+    for program in ["/usr/bin/clangd-18", "x86_64-linux-gnu-clangd", "x86_64-linux-gnu-", "my-gccx", "xgcc", "symbolic-link", "gcc-", "gcc-docs", "make-up", "-"] {
+        provide { std.sys.Clock.Test } { provide { Computer(program) } { assert seen_in_ten_seconds()? == [] } }
+    }
+}
+
 test "a second start of the game itself disturbs, and the game that this run started does not" {
     for program in ["/other/Game-3 Deluxe", "C:/other/Game-3 Deluxe.exe"] {
         provide { std.sys.Clock.Test } { provide { Computer(program) } { assert seen_in_ten_seconds()?.len() == 2 } }
@@ -85,10 +96,30 @@ test "the state folder is the one of the system, and a relative XDG_STATE_HOME i
     }
 }
 
-priv fn refusal(checkout: str) -> Option<str> needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
-    let turn = take("speed", checkout) catch { core.Problem { why } => return .Some(why) }
+priv fn refusal(checkout: str) -> Option<str> needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let turn = take(Claim { game: "SimsBustinOut", what: "speed", folder: checkout.clone() }) catch { core.Problem { why } => return .Some(why) }
     turn.release()
     .None
+}
+
+test "a step that borrows the turn leaves room for a step of its own" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-turn")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = host.files.absolute(temp.path())?
+        host.files.write("$folder/$HOLDER", std.json.encode(Holder { id: "7-1", game: "Game", what: "all", folder: "", since: "" }))?
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set(OWNER, "7-1")?) } {
+            let borrowed = borrow(folder)?
+            let has_room = has_room_for_a_step(folder)
+            let is_borrowed = match move borrowed { .Some(turn) => { turn.release(); true }, .None => false }
+            assert is_borrowed && has_room
+        }
+    }
+}
+
+priv fn has_room_for_a_step(folder: str) -> bool needs { std.sys.Fs } {
+    let room = std.sys.Fs.try_lock_path("$folder/$STEPS", .Shared) catch { std.sys.IoError { .. } => return false }
+    match move room { .Some(lock) => { lock.release(); true }, .None => false }
 }
 
 test "a game that an earlier run left refuses the turn with its pid, and the turn is free again" {

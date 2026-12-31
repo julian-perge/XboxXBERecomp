@@ -94,38 +94,37 @@ priv fn densest(late: Vec<Late>, span: values.Limit) -> Vec<Late> {
     out
 }
 
-priv struct Broken { rule: str, frames: Vec<Late> }
+priv struct Rule { got: core.measured.Measured, frames: Vec<Late> }
 
-priv fn broken(late: Vec<Late>, limits: values.FrameLimits, span: values.Limit) -> Vec<Broken> {
-    let out: Vec<Broken> = []
+priv fn rules(late: Vec<Late>, limits: values.FrameLimits, span: values.Limit) -> Vec<Rule> {
+    let out: Vec<Rule> = []
     let dense = densest(late, span)
-    if limits.late_in_span is .Some(limit) && !limit.allows(dense.len().to_f64()) {
-        out.push(Broken { rule: "${dense.len()} late frames in ${span.text()} frames, ${limit.text()} fail", frames: dense })
-    }
-    if limits.late is .Some(limit) && !limit.allows(late.len().to_f64()) { out.push(Broken { rule: "${late.len()} late frames, ${limit.text()} fail", frames: late.clone() }) }
+    if limits.late_in_span is .Some(limit) { out.push(Rule { got: core.measured.one(dense.len().to_f64(), .Count("late frames in ${values.number_text(span.value)} frames"), [limit.clone()]), frames: dense }) }
+    if limits.late is .Some(limit) { out.push(Rule { got: core.measured.one(late.len().to_f64(), .Count("late frames"), [limit.clone()]), frames: late.clone() }) }
     if limits.longest_ms is .Some(limit) {
-        let long = [one for one in late if !limit.allows(one.ms)]
-        if !long.is_empty() { out.push(Broken { rule: "a frame of ${limit.text()} ms or more", frames: long }) }
+        let most = if longest(late) is .Some(one) { one.ms } else { 0.0 }
+        out.push(Rule { got: core.measured.each([("the longest", most)], .Milliseconds, [limit.clone()]), frames: [one for one in late if !limit.allows(one.ms)] })
     }
     out
 }
 
 pub fn judge(late: Vec<Late>, part: values.FramePart, limits: values.FrameLimits, span: values.Limit) -> core.Verdict {
-    if limits.late_in_span.is_none() && limits.late.is_none() && limits.longest_ms.is_none() { return .passed(0) }
-    let why = ["frames on time: ${name(part)}: ${one.rule}: ${listed(one.frames)}" for one in broken(inside(late, part), limits, span)]
-    if why.is_empty() { .passed(late.len()) } else { .Fail(std.text.join(why, "; ")) }
+    let all = rules(inside(late, part), limits, span)
+    if all.is_empty() { return .passed(0) }
+    let why = ["frames on time: ${name(part)}: ${one.got.text}: ${listed(one.frames)}" for one in all if !one.got.holds()]
+    if why.is_empty() { core.Verdict.passed(late.len()).saw(std.text.join([one.got.text.clone() for one in all], ", ")) } else { .Fail(std.text.join(why, "; ")) }
 }
 
 pub fn warnings(late: Vec<Late>, part: values.FramePart, limits: values.FrameLimits, span: values.Limit) -> Vec<str> {
     let mine = inside(late, part)
     let failed: Vec<Late> = []
-    for one in broken(mine, limits, span) { failed.append_cloned(one.frames) }
+    for one in rules(mine, limits, span) { if !one.got.holds() { failed.append_cloned(one.frames) } }
     let warned = [one for one in mine if one.ms >= limits.warn_from_ms && !failed.contains(one)]
     if warned.is_empty() { [] } else { ["WARN: frames on time: ${name(part)}: ${listed(warned)}"] }
 }
 
 pub fn judge_logged(late: Vec<Late>) -> core.Verdict {
-    if late.is_empty() { .Fail("frames on time: the log has no 'perf: late frame' line, though frame 3 of every start is late: the game logs them with XBE_PERF=1") } else { .passed(late.len()) }
+    if late.is_empty() { .Fail("frames on time: the log has no 'perf: late frame' line, though frame 3 of every start is late: the game logs them with XBE_PERF=1") } else { core.Verdict.passed(late.len()).saw("${late.len()} late frames in the log") }
 }
 
 pub fn judge_waits(start: core.record.Start, log: [core.log.Line], limit: values.Limit, borders: values.FrameBorders) -> core.Verdict fails { core.evidence.Absent } {
@@ -136,7 +135,8 @@ pub fn judge_waits(start: core.record.Start, log: [core.log.Line], limit: values
         if second.stand_ins is .Some(counted) { seconds += 1; waits += counted.waits }
     }
     if seconds == 0 { return .Fail("frames on time: the log has no 'stand-in draws ... waits' count from the mark `${borders.loading_from}` to the mark `${borders.end_at}`: the game counts them with XBE_PERF=1") }
-    if limit.allows(waits.to_f64()) { .passed(seconds) } else { .Fail("frames on time: $waits waits, ${limit.text()} allowed: the render thread built or waited for the pipeline of a draw") }
+    let counted = core.measured.one(waits.to_f64(), .Count("waits"), [limit.clone()])
+    if counted.holds() { core.Verdict.passed(seconds).saw("${counted.text}, counted in $seconds seconds of the log") } else { .Fail("frames on time: ${counted.text}: the render thread built or waited for the pipeline of a draw") }
 }
 
 const VERIFY_IS_ON: str = "render thread: XBE_STATE_VERIFY"
@@ -145,7 +145,7 @@ const UNMARKED: str = "changed with no mark"
 pub fn judge_state_marks(log: [core.log.Line]) -> core.Verdict {
     if ![line.text.contains(VERIFY_IS_ON) for line in log].contains(true) { return .Fail("the log does not show that the game read XBE_STATE_VERIFY") }
     let unmarked = [line.text.clone() for line in log if line.text.contains(UNMARKED)]
-    if unmarked.is_empty() { .passed(log.len()) } else { .Fail("${unmarked.len()} log lines name a change of draw state with no mark: ${unmarked[0]}") }
+    if unmarked.is_empty() { core.Verdict.passed(log.len()).saw("no change without a mark in ${log.len()} lines of the log") } else { .Fail("${unmarked.len()} log lines name a change of draw state with no mark: ${unmarked[0]}") }
 }
 
 pub fn told(late: Vec<Late>) -> Vec<str> { [count_of(inside(late, part), part) for part in JUDGED_PARTS] }

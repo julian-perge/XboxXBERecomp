@@ -35,18 +35,17 @@ const COMPILER: str = "compiler"
 const WORK_OF_AN_EARLIER_START: str = "work"
 const LONGEST_NAME: u64 = 2
 
-priv fn refuse_links(checkout: str, below: str) needs { std.sys.Fs } fails { core.Problem } {
+priv fn link_in_the_way(checkout: str, below: str) -> Option<str> needs { std.sys.Fs } fails { core.Problem } {
     let path = checkout.clone()
     for part in below.split("/") {
         path = "$path/$part"
-        if host.posix.is_link(path)? { fail core.Problem { why: "$path is a link. A check wipes its stage, so it would delete what is behind the link: put a real folder there" } }
+        if host.posix.is_link(path)? { return .Some(path) }
     }
+    .None
 }
 
-priv fn all_stages(checkout: str) -> str needs { std.sys.Fs } fails { core.Problem } {
-    let root = host.files.absolute(checkout)?
-    refuse_links(root, ALLOWED)?
-    "$root/$ALLOWED"
+priv fn refuse_links(checkout: str, below: str) needs { std.sys.Fs } fails { core.Problem } {
+    if link_in_the_way(checkout, below)? is .Some(path) { fail core.Problem { why: "$path is a link. A check wipes its stage, so it would delete what is behind the link: put a real folder there" } }
 }
 
 priv fn stays_inside(part: str) -> bool { !part.is_empty() && part != "." && part != ".." && !part.contains("\\") && !part.contains(":") }
@@ -88,7 +87,10 @@ priv fn read_pid(file: str) -> Option<Left> needs { std.sys.Fs } fails { core.Pr
 }
 
 pub fn games_left(checkout: str) -> Vec<Left> needs { host.system.System, std.sys.Fs } fails { core.Problem } {
-    let allowed = all_stages(checkout)?
+    let root = host.files.absolute(checkout)?
+    let no_stage_can_lie_there = link_in_the_way(root, ALLOWED)?.is_some()
+    if no_stage_can_lie_there { return [] }
+    let allowed = "$root/$ALLOWED"
     let noted: Vec<Left> = []
     for name in host.files.names(allowed)? {
         let stage = std.path.join(allowed, name)

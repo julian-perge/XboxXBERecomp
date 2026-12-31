@@ -6,6 +6,7 @@ pub const LOCK_WHILE_IT_STAYS: str = "STAND_IN_LOCK"
 pub const FILLER: str = "filler"
 const KILLED: str = "killed-once"
 const LONG_S: i64 = 60
+const LINK_S: i64 = 2
 
 priv fn progress(done: str, what: str) needs { std.sys.Stdio } fails { core.Problem } { stand_ins.say("progress $done $what\n")? }
 
@@ -113,8 +114,6 @@ priv fn built(fault: str, program: str, at: Place) -> u8 needs { std.sys.Clock, 
     let library = "$build/$NAME${match std.os.target() { .Windows => ".dll", .MacOs => ".dylib", _ => ".so" }}"
     let again = host.files.is_there(stamp)?
     if again && host.files.read_text(stamp)? == key { progress("1.000", if data.contains("two-at-once") { "Ready to play" } else { "Already built" })?; return 0 }
-    host.files.remove_file(stamp)?
-    host.files.remove_file(library)?
     if fault == "noisy" { stand_ins.say("a line of the log\n")? }
     if fault == "stderr" { std.sys.Stdio.write_err_bytes("a warning") catch { std.sys.IoError { .. } => fail core.Problem { why: "stderr cannot be written" } } }
     step(Step { done: "0.000", what: "Translating the game", killed_in: "kill-translate" }, data)?
@@ -124,7 +123,9 @@ priv fn built(fault: str, program: str, at: Place) -> u8 needs { std.sys.Clock, 
         step(if i == 3 { Step { killed_in: "kill-compile", ..compiling } } else { compiling }, data)?
     }
     if is_full(data)? { stand_ins.say("The drive of the game is full. Free 1 GB, then set the game up again.\n")?; return 5 }
-    step(Step { done: "0.900", what: "Linking", killed_in: "kill-link" }, data)?
+    host.files.remove_file(stamp)?
+    host.files.remove_file(library)?
+    if fault == "links-without-a-word" { std.sys.Clock.sleep(std.time.seconds(LINK_S)) } else { step(Step { done: "0.900", what: "Linking", killed_in: "kill-link" }, data)? }
     if again { std.sys.Clock.sleep(std.time.seconds(LONG_S)) }
     if fault == "leaves-a-process" { stand_ins.start_again(["stay-behind", data.clone()])? }
     host.files.write(library, "the game")?

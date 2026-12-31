@@ -133,7 +133,7 @@ priv fn game_of(acts: Vec<values.Act>) -> values.Game {
     }
 }
 
-const SCENE_ACTS: Vec<values.Act> = [.Frame("scene"), .WaitForDraws { picture: "room", limits: [], within: values.Seconds { count: 1.0 } }, .PanelPicture("panel")]
+const SCENE_ACTS: Vec<values.Act> = [.Frame("scene"), .WaitForDraws { picture: "room", limits: [] }, .PanelPicture("panel")]
 
 test "a folder becomes a record, and what it does not hold is absent" {
     let log = "$OS[ 9.0] vulkan: frame captured to /a/cap/235959\n[ 9.5] vulkan: frame captured to C:\\a\\cap\\000000\n[ 9.6] vulkan: frame captured to /a/cap/000001\n[ 9.7] Exit (0)\n"
@@ -208,6 +208,15 @@ test "the clock of the game counts over the hour, and not over a message" {
     assert got.caps[0].hud is .Some(run) && run.minutes == 3.0 && std.text.fmt_f64_fixed(run.seconds, 2) == "4.50" && run.fault.is_none()
     assert got.caps[0].sound == .Some([core.record.Counted { at: 23.1, value: 100.0 }, core.record.Counted { at: 24.1, value: 160.0 }])
     assert got.caps[1].hud is .Some(run) && run.fault == .Some("the HUD clock ran for 0.0 s, and not for 4 s") && got.caps[1].sound.is_none()
+}
+
+test "a clock that went back in an old run is a fault with both values" {
+    let walk_log = [
+        STATUS, entry("11.00", "wait --until u16@0x2<60 --frames 1", value(19)), entry("12.00", "wait --until u16@0x2!=19 --frames 60", value(20)), entry("18.00", "wait --until u16@0x2!=20 --frames 60", value(21)),
+        entry("18.10", "wait --until u16@0x2!=21 --frames 60", value(20)),
+    ]
+    let .Some(got) = measured(panel_at("10.0", "60"), std.text.join(walk_log.to_vec(), ""), speed_at([60])) else { assert false; return }
+    assert got.caps[0].hud is .Some(run) && run.minutes == 1.0 && run.fault == .Some("the HUD clock went back from 21 to 20, and it counts to 60")
 }
 
 test "limits in another order than the one of the game are not measured" {
