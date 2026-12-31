@@ -8,6 +8,7 @@ pub enum Check {
 pub struct Mutation {
     pub name: str
     pub check: Check
+    pub case: Option<str>
     pub file: str
     pub search: str
     pub replace: str
@@ -17,6 +18,7 @@ pub struct Mutation {
 
 pub const BUILD_FAILED: str = "its build: "
 const KEYS: [str; 6] = ["check", "file", "search", "replace", "expect", "why"]
+const CASE: str = "case"
 
 priv fn after_dot(name: str, check: str) -> (str, str) fails { core.Problem } {
     let at = check.find(".") catch { NotFound { .. } => fail core.Problem { why: "$name: check `$check` is not <command>.<criterion>" } }
@@ -37,10 +39,22 @@ priv fn check_of(name: str, check: str) -> Check fails { core.Problem } {
     }
 }
 
+priv fn with_case(name: str, check: Check, case: Option<str>) -> Check fails { core.Problem } {
+    let .Some(case) = case else { return check.clone() }
+    if check is .Command { words, criterion } && words[0] == "test" && !case.is_empty() { return .Command { words: ["test", criterion.clone(), "--case", case.clone()], criterion: criterion.clone() } }
+    fail core.Problem { why: "$name: `$CASE` is the name of a case of `test.<row>`" }
+}
+
 pub fn Mutation.parse(name: str, text: str) -> Mutation fails { core.Problem } {
     let table = toml.parse(text) catch { toml.Error { line, msg, .. } => fail core.Problem { why: "$name:$line: $msg" } }
     let .Table(entries) = table else { fail core.Problem { why: "$name: it is no table" } }
-    for entry in entries { if !KEYS.to_vec().contains(entry.key) { fail core.Problem { why: "$name: no key `${entry.key}`" } } }
+    let case: Option<str> = .None
+    for entry in entries {
+        if entry.key != CASE { continue }
+        let .Some(value) = table.get_str(CASE) else { fail core.Problem { why: "$name: `$CASE` is no text" } }
+        case = .Some(value)
+    }
+    for entry in entries { if entry.key != CASE && !KEYS.to_vec().contains(entry.key) { fail core.Problem { why: "$name: no key `${entry.key}`" } } }
     let values: Vec<str> = []
     for key in KEYS {
         let .Some(value) = table.get_str(key) else { fail core.Problem { why: "$name: `$key` is not there or is no text" } }
@@ -49,7 +63,7 @@ pub fn Mutation.parse(name: str, text: str) -> Mutation fails { core.Problem } {
     }
     if values[2] == values[3] { fail core.Problem { why: "$name: `replace` is `search`, so it plants no fault" } }
     Mutation {
-        name: name.clone(), check: check_of(name, values[0])?, file: values[1].clone(), search: values[2].clone(),
+        name: name.clone(), check: with_case(name, check_of(name, values[0])?, case)?, case, file: values[1].clone(), search: values[2].clone(),
         replace: values[3].clone(), expect: values[4].clone(), why: values[5].clone(),
     }
 }
@@ -83,6 +97,9 @@ pub fn Process.judged(p: Process, program: str) -> Run {
 pub fn Mutation.criterion(m: Mutation) -> str {
     match m.check { .Command { criterion, .. } => criterion.clone(), .UnitTest(name) => name.clone() }
 }
+
+/// Faults with the same text share the run without a fault.
+pub fn Mutation.start_of_the_check(m: Mutation) -> str { if m.case is .Some(case) { "${m.criterion()}, $case" } else { m.criterion() } }
 
 priv fn outcome_of(run: Vec<core.Outcome>, criterion: str) -> Option<core.Outcome> {
     for outcome in run { if outcome.criterion == criterion { return .Some(outcome.clone()) } }

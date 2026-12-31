@@ -109,6 +109,16 @@ test "a file with a missing, an empty or an unknown key is refused, and so is on
     }
 }
 
+test "a fault of a test may name the one case that it starts, and no other fault may" {
+    let of_a_test = FILE.replace("rules.calls", "test.build_sh")
+    let whole = Mutation.parse("whole", of_a_test)?
+    let one = Mutation.parse("one", "$of_a_test\ncase = \"no config\"\n")?
+    assert whole.check is .Command { words, .. } && words == ["test", "build_sh"]
+    assert one.check is .Command { words, criterion } && words == ["test", "build_sh", "--case", "no config"] && criterion == "build_sh"
+    assert whole.start_of_the_check() != one.start_of_the_check() && one.checks_row("build_sh")
+    for text in ["$FILE\ncase = \"no config\"\n", "$of_a_test\ncase = \"\"\n", "$of_a_test\ncase = 1\n"] { assert (try Mutation.parse("bad", text)).is_err() }
+}
+
 priv fn numbered(count: u64) -> Vec<Mutation> fails { core.Problem } {
     let checks: Vec<str> = ["unit.a.a name", "test.log", "compare.disc.list", "test.gpu", "rules.calls"]
     [Mutation.parse("fault-$i", FILE.replace("rules.calls", checks[i * 7 % 5]))? for i in 0..count]

@@ -151,8 +151,9 @@ pub fn Test.build(t: Test, mut place: live.place.Place) needs { std.sys.Env, std
     }
 }
 
-pub fn Test.run(t: Test, mut place: live.place.Place) -> core.Verdict needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
+pub fn Test.run(t: Test, mut place: live.place.Place, case: Option<str>) -> core.Verdict needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
     if t.disk.reason() is .Some(why) && host.files.has_case(place.out)? != (t.disk == .WithCase) { return .NotRun(why) }
+    if case.is_some() && !(t.how is .Blood(_)) { return .Fail("only a Blood test has cases") }
     match t.how {
         .Script => judge(place.start(host.program.Call { words: ["uv", "run", "tests/${t.name}/run.py"], folder: place.sdk.clone() })?),
         .Host(host) => {
@@ -161,7 +162,7 @@ pub fn Test.run(t: Test, mut place: live.place.Place) -> core.Verdict needs { li
             if exit != 0 && !failures.is_empty() { .Fail("it ended with $exit: ${failures[0]}") } else { judge(exit) }
         }
         .Blood(own) => {
-            let c = live.checks.Checks.new()
+            let c = live.checks.Checks.only(case)
             run_own(own, mut place, mut c) catch { core.Problem { why } => c.that(false, why) }
             c.verdict(mut place)
         }
