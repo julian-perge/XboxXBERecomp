@@ -8,8 +8,8 @@ static NSWindow* g_window;
 int main() {
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-    NSRect screen = NSScreen.mainScreen.frame;
-    NSRect place = NSMakeRect(40, screen.size.height - 60 - 200, 320, 200);
+    NSRect primary = NSScreen.screens.firstObject.frame;
+    NSRect place = NSMakeRect(40, primary.size.height - 60 - 200, 320, 200);
     g_window = [[NSWindow alloc] initWithContentRect:place styleMask:NSWindowStyleMaskBorderless backing:NSBackingStoreBuffered defer:NO];
     g_window.animationBehavior = NSWindowAnimationBehaviorNone;
     [g_window orderBack:nil];
