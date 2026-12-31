@@ -100,16 +100,61 @@ priv fn in_turn(checkout: str, game: values.Game, check: values.Check, options: 
     let before = asked.now
     let another = another_program(game, check.mode, .here())
     let place = Place { words: words_of(options, words), ..place(game, check, checkout, options, proof_of(before.made, another))? }
-    let ran: Result<core.Report, core.run.Broken> = try { .Ok(drive_and_judge(check, place, options)?) } catch {
+    let ran: Result<Ran, core.run.Broken> = try { .Ok(drive_and_judge(check, place)?) } catch {
         core.Problem { why } => .Err(.Problem(why)),
         core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
     }
-    if why_the_pass_goes(ran, another) is .Some(why) {
+    let ended: Result<core.Report, core.run.Broken> = match ran { .Ok(one) => .Ok(one.judged.report.clone()), .Err(broken) => .Err(broken.clone()) }
+    if why_the_pass_goes(ended, another) is .Some(why) {
         host.ledger.withdraw(before, check.mode, place.folder, why, options.again) catch {
             core.Problem { why } => recomp.say("The ledger still holds an older pass of ${check.mode.name()}: $why")?
         }
     }
-    match move ran { .Ok(report) => .Judged(report), .Err(broken) => broken.raise()? }
+    let first: Ran = match move ran { .Ok(one) => one, .Err(broken) => broken.raise()? }
+    if first.record.made is .Some(made) {
+        if host.ledger.note(made, first.record, place.folder, first.judged.report, options.again)? is .Some(why) { recomp.say("The ledger does not hold this pass: $why")? }
+    }
+    .Judged(if core.cold.cold(first.judged.starts).is_empty() { first.judged.report.clone() } else { with_a_second_start(check, place, first)? })
+}
+
+const FOLDER_OF_THE_SECOND_START: str = "second-start"
+const COLD_FAILURES: str = "cold-failures.jsonl"
+
+priv fn keep_the_cold_failures(first: Ran, folder: str) -> Vec<str> needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let file = std.path.join(host.turn.state_folder()?, COLD_FAILURES)
+    let before = if host.files.is_there(file)? { core.cold.read(host.files.read_text(file)?, file)? } else { [] }
+    let date = std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%Y-%m-%dT%H:%M:%SZ")
+    let out: Vec<str> = []
+    host.files.make_folder(host.files.parent(file))?
+    for one in core.cold.cold(first.judged.starts) {
+        let kept = core.cold.Kept.of(one, first.record, date, folder)
+        host.files.append(file, "${std.json.encode(kept)}\n")?
+        out.push(kept.beside(before))
+    }
+    out
+}
+
+/// The first verdict decides the exit code, so a second start that passes never hides the first one. Its pass does not
+/// enter the ledger either.
+priv fn with_a_second_start(check: values.Check, place: Place, first: Ran) -> core.Report needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+    let cold = core.cold.cold(first.judged.starts)
+    recomp.print(first.judged.report.text())?
+    for line in keep_the_cold_failures(first, place.folder)? { recomp.say(line)? }
+    recomp.say("--- The mode starts a second time, because the failed start compiled shaders. The first verdict decides the exit code ---")?
+    let again = Place { folder: std.path.join(place.folder, FOLDER_OF_THE_SECOND_START), round: place.round.after_a_cold_failure(), ..place.clone() }
+    host.files.make_folder(again.folder)?
+    let second = try {
+        let ran = drive_and_judge(check, again)?
+        recomp.print(ran.judged.report.text())?
+        let line = ran.judged.report.verdict_line()
+        let shaders = core.cold.told(core.cold.same(ran.judged.starts, cold)) ?? "its log counts no shaders"
+        if line.contains(shaders) { line } else { "$line, $shaders" }
+    } catch {
+        core.Problem { why } => "no verdict: $why",
+        core.run.Interrupted { signal } => fail core.run.Interrupted { signal },
+    }
+    recomp.say("--- The first start again ---")?
+    first.judged.report.with_share("the second start, after this cold failure: $second")
 }
 
 priv fn another_program(game: values.Game, mode: values.Mode, system: values.System) -> Option<str> needs { std.sys.Env } {
@@ -130,14 +175,13 @@ priv fn why_the_pass_goes(ran: Result<core.Report, core.run.Broken>, another_pro
     }
 }
 
-priv fn drive_and_judge(check: values.Check, place: Place, options: Options) -> core.Report needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+priv struct Ran { record: core.record.Record, judged: core.judge.Judged }
+
+priv fn drive_and_judge(check: values.Check, place: Place) -> Ran needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
     let record = core.record.Record { options: place.words.clone(), ..drive(check, place)? }
     host.evidence.save(place.folder, record)?
-    let report = judged(place.game, record, place.folder)?
-    if record.made is .Some(made) {
-        if host.ledger.note(made, record, place.folder, report, options.again)? is .Some(why) { recomp.say("The ledger does not hold this pass: $why")? }
-    }
-    report
+    let judged = judged(place.game, record, place.folder)?
+    Ran { record, judged }
 }
 
 priv fn as_asked(game: values.Game, record: core.record.Record, words: Vec<str>) -> core.record.Record fails { cli.Usage } {
@@ -153,16 +197,16 @@ pub fn replay(game: values.Game, mode: values.Mode, folder: str, words: Vec<str>
     let record = host.evidence.load(folder)? ?? provide { host.evidence.Folder(move root) } { core.old_evidence.record(game, mode)? }
     if record.mode != mode || record.game != game.program { fail cli.refuse("$folder holds a record of ${record.mode.name()} of ${record.game}, and this command judges ${mode.name()} of ${game.program}") }
     let asked = as_asked(game, record, words)?
-    let .Some(other) = of_another_system(record.system) else { return judged(game, asked, folder)? }
+    let .Some(other) = of_another_system(record.system) else { return judged(game, asked, folder)?.report.clone() }
     recomp.say("This is $other. It says nothing about ${game.program} on ${values.System.here().name()}")?
-    judged(game, asked, folder)?.with_share(other)
+    judged(game, asked, folder)?.report.with_share(other)
 }
 
-priv fn judged(game: values.Game, record: core.record.Record, folder: str) -> core.Report needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+priv fn judged(game: values.Game, record: core.record.Record, folder: str) -> core.judge.Judged needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
     let root = folder.clone()
     let judged = provide { host.evidence.Folder(move root) } { core.judge.record(game, record)? }
     for line in judged.told { recomp.say(line)? }
-    judged.report
+    judged
 }
 
 priv fn drive(check: values.Check, place: Place) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {

@@ -1,0 +1,42 @@
+namespace core.cold
+
+priv fn perf(at: str, shaders: u64) -> str { "[ $at] perf: per frame 9 draws (9 raw) | $shaders shaders 39 psos this second, 0 stand-in draws 0 waits\n" }
+
+const LATE: str = "[ 20.1] perf: late frame 2035: guest 1095.0 ms, present 1.7 ms\n[ 40.0] perf: late frame 2309: guest 363.3 ms, present 0.0 ms\n"
+/// https://github.com/julian-perge/XboxXBERecomp/pull/95: the cold start in Direct3D 12 compiled 77 shaders.
+const COLD: str = "${perf("20.0", 70)}$LATE${perf("21.0", 7)}"
+/// https://github.com/julian-perge/bustinout-recomp/pull/134: one frame of 230.2 ms, and the shader cache was warm.
+const WARM: str = "${perf("20.0", 0)}[ 20.1] perf: late frame 1711: guest 230.2 ms, present 0.0 ms\n${perf("21.0", 0)}"
+
+priv fn started(name: str, log: str, has_failed: bool) -> Started { Started.of(core.record.Start { stopped: .Some(.Closed(0)), ..core.record.Start.with_nothing(name) }, .Some(core.log.lines(log)), has_failed) }
+
+test "a failed start that compiled shaders is cold, and one that compiled none is not" {
+    let (cold_start, warm_start) = (started("d3d12", COLD, true), started("d3d12", WARM, true))
+    assert cold([cold_start.clone(), warm_start.clone()]) == [cold_start.clone()] && told([cold_start]) == .Some("d3d12: 77 shaders compiled") && told([warm_start]) == .Some("no shader compiled")
+    assert cold([started("d3d12", COLD, false)]).is_empty() && cold([started("d3d12", LATE, true)]).is_empty() && told([started("d3d12", LATE, true)]) == .None
+    assert told([started("first", COLD, true)]) == .Some("77 shaders compiled") && told([started("vulkan", WARM, true), started("d3d12", COLD, true)]) == .Some("d3d12: 77 shaders compiled")
+}
+
+test "a game that crashed or left by itself gets no second start" {
+    for stopped in [core.run.Stopped.Crashed("guest trap"), core.run.Stopped.Gone(3)] {
+        let start = core.record.Start { stopped: .Some(stopped.clone()), ..core.record.Start.with_nothing("d3d12") }
+        assert cold([Started.of(start, .Some(core.log.lines(COLD)), true)]).is_empty()
+    }
+    assert Started.of(core.record.Start.with_nothing("first"), .None, true).shaders.is_none()
+}
+
+priv fn kept(date: str, log: str) -> Kept {
+    let record = core.record.Record { version: core.record.VERSION, writer: .Driver, mode: .Household, system: .Windows, game: "Game", options: [], made: .None, build: .None, starts: [] }
+    Kept.of(started("d3d12", log, true), record, date, "out/evidence")
+}
+
+test "the longest frame of a cold failure stands beside the one of the last cold failure of that start" {
+    let (first, second) = (kept("2026-12-15", COLD), kept("2026-12-28", COLD.replace("1095.0", "2229.8")))
+    assert first.longest_ms == .Some(1096.7) && first.frame == .Some(2035) && first.shaders == 77
+    assert first.beside([]) == "cold failure of the start d3d12: 77 shaders compiled, longest frame 1096.7 ms. No earlier one is kept"
+    let of_another = Kept { mode: "speed", ..first.clone() }
+    let lines = "${std.json.encode(first)}\n${std.json.encode(of_another)}\n"
+    assert second.beside(read(lines, "a file")?) == "cold failure of the start d3d12: 77 shaders compiled, longest frame 2231.5 ms. The one before it, of 2026-12-15: 77 shaders, 1096.7 ms"
+    assert (try read("{\"date\"\n", "a file")) is .Err(problem) && problem.why.starts_with("a file cannot be read: ")
+    assert kept("a", perf("20.0", 3)).longest_ms.is_none()
+}

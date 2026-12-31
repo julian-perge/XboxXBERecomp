@@ -1,0 +1,83 @@
+/// A failed start that compiled shaders. The game keeps them, so one more start shows what fails without that work.
+namespace core.cold
+
+@derive(Eq, Show)
+pub struct Started { pub start: str, pub has_failed: bool, pub shaders: Option<u64>, pub longest: Option<core.log.LateFrame>, pub ended_by_itself: bool }
+
+pub fn Started.of(start: core.record.Start, log: Option<Vec<core.log.Line>>, has_failed: bool) -> Started {
+    let ended_by_itself = match start.stopped { .Some(.Crashed(_)) | .Some(.Gone(_)) => true, _ => false }
+    let .Some(lines) = log else { return Started { start: start.name.clone(), has_failed, shaders: .None, longest: .None, ended_by_itself } }
+    let longest: Option<core.log.LateFrame> = .None
+    for one in core.log.late_frames(lines) {
+        let is_shorter = longest is .Some(most) && one.ms <= most.ms
+        if !is_shorter { longest = .Some(one) }
+    }
+    Started { start: start.name.clone(), has_failed, shaders: core.frames.shaders(lines), longest, ended_by_itself }
+}
+
+/// A game that crashed or left needs no second start: its shaders did not end it.
+priv fn Started.is_cold(s: Started) -> bool { s.has_failed && !s.ended_by_itself && (s.shaders ?? 0) > 0 }
+
+pub fn cold(starts: Vec<Started>) -> Vec<Started> { [one.clone() for one in starts if one.is_cold()] }
+
+pub fn failed(starts: Vec<Started>) -> Vec<Started> { [one.clone() for one in starts if one.has_failed] }
+
+/// These starts in another run of the same mode.
+pub fn same(starts: Vec<Started>, wanted: Vec<Started>) -> Vec<Started> {
+    let names = [one.start.clone() for one in wanted]
+    [one.clone() for one in starts if names.contains(one.start)]
+}
+
+/// The shaders of these starts in words. Nothing, when no log counts them.
+pub fn told(starts: Vec<Started>) -> Option<str> {
+    let counted: Vec<Started> = [one.clone() for one in starts if one.shaders.is_some()]
+    if counted.is_empty() { return .None }
+    let made: Vec<str> = []
+    for one in counted {
+        let shaders = one.shaders ?? 0
+        if shaders == 0 { continue }
+        made.push("${if one.start == values.FIRST_START { "" } else { "${one.start}: " }}$shaders shaders compiled")
+    }
+    .Some(if made.is_empty() { "no shader compiled" } else { std.text.join(made, ", ") })
+}
+
+/// One line of the file that keeps each cold failure of this computer.
+@derive(Eq, Show, std.Json)
+pub struct Kept {
+    pub date: str
+    pub game: str
+    pub mode: str
+    pub start: str
+    pub commit: str
+    pub shaders: u64
+    pub frame: Option<u64>
+    pub longest_ms: Option<f64>
+    pub folder: str
+}
+
+pub fn Kept.of(s: Started, record: core.record.Record, date: str, folder: str) -> Kept {
+    Kept {
+        date: date.clone(), game: record.game.clone(), mode: record.mode.name(), start: s.start.clone(), commit: if record.made is .Some(made) { made.commit.clone() } else { "" }, shaders: s.shaders ?? 0
+        frame: if s.longest is .Some(one) { .Some(one.number) } else { .None }, longest_ms: if s.longest is .Some(one) { .Some(one.ms) } else { .None }, folder: folder.clone()
+    }
+}
+
+pub fn read(text: str, file: str) -> Vec<Kept> fails { core.Problem } {
+    let out: Vec<Kept> = []
+    for line in text.lines() {
+        if line.trim().is_empty() { continue }
+        out.push(std.json.decode<Kept>(line) catch { e => fail core.Problem { why: "$file cannot be read: $e" } })
+    }
+    out
+}
+
+priv fn milliseconds(k: Kept) -> str { if k.longest_ms is .Some(ms) { "${std.text.fmt_f64_fixed(ms, 1)} ms" } else { "no late frame" } }
+
+/// Compares with the last cold failure of the same start, so a frame that grows is seen.
+pub fn Kept.beside(k: Kept, before: Vec<Kept>) -> str {
+    let last: Option<Kept> = .None
+    for one in before { if one.game == k.game && one.mode == k.mode && one.start == k.start { last = .Some(one.clone()) } }
+    let now = "cold failure of the start ${k.start}: ${k.shaders} shaders compiled, longest frame ${milliseconds(k)}"
+    let .Some(one) = last else { return "$now. No earlier one is kept" }
+    "$now. The one before it, of ${one.date}: ${one.shaders} shaders, ${milliseconds(one)}"
+}

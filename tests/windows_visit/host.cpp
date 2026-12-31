@@ -306,6 +306,10 @@ void Frames() {
 
 void Seconds() {
     const fs::path folder = std::getenv("XBE_CAPTURE_DIR");
+    const fs::path compiled = "shadercache/made-up";
+    const int shaders = Has("starts-cold") && !fs::exists(compiled) ? 11 : 0;
+    if (shaders) std::ofstream(compiled) << "a shader";
+    if (shaders) Log("perf: late frame 2035: guest 1095.0 ms, present 1.7 ms");
     std::string shown = "off and off";
     bool is_capped = true;
     for (;;) {
@@ -320,7 +324,7 @@ void Seconds() {
         shown = now;
         Log("perf: 60.0 fps 16.66 ms/frame | host 3.25 (draw 2.42: assemble 0.14 bind 0.35 [check 0.08, upload 0.00] compile 0.00; clear 0.00 copy 0.00 sync 0.00 present 0.83 [swap 0.02 wait 0.00]) other 13.41");
         Log("perf: title thread per frame: recording 1.81 ms (state 1.57), waiting 0.00 ms (0.0 waits: read-back 0.00 resource 0.00 fence 0.00 flush 0.00 copy 0.00, next frame 0.00) | read-backs waited for: 0.0 lock, 0.0 NOOVERWRITE");
-        Log("perf: per frame " + std::to_string(kDraws) + " draws (" + std::to_string(kDraws) + " raw) 105k verts 13.5 MB upload 0.0 overflow | 0 shaders 0 psos this second, 0 stand-in draws 0 waits");
+        Log("perf: per frame " + std::to_string(kDraws) + " draws (" + std::to_string(kDraws) + " raw) 105k verts 13.5 MB upload 0.0 overflow | " + std::to_string(shaders) + " shaders 0 psos this second, 0 stand-in draws 0 waits");
     }
 }
 

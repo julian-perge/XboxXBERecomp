@@ -87,6 +87,24 @@ priv fn a_measurement(place: live.place.Place, mut c: live.checks.Checks) needs 
     c.that(without_a_label.exit == 2 && without_a_label.stderr.contains("the run has no --label"), "perf without a label ended with ${without_a_label.exit}: ${without_a_label.stderr}")
 }
 
+const WORDS_OF_A_SHORT_MEASUREMENT: Vec<str> = ["perf", "--renderer", "d3d12", "--label", "pin", "--settle", "1", "--seconds", "2"]
+const COLD_FAILURES: str = "recomp/cold-failures.jsonl"
+
+/// The game keeps what it compiled, so the second start is warm. A whole run after it needs no second start.
+priv fn a_cold_start(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "cold")?
+    let cold = scene.check(place, WORDS_OF_A_SHORT_MEASUREMENT, "starts-cold")?
+    let lines = cold.stdout.trim().lines()
+    let last = lines[lines.len() - 1].clone()
+    c.that(cold.exit == 1 && last.starts_with("VERDICT fail: ") && last.contains(" shaders compiled; the second start, after this cold failure: VERDICT pass: ") && last.ends_with(", no shader compiled)"), "a cold start ended with ${cold.exit} and `$last`: ${cold.stderr}")
+    fails_in(mut c, cold, "perf.no_shader_built", " shaders or pipelines in the measured seconds")
+    let kept = core.cold.read(host.files.read_text("${scene.folder}/$COLD_FAILURES")?, COLD_FAILURES)?
+    c.that(kept.len() == 1 && kept[0].longest_ms == .Some(1096.7) && kept[0].shaders > 0, "the longest frame of the cold start is not kept")
+    c.that(host.files.is_file("${scene.evidence("perf")}/second-start/${core.record.FILE}")?, "the second start has no record of its own")
+    let warm = scene.check(place, WORDS_OF_A_SHORT_MEASUREMENT, "starts-cold")?
+    c.that(warm.exit == 0 && !warm.stdout.contains("second start"), "a warm start after it ended with ${warm.exit}: ${others(warm)}")
+}
+
 priv fn the_turns(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let scene = Scene.of(place, "ab")?
     passes(mut c, scene.check(place, ["ab", "--renderer", "vulkan", "--label", "pin", "--then-uncapped", "pin-free", "--seconds", "1", "--windows", "1"], "")?, "ab", 10)
@@ -97,13 +115,15 @@ priv fn the_turns(place: live.place.Place, mut c: live.checks.Checks) needs { st
 
 priv fn the_first_start(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let scene = Scene.of(place, "firststart")?
-    passes(mut c, scene.check(place, ["firststart"], "")?, "firststart", 9)
+    passes(mut c, scene.check(place, ["firststart"], "")?, "firststart", 10)
+    c.equal("the starts of firststart", std.text.join([start.name.clone() for start in scene.record("firststart")?.starts], ", "), "first, again, program, header, both, new time, no compiler")
 }
 
 pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     if c.starts("the household") { the_household(place, mut c)? }
     if c.starts("a household with faults") { a_household_with_faults(place, mut c)? }
     if c.starts("a measurement") { a_measurement(place, mut c)? }
+    if c.starts("a cold start") { a_cold_start(place, mut c)? }
     if c.starts("the turns") { the_turns(place, mut c)? }
     if c.starts("the first start") { the_first_start(place, mut c)? }
 }

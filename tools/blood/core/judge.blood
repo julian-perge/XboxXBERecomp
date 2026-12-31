@@ -1,6 +1,6 @@
 namespace core.judge
 
-pub struct Judged { pub report: core.Report, pub told: Vec<str> }
+pub struct Judged { pub report: core.Report, pub told: Vec<str>, pub starts: Vec<core.cold.Started> }
 
 pub struct Input {
     pub game: values.Game
@@ -28,15 +28,24 @@ pub fn record(game: values.Game, record: core.record.Record) -> Judged needs { c
             seen.push(Seen { name: name.clone(), has_start: found.is_ok() || record.mode is .Build, input: Input { game: game.clone(), check: check.clone(), run: run.clone(), record: record.clone(), start, log } })
         }
     }
-    let lines = [core.Line { criterion: row.id.clone(), verdict: in_each_start(row, seen) } for row in check.rows]
+    let lines: Vec<core.Line> = []
+    let failing: Set<str> = Set.new()
+    for row in check.rows {
+        let in_starts = in_each_start(row, seen)
+        for (start, verdict) in in_starts { if verdict is .Fail(_) { failing.insert(start.clone()) } }
+        lines.push(core.Line { criterion: row.id.clone(), verdict: together([verdict.clone() for (_, verdict) in in_starts]) })
+    }
     let told: Vec<str> = []
+    let starts = [core.cold.Started.of(one.input.start, one.input.log, failing.contains(one.name)) for one in seen]
     for one in seen {
         let mine: Vec<values.Judge> = []
         for row in check.rows { mine.append_move(row.leaves_in(one.name)) }
         told.append_move(speed_told(check, mine, one))
         told.append_move(frames_told(mine, one))
     }
-    Judged { report: core.Report.of(game.program, core.criteria.of(check), lines), told }
+    let report = core.Report.of(game.program, core.criteria.of(check), lines)
+    if core.cold.told(core.cold.failed(starts)) is .Some(shaders) { report = report.with_share(shaders) }
+    Judged { report, told, starts }
 }
 
 priv fn lines_of(file: str) -> Vec<core.log.Line> needs { core.evidence.Evidence } fails { core.evidence.Absent } { core.log.lines(core.evidence.Evidence.text(file)?) }
@@ -101,14 +110,14 @@ priv fn together(all: Vec<core.Verdict>) -> core.Verdict {
     core.Verdict.passed(count).saw(std.text.join([one.text() for one in all], "; "))
 }
 
-priv fn in_each_start(row: values.Row, seen: Vec<Seen>) -> core.Verdict needs { core.evidence.Evidence } {
-    let all: Vec<core.Verdict> = []
+priv fn in_each_start(row: values.Row, seen: Vec<Seen>) -> Vec<(str, core.Verdict)> needs { core.evidence.Evidence } {
+    let all: Vec<(str, core.Verdict)> = []
     for one in seen {
         if !row.starts.contains(one.name) { continue }
         let verdict = in_start(row, one)
-        all.push(if row.starts.len() == 1 { verdict } else { verdict.of_start(one.name) })
+        all.push((one.name.clone(), if row.starts.len() == 1 { verdict } else { verdict.of_start(one.name) }))
     }
-    together(all)
+    all
 }
 
 priv fn core.Verdict.of_start(v: core.Verdict, name: str) -> core.Verdict {

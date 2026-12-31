@@ -21,17 +21,25 @@ pub fn modes_of(game: values.Game) -> Vec<values.Mode> fails { cli.Usage } {
     modes
 }
 
-pub fn judge(game: values.Game, modes: Vec<values.Mode>, ended: Vec<Ended>, walks: u64) -> core.Report {
+/// `after_a_cold_failure` counts the walks of second starts, which only a mode that failed can have.
+@derive(Copy)
+pub struct Walks { pub counted: u64, pub after_a_cold_failure: u64 = 0 }
+
+priv fn judge_walks(walks: Walks, limit: values.Limit, has_a_failed_mode: bool) -> core.Verdict {
+    if walks.after_a_cold_failure > 0 && !has_a_failed_mode { return .Fail("${walks.after_a_cold_failure} walks are of a second start after a cold failure, and no mode failed") }
+    let counted = core.measured.one(walks.counted.to_f64(), .Count("walks in this round"), [limit.clone()])
+    let more = if walks.after_a_cold_failure == 0 { "" } else { ", and ${walks.after_a_cold_failure} of a second start after a cold failure" }
+    if counted.holds() { core.Verdict.passed(1).saw("${counted.text}$more") } else { .Fail("${counted.text}$more") }
+}
+
+pub fn judge(game: values.Game, modes: Vec<values.Mode>, ended: Vec<Ended>, walks: Walks) -> core.Report {
     let wrong: Vec<str> = []
     for mode in modes {
         let exits = [one.exit for one in ended if one.mode == mode]
         if exits.len() != 1 { wrong.push("${mode.name()} ran ${exits.len()} times, not once") } else if exits[0] != 0 { wrong.push("${mode.name()} ended with ${exits[0]}") }
     }
     let limit = game.walks_per_round.on(.here())
-    let count: core.Verdict = if limit is .Some(limit) {
-        let counted = core.measured.one(walks.to_f64(), .Count("walks in this round"), [limit.clone()])
-        counted.or(counted.text)
-    } else { .NotRun(NO_LIMIT_FOR_WALKS) }
+    let count: core.Verdict = if limit is .Some(limit) { judge_walks(walks, limit, [one.exit == 1 for one in ended].contains(true)) } else { .NotRun(NO_LIMIT_FOR_WALKS) }
     core.Report.of(game.program, [
         core.Criterion { id: "all.modes" },
         core.Criterion { id: "all.walks", may_skip: if limit.is_none() { .Some(NO_LIMIT_FOR_WALKS) } else { .None } },
@@ -94,7 +102,8 @@ priv fn in_turn(game: values.Game, checkout: str, modes: Vec<values.Mode>, optio
         ended.push(Ended { mode, exit: run_mode(words, env, mut signals)? })
         recomp.say("")?
     }
-    judge(game, modes, ended, host.walker.Round.of(.None, walks).walks()?.len())
+    let round = host.walker.Round.of(.None, walks)
+    judge(game, modes, ended, Walks { counted: round.walks()?.len(), after_a_cold_failure: round.walks_after_a_cold_failure()?.len() })
 }
 
 pub fn run(options: recomp.check_mode.Options) -> core.Report needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, core.Problem, core.run.Interrupted } {
