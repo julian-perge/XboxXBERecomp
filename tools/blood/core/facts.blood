@@ -14,25 +14,53 @@ pub fn text_of(fact: values.Fact) -> str {
 @derive(Copy)
 priv struct Spot { start: u64, end: u64 }
 
-priv fn spots(place: values.Place, content: str) -> Vec<Spot> {
+priv struct Active { content: str, inactive: Vec<core.inactive.Range> }
+
+priv fn Active.of(file: str, content: str) -> Active fails { core.Problem } {
+    Active { content: content.clone(), inactive: core.inactive.ranges(file, content)? }
+}
+
+priv fn Active.has(a: Active, start: u64, end: u64) -> bool {
+    for range in a.inactive { if range.start < end && range.end > start { return false } }
+    true
+}
+
+priv fn spots(place: values.Place, a: Active) -> Vec<Spot> {
     let out: Vec<Spot> = []
     let from_byte: u64 = 0
     loop {
-        let at = content.find_from(place.before, from_byte) catch { NotFound { .. } => return out }
+        let at = a.content.find_from(place.before, from_byte) catch { NotFound { .. } => return out }
         let start = at + place.before.len()
-        let end = content.find_from(place.after, start) catch { NotFound { .. } => return out }
-        let value = content[start..end].clone()
-        if !value.contains("\n") { out.push(Spot { start, end }) }
+        let end = a.content.find_from(place.after, start) catch { NotFound { .. } => return out }
+        let value = a.content[start..end].clone()
+        if !value.contains("\n") && a.has(at, end) { out.push(Spot { start, end }) }
         from_byte = start
     }
 }
 
-pub fn check(places: Vec<values.Place>, content: str) -> core.rules.Found {
+const SET_AT_TOP_LEVEL: str = r#"(?m)^(?:set "|set |export |readonly |local |declare )?([A-Z_][A-Z0-9_]*)[ \t]*=(?:[^=]|$)"#
+
+priv fn times_set(place: values.Place, a: Active) -> Option<(str, u64)> fails { core.Problem } {
+    let setter = core.rules.matcher(SET_AT_TOP_LEVEL)?
+    let .Some(own) = setter.captures(place.before) else { return .None }
+    let name = own.text(place.before, 1) ?? ""
+    let count: u64 = 0
+    for found in setter.captures_all(a.content) {
+        let (start, end) = found.group(1) ?? (0, 0)
+        if a.content[start..end] == name && a.has(start, end) { count += 1 }
+    }
+    .Some((name, count))
+}
+
+pub fn check(file: str, places: Vec<values.Place>, content: str) -> core.rules.Found fails { core.Problem } {
+    let active = Active.of(file, content)?
     let wrong: Vec<str> = []
     let count: u64 = 0
     for place in places {
-        let found = spots(place, content)
+        let found = spots(place, active)
         if found.is_empty() { wrong.push("it has no `${place.before}...${place.after}`") }
+        else if found.len() != place.times { wrong.push("`${place.before}...${place.after}` stands ${found.len()} times, and tools/game says ${place.times}") }
+        else if times_set(place, active)? is .Some((name, times)) && times > place.times { wrong.push("it sets $name $times times, and tools/game says ${place.times}") }
         for spot in found {
             count += 1
             let written = content[spot.start..spot.end].clone()
@@ -42,10 +70,11 @@ pub fn check(places: Vec<values.Place>, content: str) -> core.rules.Found {
     core.rules.Found { wrong, count }
 }
 
-pub fn written(places: Vec<values.Place>, content: str) -> str {
+pub fn written(file: str, places: Vec<values.Place>, content: str) -> str fails { core.Problem } {
     let out = content.clone()
     for place in places {
-        let found = spots(place, out)
+        let found = spots(place, Active.of(file, out)?)
+        if found.len() != place.times { continue }
         for i in 0..found.len() {
             let spot = found[found.len() - 1 - i]
             if agrees(place.fact, out[spot.start..spot.end]) { continue }

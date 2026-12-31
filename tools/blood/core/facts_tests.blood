@@ -5,45 +5,94 @@ const RECOMP_JSON: str = "{\n  \"sha1\": \"$SHA1\"\n}\n"
 
 priv fn sha1_in_json() -> values.Place { values.Place { file: ".recomp.json", before: "\"sha1\": \"", fact: .Text(SHA1), after: "\"" } }
 
+priv fn text(file: str, before: str, value: str, after: str) -> values.Place { values.Place { file: file.clone(), before: before.clone(), fact: .Text(value.clone()), after: after.clone() } }
+
+priv fn found(place: values.Place, content: str) -> core.rules.Found fails { core.Problem } { check(place.file, [place.clone()], content)? }
+
+priv fn wrong(place: values.Place, content: str) -> Vec<str> fails { core.Problem } { found(place, content)?.wrong }
+
+priv fn after_writing(place: values.Place, content: str) -> str fails { core.Problem } { written(place.file, [place.clone()], content)? }
+
 test "a place that says the value passes, and one changed digit fails and is shown" {
-    assert check([sha1_in_json()], RECOMP_JSON) == core.rules.Found { wrong: [], count: 1 }
-    let other = check([sha1_in_json()], RECOMP_JSON.replace("a9993e", "a9993f"))
-    assert other.wrong == ["`\"sha1\": \"a9993f364706816aba3e25717850c26c9cd0d89d\"`, and tools/game says `$SHA1`"]
+    assert found(sha1_in_json(), RECOMP_JSON)? == core.rules.Found { wrong: [], count: 1 }
+    assert wrong(sha1_in_json(), RECOMP_JSON.replace("a9993e", "a9993f"))? == ["`\"sha1\": \"a9993f364706816aba3e25717850c26c9cd0d89d\"`, and tools/game says `$SHA1`"]
 }
 
 /// bustinout-recomp before its pull request 147: game_info.cpp did not name the second XBE at all.
 test "a file without the place fails" {
-    let releases = values.Place { file: "src/common/game_info.cpp", before: ".releases = {{\"default.xbe\", \"", fact: .Text(SHA1), after: "\"" }
-    assert check([releases], "    .picture_height = 448,\n").wrong.len() == 1
+    assert wrong(text("src/common/game_info.cpp", ".releases = {{\"default.xbe\", \"", SHA1, "\""), "    .picture_height = 448,\n")?.len() == 1
 }
 
-test "every spot of a place counts" {
-    let place = values.Place { file: "a.md", before: "SHA-1 `", fact: .Text("one"), after: "`" }
-    assert check([place.clone()], "SHA-1 `one`, SHA-1 `one`").count == 2
-    assert check([place], "SHA-1 `one`, SHA-1 `two`").wrong.len() == 1
+test "a right value in a comment is no place, in each kind of file that a game names" {
+    let cases: Vec<(str, str, str, str, str)> = [
+        ("tools/check_linux.sh", "WANT_SHA1=\"$${A:-", "}\"", "# WANT_SHA1=\"$${A:-one}\"\n", "WANT_SHA1=$${A:-two}\n"),
+        ("build.bat", "set \"GAME_EXE=", "\"", "rem set \"GAME_EXE=one\"\n", "set GAME_EXE=two\n"),
+        ("CMakeLists.txt", "add_xbe_image(", " ", "# add_xbe_image(one a)\n", "add_xbe_image(\n    two a)\n"),
+        ("src/common/game_info.cpp", ".name = L\"", "\"", "// .name = L\"one\"\n", ".name = LR\"(two)\"\n"),
+        ("config/game.toml", "library = \"", ".dll\"", "# library = \"one.dll\"\n", "library = 'two.dll'\n"),
+        ("tools/release/release.py", "\nEXE = \"", "\"", "# a\n\"\"\"\nEXE = \"one\"\n\"\"\"\n", "EXE = 'two'\n"),
+        ("docs/status.md", "sha1 `", "`", "<!-- sha1 `one` -->\n", "sha1 two\n"),
+    ]
+    for (file, before, after, comment, active) in cases {
+        let place = text(file, before, "one", after)
+        assert wrong(place, "$comment$active")? == ["it has no `$before...$after`"]
+        assert wrong(place, "$active$comment")? == ["it has no `$before...$after`"]
+    }
+}
+
+test "a comment with another value is no failure, and the active value counts" {
+    let place = text("build.sh", "GAME_EXE=\"", "one", "\"")
+    assert found(place, "# GAME_EXE=\"two\"\nGAME_EXE=\"one\"  # GAME_EXE=\"three\"\n")? == core.rules.Found { wrong: [], count: 1 }
+    assert after_writing(place, "# GAME_EXE=\"two\"\nGAME_EXE=\"three\"\n")? == "# GAME_EXE=\"two\"\nGAME_EXE=\"one\"\n"
+}
+
+test "a text that stands more often or less often than the place says is a failure, also with the right value" {
+    let place = text("a.md", "SHA-1 `", "one", "`")
+    assert wrong(place, "SHA-1 `one`, SHA-1 `one`")? == ["`SHA-1 `...`` stands 2 times, and tools/game says 1"]
+    let twice = values.Place { times: 2, ..place }
+    assert found(twice, "SHA-1 `one`, SHA-1 `one`")? == core.rules.Found { wrong: [], count: 2 }
+    assert wrong(twice, "SHA-1 `one`, SHA-1 `two`")? == ["`SHA-1 `two``, and tools/game says `one`"]
+    assert wrong(twice, "SHA-1 `one`")? == ["`SHA-1 `...`` stands 1 times, and tools/game says 2"]
+}
+
+test "a name that the top level sets once more in another way is a failure" {
+    for more in ["WANT_SHA1=two\n", "export WANT_SHA1='two'\n", "WANT_SHA1=\n"] {
+        let place = text("a.sh", "WANT_SHA1=\"", "one", "\"")
+        assert wrong(place, "WANT_SHA1=\"one\"\n$more")? == ["it sets WANT_SHA1 2 times, and tools/game says 1"]
+        assert wrong(place, "${more}WANT_SHA1=\"one\"\n")? == ["it sets WANT_SHA1 2 times, and tools/game says 1"]
+    }
+    assert wrong(text("a.bat", "set \"GAME_EXE=", "one", "\""), "set \"GAME_EXE=one\"\nset GAME_EXE=two\n")? == ["it sets GAME_EXE 2 times, and tools/game says 1"]
+    assert wrong(text("a.py", "\nEXE = \"", "one", "\""), "\nEXE = \"one\"\nEXE = 'two'\n")? == ["it sets EXE 2 times, and tools/game says 1"]
+}
+
+test "a condition may set a name once more, and reading, comparing or setting one that ends like it is no second value" {
+    let place = text("a.sh", "\nBIN=\"", "one", "\"")
+    assert wrong(place, "\nBIN=\"one\"\nif [ -n \"$$1\" ]; then\n    BIN=\"$$1\"\nfi\nXBIN=b\n# BIN=c\n[[ $$BIN == a ]]\n")?.is_empty()
+    assert wrong(text("a.py", "\nEXE = \"", "one", "\""), "\nEXE = \"one\"\nif EXE == 'two':\n")?.is_empty()
 }
 
 test "a value never spans two lines, so two lines with one start are told apart by their ends" {
     let start = "- SHA-1 `"
-    let (first, second) = (values.Place { file: "a.md", before: start.clone(), fact: .Text("one"), after: "`: retail" }, values.Place { file: "a.md", before: start, fact: .Text("two"), after: "`: patched" })
-    assert check([first, second], "- SHA-1 `one`: retail\n- SHA-1 `two`: patched\n") == core.rules.Found { wrong: [], count: 2 }
+    let places: Vec<values.Place> = [text("a.md", start, "one", "`: retail"), text("a.md", start, "two", "`: patched")]
+    assert check("a.md", places, "- SHA-1 `one`: retail\n- SHA-1 `two`: patched\n")? == core.rules.Found { wrong: [], count: 2 }
 }
 
 test "a number may be written in another way, and not with another value" {
     let place = values.Place { file: "a.py", before: "MAX = ", fact: .Number(16000000.0), after: "\n" }
-    assert check([place.clone()], "MAX = 16_000_000\n").wrong.is_empty()
-    assert check([place.clone()], "MAX = 16000000.0\n").wrong.is_empty()
-    assert check([place.clone()], "MAX = 16000001\n").wrong.len() == 1
-    assert check([place], "MAX = many\n").wrong.len() == 1
+    assert wrong(place, "MAX = 16_000_000\n")?.is_empty()
+    assert wrong(place, "MAX = 16000000.0\n")?.is_empty()
+    assert wrong(place, "MAX = 16000001\n")?.len() == 1
+    assert wrong(place, "MAX = many\n")?.len() == 1
 }
 
 test "writing puts the value into each spot and changes nothing else" {
-    let wrong = RECOMP_JSON.replace(SHA1, "no hash")
-    assert written([sha1_in_json()], "$wrong$wrong") == "$RECOMP_JSON$RECOMP_JSON"
-    assert written([sha1_in_json()], RECOMP_JSON) == RECOMP_JSON
+    let other = RECOMP_JSON.replace(SHA1, "no hash")
+    assert after_writing(values.Place { times: 2, ..sha1_in_json() }, "$other$other")? == "$RECOMP_JSON$RECOMP_JSON"
+    assert after_writing(sha1_in_json(), "$other$other")? == "$other$other"
+    assert after_writing(sha1_in_json(), RECOMP_JSON)? == RECOMP_JSON
     let number = values.Place { file: "a.py", before: "LIT = ", fact: .Number(0.5), after: "  #" }
-    assert written([number.clone()], "LIT = 0.50  # share") == "LIT = 0.50  # share"
-    assert written([number], "LIT = 0.40  # share") == "LIT = 0.5  # share"
+    assert after_writing(number, "LIT = 0.50  # share")? == "LIT = 0.50  # share"
+    assert after_writing(number, "LIT = 0.40  # share")? == "LIT = 0.5  # share"
 }
 
 test "the hashes come from the XBE itself" {

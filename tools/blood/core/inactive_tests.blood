@@ -1,0 +1,52 @@
+namespace core.inactive
+
+priv fn active(file: str, content: str) -> str fails { core.Problem } {
+    let bytes = std.bytes.of_str(content)
+    for range in ranges(file, content)? { for at in range.start..range.end { if bytes[at] != '\n' { bytes[at] = '.' } } }
+    std.text.from_utf8_lossy(bytes)
+}
+
+test "a shell comment, and what stands in a text for another program, are not active" {
+    assert active("a.sh", "#A=1\nA=2 # A=3\nB=\"$${#A} #\"\nC=a#b\n")? == "....\nA=2 .....\nB=\"$${#A} #\"\nC=a#b\n"
+    assert active("a.sh", "cat <<'EOF'\nA=1\nEOF\nA=2\n")?.ends_with("\n...\n...\nA=2\n")
+    assert active("a.sh", "python3 -c '\nA=1\n'\nA=2\n")?.ends_with("\n...\n.\nA=2\n")
+}
+
+test "a Python comment and a docstring are not active" {
+    assert active("a.py", "A = 1  # A = 2\n# A = 3\nB = \"# no comment\"\n")? == "A = 1  .......\n.......\nB = \"# no comment\"\n"
+    assert active("a.py", "def f():\n    \"\"\"One.\n    A = 1\n    \"\"\"\n    A = 2\n")?.ends_with("\n.........\n.......\n    A = 2\n")
+}
+
+test "both comments of C++, one of them over two lines and one that a backslash carries on, are not active" {
+    assert active("a.cpp", "a; // b\nc; /* d\ne */ f;\ng = \"// no\";\n")? == "a; ....\nc; ....\n.... f;\ng = \"// no\";\n"
+    assert active("a.h", "// a \\\nb;\nc;\n")? == "......\n..\nc;\n"
+}
+
+test "a TOML comment is not active, and a hash in a text is none" {
+    assert active("a.toml", "# a = 1\na = \"#2\" # 3\n")? == ".......\na = \"#2\" ...\n"
+}
+
+test "JSON has no comments" {
+    assert active("a.json", "{\"a\": \"# // b\"}\n")? == "{\"a\": \"# // b\"}\n"
+}
+
+test "a remark of a batch file is not active, in every way to write one" {
+    for remark in ["rem set A=1", "REM set A=1", "@rem set A=1", "  Rem\tset A=1", ":: set A=1", "::set A=1", ":label set A=1", "(rem set A=1", "rem"] {
+        assert active("a.bat", "$remark\nset A=2\n")? == "${".".repeat(remark.len())}\nset A=2\n"
+    }
+    assert active("a.bat", "set A=2& rem A=1\nset A=remote\nremove.exe\n")? == "set A=2&........\nset A=remote\nremove.exe\n"
+}
+
+test "both comments of CMake, and a text over two lines, are not active" {
+    assert active("CMakeLists.txt", "a(b) # c\n#[[ d\ne ]] f(g)\n#[=[ h ]] i ]=] j(k)\n")? == "a(b) ...\n.....\n.... f(g)\n............... j(k)\n"
+    assert active("cmake/a.cmake", "a(\"# b\\\"#\")\nc(\"d\ne\")\nf([[g\nh]])\n")? == "a(\"# b\\\"#\")\nc(..\n..)\nf(...\n...)\n"
+}
+
+test "an HTML comment in Markdown is not active, also when nothing closes it" {
+    assert active("a.md", "# a\nb <!-- c\nd --> e\n<!--> f\n<!-- g\nh")? == "# a\nb ......\n..... e\n..... f\n......\n."
+}
+
+test "a file of another kind is refused" {
+    let refused = try ranges("a.ini", "; a\n")
+    assert refused == .Err(core.Problem { why: "a.ini: nobody says what a comment is in this kind of file" })
+}
