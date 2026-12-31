@@ -1,0 +1,162 @@
+namespace core.x86
+
+pub const CF: u32 = 0x1
+pub const PF: u32 = 0x4
+pub const ZF: u32 = 0x40
+pub const SF: u32 = 0x80
+pub const DF: u32 = 0x400
+pub const OF: u32 = 0x800
+pub const ARITHMETIC: u32 = 0x8C5
+
+@derive(Eq, Show)
+pub enum Operand {
+    Register { name: str, bits: u32 }
+    Memory { bits: u32 }
+    Immediate { value: i64 }
+    Other
+}
+
+@derive(Eq, Show)
+pub struct Insn {
+    pub address: u32
+    pub size: u32
+    pub mnemonic: str
+    pub text: str = ""
+    pub operands: Vec<Operand> = []
+    pub sse1: bool = false
+    pub sse2: bool = false
+    pub mmx: bool = false
+    pub defines: u32 = 0
+    pub undefines: u32 = 0
+}
+
+const SHIFTS: Vec<str> = ["shl", "sal", "shr", "sar"]
+const ROTATES: Vec<str> = ["rol", "ror", "rcl", "rcr"]
+const DOUBLE_SHIFTS: Vec<str> = ["shld", "shrd"]
+const BIT_TESTS: Vec<str> = ["bt", "bts", "btr", "btc"]
+const X87_EFLAGS_COMPARES: Vec<str> = ["fcomi", "fcomip", "fucomi", "fucomip", "fcompi", "fucompi"]
+const CONDITION_KEEPERS: Vec<str> = ["fnstsw", "fnop", "wait", "fcomi", "fcomip", "fucomi", "fucomip", "fcompi", "fucompi"]
+const COPIES_OF_UNCOMPARED_STATE: Vec<str> = ["fnstsw", "pushfd", "lahf"]
+const FLOAT_CONVERSIONS_OF_MMX: Vec<str> = ["cvtpi2ps", "cvtps2pi", "cvttps2pi"]
+
+priv fn Insn.name(insn: Insn) -> str {
+    let words = insn.mnemonic.split(" ")
+    words[words.len() - 1].clone()
+}
+
+pub fn Insn.form(insn: Insn) -> str {
+    let parts: Vec<str> = []
+    for op in insn.operands {
+        match op {
+            .Register { name, bits } => parts.push(if name.starts_with("st") { "st" } else if name.starts_with("xmm") { "xmm" } else if name.starts_with("mm") { "mm" } else { "r$bits" }),
+            .Memory(bits) => parts.push("m$bits"),
+            .Immediate(_) => parts.push("imm"),
+            .Other => {}
+        }
+    }
+    if parts.is_empty() { insn.mnemonic.clone() } else { "${insn.mnemonic} ${std.text.join(parts, ",")}" }
+}
+
+pub fn Insn.is_x87(insn: Insn) -> bool { insn.mnemonic.starts_with("f") || insn.mnemonic == "wait" }
+
+priv fn Insn.has_register(insn: Insn, start: str) -> bool {
+    for op in insn.operands { if op is .Register { name, .. } && name.starts_with(start) { return true } }
+    false
+}
+
+pub fn Insn.touches_mmx(insn: Insn) -> bool {
+    insn.mmx || FLOAT_CONVERSIONS_OF_MMX.contains(insn.mnemonic) || insn.has_register("mm")
+}
+
+priv fn Insn.touches_vector(insn: Insn) -> bool { insn.sse1 || insn.sse2 || insn.mmx || insn.has_register("mm") || insn.has_register("xmm") }
+
+pub fn Insn.copies_uncompared_state(insn: Insn) -> bool { COPIES_OF_UNCOMPARED_STATE.contains(insn.mnemonic) }
+
+pub fn Insn.divides(insn: Insn) -> bool { insn.mnemonic == "div" || insn.mnemonic == "idiv" }
+
+priv fn Insn.count(insn: Insn, operand: u64, ecx: u32) -> u32 {
+    if insn.operands.len() <= operand { return 1 }
+    if insn.operands[operand] is .Immediate(value) { return (value & 31).to_u32() }
+    ecx & 31
+}
+
+priv fn condition_reads(condition: str) -> u32 {
+    match condition {
+        "o" | "no" => OF,
+        "b" | "ae" | "nb" => CF,
+        "e" | "ne" => ZF,
+        "be" | "a" | "nbe" => CF | ZF,
+        "s" | "ns" => SF,
+        "p" | "np" | "u" | "nu" => PF,
+        "l" | "ge" => SF | OF,
+        "le" | "g" => ZF | SF | OF,
+        _ => 0,
+    }
+}
+
+pub fn Insn.flags_read(insn: Insn, ecx: u32) -> u32 {
+    let name = insn.name()
+    match name {
+        "adc" | "sbb" | "cmc" => return CF,
+        "rcl" | "rcr" => return if insn.count(1, ecx) == 0 { 0 } else { CF },
+        "lahf" => return CF | PF | ZF | SF,
+        "pushfd" | "pushf" => return ARITHMETIC,
+        "loope" | "loopne" => return ZF,
+        _ => {}
+    }
+    for start in ["fcmov", "cmov", "set", "j"] { if name.starts_with(start) { return condition_reads(name[start.len()..]) } }
+    0
+}
+
+@derive(Copy, Eq, Show)
+pub struct Effect { pub defines: u32 = 0, pub undefines: u32 = 0 }
+
+priv fn defines_only(flags: u32) -> Effect { Effect { defines: flags, undefines: ARITHMETIC & ~flags } }
+
+priv fn Insn.width(insn: Insn) -> u32 {
+    if insn.operands.is_empty() { return 32 }
+    match insn.operands[0] { .Register { bits, .. } => bits, .Memory(bits) => bits, _ => 32 }
+}
+
+pub fn Insn.flag_effect(insn: Insn, ecx: u32) -> Effect {
+    let name = insn.name()
+    if insn.is_x87() { return if X87_EFLAGS_COMPARES.contains(name) { Effect { defines: ARITHMETIC } } else { Effect {} } }
+    if insn.touches_vector() { return if name == "comiss" || name == "ucomiss" { Effect { defines: ARITHMETIC } } else { Effect {} } }
+    let result = CF | PF | ZF | SF
+    if SHIFTS.contains(name) {
+        let count = insn.count(1, ecx)
+        if count == 0 { return Effect {} }
+        let carry = if name != "sar" && count >= insn.width() { 0u32 } else { CF }
+        return defines_only((result & ~CF) | carry | (if count == 1 { OF } else { 0 }))
+    }
+    if ROTATES.contains(name) {
+        return match insn.count(1, ecx) { 0 => Effect {}, 1 => Effect { defines: CF | OF }, _ => Effect { defines: CF, undefines: OF } }
+    }
+    if DOUBLE_SHIFTS.contains(name) {
+        let count = insn.count(2, ecx)
+        if count == 0 { return Effect {} }
+        if count > insn.width() { return defines_only(0) }
+        return defines_only(result | (if count == 1 { OF } else { 0 }))
+    }
+    if BIT_TESTS.contains(name) { return Effect { defines: CF, undefines: OF | SF | PF } }
+    match name {
+        "bsf" | "bsr" => return defines_only(ZF),
+        "mul" | "imul" => return defines_only(CF | OF),
+        "div" | "idiv" => return defines_only(0),
+        "cmpxchg8b" => return Effect { defines: ZF },
+        _ => {}
+    }
+    let compares = name.starts_with("cmps") || name.starts_with("scas")
+    if insn.mnemonic.starts_with("rep") && compares && ecx == 0 { return Effect {} }
+    Effect { defines: insn.defines, undefines: insn.undefines & ~insn.defines }
+}
+
+pub fn Insn.condition_effect(insn: Insn) -> Option<u32> {
+    if !insn.is_x87() || CONDITION_KEEPERS.contains(insn.mnemonic) { return .None }
+    for start in ["fcom", "fucom", "ficom"] { if insn.mnemonic.starts_with(start) { return .Some(0x4500) } }
+    match insn.mnemonic {
+        "fxam" | "ftst" | "fprem" | "fprem1" => .Some(0x4500),
+        "fsin" | "fcos" | "fsincos" | "fptan" => .Some(0x0400),
+        _ => .Some(0),
+    }
+}

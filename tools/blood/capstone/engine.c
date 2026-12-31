@@ -1,0 +1,9 @@
+#include <../cs.c>
+#include <../utils.c>
+#include <../SStream.c>
+#include <../MCInst.c>
+#include <../MCInstrDesc.c>
+#include <../MCRegisterInfo.c>
+#include <../Mapping.c>
+#include <../arch/X86/X86Module.c>
+#include <../arch/X86/X86InstPrinterCommon.c>
