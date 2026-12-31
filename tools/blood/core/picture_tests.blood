@@ -30,13 +30,13 @@ priv fn why(verdict: core.Verdict) -> str { if verdict is .Fail(why) { why.clone
 priv fn first_pixels(count: u64, colour: u64 -> (u64, u64, u64)) -> image.Image { drawn(160, 120) { x, y => if y * 160 + x < count { colour(y * 160 + x) } else { BLACK } } }
 
 test "a black picture fails each rule, and each criterion of the rule" {
-    let black = drawn(640, 480) { _, _ => BLACK }
+    let black = drawn(64, 48) { _, _ => BLACK }
     for rule in the_rules() {
-        assert why(verdict(black, rule, .Whole)?).starts_with("black frame (640x480, lit 0.00, ")
+        assert why(verdict(black, rule, .Whole)?).starts_with("black frame (64x48, lit 0.00, ")
         assert why(verdict(black, rule, .Lit)?).ends_with("; lit must be at least 0.5)")
         assert why(verdict(black, rule, .Colours)?).ends_with(", 1 colours; it must be at least 1000 colours)")
     }
-    assert why(verdict(black, every_pixel(), .Luma)?) == "dark frame (640x480, lit 0.00, mean luma 0.0, 1 colours; mean luma must be at least 20)"
+    assert why(verdict(black, every_pixel(), .Luma)?) == "dark frame (64x48, lit 0.00, mean luma 0.0, 1 colours; mean luma must be at least 20)"
 }
 
 test "one lit pixel under the half fails, and the half passes" {
@@ -98,6 +98,9 @@ test "the small copy has the pixels of Pillow 13 with its default filter" {
     let sum: u64 = 0
     for i in 0..19200 { for channel in 0..3 { sum += small.pixels[4 * i + channel].to_u64() } }
     assert sum == 5427508
+}
+
+test "the look at the small copy has the numbers of Pillow 13" {
     assert look(pattern(), small_copy())? == Look { size: values.Size { width: 640, height: 480 }, lit: 15195.0 / 19200.0, luma: .None, colours: 18702 }
 }
 
@@ -109,9 +112,10 @@ test "the look at every pixel has the numbers of numpy" {
 }
 
 test "the alpha of a picture does not count" {
-    let clear = pattern()
+    let opaque = drawn(200, 150) { x, y => (x * 7, y * 5, x * y) }
+    let clear = opaque.clone()
     for i in 0..clear.pixels.len() / 4 { clear.pixels[4 * i + 3] = (i % 256).to_u8() }
-    for rule in the_rules() { assert look(clear, rule)? == look(pattern(), rule)? }
+    for rule in the_rules() { assert look(clear, rule)? == look(opaque, rule)? }
 }
 
 test "a picture without pixels, or with too few, is a problem and no verdict" {
@@ -184,28 +188,28 @@ test "a box fails when it is over a limit or on the wrong side" {
 }
 
 priv fn with_warm(scale: u64, count: u64, red: u64) -> image.Image {
-    drawn(640 * scale, 480 * scale) { x, y => {
+    drawn(80 * scale, 60 * scale) { x, y => {
         let (column, row) = (x / scale, y / scale)
-        if column >= 100 && column < 200 && row >= 100 && (row - 100) * 100 + column - 100 < count { (red, 0, 20) } else { (20, 20, 20) }
+        if column >= 10 && column < 60 && row >= 20 && (row - 20) * 50 + column - 10 < count { (red, 0, 20) } else { (20, 20, 20) }
     } }
 }
 
 test "a control is chosen when more than 8 of 100 of its pixels are warm, at each size of the picture" {
-    let control = values.Control { name: "Yes", box: box(100, 100, 100, 10) }
+    let control = values.Control { name: "Yes", box: box(80, 160, 400, 16) }
     for scale in [1u64, 2u64] {
-        assert !is_chosen(with_warm(scale, 80, 200), control) && is_chosen(with_warm(scale, 81, 200), control)
-        assert !is_chosen(with_warm(scale, 1000, 80), control) && is_chosen(with_warm(scale, 1000, 81), control)
+        assert !is_chosen(with_warm(scale, 8, 200), control) && is_chosen(with_warm(scale, 9, 200), control)
+        assert !is_chosen(with_warm(scale, 100, 80), control) && is_chosen(with_warm(scale, 100, 81), control)
     }
     assert !is_chosen(drawn(4, 4) { _, _ => (255, 0, 0) }, control)
 }
 
 priv fn with_band(lit: u64, light: u64) -> image.Image {
-    drawn(640, 480) { x, y => if y < 30 || y >= 95 || (y - 30) * 640 + x < lit { (light, light, light) } else { BLACK } }
+    drawn(160, 120) { x, y => if y < 7 || y >= 23 || (y - 7) * 160 + x < lit { (light, light, light) } else { BLACK } }
 }
 
 test "a cutscene has bars when less than 5 of 100 pixels of the band are lit" {
     let bars = values.Bars { from_line: 30, to_line: 95, lit: limit(0.05, .Below) }
-    assert has_bars(with_band(2079, 200), bars) && !has_bars(with_band(2080, 200), bars)
-    assert has_bars(with_band(41600, 24), bars) && !has_bars(with_band(41600, 25), bars)
+    assert has_bars(with_band(127, 200), bars) && !has_bars(with_band(128, 200), bars)
+    assert has_bars(with_band(2560, 24), bars) && !has_bars(with_band(2560, 25), bars)
     assert !has_bars(drawn(4, 4) { _, _ => BLACK }, bars)
 }
