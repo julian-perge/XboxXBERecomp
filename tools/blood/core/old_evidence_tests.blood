@@ -265,6 +265,14 @@ test "the clock of the game counts over the hour, and not over a message" {
     assert got.caps[1].hud is .Some(run) && run.fault == .Some("the HUD clock ran for 0.0 s, and not for 4 s") && got.caps[1].sound.is_none()
 }
 
+test "a call that ends just before the panel command belongs to the limit before it" {
+    let minute: fn(str, str, u64) -> str = { at, words, now => entry(at, "wait --until u16@0x2$words", value(now)) }
+    let text = "$STATUS${minute("11.00", "<60 --frames 1", 7)}${minute("12.00", "!=7 --frames 60", 8)}${minute("29.90", "!=8 --frames 60", 9)}${minute("30.10", "<60 --frames 1", 9)}"
+    let .Some(got) = measured("${panel_at("10.0", "60")}${panel_at("30.0", "30")}[ 40.0] b", text, speed_at([60, 30])) else { assert false; return }
+    assert got.caps[0].hud is .Some(run) && run.minutes == 1.0 && std.text.fmt_f64_fixed(run.seconds, 1) == "17.9"
+    assert got.caps[1].hud is .Some(run) && run.minutes == 0.0
+}
+
 test "a clock that went back in an old run is a fault with both values" {
     let walk_log = [
         STATUS, entry("11.00", "wait --until u16@0x2<60 --frames 1", value(19)), entry("12.00", "wait --until u16@0x2!=19 --frames 60", value(20)), entry("18.00", "wait --until u16@0x2!=20 --frames 60", value(21)),
