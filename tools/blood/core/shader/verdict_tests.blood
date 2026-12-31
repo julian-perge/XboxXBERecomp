@@ -18,11 +18,9 @@ const TWO_KNOWN: str = """
     keys = ["pixel:stage.*"]
     """
 
-priv fn pixel_case() -> Case { Case { name: "dump/made/pixel", path: PIXEL_PATH, state: State.parse("kind pixel\ncount 1\n") } }
+priv fn pixel_case() -> Case { Case.of("dump/made/pixel", PIXEL_PATH, "kind pixel\ncount 1\n") }
 
-priv fn vertex_case() -> Case {
-    Case { name: "dump/made/vertex", path: VERTEX_PATH, state: State.parse("kind vertex\nprogram 0 20001B 836086C 1000E800 0 22001B C36086C 10001801\n") }
-}
+priv fn vertex_case() -> Case { Case.of("dump/made/vertex", VERTEX_PATH, "kind vertex\nprogram 0 20001B 836086C 1000E800 0 22001B C36086C 10001801\n") }
 
 priv fn words(values: [f64]) -> str { std.text.join([std.text.fmt_hex_u64_upper(value.to_f32().to_bits().to_u64(), 8) for value in values], " ") }
 
@@ -148,6 +146,26 @@ test "a state that the host could not run fails, and one that it skips does not"
     let verdict = of_both("state $PIXEL_PATH\nskip no combiner\n${vertex([])}", TOLERANCE)?
     assert verdict.lines.contains("skipped: 1 states (no combiner)")
     assert verdict.outcome == core.Verdict.passed(1)
+}
+
+test "an answer of the other kind than its state is refused" {
+    assert why([vertex_case()], pixels(0, 1.0, 48).replace(PIXEL_PATH, VERTEX_PATH)) == "the host answered dump/made/vertex, a vertex state, with a pixel"
+    assert why_pixels(vertex([]).replace(VERTEX_PATH, PIXEL_PATH)) == "the host answered dump/made/pixel, a pixel state, with a vertex"
+    let both = "${pixels(0, 1.0, 48)}${sample_line(.Vertex, 48, vertex_reference(), vertex_reference())}"
+    assert why_pixels(both) == "the host answered dump/made/pixel, a pixel state, with a vertex"
+}
+
+test "a state that is no pixel and no vertex state has no result" {
+    let odd = Case.of("case/odd", PIXEL_PATH, "kind texture\n")
+    assert why([odd.clone()], pixels(0, 1.0, 48)) == "case/odd is of the kind texture, and not pixel or vertex"
+    assert why([odd], "state $PIXEL_PATH\nerror neither\n") == "0 new mismatches and 1 states that did not run, first case/odd: neither"
+}
+
+test "a state with a result and a skip is refused, in both orders" {
+    let wrong = sample_line(.Pixel, 0, [0.0, 0.0, 0.0, 0.0], PIXEL_REFERENCE)
+    assert why_pixels("state $PIXEL_PATH\nseed 1 2\n${wrong}skip no combiner\n") == "the host skipped dump/made/pixel after 1 results"
+    assert why_pixels("${pixels(0, 1.0, 48)}skip no combiner\n") == "the host skipped dump/made/pixel after 48 results"
+    assert why_pixels("state $PIXEL_PATH\nskip no combiner\n$wrong") == "the host gave a result for dump/made/pixel after it skipped the state"
 }
 
 test "a known mismatch passes and is counted, and an entry that no longer happens is told" {

@@ -66,15 +66,22 @@ test "the stand-in test without an option compares as tests/stand_in/run.py does
 }
 
 test "a kept answer of another seed, of another state or of another count is refused" {
-    let state = core.shader.State.parse("kind pixel\ncount 1\n")
-    let one = core.shader.Case { name: "case/one", path: "/new/one.state", state: state.clone() }
-    let other = core.shader.Case { name: "case/other", path: "/new/other.state", state: state.with("count", ["2"]) }
-    let old = core.shader.Case { path: "/old folder/one.state", ..one.clone() }
+    let one = core.shader.Case.of("case/one", "/new/one.state", "kind pixel\ncount 1\n")
+    let other = core.shader.Case.of("case/other", "/new/other.state", "kind pixel\ncount 2\n")
+    let old =core.shader.Case { path: "/old folder/one.state", ..one.clone() }
     let asked = "${std.text.join(live.shader_oracle.question([old], 1), "\n")}\n"
     assert paths_or_why(asked, [one.clone()], 1) == "/old folder/one.state"
     assert paths_or_why(asked, [one.clone()], 2) == "the kept answer 0 is of seed 1, and this run asks with 2"
     assert paths_or_why(asked, [other.clone()], 1) == "the kept answer 0 is of another state than case/other"
     assert paths_or_why(asked, [one, other], 1) == "the kept answer 0 is of 2 lines of states, and this run asks 3"
+}
+
+test "a kept answer of a state file that changed only in its spaces is refused, and one with the line ends of Windows is not" {
+    let asked = "${std.text.join(live.shader_oracle.question([core.shader.Case.of("case/one", "/old/one.state", "kind pixel\ncount 1\n")], 1), "\n")}\n"
+    for changed in ["kind pixel\ncount  1\n", "kind pixel\ncount 1 \n", "kind pixel\n\ncount 1\n", "kind pixel\ncount 1"] {
+        assert paths_or_why(asked, [core.shader.Case.of("case/one", "/new/one.state", changed)], 1) == "the kept answer 0 is of another state than case/one"
+    }
+    assert paths_or_why(asked, [core.shader.Case.of("case/one", "/new/one.state", "kind pixel\r\ncount 1\r\n")], 1) == "/old/one.state"
 }
 
 test "the headers of Vulkan are those that the game is built with" {

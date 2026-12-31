@@ -91,7 +91,7 @@ priv fn collected(given: str, dumps: str, game: str) -> live.shader_host.Told ne
 }
 
 priv fn case_of(name: str, path: str) -> core.shader.Case needs { std.sys.Fs } fails { core.Problem } {
-    core.shader.Case { name: name.clone(), path: live.place.native(path), state: core.shader.State.parse(host.files.read_text(path)?) }
+    core.shader.Case.of(name, live.place.native(path), host.files.read_text(path)?)
 }
 
 priv fn cases_below(folder: str, prefix: str, only: Option<str>) -> Vec<core.shader.Case> needs { std.sys.Fs } fails { core.Problem } {
@@ -114,7 +114,7 @@ priv fn cases(options: Options, only: Option<str>, sdk: str, dumps: str, work: s
         let path = std.path.join(folder, "${state.name}$SUFFIX")
         host.files.write(path, std.bytes.of_str(state.text))?
         let name = "fuzz/${state.name}"
-        if is_wanted(name, only) { out.push(core.shader.Case { name, path: live.place.native(path), state: core.shader.State.parse(state.text) }) }
+        if is_wanted(name, only) { out.push(core.shader.Case.of(name, live.place.native(path), state.text)) }
     }
     if out.is_empty() { fail core.Problem { why: "no state to run" } }
     out
@@ -155,7 +155,7 @@ priv struct Desk { answers: Answers, work: str, turn: u64 = 0 }
 
 pub fn question(cases: [core.shader.Case], seed: i64) -> Vec<str> {
     let out: Vec<str> = ["$seed"]
-    for case in cases { out.push("${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(case.state.text())))} ${case.path}") }
+    for case in cases { out.push("${case.sha256} ${case.path}") }
     out
 }
 
@@ -200,7 +200,7 @@ priv fn Desk.place(mut d: Desk, m: core.shader.Mismatch, case: core.shader.Case,
     for variant in m.variants(case.state, seed)? {
         let path = std.path.join(folder, "${variant.name}$SUFFIX")
         host.files.write(path, std.bytes.of_str(variant.text))?
-        cases.push(core.shader.Case { name: variant.name.clone(), path: live.place.native(path), state: core.shader.State.parse(variant.text) })
+        cases.push(core.shader.Case.of(variant.name, live.place.native(path), variant.text))
     }
     m.place(case.state, d.ask(cases, 0)?, tolerance)?
 }

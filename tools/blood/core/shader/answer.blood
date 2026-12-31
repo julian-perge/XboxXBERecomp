@@ -19,7 +19,21 @@ pub fn Kind.fields(k: Kind) -> Vec<str> {
 
 priv fn Kind.inputs(k: Kind) -> u64 { match k { .Pixel => 28, .Vertex => 64 } }
 
-pub struct Case { pub name: str, pub path: str, pub state: State }
+pub struct Case { pub name: str, pub path: str, pub state: State, pub sha256: str }
+
+/// On Windows, a file that is opened as text gives `\n` for `\r\n`: https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/fopen-wfopen
+pub fn Case.of(name: str, path: str, file: str) -> Case {
+    let text = file.replace("\r\n", "\n")
+    Case { name: name.clone(), path: path.clone(), state: State.parse(text), sha256: std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text))) }
+}
+
+priv fn Case.kind(c: Case) -> Kind fails { core.Problem } {
+    match c.state.token("kind", 0)? {
+        "pixel" => .Pixel,
+        "vertex" => .Vertex,
+        other => fail core.Problem { why: "${c.name} is of the kind $other, and not pixel or vertex" },
+    }
+}
 
 pub struct Sample { pub inputs: Vec<f64>, pub ours: Vec<f64>, pub reference: Vec<f64> }
 
@@ -30,7 +44,6 @@ pub enum Answer {
 }
 
 priv struct Reading {
-    kind: Option<Kind> = .None
     seed: str = ""
     samples: Vec<Sample> = []
     skipped: Option<str> = .None
@@ -55,7 +68,8 @@ priv fn sample(rest: str, kind: Kind, at: u64, name: str) -> Sample fails { core
 priv fn Reading.answer(r: Reading, case: Case) -> Option<Answer> fails { core.Problem } {
     if r.failed is .Some(why) { return .Some(.Failed(why.clone())) }
     if r.skipped is .Some(why) { return .Some(.Skipped(why.clone())) }
-    let .Some(kind) = r.kind else { return .None }
+    if r.samples.is_empty() { return .None }
+    let kind = case.kind()?
     let wanted = match kind { .Pixel => PIXEL_SAMPLES, .Vertex => case.state.vertices()? }
     if r.samples.len() != wanted { fail refused("gave ${r.samples.len()} ${kind.name()} answers for ${case.name}, not $wanted") }
     .Some(.Compared { kind, seed: r.seed.clone(), samples: r.samples.clone() })
@@ -81,12 +95,15 @@ pub fn answers(output: str, paths: Vec<str>, cases: Vec<Case>) -> Vec<Answer> fa
         let .Some(i) = current else { fail refused("answered before it named a state: `$line`") }
         match head {
             "seed" => readings[i].seed = rest,
-            "skip" => readings[i].skipped = .Some(rest),
+            "skip" => {
+                if !readings[i].samples.is_empty() { fail refused("skipped ${cases[i].name} after ${readings[i].samples.len()} results") }
+                readings[i].skipped = .Some(rest)
+            }
             "error" => readings[i].failed = .Some(rest),
             "pixel" | "vertex" => {
-                let kind: Kind = if head == "pixel" { .Pixel } else { .Vertex }
-                if readings[i].kind is .Some(other) && other != kind { fail refused("answered ${cases[i].name} with pixels and vertices") }
-                readings[i].kind = .Some(kind)
+                if readings[i].skipped.is_some() { fail refused("gave a result for ${cases[i].name} after it skipped the state") }
+                let kind = cases[i].kind()?
+                if head != kind.name() { fail refused("answered ${cases[i].name}, a ${kind.name()} state, with a $head") }
                 readings[i].samples.push(sample(rest, kind, readings[i].samples.len(), cases[i].name)?)
             }
             _ => fail refused("printed a line that is no answer: `$line`"),
