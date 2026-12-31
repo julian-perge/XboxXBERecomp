@@ -123,33 +123,34 @@ priv fn known(sdk: str) -> core.xbe_info.Sdk needs { std.sys.Fs } fails { core.P
 
 priv fn config_of(path: str, xdk: Option<str>) -> core.xbe_config.Config needs { std.sys.Fs } fails { core.Problem } {
     let config = core.xbe_config.Config.new()
-    add_config(mut config, path, xdk, [])?
+    let open: Vec<Reading> = []
+    add_config(mut config, path, xdk, mut open)?
     config
 }
 
 priv struct Reading { file: str, path: str }
 
-priv fn with_another(above: Vec<Reading>, path: str) -> Vec<Reading> needs { std.sys.Fs } fails { core.Problem } {
+priv fn begin(mut open: Vec<Reading>, path: str) needs { std.sys.Fs } fails { core.Problem } {
     let file = std.path.join(host.files.absolute(host.files.parent(path))?, host.files.name(path))
-    let out = above.clone()
-    out.push(Reading { file: file.clone(), path: std.path.normalize(path) })
-    for i in 0..above.len() {
-        if above[i].file == file { fail core.Problem { why: "these configs include each other in a circle: ${std.text.join([one.path.clone() for one in out.slice(i, out.len())], ", ")}" } }
+    let above = open.len()
+    open.push(Reading { file: file.clone(), path: std.path.normalize(path) })
+    for i in 0..above {
+        if open[i].file == file { fail core.Problem { why: "these configs include each other in a circle: ${std.text.join([one.path.clone() for one in open.slice(i, open.len())], ", ")}" } }
     }
-    out
 }
 
-priv fn add_config(mut config: core.xbe_config.Config, path: str, xdk: Option<str>, above: Vec<Reading>) needs { std.sys.Fs } fails { core.Problem } {
+priv fn add_config(mut config: core.xbe_config.Config, path: str, xdk: Option<str>, mut open: Vec<Reading>) needs { std.sys.Fs } fails { core.Problem } {
     let own = core.xbe_config.parse(path, host.files.read_text(path)?)?
-    let open = with_another(above, path)?
+    begin(mut open, path)?
     if xdk is .Some(builds) && (own.get_table("xbe") ?? .Table([])).get("xdk") is .Some(build) {
         let build = core.xbe_config.number(build, "$path: xdk in [xbe]")?
-        if build != 0 { add_config(mut config, "$builds/$build/layout.toml", xdk, open)? }
+        if build != 0 { add_config(mut config, "$builds/$build/layout.toml", xdk, mut open)? }
     }
     for name in own.get_array("includes") ?? [] {
         let .Str(name) = name else { fail core.Problem { why: "$path: an entry of includes is not a text" } }
-        add_config(mut config, std.path.join(std.path.parent(path) ?? "", name), xdk, open)?
+        add_config(mut config, std.path.join(std.path.parent(path) ?? "", name), xdk, mut open)?
     }
+    open.truncate(open.len() - 1)
     config.add(own)
 }
 
