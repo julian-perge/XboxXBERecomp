@@ -36,32 +36,19 @@ test "the first failure ends the run, gives the status its name and leaves the l
 test "a game without Blood values has no tools to run, and its build must still pass" {
     let run = Run.new()
     for step in steps() { if !step.contains("-recomp-") && step != "urbz-recomp" { run.add(step, step, core.Verdict.passed(1)) } }
-    for game in GAMES { run.has_no_values(game) }
+    for game in GAMES { run.found_no_values(game, false) }
     assert run.report("Game").text().contains("NOT RUN Game status.urbz-recomp-pins: this game has no Blood values yet\n")
     assert run.status().state == "failure"
     run.add("urbz-recomp", "urbz-recomp", core.Verdict.passed(1))
     assert run.status().state == "success"
 }
 
-const WORKFLOW: str = """
-    jobs:
-      game:
-        steps:
-          - run: blood of the game
-      tests:
-        steps:
-          - run: blood --frozen check
-          - uses: blood
-          - run: |
-              blood in a block
-              echo blood
-      more:
-        steps:
-          - run: blood of another job
-    """
-
-test "the commands of a workflow are the ones of every job, also in a block" {
-    let commands = ["blood of the game", "blood --frozen check", "blood in a block", "blood of another job"]
-    assert commands_in(WORKFLOW) == commands
-    assert commands_in(WORKFLOW.replace("\n", "\r\n")) == commands
+test "the template, and a game that has values, must run every tool" {
+    for (name, has_values) in [("template", false), ("template", true), ("urbz-recomp", true)] {
+        let run = Run.new()
+        for step in steps() { if !step.starts_with("$name-") { run.add(step, step, core.Verdict.passed(1)) } }
+        run.found_no_values(name, has_values)
+        assert run.status() == Status { state: "failure", description: "FAIL in $name" }
+        assert run.report("Game").text().contains("FAIL Game status.$name-copy: it found no Blood values, and $name must have them\nNOT RUN Game status.$name-tools-test: an earlier step failed\n")
+    }
 }

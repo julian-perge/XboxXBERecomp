@@ -47,6 +47,18 @@ test "a variable can be taken away, and stderr can go into stdout" {
     }
 }
 
+test "a program of this one is not told where the record of this one goes, unless the call says so" {
+    provide { std.sys.Host } {
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set(RECORD_TO, "of this one")?) } {
+            let words: Vec<str> = ["git", "-c", "alias.tell=!echo \"[$$$RECORD_TO]\"", "tell"]
+            let .Ended(inherits) = start(Call { words: words.clone() })? else { assert false; return }
+            assert inherits.stdout == "[]\n"
+            let .Ended(told) = start(Call { words, env: [(RECORD_TO, "of that one")] })? else { assert false; return }
+            assert told.stdout == "[of that one]\n"
+        }
+    }
+}
+
 test "a program that runs past its limit has no exit code" {
     provide { std.sys.Host } {
         let words: Vec<str> = ["git", "-c", "alias.wait=!sleep 30", "wait"]

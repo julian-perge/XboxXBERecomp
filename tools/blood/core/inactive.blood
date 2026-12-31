@@ -1,0 +1,120 @@
+namespace core.inactive
+
+@derive(Copy, Eq, Show)
+pub struct Range { pub start: u64, pub end: u64 }
+
+priv enum Language { Lexed { name: str }, Batch, CMake, Markdown }
+
+const LANGUAGES: Vec<(str, Language)> = [
+    (".sh", .Lexed("sh")), (".py", .Lexed("py")), (".json", .Lexed("json")), (".toml", .Lexed("toml")),
+    (".cpp", .Lexed("cpp")), (".h", .Lexed("cpp")),
+    (".bat", .Batch), (".md", .Markdown), (".cmake", .CMake), ("CMakeLists.txt", .CMake),
+]
+
+pub fn ranges(file: str, content: str) -> Vec<Range> fails { core.Problem } {
+    for (ending, language) in LANGUAGES {
+        if !file.ends_with(ending) { continue }
+        return match language {
+            .Lexed(name) => lexed(name, content),
+            .Batch => batch(content),
+            .CMake => cmake(content),
+            .Markdown => markdown(content),
+        }
+    }
+    fail core.Problem { why: "$file: nobody says what a comment is in this kind of file" }
+}
+
+priv fn goes_on_as_text(state: syntax.State) -> bool {
+    match state {
+        .TripleDouble | .TripleSingle | .QuoteDouble | .QuoteSingle | .QuoteAnsiC | .RawString { .. } | .Heredoc { .. } => true,
+        _ => false,
+    }
+}
+
+priv fn lexed(language: str, content: str) -> Vec<Range> {
+    let out: Vec<Range> = []
+    let lexer = syntax.start(language)
+    let spans: Vec<syntax.Span> = []
+    let at: u64 = 0
+    for line in content.split("\n") {
+        let starts_in_text = goes_on_as_text(lexer.state())
+        syntax.lex_line(mut lexer, line, mut spans)
+        for span in spans {
+            let is_text = starts_in_text && span.start == 0 && span.tone == .StringLit
+            if span.tone == .Comment || is_text { out.push(Range { start: at + span.start, end: at + span.end }) }
+        }
+        at += line.len() + 1
+    }
+    out
+}
+
+priv fn is_word(byte: u8) -> bool { byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z' || byte >= '0' && byte <= '9' || byte == '_' }
+
+priv fn starts_a_remark(command: str) -> bool {
+    let bare = std.text.ascii_lower_str(command).trim()
+    while bare.starts_with("@") || bare.starts_with("(") { bare = bare[1..].trim() }
+    bare.starts_with(":") || bare.starts_with("rem") && (bare.len() == 3 || !is_word(bare.byte(3)))
+}
+
+priv fn batch(content: str) -> Vec<Range> {
+    let out: Vec<Range> = []
+    let at: u64 = 0
+    for line in content.split("\n") {
+        let start: u64 = 0
+        for command in line.split("&") {
+            if starts_a_remark(command) { out.push(Range { start: at + start, end: at + line.len() }); break }
+            start += command.len() + 1
+        }
+        at += line.len() + 1
+    }
+    out
+}
+
+priv fn end_of(content: str, closing: str, from_byte: u64) -> u64 {
+    let found = content.find_from(closing, from_byte) catch { NotFound { .. } => return content.len() }
+    found + closing.len()
+}
+
+priv fn markdown(content: str) -> Vec<Range> {
+    let out: Vec<Range> = []
+    let at: u64 = 0
+    loop {
+        let start = content.find_from("<!--", at) catch { NotFound { .. } => return out }
+        at = end_of(content, "-->", start + 2)
+        out.push(Range { start, end: at })
+    }
+}
+
+priv fn closing_bracket(content: str, at: u64) -> Option<str> {
+    if at >= content.len() || content.byte(at) != '[' { return .None }
+    let end = at + 1
+    while end < content.len() && content.byte(end) == '=' { end += 1 }
+    if end == content.len() || content.byte(end) != '[' { return .None }
+    .Some("]${"=".repeat(end - at - 1)}]")
+}
+
+priv fn end_of_quote(content: str, open: u64) -> u64 {
+    let at = open + 1
+    while at < content.len() && content.byte(at) != '"' { at += if content.byte(at) == '\\' { 2 } else { 1 } }
+    std.num.min(at + 1, content.len())
+}
+
+priv fn cmake(content: str) -> Vec<Range> {
+    let out: Vec<Range> = []
+    let at: u64 = 0
+    while at < content.len() {
+        let byte = content.byte(at)
+        let start = at
+        if byte == '#' {
+            at = if closing_bracket(content, at + 1) is .Some(closing) { end_of(content, closing, at + 1) } else { content.find_from("\n", at) ?? content.len() }
+            out.push(Range { start, end: at })
+        } else if closing_bracket(content, at) is .Some(closing) {
+            at = end_of(content, closing, at)
+            out.push(Range { start, end: at })
+        } else if byte == '"' {
+            at = end_of_quote(content, at)
+            if std.bytes.of_str(content).slice(start, at).contains('\n') { out.push(Range { start, end: at }) }
+        } else { at += 1 }
+    }
+    out
+}

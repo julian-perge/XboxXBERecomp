@@ -18,12 +18,40 @@ priv fn changes(mut store: git.object.Store, old: Option<git.Oid>, new: git.Oid)
     out
 }
 
+const ALTERNATES: str = "info/alternates"
+
+priv fn stores_that_git_finds(root: str) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let counted = host.program.must(["git", "-C", root.clone(), "count-objects", "-v"], ".", [])?
+    [line["alternate: ".len()..].clone() for line in counted.lines() if line.starts_with("alternate: ")]
+}
+
+priv fn open_with_stores_of_stores(root: str, repo: git.Repo) -> git.object.Store needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem, git.Error, std.sys.IoError } {
+    if !host.files.is_there(std.path.join(repo.objects_dir(), ALTERNATES))? { return git.object.Store.open(repo)? }
+    let stores: Vec<str> = [repo.objects_dir()]
+    stores.append_cloned(stores_that_git_finds(root)?)
+    let name = std.fs_ops.TempFile.create("recomp-stores")?
+    let side_by_side = "${name.path()}.git"
+    std.fs_ops.TempFile.remove(move name)
+    let store = try open_side_by_side(repo, stores, side_by_side)
+    host.files.remove(side_by_side)?
+    store?
+}
+
+priv fn open_side_by_side(repo: git.Repo, stores: Vec<str>, folder: str) -> git.object.Store needs { std.sys.Fs } fails { core.Problem } {
+    for file in ["config", "shallow"] {
+        let own = std.path.join(repo.common_dir, file)
+        if host.files.is_there(own)? { host.files.copy(own, std.path.join(folder, file))? }
+    }
+    host.files.write(std.path.join(folder, "objects/$ALTERNATES"), "${std.text.join(stores, "\n")}\n")?
+    git.object.Store.open(git.Repo { common_dir: folder.clone(), ..repo.clone() }) catch { _ => fail problem(repo.root, "its stores of objects") }
+}
+
 const MAIN: [str; 2] = ["refs/remotes/origin/main", "refs/remotes/origin/master"]
 
-pub fn branch(root: str, base: Option<str>) -> core.rules.Branch needs { std.sys.Fs } fails { core.Problem } {
+pub fn branch(root: str, base: Option<str>) -> core.rules.Branch needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     try {
         let repo = git.open(root)?
-        let store = git.object.Store.open(repo)?
+        let store = open_with_stores_of_stores(root, repo)?
         let head = git.rev.rev_parse(repo, mut store, "HEAD")?
         let names = [name.clone() for name in MAIN]
         if base is .Some(name) { names = [name.clone()] }

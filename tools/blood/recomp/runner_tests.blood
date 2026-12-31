@@ -13,15 +13,15 @@ priv fn whole(table: Vec<live.Test>) -> Found {
 priv fn report(table: Vec<live.Test>, names: Vec<str>, found: Found, exits: Vec<(str, u64)>) -> core.Report {
     let plan = plan(table, names, .Linux, found)
     let lines = plan.settled.clone()
-    for row in plan.ready {
-        for (name, exit) in exits {
-            if name == row.name { lines.push(core.Line { criterion: name.clone(), verdict: live.judge(exit) }) }
+    for start in plan.ready {
+        for (id, exit) in exits {
+            if id == start.id { lines.push(core.Line { criterion: id.clone(), verdict: live.judge(exit) }) }
         }
     }
     core.Report.of("game", plan.criteria, lines)
 }
 
-priv fn names(lanes: Vec<Vec<live.Test>>) -> Vec<Vec<str>> { [ [row.name.clone() for row in lane] for lane in lanes ] }
+priv fn lanes_of(table: Vec<live.Test>, names: Vec<str>) -> Vec<Vec<str>> { [ [start.id.clone() for start in lane] for lane in lanes(plan(table, names, .Linux, whole(table)).ready) ] }
 
 priv fn left_out(system: std.os.Os) -> Vec<str> {
     let lines = plan(live.table(), [], system, Found { tests: [], own: [], missing: [] }).settled
@@ -71,8 +71,19 @@ test "a test without a row fails: a folder, an old script beside a new row, and 
 
 test "a test that needs the build of another starts after it, and alone when that one does not run" {
     let after = live.Test { turn: .After("first"), ..script("after") }
-    assert names(lanes([after.clone(), script("other"), script("first")])) == [["other"], ["first", "after"]]
-    assert names(lanes([after, script("other")])) == [["other"], ["after"]]
+    let table: Vec<live.Test> = [after, script("other"), script("first")]
+    assert lanes_of(table, []) == [["other"], ["first", "after"]]
+    assert lanes_of(table, ["other", "after"]) == [["other"], ["after"]]
+    assert lanes_of(table, ["after", "first", "after", "first"]) == [["first", "first (2)", "after", "after (2)"]]
+    assert lanes_of(table, ["after", "after"]) == [["after", "after (2)"]]
+}
+
+test "a test that is named twice starts twice, one after the other, and each start has a line" {
+    let table: Vec<live.Test> = [script("a"), script("b"), on(.MacOs, "mac")]
+    assert lanes_of(table, ["a", "b", "a"]) == [["a", "a (2)"], ["b"]]
+    let out = report(table, ["a", "a", "mac", "mac"], whole(table), [("a", 0), ("a (2)", 9)])
+    assert out.exit_code() == 1
+    assert out.text() == "PASS game a: 1 compared\nFAIL game a (2): it ended with 9\nNOT RUN game mac: needs macOS\nNOT RUN game mac (2): needs macOS\nVERDICT fail: 1 passed, 1 failed, 0 could not be judged, 2 not run\n"
 }
 
 test "the table leaves out on each system what the old runner left out, and build_bat off Windows" {
