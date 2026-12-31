@@ -45,12 +45,15 @@ The program runs from a copy without its `compiler` folder, so it never runs the
 ## Build scripts
 
 ```
-blood run recomp.main -- test build_sh build_bat
+blood run recomp.main -- test build_sh build_bat build_again build_again_bat
 ```
 
-They run `build.sh` and `build.bat` of the SDK with the callers of both games and of the template, beside the scripts that each of them had before. A stand-in (`tests/build_sh/stand_in.cpp`) takes the place of `cmake`, `ninja` and `clang` and logs each call, so nothing is built. The old and the new script must end with the same exit code, print the same, make the same calls and write the same `config/game.toml`. The wanted differences are the `WantedChange` values of each test: the old script with that change must do what the new one does.
+`build_sh` and `build_bat` run `build.sh` and `build.bat` of the SDK with the callers of both games and of the template, beside the scripts that each of them had before. A stand-in (`tests/build_sh/stand_in.cpp`) takes the place of `cmake`, `ninja` and `clang` and logs each call, so nothing is built. The old and the new script must end with the same exit code, print the same, make the same calls and write the same `config/game.toml`. The wanted differences are the `WantedChange` values of each test: the old script with that change must do what the new one does.
 The old scripts come from the last commits that had them, which the tests fetch from GitHub into `out/compare`. `build_bat` runs on Windows only. On Linux and macOS, `build_sh` shows Linux, macOS and MSYS2 with a stand-in for `uname`. On Windows it shows only MSYS2, and leaves out the cases in which a program is missing. The Urbz runs only the cases for its config, because its old scripts were the ones of Bustin' Out with other names, which the tests check.
-Run them before you merge a change in one of the four scripts.
+
+`build_again` and `build_again_bat` show that a build folder never keeps an object of another compiler. They build a tiny game with a downloaded library (`tests/build_again`) with the real `cmake`, `ninja` and `clang`. The stand-in only answers `--version` and passes each other call on. Between the builds the test changes the version or the path of the compiler, removes the note, or cuts a build off. After each build it counts the objects that are older than its start. Then it makes the tiny game a Git repository, and checks the commit in the note after a commit, a change that no commit holds, a change during the build, and a build that fails. `build_again` runs `build.sh` on every system, and `build_again_bat` runs `build.bat` on Windows.
+
+Run all four before you merge a change in one of the four scripts.
 
 ## Old tools beside their Blood ports
 

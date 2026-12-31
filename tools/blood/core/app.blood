@@ -17,11 +17,10 @@ priv fn text_of(list: [u8], wanted: str) -> str fails { core.Problem, xml.Error 
     let scanner = xml.Scanner.new()
     scanner.push(list)
     scanner.finish()
-    let found = ""
-    let open: Vec<str> = []
-    let key: Option<str> = .None
-    let text = ""
+    let entries = Entries {}
     let has_dictionary = false
+    let open: Vec<str> = []
+    let text = ""
     while scanner.next()? is .Token(token) {
         let name = std.text.from_utf8_lossy(token.qualified(scanner.buffer()))
         match token.kind {
@@ -31,26 +30,40 @@ priv fn text_of(list: [u8], wanted: str) -> str fails { core.Problem, xml.Error 
                 if open.is_empty() && name != "plist" { fail core.Problem { why: BAD_LIST } }
                 if open.len() == 1 {
                     if name != "dict" { return "" }
+                    entries = Entries {}
                     has_dictionary = true
                 }
                 open.push(name.clone())
                 text = ""
             }
             .EmptyTag => {
-                if open.len() == 1 && name == "dict" { has_dictionary = true }
-                if open.len() == 2 { key = .None }
+                if open.len() == 1 && name == "dict" { entries = Entries {}; has_dictionary = true }
+                if open.len() == 2 { entries.add(name, "")? }
             }
             .EndTag => {
                 let was = open.pop() catch { NotFound { .. } => fail core.Problem { why: BAD_LIST } }
                 if was != name { fail core.Problem { why: BAD_LIST } }
-                if open.len() != 2 { continue }
-                if name == "key" { key = .Some(text.clone()); continue }
-                if name == "string" && key == .Some(wanted.clone()) { found = text.clone() }
-                key = .None
+                if open.len() == 2 { entries.add(name, text)? }
+                if open.len() == 1 && entries.key.is_some() { fail core.Problem { why: BAD_LIST } }
             }
             _ => {}
         }
     }
     if !open.is_empty() || !has_dictionary { fail core.Problem { why: BAD_LIST } }
-    found
+    match entries.values.lookup(wanted) { .Some(.Text(name)) => name.clone(), _ => "" }
+}
+
+priv enum Value { Text(str), OfAnotherType }
+
+priv struct Entries { key: Option<str> = .None, values: Map<str, Value> = Map.new() }
+
+priv fn Entries.add(mut e: Entries, kind: str, text: str) fails { core.Problem } {
+    match e.key.clone() {
+        .None if kind == "key" => e.key = .Some(text.clone()),
+        .Some(name) if kind != "key" => {
+            e.values.insert(name.clone(), if kind == "string" { .Text(text.clone()) } else { .OfAnotherType })
+            e.key = .None
+        }
+        _ => fail core.Problem { why: BAD_LIST },
+    }
 }

@@ -67,7 +67,7 @@ if [ -n "$MISSING" ]; then
     echo "  ${INSTALL}" >&2
     exit 1
 fi
-clang++ --version | head -n 1
+echo "      $(clang++ --version | head -n 1): $(command -v clang++)"
 if [ "$(uname -s)" = "Darwin" ]; then
     BREW_PREFIX="$(brew --prefix 2>/dev/null || true)"
     MISSING=""
@@ -81,8 +81,30 @@ if [ "$(uname -s)" = "Darwin" ]; then
     fi
 fi
 
+built_from() {
+    local game sdk changes="without changes" every_change="--porcelain --untracked-files=all --ignore-submodules=none"
+    game="$(git rev-parse --verify HEAD 2>/dev/null)" || return 0
+    sdk="$(git -C "$SDK" rev-parse --verify HEAD 2>/dev/null)" || return 0
+    if [ -n "$(git status ${every_change} 2>&1; git -C "$SDK" status ${every_change} 2>&1)" ]; then changes="with changes"; fi
+    printf 'built from commit %s with sdk %s\nbuilt from a checkout %s\n' "$game" "$sdk" "$changes"
+}
+
 echo "[2/3] XDK symbols"
-cmake --preset "${PRESET}" > /dev/null
+BUILT_WITH="${OUT}/built_with.txt"
+BUILT_FROM="$(built_from)"
+START_OF_BUILT_FROM=$'\nbuilt from '
+COMPILERS="$(for tool in clang clang++; do command -v "$tool"; "$tool" --version; done)"
+LAST_BUILT_WITH="$(cat "$BUILT_WITH" 2>/dev/null || true)"
+FRESH=""
+if [ "${LAST_BUILT_WITH%%"$START_OF_BUILT_FROM"*}" != "$COMPILERS" ]; then
+    if [ -f "${OUT}/.ninja_log" ]; then
+        echo "      the last build had another compiler, or did not name it, so all of it is built again"
+    fi
+    rm -f "${OUT}/.ninja_log" "${OUT}/host-tools/.ninja_log"
+    if [ -f "${OUT}/CMakeCache.txt" ]; then FRESH="--fresh"; fi
+fi
+cmake --preset "${PRESET}" ${FRESH} > /dev/null
+printf '%s\n' "$COMPILERS" > "$BUILT_WITH"
 if config_stays; then
     echo "      config/game.toml already present"
 else
@@ -94,6 +116,7 @@ fi
 echo "[3/3] Game code"
 echo "      first build recompiles ${GAME_XBE}, expect a long build ..."
 cmake --build --preset "${PRESET}"
+if [ -n "$BUILT_FROM" ] && [ "$(built_from)" = "$BUILT_FROM" ]; then printf '%s\n' "$BUILT_FROM" >> "$BUILT_WITH"; fi
 
 echo
 echo "  ${GAME_TITLE} built."

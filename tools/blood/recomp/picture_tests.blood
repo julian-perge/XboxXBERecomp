@@ -1,0 +1,104 @@
+namespace recomp.picture
+
+priv fn shot(width: u64, height: u64, part: values.Box, light: u8) -> Vec<u8> fails { image.Error } {
+    let pixels: Vec<u8> = Vec.filled(4 * width * height, 0)
+    for y in 0..height {
+        for x in 0..width {
+            let at = 4 * (y * width + x)
+            pixels[at + 3] = 255
+            if x.to_i64() < part.x || x.to_i64() >= part.x + part.width || y.to_i64() < part.y || y.to_i64() >= part.y + part.height { continue }
+            pixels[at] = light
+            pixels[at + 1] = (x % 256).to_u8()
+            pixels[at + 2] = (y % 256).to_u8()
+        }
+    }
+    image.png_encode(image.Image { w: width.to_u32(), h: height.to_u32(), pixels: move pixels })?
+}
+
+priv fn box(x: i64, y: i64, width: i64, height: i64) -> values.Box { values.Box { x, y, width, height } }
+
+priv fn printed(command: Command) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Stdio.CaptureControl } fails { cli.Usage, core.Problem, std.Malformed } {
+    std.sys.Stdio.Capture.clear_stdout()
+    let _ = run(command)?
+    std.sys.Stdio.Capture.stdout_text()?
+}
+
+priv fn refused(command: Command) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    try { let _ = run(command)?; "" } catch { core.Problem { why } => why.clone(), usage => usage.message.clone() }
+}
+
+test "the box of a picture is printed beside the expected one" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        host.files.write("window.png", shot(320, 180, box(41, 0, 237, 180), 200)?)?
+        assert printed(.Box { picture: "window.png", aspect: "4:3", fit: "bars" })? == """
+            expected 240x180 at x=40 y=0
+            found    237x180 at x=41 y=0
+            found minus expected: width -3, height 0, x 1, y 0
+
+            """
+        host.files.write("black.png", shot(320, 180, box(0, 0, 0, 0), 0)?)?
+        assert printed(.Box { picture: "black.png", aspect: "21:9", fit: "stretch" })? == "expected 320x180 at x=0 y=0\nfound    nothing lit\n"
+    }
+}
+
+test "a sheet is written as a PNG, and shows no folder of a picture" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        host.files.write("a/folder/with/a/long/name/a.png", shot(100, 60, box(0, 0, 100, 60), 200)?)?
+        let _ = printed(.Sheet { pictures: ["a/folder/with/a/long/name/a.png"], out: "one.png" })?
+        assert image.png_decode(host.files.read("one.png")?, image.Caps {}, .Libpng)?.w == 8 + 100 + 8
+        for name in ["a.png", "b.png"] { host.files.write(name, shot(100, 60, box(0, 0, 100, 60), 200)?)? }
+        assert printed(.Sheet { pictures: ["a.png", "b.png"], out: "out/sheet.png" })? == "out/sheet.png\n"
+        let made = image.png_decode(host.files.read("out/sheet.png")?, image.Caps {}, .Libpng)?
+        assert made.w == 8 + 100 + 8 + 100 + 8
+        assert refused(.Sheet { pictures: ["a.png", "none.png"], out: "other.png" }).starts_with("none.png: ")
+        assert !host.files.is_there("other.png")?
+    }
+}
+
+test "the shapes of a region and the difference of the middles are printed" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        host.files.write("narrow.png", shot(320, 180, box(20, 20, 40, 40), 200)?)?
+        host.files.write("wide.png", shot(420, 180, box(20, 20, 60, 40), 200)?)?
+        let out = printed(.Compare { narrow: "narrow.png", wide: "wide.png", part: "10,10,90,60", anchor: "left" })?
+        let lines = out.lines()
+        assert lines[0] == "narrow.png: lit 40x40 at x=20 y=20, width to height 1.000"
+        assert lines[1] == "wide.png: lit 60x40 at x=20 y=20, width to height 1.500"
+        assert lines[2].starts_with("mean difference of the 16:9 middle: ") && lines[2].ends_with(" of 255")
+        assert printed(.Compare { narrow: "narrow.png", wide: "wide.png", part: "10,10,60,60", anchor: "left" })?.lines()[1] == "wide.png: lit 50x40 at x=20 y=20, no shape, because the lit part reaches the edge of the region"
+        assert printed(.Compare { narrow: "narrow.png", wide: "wide.png", part: "100,10,60,60", anchor: "left" })?.lines()[0] == "narrow.png: nothing lit in the region"
+    }
+}
+
+test "a value that an option does not have is refused by the name of the option" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert refused(.Box { picture: "a.png", aspect: "5:4", fit: "bars" }) == "--aspect is 4:3, 16:10, 16:9, 21:9 or 32:9, not 5:4"
+        assert refused(.Box { picture: "a.png", aspect: "4:3", fit: "crop" }) == "--fit is bars, stretch or fill, not crop"
+        assert refused(.Compare { narrow: "a.png", wide: "b.png", part: "1,2,3,4", anchor: "top" }) == "--anchor is left, centre or right, not top"
+        for numbers in ["1,2,3", "1,2,3,4,5", "1,2,3,x", ""] {
+            assert refused(.Compare { narrow: "a.png", wide: "b.png", part: numbers.clone(), anchor: "left" }) == "--region is X,Y,WIDTH,HEIGHT, not $numbers"
+        }
+    }
+}
+
+priv fn limit(value: f64) -> values.Limit { values.Limit { value, direction: .AtLeast, accepted: .NotAccepted, limits: "a number of a test" } }
+
+priv fn check_with(rule: values.PictureRule) -> values.Check {
+    values.Check { mode: .Scene, rows: [values.Row { id: "a", judge: .Icon }, values.Row { id: "b", judge: .Picture { picture: "scene", rule: rule.clone(), part: .Lit } }] }
+}
+
+test "a picture is judged by the rule in the table of the game, with a line for each criterion" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        host.files.write("good.png", shot(160, 120, box(0, 0, 160, 120), 200)?)?
+        host.files.write("black.png", shot(160, 120, box(0, 0, 0, 0), 0)?)?
+        let every: values.PictureRule = .EveryPixel { lit: limit(0.5), luma: limit(20.0), colours: limit(1000.0) }
+        let small: values.PictureRule = .SmallCopy { lit: limit(0.5), colours: limit(1000.0) }
+        assert judge("good.png", [check_with(every)])?.text().contains("VERDICT pass: 3 passed, 0 failed")
+        assert judge("good.png", [check_with(small)])?.text().contains("VERDICT pass: 2 passed, 0 failed")
+        let black = judge("black.png", [check_with(every)])?
+        assert black.exit_code() == 1
+        for (line, id) in [("black frame", "picture.lit"), ("dark frame", "picture.luma"), ("flat frame", "picture.colours")] { assert black.text().contains(" $id: $line (160x120, ") }
+        assert (try judge("good.png", [])) is .Err(problem) && problem.why == "this game has no picture rule on this system"
+        host.files.write("text.png", "no picture")?
+        assert (try judge("text.png", [check_with(small)])) is .Err(problem) && problem.why.starts_with("text.png is no picture that this tool reads: ")
+    }
+}
