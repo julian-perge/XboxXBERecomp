@@ -4,7 +4,8 @@ namespace stand_ins.game
 
 pub const NAME: str = "Urbz"
 /// A fault of the game, for a test that must find it.
-const FAULT: str = "STAND_IN_FAULT"
+pub const FAULT: str = "STAND_IN_FAULT"
+pub const LOCK_WHILE_IT_STAYS: str = "STAND_IN_LOCK"
 const KILLED: str = "killed-once"
 const LONG_S: i64 = 60
 
@@ -65,11 +66,20 @@ priv fn stay_behind(data: str) needs { std.sys.Clock, std.sys.Fs } fails { core.
     }
 }
 
+priv fn stay_behind_with_a_lock_until_the_end(data: str) -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let .Some(path) = std.sys.Env.var_non_empty(LOCK_WHILE_IT_STAYS) else { fail core.Problem { why: "no $LOCK_WHILE_IT_STAYS" } }
+    let lock = std.sys.Fs.lock_path(path) catch { std.sys.IoError { .. } => fail core.Problem { why: "no lock at $path" } }
+    defer std.sys.Fs.Lock.release(move lock)
+    stay_behind(data)?
+    std.os.exit(0)
+    0
+}
+
 /// The exit code of the setup, whose last line is on stdout.
-pub fn prepare() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+pub fn prepare() -> u8 needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let words = std.os.args()
     let fault = std.sys.Env.var_non_empty(FAULT) ?? ""
-    if words[0] == "stay-behind" { stay_behind(words[1])?; return 0 }
+    if words[0] == "stay-behind" { return stay_behind_with_a_lock_until_the_end(words[1])? }
     let .Some(disc) = option(words, "--game") else { stand_ins.say("wrong-input game No disc was chosen.\n")?; return 2 }
     if why_no_disc(disc)? is .Some(why) { stand_ins.say("wrong-input game $why\n")?; return if fault == "wrong-code" { 7 } else { 2 } }
 

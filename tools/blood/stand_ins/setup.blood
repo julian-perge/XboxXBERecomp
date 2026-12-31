@@ -60,6 +60,10 @@ priv fn without_folder(line: str) -> str {
     "${line[..start]}{work}${without_folder(line[end..].clone())}"
 }
 
+priv fn wait_for_the_process_that_stays(lock: str) needs { std.sys.Fs } fails { core.Problem } {
+    std.sys.Fs.Lock.release(std.sys.Fs.lock_path(lock) catch { std.sys.IoError { .. } => fail core.Problem { why: "no lock at $lock" } })
+}
+
 pub fn run(options: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let folder = host.files.absolute(options.folder)?
     let game = if options.app { "$folder/Urbz.app" } else { "$folder/game" }
@@ -76,10 +80,12 @@ pub fn run(options: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Proc
     host.files.write("$folder/other.iso", "another disc")?
     if options.drive { let _ = host.program.must(["hdiutil", "create", "-size", "20m", "-fs", "HFS+", "-type", "SPARSE", "-volname", "stand-in", "-quiet", "$folder/drive.sparseimage"], ".", [])?; let _ = host.program.must(["hdiutil", "attach", "$folder/drive.sparseimage", "-nobrowse", "-quiet", "-mountpoint", "$folder/drive"], ".", [])? }
     let fault = match options.fault { .Some(name) => name.clone(), .None => "" }
-    let env: Vec<(str, str)> = [("STAND_IN_FAULT", fault)]
+    let lock = "$folder/stays"
+    let env: Vec<(str, str)> = [(stand_ins.game.FAULT, fault), (stand_ins.game.LOCK_WHILE_IT_STAYS, lock.clone())]
     let words = [word.replace("{folder}", folder) for word in options.command]
     let ran = try stand_ins.passed_on(host.program.Call { words, folder: folder.clone(), env }, { text => plain(text, folder) })
     if options.drive { let _ = host.program.must(["hdiutil", "detach", "$folder/drive", "-force", "-quiet"], ".", [])? }
+    wait_for_the_process_that_stays(lock)?
     let left = [name.clone() for name in host.files.names(folder)? if name.starts_with(FOLDER)]
     if !left.is_empty() { stand_ins.say("--- left in the work folder: ${std.text.join(left, ", ")}\n")? }
     for name in host.files.names(folder)? { if host.files.stat("$folder/$name")?.kind is .Dir { host.files.remove("$folder/$name")? } else { host.files.remove_file("$folder/$name")? } }
