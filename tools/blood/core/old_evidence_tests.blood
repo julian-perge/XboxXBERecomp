@@ -310,6 +310,35 @@ test "the clock and the sound of a limit count from the command that applied it,
     }
 }
 
+priv fn hud_row(walk_log: str) -> str {
+    let log = "[ 10.0] overlay: panel command open\n[ 10.5] overlay: panel command fps_cap=60\n[ 10.9] overlay: panel command apply\n[ 11.0] overlay: panel command close\n[ 48.0] end"
+    let wanted = speed_at([60])
+    let start = core.record.Start { speed: measured(log, walk_log, wanted), ..core.record.Start.with_nothing("first") }
+    try {
+        let verdict = core.rates.judge(.HudClockRuns, wanted, start, core.log.lines(log))?
+        "${if verdict is .Pass(_) { "PASS" } else { "FAIL" }} ${verdict.text()}"
+    } catch { core.Problem { why } => "OPEN $why", core.evidence.Absent { field } => "OPEN no $field" }
+}
+
+priv fn minute(at: str, words: str, now: u64) -> str { entry(at, "wait --until u16@0x2$words", value(now)) }
+
+priv fn with_the_second_taking(took: str) -> str {
+    "$STATUS${minute("11.20", "<60 --frames 1", 7)}${minute("12.20", "!=7 --frames 60", 8).replace("(0.10 s", "($took s")}${minute("12.80", "!=8 --frames 60", 9)}${minute("18.30", "!=9 --frames 60", 10)}"
+}
+
+priv fn with_the_last_at(at: str) -> str { "$STATUS${minute("11.20", "<60 --frames 1", 7)}${minute("12.20", "!=7 --frames 60", 8)}${minute(at, "!=8 --frames 60", 9)}" }
+
+test "an interval of the HUD clock that runs backwards does not vanish in the sum, however short it is" {
+    assert hud_row(with_the_second_taking("0.60")) == "PASS 60: 2 minutes in 5.60 s"
+    assert hud_row(with_the_second_taking("1.10")) == "OPEN 60: the clock runs backwards: a read of the HUD clock at 13.30 s, and the next one at 12.90 s"
+    assert hud_row(with_the_second_taking("0.71")) == "OPEN 60: the clock runs backwards: a read of the HUD clock at 12.91 s, and the next one at 12.90 s"
+}
+
+test "a HUD clock that was watched for longer than the drive waits fails" {
+    assert hud_row(with_the_last_at("101.00")) == "PASS 60: 1 minutes in 88.80 s"
+    assert hud_row(with_the_last_at("112.30")) == "FAIL 60: the HUD clock was watched for 101.2 s, and the check gives up after 90 s"
+}
+
 test "a clock that went back in an old run is a fault with both values" {
     let walk_log = [
         STATUS, entry("11.00", "wait --until u16@0x2<60 --frames 1", value(19)), entry("12.00", "wait --until u16@0x2!=19 --frames 60", value(20)), entry("18.00", "wait --until u16@0x2!=20 --frames 60", value(21)),

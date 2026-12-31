@@ -293,6 +293,11 @@ test "each time of the speed that runs backwards is not judged, and both times a
     assert told.starts_with("not judged: the clock runs backwards: reading 1 of the sound clock at ${bustin_out().caps[0].label} at ")
     let hud = core.record.HudRun { minutes: 30.0, seconds: -40.0, fault: .None }
     assert told_with(.HudClockRuns, bustin_out(), with_cap(0, core.record.AtCap { hud: .Some(hud), ..cap }), "").ends_with(" at 0.00 s, and the last one at -40.00 s")
+    let live = core.record.HudRun { minutes: 32.0, seconds: 40.0, fault: .None, watched: .Some(90.0) }
+    let row: fn(core.record.HudRun, values.SpeedPart) -> str = { hud, part => told_with(part, bustin_out(), with_cap(0, core.record.AtCap { hud: .Some(hud.clone()), ..good_caps()[0].clone() }), "") }
+    assert row(live, .HudClockRuns) == "pass" && row(core.record.HudRun { watched: .Some(90.1), ..live.clone() }, .HudClockRuns).ends_with(": the HUD clock was watched for 90.1 s, and the check gives up after 90 s")
+    assert row(core.record.HudRun { seconds: 90.1, watched: .None, ..live.clone() }, .HudClockRuns).ends_with(": the HUD clock was watched for 90.1 s, and the check gives up after 90 s")
+    for part in [values.SpeedPart.HudClockRuns, .HudRate(within(0.05))] { assert row(core.record.HudRun { not_judged: .Some("a why"), ..live.clone() }, part).starts_with("not judged: ") }
     let backwards: Vec<core.record.Counted> = [core.record.Counted { at: 7.0, value: 90.0 }, core.record.Counted { at: 6.5, value: 60.0 }]
     let trip = core.record.Trip { shots: [core.record.ShotsAtCap { setting: 60, shots: [backwards] }], ..good_trip() }
     assert told_with(.TripCameraAt { setting: 60, limit: within(0.05) }, bustin_out(), with_trip(trip), "") == "not judged: the clock runs backwards: a new shot of the trip at limit 60 at 7.00 s, and the reading after it at 6.50 s"
