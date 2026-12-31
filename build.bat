@@ -59,8 +59,8 @@ set "BUILT_COMMIT=%CHECKOUT_COMMIT%"
 set "BUILT_CHANGES=%CHECKOUT_CHANGES%"
 >"%BUILT_WITH%.new" echo %CLANG%
 "%CLANG%" --version >>"%BUILT_WITH%.new" || goto :fail
-findstr /v /b /l /c:"built from " "%BUILT_WITH%" >"%BUILT_WITH%.last" 2>nul
-findstr /v /b /l /c:"built from " "%BUILT_WITH%.new" >"%BUILT_WITH%.now" 2>nul
+findstr /v /b /l /c:"built " "%BUILT_WITH%" >"%BUILT_WITH%.last" 2>nul
+findstr /v /b /l /c:"built " "%BUILT_WITH%.new" >"%BUILT_WITH%.now" 2>nul
 fc /b "%BUILT_WITH%.last" "%BUILT_WITH%.now" >nul 2>nul && goto :configure
 if exist "%NINJA_LOG%" echo       the last build had another compiler, or did not name it, so all of it is built again
 if exist "%NINJA_LOG%" del "%NINJA_LOG%"
@@ -85,6 +85,8 @@ if not defined BUILT_COMMIT goto :built
 if not "%BUILT_COMMIT% %BUILT_CHANGES%"=="%CHECKOUT_COMMIT% %CHECKOUT_CHANGES%" goto :built
 >>"%BUILT_WITH%" echo built from commit %BUILT_COMMIT%
 >>"%BUILT_WITH%" echo built from a checkout %BUILT_CHANGES%
+call :note_file "%GAME_EXE%.exe"
+call :note_file "%GAME_EXE%.dll"
 
 :built
 echo.
@@ -94,6 +96,13 @@ echo.
 if defined CI exit /b 0
 choice /c YN /n /m "  Play now? [Y/N] "
 if not errorlevel 2 (start "" /d "%OUT%" "%OUT%\%GAME_EXE%.exe") else (pause)
+exit /b 0
+
+:note_file
+if not exist "%OUT%\%~1" exit /b 0
+set "FILE_HASH="
+for /f "skip=1 delims=" %%h in ('certutil -hashfile "%OUT%\%~1" SHA256') do if not defined FILE_HASH set "FILE_HASH=%%h"
+if defined FILE_HASH >>"%BUILT_WITH%" echo built %FILE_HASH: =% %~1
 exit /b 0
 
 :setuptools
