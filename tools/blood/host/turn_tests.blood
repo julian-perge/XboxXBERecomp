@@ -1,5 +1,6 @@
 namespace host.turn
 
+const THIRD_GAME: str = "Game-3 Deluxe"
 const OWN_GAME: u64 = 7
 const NINJA_FROM_NS: u64 = 3000000000
 const NINJA_TO_NS: u64 = 5000000000
@@ -28,7 +29,7 @@ layer Computer(beside: str): host.system.System needs { std.sys.Clock } {
 priv fn not_here() -> core.Problem { core.Problem { why: "the watch of the turn does not need this" } }
 
 priv fn seen_in_ten_seconds() -> Vec<core.record.Disturbance> needs { host.system.System, std.sys.Clock } fails { core.Problem } {
-    let watch = Watch.begin()
+    let watch = Watch.begin(THIRD_GAME)
     for _ in 0..100 {
         watch.look([OWN_GAME]) catch { e => { let _ = watch.end(); fail e } }
         std.sys.Clock.sleep(std.time.millis(100))
@@ -50,6 +51,20 @@ test "compilers of each system and another game disturb, and other programs do n
     }
     for program in ["clangd", "bash", "code", "ninja-notes", "blood", "link-checker", ""] {
         provide { std.sys.Clock.Test } { provide { Computer(program) } { assert seen_in_ten_seconds()? == [] } }
+    }
+}
+
+test "a second start of the game itself disturbs, and the game that this run started does not" {
+    for program in ["/other/Game-3 Deluxe", "C:/other/Game-3 Deluxe.exe"] {
+        provide { std.sys.Clock.Test } { provide { Computer(program) } { assert seen_in_ten_seconds()?.len() == 2 } }
+    }
+    provide { std.sys.Clock.Test } { provide { Computer("/other/Game") } { assert seen_in_ten_seconds()? == [] } }
+    provide { std.sys.Clock.Test } {
+        provide { Computer("/usr/bin/ninja") } {
+            let watch = Watch.begin("SimsBustinOut")
+            let looked = try watch.look([OWN_GAME])
+            assert watch.end().is_empty() && looked.is_ok()
+        }
     }
 }
 
