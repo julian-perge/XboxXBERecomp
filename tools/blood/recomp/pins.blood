@@ -1,0 +1,25 @@
+namespace recomp.pins
+
+const WORKSPACE: str = "workspace.blood"
+const LOCK: str = "package.lock"
+const TEMPLATE: str = "templates/game/workspace.blood"
+
+pub fn run() -> core.Report needs { std.sys.Fs } fails { core.Problem } {
+    let (sdk, folder) = (host.sdk.folder()?, host.sdk.game_folder()?)
+    let template = host.files.read_text(std.path.join(sdk, TEMPLATE))?
+    let is_sdk = folder.starts_with("$sdk/")
+    let workspace = if is_sdk {
+        core.pins.same_workspace(template, host.files.read_text(std.path.join(sdk, WORKSPACE))?, WORKSPACE)
+    } else {
+        core.pins.same_file(host.files.read_text(std.path.join(folder, WORKSPACE))?, template, "sdk/$TEMPLATE")
+    }
+    let only_games = "the template takes the lock of the SDK itself"
+    let lock = if is_sdk { core.Verdict.NotRun { why: only_games.clone() } } else {
+        core.pins.same_lock(host.files.read_text(std.path.join(folder, LOCK))?, host.files.read_text(std.path.join(sdk, LOCK))?, "sdk/$LOCK")
+    }
+    core.Report.of(
+        game.GAME.program,
+        [core.Criterion { id: "pins.workspace" }, core.Criterion { id: "pins.lock", may_skip: if is_sdk { .Some(only_games) } else { .None } }],
+        [core.Line { criterion: "pins.workspace", verdict: workspace }, core.Line { criterion: "pins.lock", verdict: lock }],
+    )
+}

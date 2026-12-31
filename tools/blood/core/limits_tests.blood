@@ -1,0 +1,87 @@
+namespace core.limits
+
+const LIMITS: str = """
+    namespace game
+
+    pub const LATE_FRAMES: values.Limit = values.Limit {
+        value: 1
+        direction: .AtMost
+        accepted: .Quote { who: "Julian", date: "2026-12-14", place: "issue 97", text: "one is fine" }
+        limits: "late frames under 50 ms"
+    }
+
+    pub const DRAWS: values.Limit = values.Limit {
+        value: 1800
+        direction: .AtLeast
+        accepted: .NotAccepted
+        limits: "draws of a frame"
+    }
+    """
+const FILE: str = "tools/game/limits.blood"
+
+priv fn commit(old: str, new: str, message: str) -> core.rules.Branch {
+    let change = core.rules.Change { path: FILE, old: .Some(old.clone()), new: .Some(new.clone()) }
+    core.rules.Branch { commits_without_merges: [core.rules.Commit { short_sha: "abc1234", message: message.clone(), changes: [change.clone()] }], base_to_head: [change] }
+}
+
+priv fn raised() -> str { LIMITS.replace("value: 1\n", "value: 2\n") }
+
+priv fn raised_with_quote() -> str { raised().replace("\"2026-12-14\", place: \"issue 97\", text: \"one is fine\"", "\"2026-12-16\", place: \"issue 97, comment 5\", text: \"two are fine\"") }
+
+/// bustinout-recomp 71ec4624 raised the limit from 1 to 2 after one run with 2 late frames.
+test "a raised limit fails, as the one of bustinout-recomp 71ec4624" {
+    let wrong = changed(commit(LIMITS, raised(), "Allow the two late frames that the warm Direct3D 12 load has"))?
+    assert wrong.len() == 1
+    assert wrong[0].starts_with("abc1234 changes the limit LATE_FRAMES: ")
+}
+
+test "a line that names only the old acceptance does not allow a change" {
+    assert changed(commit(LIMITS, raised(), "fix: a\n\nAccepted: issue 97, 2026-12-14"))?.len() == 1
+    assert changed(commit(LIMITS, raised_with_quote(), "fix: a\n\nAccepted: issue 97, 2026-12-14"))?.len() == 1
+    assert changed(commit(LIMITS, raised_with_quote(), "fix: a"))?.len() == 1
+}
+
+test "a new quote that the message names allows a change" {
+    assert changed(commit(LIMITS, raised_with_quote(), "fix: a\n\nAccepted: issue 97, comment 5, 2026-12-16"))?.is_empty()
+}
+
+test "a limit that nobody accepted needs a quote too when it changes" {
+    let lower = LIMITS.replace("1800", "1700")
+    assert changed(commit(LIMITS, lower, "fix: a\n\nAccepted: issue 97, 2026-12-14"))?.len() == 1
+}
+
+test "a removed or renamed limit fails, unless the message names where that was accepted" {
+    let renamed = LIMITS.replace("LATE_FRAMES", "LATE")
+    assert changed(commit(LIMITS, renamed, "refactor: a"))?.len() == 1
+    assert changed(commit(LIMITS, renamed, "refactor: a\n\nAccepted: issue 97, 2026-12-14"))?.len() == 1
+    assert changed(commit(LIMITS, renamed, "refactor: a\n\nAccepted: issue 120, 2026-12-30"))?.is_empty()
+}
+
+test "another direction fails, and another description does not" {
+    assert changed(commit(LIMITS, LIMITS.replace(".AtLeast", ".AtMost"), "fix: a"))?.len() == 1
+    assert changed(commit(LIMITS, LIMITS.replace("draws of a frame", "draws of one frame"), "docs: a"))?.is_empty()
+}
+
+test "a limit that only a merge commit changes fails" {
+    let merge = core.rules.Branch { commits_without_merges: [], ..commit(LIMITS, raised(), "") }
+    assert changed(merge)? == ["a merge commit changes the limit LATE_FRAMES: change it in a commit of its own"]
+}
+
+test "a limit in another form, or with its acceptance in another place, is found" {
+    let source = core.rules.Source { path: FILE, text: LIMITS }
+    assert hidden([source.clone()])?.is_empty()
+    assert count(LIMITS)? == 2
+    let inner = core.rules.Source { text: "$LIMITS\nconst A: B = B { late: values.Limit { value: 3 } }\n", ..source.clone() }
+    assert hidden([inner])?.len() == 1
+    let shared = core.rules.Source { text: LIMITS.replace(".NotAccepted", "FRAME_RULE"), ..source }
+    assert hidden([shared])?.len() == 1
+}
+
+test "a judge that compares with a bare number fails" {
+    let judge = core.rules.Source { path: "tools/blood/core/frames.blood", text: "fn late(l: values.Limit, n: f64) -> bool {\n    n > 0 && l.allows(n)\n}\n" }
+    assert judges_a_limit(judge)?
+    assert !judges_a_limit(core.rules.Source { path: "tools/blood/core/disc.blood", text: "if n > 5 {}" })?
+    assert bare_numbers([judge.clone()])?.is_empty()
+    let bare = core.rules.Source { text: judge.text.replace("l.allows(n)", "n < 66.7"), ..judge }
+    assert bare_numbers([bare])? == ["tools/blood/core/frames.blood:2: a judge compares with the bare number 66.7: take it from a values.Limit"]
+}

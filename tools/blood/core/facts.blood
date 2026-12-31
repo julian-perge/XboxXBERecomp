@@ -1,0 +1,80 @@
+namespace core.facts
+
+priv fn agrees(fact: values.Fact, written: str) -> bool {
+    match fact {
+        .Text(text) => text == written,
+        .Number(number) => (try std.num.parse_f64(written.replace("_", ""))).ok() == .Some(number),
+    }
+}
+
+pub fn text_of(fact: values.Fact) -> str {
+    match fact { .Text(text) => text.clone(), .Number(number) => values.number_text(number) }
+}
+
+@derive(Copy)
+priv struct Spot { start: u64, end: u64 }
+
+priv fn spots(place: values.Place, content: str) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let from_byte: u64 = 0
+    loop {
+        let at = content.find_from(place.before, from_byte) catch { NotFound { .. } => return out }
+        let start = at + place.before.len()
+        let end = content.find_from(place.after, start) catch { NotFound { .. } => return out }
+        out.push(Spot { start, end })
+        from_byte = start
+    }
+}
+
+pub fn check(places: Vec<values.Place>, content: str) -> core.rules.Found {
+    let wrong: Vec<str> = []
+    let count: u64 = 0
+    for place in places {
+        let found = spots(place, content)
+        if found.is_empty() { wrong.push("it has no `${place.before}...${place.after}`") }
+        for spot in found {
+            count += 1
+            let written = content[spot.start..spot.end].clone()
+            if !agrees(place.fact, written) { wrong.push("`${place.before}$written${place.after}`, and tools/game says `${text_of(place.fact)}`") }
+        }
+    }
+    core.rules.Found { wrong, count }
+}
+
+pub fn written(places: Vec<values.Place>, content: str) -> str {
+    let out = content.clone()
+    for place in places {
+        let found = spots(place, out)
+        for i in 0..found.len() {
+            let spot = found[found.len() - 1 - i]
+            if agrees(place.fact, out[spot.start..spot.end]) { continue }
+            out = "${out[..spot.start]}${text_of(place.fact)}${out[spot.end..]}"
+        }
+    }
+    out
+}
+
+pub fn quotes(limits: Vec<values.Limit>) -> core.rules.Found {
+    let wrong: Vec<str> = []
+    for limit in limits {
+        if limit.limits.trim().is_empty() { wrong.push("a limit of ${limit.text()} does not say what it limits") }
+        if limit.accepted is .Quote { who, date, place, text } {
+            if who.trim().is_empty() || date.trim().is_empty() || place.trim().is_empty() || text.trim().is_empty() { wrong.push("the quote for `${limit.limits}` has an empty part") }
+        }
+    }
+    core.rules.Found { wrong, count: limits.len() }
+}
+
+pub fn hashes(xbe: values.Xbe, file: Vec<u8>) -> core.rules.Found {
+    let wrong: Vec<str> = []
+    let own = std.enc.hex_str(std.crypto.sha1(file))
+    if own != xbe.sha1 { wrong.push("the XBE has SHA-1 $own, and tools/game says ${xbe.sha1}") }
+    for patched in xbe.also_accepted {
+        if patched.byte_at >= file.len() { wrong.push("the XBE has no byte ${patched.byte_at}"); continue }
+        let changed = file.clone()
+        changed[patched.byte_at] = patched.becomes
+        let got = std.enc.hex_str(std.crypto.sha1(changed))
+        if got != patched.sha1 { wrong.push("the XBE with its changed byte has SHA-1 $got, and tools/game says ${patched.sha1}") }
+    }
+    core.rules.Found { wrong, count: 1 + xbe.also_accepted.len() }
+}

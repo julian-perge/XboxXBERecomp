@@ -1,0 +1,56 @@
+namespace core.facts
+
+const SHA1: str = "a9993e364706816aba3e25717850c26c9cd0d89d"
+const RECOMP_JSON: str = "{\n  \"sha1\": \"$SHA1\"\n}\n"
+
+priv fn sha1_in_json() -> values.Place { values.Place { file: ".recomp.json", before: "\"sha1\": \"", fact: .Text(SHA1), after: "\"" } }
+
+test "a place that says the value passes, and one changed digit fails and is shown" {
+    assert check([sha1_in_json()], RECOMP_JSON) == core.rules.Found { wrong: [], count: 1 }
+    let other = check([sha1_in_json()], RECOMP_JSON.replace("a9993e", "a9993f"))
+    assert other.wrong == ["`\"sha1\": \"a9993f364706816aba3e25717850c26c9cd0d89d\"`, and tools/game says `$SHA1`"]
+}
+
+/// bustinout-recomp before its pull request 147: game_info.cpp did not name the second XBE at all.
+test "a file without the place fails" {
+    let releases = values.Place { file: "src/common/game_info.cpp", before: ".releases = {{\"default.xbe\", \"", fact: .Text(SHA1), after: "\"" }
+    assert check([releases], "    .picture_height = 448,\n").wrong.len() == 1
+}
+
+test "every spot of a place counts" {
+    let place = values.Place { file: "a.md", before: "SHA-1 `", fact: .Text("one"), after: "`" }
+    assert check([place.clone()], "SHA-1 `one`, SHA-1 `one`").count == 2
+    assert check([place], "SHA-1 `one`, SHA-1 `two`").wrong.len() == 1
+}
+
+test "a number may be written in another way, and not with another value" {
+    let place = values.Place { file: "a.py", before: "MAX = ", fact: .Number(16000000.0), after: "\n" }
+    assert check([place.clone()], "MAX = 16_000_000\n").wrong.is_empty()
+    assert check([place.clone()], "MAX = 16000000.0\n").wrong.is_empty()
+    assert check([place.clone()], "MAX = 16000001\n").wrong.len() == 1
+    assert check([place], "MAX = many\n").wrong.len() == 1
+}
+
+test "writing puts the value into each spot and changes nothing else" {
+    let wrong = RECOMP_JSON.replace(SHA1, "no hash")
+    assert written([sha1_in_json()], "$wrong$wrong") == "$RECOMP_JSON$RECOMP_JSON"
+    assert written([sha1_in_json()], RECOMP_JSON) == RECOMP_JSON
+    let number = values.Place { file: "a.py", before: "LIT = ", fact: .Number(0.5), after: "  #" }
+    assert written([number.clone()], "LIT = 0.50  # share") == "LIT = 0.50  # share"
+    assert written([number], "LIT = 0.40  # share") == "LIT = 0.5  # share"
+}
+
+test "the hashes come from the XBE itself" {
+    let patched = values.PatchedXbe { sha1: std.enc.hex_str(std.crypto.sha1("aBc")), byte_at: 1, becomes: 'B' }
+    let xbe = values.Xbe { sha1: SHA1, also_accepted: [patched.clone()] }
+    assert hashes(xbe, b"abc") == core.rules.Found { wrong: [], count: 2 }
+    assert hashes(xbe, b"abd").wrong.len() == 2
+    assert hashes(values.Xbe { sha1: SHA1, also_accepted: [values.PatchedXbe { byte_at: 2, ..patched.clone() }] }, b"abc").wrong.len() == 1
+    assert hashes(values.Xbe { sha1: SHA1, also_accepted: [values.PatchedXbe { byte_at: 3, ..patched }] }, b"abc").wrong == ["the XBE has no byte 3"]
+}
+
+test "a quote with an empty part fails" {
+    let limit = values.Limit { value: 1.0, direction: .AtMost, accepted: .Quote { who: "Julian", date: "2026-12-29", place: "a", text: "b" }, limits: "walks" }
+    assert quotes([limit.clone(), values.Limit { accepted: .NotAccepted, ..limit.clone() }]) == core.rules.Found { wrong: [], count: 2 }
+    assert quotes([values.Limit { accepted: .Quote { who: "Julian", date: "", place: "a", text: "b" }, ..limit }]).wrong.len() == 1
+}

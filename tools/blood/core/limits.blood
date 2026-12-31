@@ -1,0 +1,123 @@
+namespace core.limits
+
+priv struct Record { name: str, text: str }
+
+const RECORD: str = r"(?ms)^pub const (\w+): values\.Limit = values\.Limit \{(.*?)^\}"
+const CONSTRUCTOR: str = r"\bLimit \{"
+const INLINE: str = r"(?m)^\s*accepted: (?:\.NotAccepted$|\.Quote \{ who: )"
+const DESCRIPTION: str = r"(?m)^\s*limits: .*$"
+const PLACE: str = "\\bplace: \"([^\"]+)\""
+const DATE: str = "\\bdate: \"([0-9]{4}-[0-9]{2}-[0-9]{2})\""
+const ACCEPTED: str = r"(?m)^Accepted: (.*[0-9]{4}-[0-9]{2}-[0-9]{2}.*)$"
+const JUDGES_A_LIMIT: str = r": values\.Limit\b\s*[,)]"
+const BARE_NUMBER: str = r"(?:[<>]=?|==|!=)\s*-?([0-9][0-9_.]*)|\b([0-9][0-9_.]*)\s*(?:[<>]=?|==|!=)"
+
+priv fn matcher(pattern: str) -> regex.Matcher fails { core.Problem } {
+    regex.Matcher.compile(pattern, regex.CompileOptions { budget: .Runtime }) catch { regex.Refused { .. } => fail core.Problem { why: "the pattern $pattern does not compile" } }
+}
+
+pub fn holds_values(path: str) -> bool { (path.starts_with("tools/game/") || path.contains("/tools/game/")) && path.ends_with(".blood") }
+
+priv fn first(pattern: regex.Matcher, text: str) -> Option<str> {
+    if pattern.captures(text) is .Some(found) { found.text(text, 1) } else { .None }
+}
+
+priv fn records(source: str) -> Vec<Record> fails { core.Problem } {
+    let (record, description) = (matcher(RECORD)?, matcher(DESCRIPTION)?)
+    let out: Vec<Record> = []
+    for found in record.captures_all(source) {
+        let body = found.text(source, 2) ?? ""
+        let shown = if description.captures(body) is .Some(line) { body.replace(line.text(body, 0) ?? "", "") } else { body }
+        out.push(Record { name: found.text(source, 1) ?? "", text: shown.trim() })
+    }
+    out
+}
+
+pub fn count(source: str) -> u64 fails { core.Problem } { records(source)?.len() }
+
+pub fn hidden(sources: Vec<core.rules.Source>) -> Vec<str> fails { core.Problem } {
+    let (constructor, inline) = (matcher(CONSTRUCTOR)?, matcher(INLINE)?)
+    let out: Vec<str> = []
+    for source in sources {
+        let known = records(source.text)?
+        if constructor.captures_all(source.text).len() != known.len() {
+            out.push("${source.path} makes a limit that is no `pub const <NAME>: values.Limit = values.Limit {` with its closing bracket at the start of a line, so nobody sees when it changes")
+        }
+        for one in known {
+            if inline.captures(one.text) is .None { out.push("${source.path}: ${one.name} must say who accepted it in place: `accepted: .NotAccepted`, or `accepted: .Quote { who: ... }` on one line") }
+        }
+    }
+    out
+}
+
+priv fn records_of(changes: Vec<core.rules.Change>, newer: bool) -> Vec<Record> fails { core.Problem } {
+    let out: Vec<Record> = []
+    for change in changes {
+        if !holds_values(change.path) { continue }
+        out.append_move(move records((if newer { change.new.clone() } else { change.old.clone() }) ?? "")?)
+    }
+    out
+}
+
+priv fn text_of(all: Vec<Record>, name: str) -> Option<str> {
+    for one in all { if one.name == name { return .Some(one.text.clone()) } }
+    .None
+}
+
+priv fn names_quote(line: str, record: str) -> bool fails { core.Problem } {
+    let (place, date) = (first(matcher(PLACE)?, record), first(matcher(DATE)?, record))
+    if place is .Some(p) && date is .Some(d) { line.contains(p) && line.contains(d) } else { false }
+}
+
+priv fn quote(record: str) -> str fails { core.Problem } { "${first(matcher(PLACE)?, record) ?? ""} ${first(matcher(DATE)?, record) ?? ""}".trim() }
+
+priv fn refusal(name: str, old: str, new: Option<str>, message: str) -> Option<str> fails { core.Problem } {
+    let lines = [found.text(message, 1) ?? "" for found in matcher(ACCEPTED)?.captures_all(message)]
+    let .Some(after) = new else {
+        for line in lines { if !names_quote(line, old)? { return .None } }
+        return .Some("removes the limit $name: a line `Accepted: <place>, <date>` of the message must say where the removal was accepted")
+    }
+    if after == old { return .None }
+    for line in lines { if names_quote(line, after)? && quote(after)? != quote(old)? { return .None } }
+    .Some("changes the limit $name: its record needs a new quote, and a line `Accepted: <place>, <date>` of the message must name that quote")
+}
+
+pub fn changed(branch: core.rules.Branch) -> Vec<str> fails { core.Problem } {
+    let wrong: Vec<str> = []
+    let made: Vec<str> = []
+    for commit in branch.commits_without_merges {
+        let (old, new) = (records_of(commit.changes, false)?, records_of(commit.changes, true)?)
+        for one in old {
+            let now = text_of(new, one.name)
+            made.push("${one.name} ${now ?? "removed"}")
+            if refusal(one.name, one.text, now, commit.message)? is .Some(why) { wrong.push("${commit.short_sha} $why") }
+        }
+    }
+    let new = records_of(branch.base_to_head, true)?
+    for one in records_of(branch.base_to_head, false)? {
+        let now = text_of(new, one.name)
+        if now == .Some(one.text.clone()) || made.contains("${one.name} ${now ?? "removed"}") { continue }
+        wrong.push("a merge commit changes the limit ${one.name}: change it in a commit of its own")
+    }
+    wrong
+}
+
+pub fn judges_a_limit(source: core.rules.Source) -> bool fails { core.Problem } {
+    source.path.ends_with(".blood") && !source.path.ends_with("_tests.blood") && !holds_values(source.path) && !source.path.starts_with("tools/blood/values/") && matcher(JUDGES_A_LIMIT)?.captures(source.text).is_some()
+}
+
+pub fn bare_numbers(judges: Vec<core.rules.Source>) -> Vec<str> fails { core.Problem } {
+    let number = matcher(BARE_NUMBER)?
+    let wrong: Vec<str> = []
+    for source in judges {
+        let lines = source.text.lines()
+        for i in 0..lines.len() {
+            for found in number.captures_all(lines[i]) {
+                let text = found.text(lines[i], 1) ?? found.text(lines[i], 2) ?? ""
+                if text == "0" || text == "1" { continue }
+                wrong.push("${source.path}:${i + 1}: a judge compares with the bare number $text: take it from a values.Limit")
+            }
+        }
+    }
+    wrong
+}

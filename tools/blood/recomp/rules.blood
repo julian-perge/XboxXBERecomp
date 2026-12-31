@@ -10,6 +10,7 @@ pub struct Options {
 
 const NO_COMMITS: str = "the branch has no commit of its own"
 const NO_RUNTIME: str = "this repository has no runtime"
+const NO_LIMITS: str = "this repository has no limit and no judge of one"
 const TABLE: str = "tools/blood/live/table.blood"
 const NO_TABLE: str = "this repository has no table of tests"
 
@@ -30,6 +31,22 @@ priv fn fixtures(root: str) -> core.rules.Found needs { std.sys.Fs } fails { cor
     core.rules.fixtures(files, of_a_game, named)
 }
 
+priv fn limits(root: str, branch: core.rules.Branch) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
+    let sources = [
+        core.rules.Source { path: path.clone(), text: host.files.read_text(std.path.join(root, path))? }
+        for path in host.history.tracked(root)?
+        if path.ends_with(".blood") && host.files.is_there(std.path.join(root, path))?
+    ]
+    let holders = [source.clone() for source in sources if core.limits.holds_values(source.path)]
+    let judges = [source.clone() for source in sources if core.limits.judges_a_limit(source)?]
+    let wrong = core.limits.changed(branch)?
+    wrong.append_cloned(core.limits.hidden(holders)?)
+    wrong.append_cloned(core.limits.bare_numbers(judges)?)
+    let count = judges.len()
+    for source in holders { count += core.limits.count(source.text)? }
+    core.rules.Found { wrong, count }
+}
+
 pub fn run(options: Options) -> core.Report needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
     let root = host.files.absolute(options.root ?? ".")?
     let branch = host.history.branch(root, options.base)?
@@ -39,12 +56,14 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Fs, std.sys.Stdio } 
     let is_sdk = host.files.is_there(std.path.join(root, TABLE))?
     let no_table: Option<str> = if is_sdk { .None } else { .Some(NO_TABLE) }
     let rows = if is_sdk { [row.name.clone() for row in live.table() if !(row.how is .Script)] } else { Vec.new<str>() }
+    let limits = limits(root, branch)?
     let rules: Vec<(str, Option<str>, core.rules.Found)> = [
         ("calls", no_runtime, core.rules.calls(sources)?),
         ("fixes", no_commits.clone(), core.rules.fixes(branch)?),
         ("scripts", no_commits, core.rules.scripts(branch)),
         ("faults", no_table, core.rules.faults(rows, recomp.mutations.read_all(root)?)),
         ("fixtures", .None, fixtures(root)?),
+        ("limits", if limits.count == 0 { .Some(NO_LIMITS) } else { .None }, limits.clone()),
     ]
     let criteria: Vec<core.Criterion> = []
     let lines: Vec<core.Line> = []

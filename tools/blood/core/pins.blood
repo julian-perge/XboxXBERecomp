@@ -1,0 +1,41 @@
+namespace core.pins
+
+priv fn lines_of(text: str) -> Vec<str> { text.replace("\r\n", "\n").lines() }
+
+priv fn without_members(text: str) -> str {
+    std.text.join([line.clone() for line in lines_of(text) if !line.trim().starts_with("members:")], "\n")
+}
+
+pub fn same_file(own: str, wanted: str, whose: str) -> core.Verdict {
+    let (a, b) = (lines_of(own), lines_of(wanted))
+    for i in 0..std.num.max(a.len(), b.len()) {
+        let (x, y) = (a.get(i) ?? "no line", b.get(i) ?? "no line")
+        if x != y { return .Fail("line ${i + 1} is `${x.trim()}`, and $whose has `${y.trim()}`. Copy the file") }
+    }
+    core.Verdict.passed(b.len())
+}
+
+pub fn same_workspace(own: str, wanted: str, whose: str) -> core.Verdict { same_file(without_members(own), without_members(wanted), whose) }
+
+priv fn packages(lock: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let name = ""
+    let block = ""
+    for line in lines_of(lock) {
+        let text = line.trim()
+        if text == "LockedDep {" { name = ""; block = ""; continue }
+        if text.starts_with("name: ") && name.is_empty() { name = text.replace("name: ", "").replace("\"", "") }
+        if text == "}" && !name.is_empty() { out.insert(name.clone(), block.clone()); name = ""; continue }
+        block.push("$text\n")
+    }
+    out
+}
+
+pub fn same_lock(own: str, wanted: str, whose: str) -> core.Verdict {
+    let (a, b) = (packages(own), packages(wanted))
+    let wrong: Vec<str> = []
+    b.for_each { name, block => if a.lookup(name) != .Some(block.clone()) { wrong.push(name.clone()) } }
+    a.for_each { name, _ => if !b.contains(name) { wrong.push(name.clone()) } }
+    if !wrong.is_empty() { return .Fail("its entry for ${std.text.join(wrong, ", ")} is not the one of $whose. Copy the file") }
+    same_file(own, wanted, whose)
+}
