@@ -1,0 +1,27 @@
+namespace core.record
+
+priv fn start(name: str) -> Start {
+    Start {
+        name: name.clone(), renderer: .None, log: .Some("game.log"), calls: .None, marks: .Some([Mark { name: "load", log_line: 131, at: 23.8 }]), walks: .None, states: .None, pictures: [],
+        panel: .None, saved_settings: .None, cursor: .None, quit: .None, stopped: .Some(.Crashed("guest trap")), speed: .None, disturbed: .None,
+    }
+}
+
+test "a record is the same after it was written and read" {
+    let record = Record { version: VERSION, writer: .OldTool(["run.log"]), mode: .Household, system: .Linux, game: "Game", options: [], made: .None, build: .None, starts: [start("first")] }
+    let again = read(record.text())?
+    assert again.text() == record.text()
+    assert again.starts[0].marks == start("first").marks && again.starts[0].stopped == .Some(.Crashed("guest trap"))
+}
+
+test "a field that a record does not have is absent" {
+    let old = std.json.decode<Start>("{\"name\":\"first\",\"pictures\":[],\"log\":\"run.log\",\"a_field_of_a_later_version\":1}")?
+    assert old.quit.is_none() && old.disturbed.is_none()
+    assert (try needed(old.log, "the log")) == .Ok("run.log")
+    assert (try needed(old.renderer, "the renderer")) == .Err(core.evidence.Absent { field: "the renderer" })
+}
+
+test "a record without its list of starts is refused by the name of its file" {
+    let refused = try read("{\"version\":1}")
+    assert refused is .Err(problem) && problem.why.starts_with("record.json cannot be read: ")
+}
