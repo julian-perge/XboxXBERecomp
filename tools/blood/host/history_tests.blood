@@ -12,7 +12,8 @@ priv fn commit(folder: str, file: str, text: str) needs { std.sys.Env, std.sys.F
     let _ = git_in(folder, ["commit", "--quiet", "--message", "add $file"])?
 }
 
-priv fn seen(b: core.rules.Branch) -> Vec<str> {
+priv fn seen(root: str, base: Option<str>) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let b = branch(root, base) catch { core.Problem { why } => return [why.replace(root, "clone")] }
     let out = [commit.title() for commit in b.commits_without_merges]
     for change in b.base_to_head { out.push("${change.path}: ${change.old ?? "no file"} -> ${change.new ?? "no file"}") }
     out
@@ -31,10 +32,10 @@ test "a clone whose objects are in the store of a store of a store has the histo
         }
         let last = "$root/clone-3"
         let base = git_in(last, ["rev-parse", "HEAD"])?
-        assert seen(branch(last, .None)?) == []
+        assert std.text.join(seen(last, .None), "\n") == ""
         commit(last, "a.txt", "new")?
         for given in [Option<str>.None, .Some(base.clone()), .Some(base[..9].clone())] {
-            assert seen(branch(last, given)?) == ["add a.txt", "a.txt: old -> new"]
+            assert seen(last, given) == ["add a.txt", "a.txt: old -> new"]
         }
     }
 }
