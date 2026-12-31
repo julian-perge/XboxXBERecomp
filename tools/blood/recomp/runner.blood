@@ -5,6 +5,9 @@ pub struct Options {
     /// Run only these tests
     @cli.Command(positional: true, value_name: "NAME")
     names: Vec<str>
+    /// Run only share K of N, such as 1/2. The N shares together run each test once
+    @cli.Command(value_name: "K/N")
+    part: Option<str>
 }
 
 const DATA: Vec<str> = ["compare", "mutations"]
@@ -89,6 +92,21 @@ pub fn lanes(ready: Vec<Start>) -> Vec<Vec<Start>> {
     lanes
 }
 
+pub fn chosen(options: Options, table: Vec<live.Test>) -> Vec<str> fails { cli.Usage } {
+    let known = [row.name.clone() for row in table]
+    for name in options.names {
+        if !known.contains(name) { fail cli.refuse("no test `$name`. The tests are ${std.text.join(known, ", ")}") }
+    }
+    let .Some(text) = options.part else { return if options.names.is_empty() { known } else { options.names.clone() } }
+    if !options.names.is_empty() { fail cli.refuse("name tests or give --part, not both") }
+    let part = core.part.Part.parse(text) catch { core.Problem { why } => fail cli.refuse(why.clone()) }
+    let lanes = lanes([Start { id: row.name.clone(), row: row.clone() } for row in table])
+    let share: Vec<str> = []
+    for i in 0..lanes.len() { if part.holds(i) { for start in lanes[i] { share.push(start.id.clone()) } } }
+    if share.is_empty() { fail cli.refuse("part $text holds no test") }
+    share
+}
+
 priv fn seconds(ns: u64) -> str { "${std.text.fmt_f64_fixed(ns.to_f64() / 1000000000.0, 1)} s" }
 
 priv struct Built {
@@ -158,18 +176,16 @@ priv enum Step { Done { line: core.Line }, Waits { built: Built } }
 
 pub fn run(options: Options) -> core.Report needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
     let table = live.table()
-    let known = [row.name.clone() for row in table]
-    for name in options.names {
-        if !known.contains(name) { fail cli.refuse("no test `$name`. The tests are ${std.text.join(known, ", ")}") }
-    }
+    let names = chosen(options, table)?
     let sdk = host.sdk.folder()?
     let missing: Vec<str> = []
     for row in table {
         for file in row.files() { if !host.files.is_there(std.path.join(sdk, file))? { missing.push(file.clone()) } }
     }
     let found = Found { tests: host.files.below(std.path.join(sdk, "tests"))?, own: host.files.below(std.path.join(sdk, OWN))?, missing }
-    let plan = plan(table, options.names, std.os.target(), found)
+    let plan = plan(table, names, std.os.target(), found)
     let lines = plan.settled.clone()
     lines.append_cloned(drive(sdk, plan.ready))
-    core.Report.of(game.GAME.program, plan.criteria, lines)
+    let report = core.Report.of(game.GAME.program, plan.criteria, lines)
+    if options.part is .Some(part) { report.with_share("part $part, ${names.len()} of ${table.len()} tests") } else { report }
 }
