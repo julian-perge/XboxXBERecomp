@@ -28,23 +28,30 @@ priv fn write_build_script(place: recomp.check_mode.Place, text: str) needs { st
 }
 
 @target(os: "linux")
-test "a build that ends with 0 gives the facts of the built program, and its log is kept" {
-    provide { std.sys.Host, host.system.System.Native, host.windows.Api, WithAMadeUpProgram } {
-        let dir = std.r#test.TempDir.new()?
-        let path = dir.path().clone()
-        defer std.r#test.TempDir.close_quiet(move dir)
-        let place = place_in(host.files.absolute(path)?, TEXT_OF_THE_XBE)?
-        write_build_script(place, "for n in 1 2 3 4 5 6 7 8 9 10 11 12 13; do echo \"line $$n\"; done; echo a warning >&2; mkdir -p '${host.files.parent(place.program)}'; echo a program > '${place.program}'")?
-        let (build, said) = provide { std.sys.Stdio.Capture } {
-            let build = build_of(my_game(), check([.BuildExit]), place)?
-            (build, std.sys.Stdio.Capture.stdout_text()?)
-        }
-        assert build.exit == .Some(0) && build.xbe_sha1 == .Some(my_game().xbe.sha1.clone())
-        let .Some(program) = build.program else { assert false; return }
-        assert program.kind == host.files.parent(place.program)
-        assert host.files.read_text("${place.folder}/$LOG")?.lines().len() == 14
-        assert said.lines() == ["--- ./build.sh (log: ${place.folder}/$LOG) ---", "line 3", "line 4", "line 5", "line 6", "line 7", "line 8", "line 9", "line 10", "line 11", "line 12", "line 13", "a warning"]
+test "on Linux, a build that ends with 0 gives the facts of the built program, and its log is kept" {
+    provide { std.sys.Host, host.system.System.Native, host.windows.Api, WithAMadeUpProgram } { a_build_that_ends_with_0()? }
+}
+
+@target(os: "macos")
+test "on macOS, a build that ends with 0 gives the facts of the built program, and its log is kept" {
+    provide { std.sys.Host, host.system.System.Native, host.windows.Api, WithAMadeUpProgram } { a_build_that_ends_with_0()? }
+}
+
+priv fn a_build_that_ends_with_0() needs { host.system.System, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem, std.Malformed, std.sys.IoError } {
+    let dir = std.r#test.TempDir.new()?
+    let path = dir.path().clone()
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let place = place_in(host.files.absolute(path)?, TEXT_OF_THE_XBE)?
+    write_build_script(place, "for n in 1 2 3 4 5 6 7 8 9 10 11 12 13; do echo \"line $$n\"; done; echo a warning >&2; mkdir -p '${host.files.parent(place.program)}'; echo a program > '${place.program}'")?
+    let (build, said) = provide { std.sys.Stdio.Capture } {
+        let build = build_of(my_game(), check([.BuildExit]), place)?
+        (build, std.sys.Stdio.Capture.stdout_text()?)
     }
+    assert build.exit == .Some(0) && build.xbe_sha1 == .Some(my_game().xbe.sha1.clone())
+    let .Some(program) = build.program else { assert false; return }
+    assert program.kind == host.files.parent(place.program)
+    assert host.files.read_text("${place.folder}/$LOG")?.lines().len() == 14
+    assert said.lines() == ["--- ./build.sh (log: ${place.folder}/$LOG) ---", "line 3", "line 4", "line 5", "line 6", "line 7", "line 8", "line 9", "line 10", "line 11", "line 12", "line 13", "a warning"]
 }
 
 layer WithABuildThatFails: std.sys.Process needs { std.sys.Fs, std.sys.Process } {
@@ -88,7 +95,7 @@ test "a mode without a build judges the program that is there, and a package has
         defer std.r#test.TempDir.close_quiet(move dir)
         let root = host.files.absolute(path)?
         let place = place_in(root, TEXT_OF_THE_XBE)?
-        assert (try build_of(my_game(), check([.Xbe]), place)) is .Err(core.Problem { why }) && why == "no built program at ${place.program}: run `check build` first"
+        assert (try build_of(my_game(), check([.Xbe]), place)) is .Err(core.Problem { why }) && why == "no built program at ${place.program}: run ${if std.os.target() is .Windows { "build.bat" } else { "`check build`" }} first"
         host.files.write(place.program, "a program")?
         let build = build_of(my_game(), check([.Xbe]), place)?
         assert build.exit.is_none() && build.program is .Some(program) && program.kind == host.files.parent(place.program)

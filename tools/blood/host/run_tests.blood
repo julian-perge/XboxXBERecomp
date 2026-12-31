@@ -39,9 +39,10 @@ test "the game gets the variables of the caller, but for the names that its valu
 const LAST_LINE: str = "the last line"
 
 layer WritesBeforeItsEndIsSeen(move log: str): host.system.System needs { host.system.System, std.sys.Fs } {
-    fn exit_code(child: std.sys.IoChild, seen: std.sys.Exit) -> u64 {
-        host.files.append(log, "$SOUND_IS_OFF\n$LAST_LINE\n") ?? ()
-        host.system.System.exit_code(child, seen)
+    fn exit_code(mut child: std.sys.IoChild) -> Option<u64> fails { core.Problem } {
+        let code = host.system.System.exit_code(mut child)?
+        if code.is_some() { host.files.append(log, "$SOUND_IS_OFF\n$LAST_LINE\n")? }
+        code
     }
     ..
 }
@@ -59,7 +60,7 @@ test "a line that a game writes just before its end is seen is found" {
         let stage = host.stage.Stage.of("$root/checkout", "household")?
         stage.fill(host.stage.Contents { program: "$root/built/Game" }, .Cold)?
         let (waited, stopped) = provide { WritesBeforeItsEndIsSeen("${stage.data()}/run.log") } {
-            let r = start(game(.Names([])), stage, Start { through: ["git", "hash-object"] }) catch { core.Problem { .. } => { assert false; return } }
+            let r = start(game(.Names([])), stage, Start { through: ["git", "hash-object"] }) catch { _ => { assert false; return } }
             let waited: Option<core.run.Waited> = try r.wait(.Text(LAST_LINE), 0, values.Seconds { count: 20.0 })
             (waited, r.stop())
         }

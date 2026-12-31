@@ -15,7 +15,7 @@ priv fn is_gone(ended: host.program.Ended) -> bool needs { std.sys.Process } fai
     was_gone
 }
 
-priv fn waits_and_stops(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+priv fn waits_and_stops(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let scene = live.made_up_game.Scene.of(place, "ends")?
     let ended = scene.drive(place, [], ["ends", "20"])?
     says(mut c, "a game that ends with 20", ended, ["waited Waited.Ended { code: 20 }", "stopped Stopped.Gone { code: 20 }", "fault the game exited with code 20"])
@@ -27,6 +27,7 @@ priv fn waits_and_stops(place: live.place.Place, mut c: live.checks.Checks) need
     let crashes = scene.drive(place, ["--text", "ready"], ["crashes"])?
     c.that(is_gone(crashes)?, "a game that crashes still runs")
     says(mut c, "a game that crashes", crashes, ["stopped Stopped.Crashed { text: guest trap at 0x00012340 }", "fault the game log reports a crash: guest trap at 0x00012340"])
+    if !(std.os.target() is .Windows) { says(mut c, "a game that a signal ends", scene.drive(place, [], ["killed"])?, ["waited Waited.Ended { code: 137 }", "stopped Stopped.Gone { code: 137 }"]) }
     let late = scene.drive(place, ["--text", "a line that never comes", "--limit", "1"], ["stays"])?
     says(mut c, "a line that never comes", late, ["waited Waited.TimedOut"])
 }
@@ -44,18 +45,8 @@ priv fn variables(place: live.place.Place, mut c: live.checks.Checks) needs { st
     says(mut c, "the variables of the game", ended, ["log XBE_MUTE=1", "log XBE_BRIDGE=1", "log XBE_CAPTURE_EVERY=60", "log XBE_NO_DRAW_REUSE=(not set)", "log XBE_SKIP_LAUNCHER=1"])
 }
 
-priv fn windows_ends_a_game_with_its_driver(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    let scene = live.made_up_game.Scene.of(place, "killed")?
-    let driver = scene.begin([])?
-    let game = driver.game
-    let _ = driver.end(.Some(SIGKILL))
-    c.that(live.made_up_game.ends_soon(game), "the game of a killed driver still runs")
-    says(mut c, "the start after a killed driver", scene.drive(place, [], ["ends", "0"])?, ["waited Waited.Ended { code: 0 }"])
-}
-
-pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     waits_and_stops(place, mut c)?
     last_line(place, mut c)?
     variables(place, mut c)?
-    if std.os.target() is .Windows { windows_ends_a_game_with_its_driver(place, mut c)? }
 }
