@@ -92,14 +92,66 @@ priv fn end_of(content: str, closing: str, from_byte: u64) -> u64 {
     found + closing.len()
 }
 
-priv fn markdown(content: str) -> Vec<Range> {
+const COMMENT: str = "<!--"
+
+priv fn html_comments(html: str) -> Vec<Range> {
     let out: Vec<Range> = []
     let at: u64 = 0
     loop {
-        let start = content.find_from("<!--", at) catch { NotFound { .. } => return out }
-        at = end_of(content, "-->", start + 2)
+        let start = html.find_from(COMMENT, at) catch { NotFound { .. } => return out }
+        at = end_of(html, "-->", start + 2)
         out.push(Range { start, end: at })
     }
+}
+
+priv struct Paragraph { text: str, at: u64, comments: Vec<Range> }
+
+priv fn Paragraph.pass(mut p: Paragraph, words: str) -> Range {
+    let start = p.text.find_from(words, p.at) ?? p.at
+    p.at = std.num.min(start + words.len(), p.text.len())
+    Range { start, end: p.at }
+}
+
+priv fn Paragraph.pass_code(mut p: Paragraph) {
+    let start = p.text.find_from("`", p.at) ?? p.text.len()
+    let end = start
+    while end < p.text.len() && p.text.byte(end) == '`' { end += 1 }
+    let marks = p.text[start..end].clone()
+    for _ in 0..2 { let _ = p.pass(marks) }
+}
+
+priv fn Paragraph.read(mut p: Paragraph, event: md.Inline) {
+    match event {
+        .Code { .. } => p.pass_code(),
+        .Html { text: tag } => {
+            let html = std.text.from_utf8_lossy(tag)
+            let place = p.pass(html)
+            if html.starts_with(COMMENT) { p.comments.push(place) }
+        }
+        _ => {}
+    }
+}
+
+priv fn markdown(content: str) -> Vec<Range> {
+    let out: Vec<Range> = []
+    md.parse_events(content, .Gfm) { batch, mut inlines =>
+        for block in batch.events {
+            let (span, comments) = match block {
+                .Raw { text: span } => (span, html_comments(std.text.from_utf8_lossy(span.slice(batch.text)))),
+                .Heading { text: span, .. } | .Para { text: span, .. } | .Table { text: span, .. } => {
+                    let p = Paragraph { text: std.text.from_utf8_lossy(span.slice(batch.text)), at: 0, comments: [] }
+                    inlines.parse(span.slice(batch.text)) { event => p.read(event) }
+                    (span, p.comments.clone())
+                }
+                _ => continue,
+            }
+            for comment in comments {
+                let source = batch.source_span(md.Span { start: span.start + comment.start, end: span.start + comment.end })
+                out.push(Range { start: source.start, end: source.end })
+            }
+        }
+    }
+    out
 }
 
 priv fn closing_bracket(content: str, at: u64) -> Option<str> {

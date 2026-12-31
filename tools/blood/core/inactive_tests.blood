@@ -75,6 +75,22 @@ test "an HTML comment in Markdown is not active, also when nothing closes it" {
     assert active("a.md", "# a\nb <!-- c\nd --> e\n<!--> f\n<!-- g\nh")? == "# a\nb ......\n..... e\n..... f\n......\n."
 }
 
+test "a comment sign in the code of a Markdown file is none" {
+    for code in ["`<!--` a", "``<!-- ` a``", "```\n<!-- a\n```", "~~~html\n<!-- a -->\n~~~", "    <!-- a", "- a\n\n  ```\n  <!-- b\n  ```", "> `<!--` a", "\\<!-- a"] {
+        assert active("a.md", "$code\n")? == "$code\n"
+        assert active("a.md", "$code\n\nb <!-- c --> d\n")? == "$code\n\nb .......... d\n"
+        assert active("a.md", "$code\r\n\r\n> <!-- c\r\n> d --> e\r\n")?.ends_with("\n> .......\n....... e\r\n")
+    }
+    assert active("a.md", "a <!-- ` --> b ` <!-- c --> d\n")? == "a .......... b ` .......... d\n"
+    assert active("a.md", "`<!-- a -->` <!-- a -->\n")? == "`<!-- a -->` ..........\n"
+}
+
+test "an HTML comment is not active in a heading, a list, a table or another tag" {
+    assert active("a.md", "# a <!-- b -->\n\n- c <!-- d -->\n- e\n")? == "# a ..........\n\n- c ..........\n- e\n"
+    assert active("a.md", "| a | b |\n|---|---|\n| `<!--` | <!-- c --> |\n| d | e |\n")? == "| a | b |\n|---|---|\n| `<!--` | .......... |\n| d | e |\n"
+    assert active("a.md", "<p>\n<!-- a --> b\n</p>\n")? == "<p>\n.......... b\n</p>\n"
+}
+
 test "a file of another kind is refused" {
     let refused = try ranges("a.ini", "; a\n")
     assert refused == .Err(core.Problem { why: "a.ini: nobody says what a comment is in this kind of file" })
