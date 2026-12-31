@@ -91,7 +91,7 @@ For each case of `tools/blood/recomp/cases/<tool>.blood`, it runs the old tool a
 blood run recomp.main -- status macos [--games DIR] [--no-status]
 ```
 
-It builds both games at their default branch with this commit, runs the tools in each game and in the template, runs the steps of the jobs `tests`, `compare` and `mutations` of `system.yml`, and posts `recomp-build/macos` for the commit. The report has a line for each step, and a step that did not run fails it. Only a game without `tools/game/values.blood` may skip its tools.
+It builds both games at their default branch with this commit, runs the tools in each game and in the template, runs the steps of the jobs `tests`, `compare` and `mutations` of `system.yml`, and posts `recomp-build/macos` for the commit. The report has a line for each step, and a step that did not run fails it.
 
 - It needs the files of the games in `DIR/bustinout-recomp/assets` and `DIR/urbz-recomp/assets`. `DIR` is by default the folder that holds the primary checkout of this repository.
 - The commit must be on GitHub, the checkout must have no changes, and `gh` must be logged in. With `--no-status` it needs none of the three and posts nothing.

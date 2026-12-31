@@ -28,8 +28,6 @@ It must be an executable file in `Contents/MacOS`. Its name gives the setup stam
 
 `tools/blood/core/release_file.blood` holds the launcher's rule for the last line, ported from `pick` in its `src-tauri/src/assets.rs`. When the launcher changes the rule or the schema, copy its `docs/release-file-cases.json` to `tests/launcher` and its schema to this folder, and run `blood run recomp.main -- test launcher`. A keyword of the schema that the check does not know stops it, so a new schema cannot pass unread.
 
-`check_file.py` and `release_file.py` in this folder are the old form of the check. The release tools of the games still start them.
-
 ## Rehearse a release
 
 Run setup on an unpacked test copy. On macOS, give it the whole app. Use only a trusted copy because the command removes its quarantine mark before each start.
