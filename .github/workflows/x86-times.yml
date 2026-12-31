@@ -31,19 +31,10 @@ jobs:
             rm -rf "$folder/out/x86_oracle"
             from=$(date +%s%N)
             (cd "$folder" && "$@" > out/log.txt 2>&1) || true
-            echo "$name: $(( ($(date +%s%N) - from) / 1000000 )) ms, $(grep -c '^PASS: 15990 runs' "$folder/out/log.txt") whole run" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "$name: $(( ($(date +%s%N) - from) / 1000000 )) ms, $(grep -c '^PASS: 15990 runs' "$folder/out/log.txt") whole run $(grep 'ran in' "$folder/out/log.txt" || true)" | tee -a "$GITHUB_STEP_SUMMARY"
           }
           uv run ../before/tests/x86_oracle/run.py --help > /dev/null
-          for turn in 1 2 3 4; do
+          for turn in 1 2 3 4 5 6; do
             timed old ../before uv run tests/x86_oracle/run.py
-            timed before ../before out/recomp.exe test x86_oracle
             timed after . out/recomp.exe test x86_oracle
           done
-          rm -rf out/x86_oracle; mkdir -p out/parts
-          time (cmake -S cmake/host-tools -B out/parts/tools -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ && cmake --build out/parts/tools --target xbe_recomp) > /dev/null
-          git worktree add --detach ../dev HEAD; time (cd ../dev && blood --frozen build oracle.main --dev -o out/oracle.exe)
-          git worktree add --detach ../release HEAD; time (cd ../release && blood --frozen build oracle.main -o out/oracle.exe)
-          for oracle in dev release dev release; do
-            echo "$oracle"; time ../$oracle/out/oracle.exe --recomp out/parts/tools/xbe_recomp.exe --work out/parts/work | tail -1
-          done
-          time ../dev/out/oracle.exe --recomp out/parts/tools/xbe_recomp.exe --work out/parts/work --case tests/x86_oracle/cases/x87_round_down_fistp.json | tail -1
