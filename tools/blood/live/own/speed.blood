@@ -10,6 +10,10 @@ priv fn record_in(folder: str) -> core.record.Start needs { std.sys.Fs } fails {
     record.starts[0].clone()
 }
 
+priv fn holds(log: str, sticks: Vec<str>) -> u64 {
+    [line.at for line in core.log.lines(log) if line.text.starts_with("input: virtual pad seq=") && sticks.contains(line.text.split(" ")[4])].len()
+}
+
 priv fn a_whole_speed(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let scene = live.speed_game.Scene.of(place, "speed")?
     let evidence = "${scene.folder}/evidence"
@@ -20,6 +24,8 @@ priv fn a_whole_speed(place: live.place.Place, mut c: live.checks.Checks) needs 
     c.equal("the limits in their order", std.text.join(["${one.setting}" for one in speed.caps], " "), "60 30 120 144 240 1 0")
     let camera = speed.camera ?? core.record.Camera { measured: [], interruptions: .None, fault: .None }
     c.that(camera.measured.len() == LIMITS_OF_THE_CAMERA && camera.interruptions == .Some(1), "the director of the game took one hold, and the record has ${camera.measured.len()} limits and ${camera.interruptions} interruptions")
+    let log = host.files.read_text("$evidence/run.log")?
+    c.equal("the holds of the camera", "${holds(log, ["ry=32767"])} zooms, ${holds(log, ["rx=32767", "rx=-32767"])} turns", "15 zooms, 16 turns")
     c.that(!host.files.is_there("${scene.checkout}/out/check/speed/game.pid")?, "speed leaves the pid of its game")
 }
 
@@ -57,7 +63,7 @@ priv fn the_camera_of_a_running_game(place: live.place.Place, mut c: live.checks
 }
 
 pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    a_whole_speed(place, mut c)?
-    beside_a_compiler(place, mut c)?
-    the_camera_of_a_running_game(place, mut c)?
+    if c.starts("a whole speed") { a_whole_speed(place, mut c)? }
+    if c.starts("beside a compiler") { beside_a_compiler(place, mut c)? }
+    if c.starts("the camera of a running game") { the_camera_of_a_running_game(place, mut c)? }
 }
