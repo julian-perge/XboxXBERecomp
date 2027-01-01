@@ -36,6 +36,7 @@ For a first look at one function you need no Ghidra. After a build, the folder `
 ## From the code to the port
 
 - `X86_FUNC(sub_XXXXXXXX)` in `src/game` replaces the function at that address, and `__imp__sub_XXXXXXXX` calls the original. [hooks.cpp](../templates/game/src/game/hooks.cpp) of the template shows one. When a function returns a 32-bit integer or a pointer of the Xbox, the value is in `ctx.eax`, so this line behind the call of the original changes the returned value: `ctx.eax += 1;`
+- To see on macOS and Linux that a replacement is in the build, search for its `sub_XXXXXXXX` in `<PROGRAM>_binding.cpp`, in the folder of the build such as `out/build/linux-release`. That file lists the functions that the program gives to the game code. Whether the replacement does the right thing shows only in a running game.
 - `[[hook]]` in `config/game.toml` calls a function of yours at one instruction.
 - `[[function]]`, `[[switch]]` and `data_ranges` correct what the translation got wrong. The placeholder [game.toml](../templates/game/config/game.toml) of the template describes each.
 - A function that the translation missed can stand in the config in two forms. A line `"0x00123450" = ""` in the table `[functions]` gives only its address, and `config add-misses` writes this form. A table `[[function]]` with `at = 0x00123450` can also have an `end`. Use it when the translation runs past the end of a function or into the next one.

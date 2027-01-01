@@ -6,22 +6,22 @@ No file of a game goes into a repository: no disc image, no `default.xbe`, nothi
 
 ## 1. Install the tools
 
-You need [Blood](https://github.com/anomalyco/blood) 0.0.28 on every system, because `workspace.blood` pins that version. On macOS and Linux, install it with its own installer:
+You need [Blood](https://github.com/anomalyco/blood) 0.0.29 on every system, because `workspace.blood` pins that version. On macOS and Linux, install it with its own installer:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.sh -o ~/install-blood.sh
-sh ~/install-blood.sh --version 0.0.28
+curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.29/tools/install/install.sh -o ~/install-blood.sh
+sh ~/install-blood.sh --version 0.0.29
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
 Put the last line into the start file of your shell too. On Windows, run this in PowerShell, and open a new terminal after it:
 
 ```
-Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.ps1 -OutFile $HOME\install-blood.ps1
-powershell -ExecutionPolicy Bypass -File $HOME\install-blood.ps1 -Version 0.0.28
+Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.29/tools/install/install.ps1 -OutFile $HOME\install-blood.ps1
+powershell -ExecutionPolicy Bypass -File $HOME\install-blood.ps1 -Version 0.0.29
 ```
 
-`blood --version` must print `blood 0.0.28`. The other tools depend on the system:
+`blood --version` must print `blood 0.0.29`. The other tools depend on the system:
 
 | System | Tools |
 | --- | --- |
@@ -60,7 +60,7 @@ These texts stay for you:
 | --- | --- |
 | `.short_title` in `src/common/game_info.cpp` | The title in the message boxes |
 | `.log` in the same file | The start of the name of the log file |
-| `README.md` | Its placeholders, such as "Game Title" and `Game.exe` |
+| `README.md` | Each place with "Game Title" and `Game.exe`. Leave the empty headings below "Features" until you have something to write there |
 | `app` in `tools/game/values.blood` | The name of the macOS app, and its identifier, such as `io.github.somebody.my-game`. Only `recomp release pack macos` needs them |
 | `env_prefix` in `tools/game/values.blood` | The start of the variables of your game, such as `MYGAME_`. The checks that start the game need it, and `check build` does not |
 
@@ -110,7 +110,7 @@ Now give the check the XBE of your game. `facts --check` fails, and its line `fa
 blood run recomp.main -- facts --check
 ```
 
-In `tools/game/values.blood`, write that SHA-1 into `xbe` in place of `STAND_IN`, and take out `is_stand_in: true` and the constant `STAND_IN`. Run the command again. It must end with `VERDICT pass`.
+In `tools/game/values.blood`, write that SHA-1 into `xbe` in place of `STAND_IN`, and take out `is_stand_in: true` and the constant `STAND_IN`. Run the command again. It must end with `VERDICT pass`. Commit the change.
 
 ## 6. Build the game
 
