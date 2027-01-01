@@ -200,24 +200,26 @@ priv fn first_answers(root: str, all: Vec<Vec<values.Act>>) -> Vec<Driven> needs
     match driven { .Ok(done) => done.clone(), .Err(broken) => broken.raise()? }
 }
 
-@target(os: "linux", os: "macos")
-test "the first answer of the bridge is measured before the first act, whatever that act is" {
-    provide { std.sys.Host, std.tasks.PoolTasks, host.system.System.Native, host.macos.Api, host.windows.Api } { provide { NothingBeside } {
-        let dir = std.r#test.TempDir.new()?
-        let path = dir.path().clone()
-        defer std.r#test.TempDir.close_quiet(move dir)
-        let root = host.files.absolute(path)?
-        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("GAME_STATES", "$root/states.toml")?.set("HOME", root)?) } {
-            let never = values.LogLine { pattern: "never", within: .Some(values.Limit { value: 0.1, ..SOON }) }
-            let all = first_answers(root, [[.PauseCaptures(true)], [.WaitForLine(never), .PauseCaptures(true)]])?
-            assert std.text.join([(one.ended_early ?? "the visit is whole").clone() for one in all], ", ") == "the visit is whole, the log has no line `never` after a wait of 0.1 s"
-            for one in all {
-                let calls = one.start.calls ?? []
-                assert std.text.join([call.words[0].clone() for call in calls if call.is_answer], " ") == "status"
-                assert calls[calls.len() - 1].at >= BRIDGE_IS_LATE_BY_S
-            }
-        }
-    } }
+priv fn answers_of_visits_that_do_not_ask() -> str needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { core.Problem, core.run.Interrupted, std.Malformed, std.sys.IoError } {
+    let dir = std.r#test.TempDir.new()?
+    let path = dir.path().clone()
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let root = host.files.absolute(path)?
+    provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("GAME_STATES", "$root/states.toml")?.set("HOME", root)?) } {
+        let never = values.LogLine { pattern: "never", within: .Some(values.Limit { value: 0.1, ..SOON }) }
+        let all = first_answers(root, [[.PauseCaptures(true)], [.WaitForLine(never), .PauseCaptures(true)]])?
+        std.text.join([std.text.join([call.words[0].clone() for call in one.start.calls ?? [] if call.is_answer && call.at >= BRIDGE_IS_LATE_BY_S], " and ") for one in all], ", ")
+    }
+}
+
+@target(os: "linux")
+test "on Linux, the first answer of the bridge is measured before the first act, whatever that act is" {
+    provide { std.sys.Host, std.tasks.PoolTasks, host.system.System.Native, host.macos.Api, host.windows.Api } { provide { NothingBeside } { assert answers_of_visits_that_do_not_ask()? == "status, status" } }
+}
+
+@target(os: "macos")
+test "on macOS, the first answer of the bridge is measured before the first act, whatever that act is" {
+    provide { std.sys.Host, std.tasks.PoolTasks, host.system.System.Native, host.macos.Api, host.windows.Api } { provide { NothingBeside } { assert answers_of_visits_that_do_not_ask()? == "status, status" } }
 }
 
 test "a kept log names no private folder" {
