@@ -145,7 +145,7 @@ blood run recomp.main -- rules
 It searches the source and the commits of the branch for what `AGENTS.md` forbids, and each finding names what to use instead. It needs the history of the branch, so it fails in a shallow clone.
 `--root <checkout>` checks another checkout, and `--base <commit>` names the commit that the branch started from (default: the merge base with `origin/main` or `origin/master`).
 
-A game has only `rules.kept`, `rules.callers`, `rules.fixtures`, `rules.named`, `rules.private` and `rules.limits`, because the others are for the source of the SDK.
+A game has only `rules.kept`, `rules.callers`, `rules.fixtures`, `rules.named`, `rules.history`, `rules.private` and `rules.limits`, because the others are for the source of the SDK.
 
 - `rules.calls`: a message box, `std::_Exit` or a wait on an atomic in `runtime`, outside the one file that may have it.
 - `rules.fixes`: a commit that fixes an issue needs a new line in a test of its branch, or a line `Untested: ...`. A test is a file in `tests`, a file in `tools/blood/live/own` or a `*_tests.blood`. A line that only moved to another test does not count.
@@ -168,6 +168,7 @@ command = "<the command that made the file>"
   Two things are left out:
   - `<game>/tools/a.sh`, or any other path that starts with a placeholder.
   - The text below a quote that starts with `> **History.**`, up to the next heading of the same level. Below the title of a document, that is the whole document.
+- `rules.history`: a branch has no more `> **History.**` markers in its Markdown files than its base. A marker can move to another document. Git keeps old text, so take it out instead of marking it.
 - `rules.private`: no tracked file, no file name and no target of a symbolic link holds a name of the list that `RECOMP_PRIVATE_NAMES` names. Neither does a commit of the branch, with its message, its author, its committer and the lines that it adds. A merge counts too. The list has one name for each line, in any case of letters, and stays outside the repository. It is a text in UTF-8. A name can stand over the end of a line. A finding gives the place and the line of the list, and `***` for a name, so that its output can be shown. A list that cannot be read ends the command with 1, and without the variable the rule is `not run`. The commits in `PUBLIC_BEFORE` of `tools/blood/core/private.blood` were public before, so the rule leaves them out and says so. Such an exception has the whole hash and a reason without the name.
 - `rules.limits`: a commit that changes or removes a `values.Limit` in `tools/game` needs a new quote in the record, and a line `Accepted: <place>, <date>` in its message that names the quote. A limit is a `pub const` of its own with its acceptance in it. Code that takes a `values.Limit` compares with no bare number but 0 and 1.
 

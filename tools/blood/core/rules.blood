@@ -162,6 +162,22 @@ pub fn faults(rows: Vec<str>, mutations: Vec<core.mutations.Mutation>) -> Found 
     Found { wrong, count: rows.len() }
 }
 
+priv fn history_markers(change: Change, text: Option<str>) -> u64 { if text is .Some(content) { core.docs.Doc.parse(change.path, content.replace("\r\n", "\n")).history_markers } else { 0 } }
+
+pub fn history(base_to_head: Vec<Change>, documents: u64) -> Found {
+    let (before, after): (u64, u64) = (0, 0)
+    let more: Vec<str> = []
+    for change in base_to_head {
+        if !change.path.ends_with(".md") { continue }
+        let (old, new) = (history_markers(change, change.old), history_markers(change, change.new))
+        before += old
+        after += new
+        if new > old { more.push("${change.path} (from $old to $new)") }
+    }
+    let wrong: Vec<str> = if after > before { ["the branch has ${after - before} more `> ${core.docs.HISTORY}` markers than its base, and their number may only go down: ${std.text.join(more, ", ")}. Take the old text out, because Git keeps it, or bring it up to date"] } else { [] }
+    Found { wrong, count: documents }
+}
+
 const COMPARE: str = "tests/compare/"
 pub const FIXTURES: str = "tests/compare/FIXTURES.toml"
 
