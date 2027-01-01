@@ -87,10 +87,12 @@ cmake --build out\build\release || goto :fail
 call :read_checkout
 if not defined BUILT_COMMIT goto :built
 if not "%BUILT_COMMIT% %BUILT_CHANGES%"=="%CHECKOUT_COMMIT% %CHECKOUT_CHANGES%" goto :built
+call :hash_file EXE_HASH "%GAME_EXE%.exe" || goto :fail
+call :hash_file DLL_HASH "%GAME_EXE%.dll" || goto :fail
 >>"%BUILT_WITH%" echo built from commit %BUILT_COMMIT%
 >>"%BUILT_WITH%" echo built from a checkout %BUILT_CHANGES%
-call :note_file "%GAME_EXE%.exe"
-call :note_file "%GAME_EXE%.dll"
+if defined EXE_HASH >>"%BUILT_WITH%" echo built %EXE_HASH% %GAME_EXE%.exe
+if defined DLL_HASH >>"%BUILT_WITH%" echo built %DLL_HASH% %GAME_EXE%.dll
 
 :built
 echo.
@@ -102,11 +104,17 @@ choice /c NY /n /t 600 /d N /m "  Play now? [Y/N] "
 if errorlevel 2 if not errorlevel 3 start "" /d "%OUT%" "%OUT%\%GAME_EXE%.exe"
 exit /b 0
 
-:note_file
-if not exist "%OUT%\%~1" exit /b 0
+:hash_file
+set "%~1="
+if not exist "%OUT%\%~2" exit /b 0
 set "FILE_HASH="
-for /f "skip=1 delims=" %%h in ('certutil -hashfile "%OUT%\%~1" SHA256') do if not defined FILE_HASH set "FILE_HASH=%%h"
-if defined FILE_HASH >>"%BUILT_WITH%" echo built %FILE_HASH: =% %~1
+for /f "delims=" %%h in ('%SystemRoot%\System32\certutil.exe -hashfile "%OUT%\%~2" SHA256 ^| findstr /r /i /x /c:"[0-9a-f ]*"') do set "FILE_HASH=%%h"
+if not defined FILE_HASH (
+    echo       certutil gives no SHA-256 of %~2, so the note of this build cannot name it:
+    "%SystemRoot%\System32\certutil.exe" -hashfile "%OUT%\%~2" SHA256
+    exit /b 1
+)
+set "%~1=%FILE_HASH: =%"
 exit /b 0
 
 :setuptools

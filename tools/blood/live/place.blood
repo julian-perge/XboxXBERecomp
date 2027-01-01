@@ -40,6 +40,28 @@ pub fn Place.new_folder(p: Place, name: str) -> str needs { std.sys.Fs } fails {
     folder
 }
 
+const CASE: str = "case.txt"
+
+/// The empty folder of a case. What the case left there when it last failed, or ended early, moves to `<name>-failed`.
+pub fn Place.new_folder_of_a_case(p: Place, name: str, case: str) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let folder = std.path.join(p.out, name)
+    if host.files.is_there("$folder/$CASE")? {
+        host.files.remove("${folder}-failed")?
+        host.files.rename(folder, "${folder}-failed")?
+    }
+    let _ = p.new_folder(name)?
+    host.files.write("$folder/$CASE", case)?
+    folder
+}
+
+/// The folders of these cases need not be kept.
+pub fn Place.passed(p: Place, cases: Vec<str>) needs { std.sys.Fs } fails { core.Problem } {
+    for name in host.files.names(p.out)? {
+        let note = "${p.out}/$name/$CASE"
+        if !name.ends_with("-failed") && host.files.is_there(note)? && cases.contains(host.files.read_text(note)?) { host.files.remove_file(note)? }
+    }
+}
+
 pub fn Place.ended(p: Place, call: host.program.Call) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     match host.program.start(p.without_the_real_device(call))? {
         .NoExitCode(why) => fail core.Problem { why: why.clone() },
