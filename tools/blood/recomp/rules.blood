@@ -77,7 +77,7 @@ priv fn kept(root: str) -> Option<core.rules.Found> needs { std.sys.Fs } fails {
     .Some(core.rules.kept(tracked, programs, repository))
 }
 
-priv fn private_names(root: str, branch: core.rules.Branch, list: Option<str>) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
+priv fn private_names(root: str, branch: core.rules.Branch, list: Option<str>, public_before: Vec<core.private.PublicBefore> = core.private.PUBLIC_BEFORE) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
     let .Some(file) = list else { return core.rules.Found { wrong: [], count: 0 } }
     let text = host.files.read_text(file) catch { core.Problem { .. } => fail core.Problem { why: "the file that ${core.private.LIST} names cannot be read as text" } }
     let names = core.private.names_in(text)?
@@ -87,9 +87,14 @@ priv fn private_names(root: str, branch: core.rules.Branch, list: Option<str>) -
         let text = if host.files.link_target(at) is .Some(target) { target.clone() } else if host.files.is_file(at)? { std.text.from_utf8_lossy(host.files.read(at)?) } else { "" }
         sources.push(core.rules.Source { path: path.clone(), text })
     }
-    for commit in branch.commits_without_merges { sources.append_move(core.private.of_a_commit(commit)) }
-    for commit in branch.merges { sources.append_move(core.private.of_a_commit(commit)) }
+    for commit in branch.commits() { if core.private.why_public_before(commit, public_before).is_none() { sources.append_move(core.private.of_a_commit(commit)) } }
     core.private.find(names, sources)
+}
+
+priv fn say_what_was_public_before(branch: core.rules.Branch) needs { std.sys.Stdio } fails { core.Problem } {
+    for commit in branch.commits() {
+        if core.private.why_public_before(commit, core.private.PUBLIC_BEFORE) is .Some(why) { recomp.say("rules.private leaves out ${commit.short_sha}, which was public before the rule: $why")? }
+    }
 }
 
 pub fn run(options: Options) -> core.Report needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
@@ -107,6 +112,7 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Env, std.sys.Fs, std
     let nothing = core.rules.Found { wrong: [], count: 0 }
     let named = recomp.named.find(root)?
     let list_of_private_names = std.sys.Env.var_non_empty(core.private.LIST)
+    if list_of_private_names.is_some() { say_what_was_public_before(branch)? }
     let rules: Vec<(str, Option<str>, core.rules.Found)> = [
         ("calls", no_runtime, core.rules.calls(sources)?),
         ("fixes", no_commits.clone(), if is_game { nothing.clone() } else { core.rules.fixes(branch)? }),

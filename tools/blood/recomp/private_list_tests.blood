@@ -1,0 +1,17 @@
+namespace recomp.status
+
+priv fn taken_with(vars: Vec<(str, str)>) -> Option<str> needs { std.sys.Fs } fails { core.Problem } {
+    let env = std.sys.EnvMap.from(vars) catch { std.Malformed { .. } => fail core.Problem { why: "no variable" } }
+    provide { std.sys.Env.Fixed(env) } { list_of_private_names()? }
+}
+
+test "the macOS status takes the list that the variable names, and else the one of the user, and none when no list is there" {
+    provide { std.sys.MemFs } {
+        assert taken_with([("HOME", "/home/a")])?.is_none() && taken_with([])?.is_none()
+        host.files.write("/home/a/.config/recomp/private-names.txt", "a name\n")?
+        host.files.write("/home/a/other/recomp/private-names.txt", "a name\n")?
+        assert taken_with([("HOME", "/home/a")])? == .Some("/home/a/.config/recomp/private-names.txt")
+        assert taken_with([("HOME", "/home/a"), ("XDG_CONFIG_HOME", "/home/a/other")])? == .Some("/home/a/other/recomp/private-names.txt")
+        assert taken_with([("HOME", "/home/a"), (core.private.LIST, "/b/list.txt")])? == .Some("/b/list.txt")
+    }
+}

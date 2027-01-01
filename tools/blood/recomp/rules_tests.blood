@@ -45,6 +45,12 @@ test "each part of a branch that goes public is searched for the private names" 
         let of_the_change = found_with(root, "of-the-change\n")?
         assert of_the_change.len() == 1 && of_the_change[0].contains(":b.md:1 ")
 
+        let branch = host.history.branch(root, .Some("start"))?
+        let of_the_message = [commit.sha.clone() for commit in branch.commits_without_merges if commit.message.contains("of-the-message")]
+        host.files.write("$root/../list.txt", "of-the-message\nof-the-change\n")?
+        let left = private_names(root, branch, .Some("$root/../list.txt"), [core.private.PublicBefore { sha: of_the_message[0].clone(), why: "it was public" }])?.wrong
+        assert of_the_message.len() == 1 && left.len() == 1 && left[0].contains(":b.md:1 ")
+
         let missing = try private_names(root, host.history.branch(root, .Some("start"))?, .Some("$root/../no-list.txt"))
         let .Err(core.Problem { why }) = missing else { assert false; return }
         assert why == "the file that RECOMP_PRIVATE_NAMES names cannot be read as text"

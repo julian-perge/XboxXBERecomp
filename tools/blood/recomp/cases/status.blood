@@ -70,7 +70,7 @@ priv fn status_report(failed: str, why: str) -> str {
     for step in STEPS {
         if is_over { out.push("NOT RUN Game status.$step: an earlier step failed\n"); not_run += 1 }
         else if step == failed { out.push("FAIL Game status.$step: $why\n"); is_over = true }
-        else { out.push("PASS Game status.$step: 1 compared\n"); passed += 1 }
+        else { out.push("PASS Game status.$step: ${if step == "rules" { core.status.WITHOUT_A_LIST } else { "1 compared" }}\n"); passed += 1 }
     }
     let verdict = if is_over { "fail: $passed passed, 1 failed" } else { "pass: $passed passed, 0 failed" }
     "${out}VERDICT $verdict, 0 could not be judged, $not_run not run"
@@ -124,8 +124,9 @@ priv fn status_case(name: str, s: Scene, wanted: Vec<core.compare.Difference>) -
 const FAULTS_CALL: str = "blood --frozen run recomp.main -- mutations"
 const REACH_THE_FAULTS: Vec<str> = [
     "passes", "no_status_with_changes", "another_folder_of_games", "a_later_run", "links_of_an_older_tool", "a_status_that_github_refuses",
-    "the_last_step_fails", "the_head_moves", "the_head_moves_without_a_status", "changes_during_the_run",
+    "the_last_step_fails", "the_head_moves", "the_head_moves_without_a_status", "changes_during_the_run", "the_list_of_private_names",
 ]
+const TAKES_THE_LIST: str = "the rules search for the private names of the list that lies on this Mac"
 const FAULTS_OF_GITHUB: str = "GitHub plants a fault whose check runs on Windows or Linux, so the Mac plants only the others"
 
 priv fn stand_in_log(call: str) -> str {
@@ -280,6 +281,12 @@ pub fn status() -> core.compare.Tool {
         no_values_found("the_template_finds_no_values", r#"case "$call" in *"pins --copy "*/template) exit 4 ;; esac"#, "template"),
         no_values_found("a_game_finds_no_values", r#"case "$call" in *"pins --copy "*/urbz-recomp) exit 4 ;; esac"#, "urbz-recomp"),
         status_case("no_status_with_changes", Scene { changes: CHANGED, words: ["--no-status"] }, [reports_after(LAST_STEP, passed)]),
+        status_case("the_list_of_private_names", Scene {
+            scene: "export XDG_CONFIG_HOME=\"$$STAGE/config\"\nmkdir -p config/recomp\necho a name > config/recomp/private-names.txt", breaks: when("*\"-- rules,\"*", "echo \"the list is $$RECOMP_PRIVATE_NAMES.\" >> \"$$STAGE/calls\""), words: ["--no-status"]
+        }, [
+            reports_after(LAST_STEP, passed.replace(core.status.WITHOUT_A_LIST, core.status.WITH_THE_LIST)),
+            core.compare.Difference { part: .Stdout, old: "the list is .", new: "the list is {game}/config/recomp/private-names.txt.", why: TAKES_THE_LIST, one_line: true },
+        ]),
         status_case("another_folder_of_games", Scene { scene: "mv library other", words: ["--games", "other", "--no-status"] }, [reports_after(LAST_STEP, passed)]),
         status_case("a_later_run", Scene { scene: LATER_RUN }, [
             before("git -C {game}/out/games/bustinout-recomp fetch --quiet --no-recurse-submodules --depth 1 origin HEAD, in {game}", LOGIN, LOGIN_FIRST),

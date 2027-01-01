@@ -24,6 +24,16 @@ test "a commit answers for the lines that it adds, and not for the ones that sto
     assert added(core.rules.Change { path: "a.md", old: .None, new: .Some("my-tool\n") }) == .Some("my-tool") && added(core.rules.Change { path: "a.md", old: .Some("a"), new: .None }).is_none()
 }
 
+test "each commit that was public before has its whole hash and a reason, and only that hash is left out" {
+    for one in PUBLIC_BEFORE {
+        assert one.sha.len() == 40 && std.enc.is_lower_hex(one.sha) && one.why.len() > 20
+        let commit = core.rules.Commit { short_sha: one.sha[..7].clone(), message: "a", changes: [], sha: one.sha.clone() }
+        assert why_public_before(commit, PUBLIC_BEFORE) == .Some(one.why.clone())
+        assert why_public_before(core.rules.Commit { sha: "${one.sha[..39]}x", ..commit }, PUBLIC_BEFORE).is_none()
+    }
+    assert why_public_before(core.rules.Commit { short_sha: "", message: "a", changes: [] }, PUBLIC_BEFORE).is_none()
+}
+
 test "a name inside a longer word is another word" {
     for other in ["qix", "unquxed", "aqux", "qux2", "\u{e9}qux"] { assert found("qux", "a.md", other)?.is_empty() }
     for same in ["qux", "`qux run`", "x-qux", "aqux qux", "qux/"] { assert found("qux", "a.md", same)?.len() == 1 }
