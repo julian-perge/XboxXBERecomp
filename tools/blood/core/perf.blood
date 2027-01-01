@@ -1,0 +1,95 @@
+namespace core.perf
+
+const ZERO: f64 = 0.0
+pub const SETTLE: str = "--settle"
+pub const LABEL: str = "--label"
+
+pub fn with_options(stretch: values.Stretch, options: Vec<str>) -> values.Stretch {
+    values.Stretch { settle: core.ab.option_number(options, SETTLE) ?? stretch.settle, seconds: core.ab.option_number(options, core.ab.SECONDS) ?? stretch.seconds }
+}
+
+priv fn stretch_of(check: values.Check, options: Vec<str>) -> values.Stretch fails { core.Problem } {
+    for act in check.acts() { if act is .MeasureSeconds { stretch, .. } { return with_options(stretch, options) } }
+    fail core.Problem { why: "the mode ${check.mode.name()} measures no seconds" }
+}
+
+priv struct Window { samples: Vec<core.ab.Sample>, from: f64, to: f64 }
+
+priv fn window(input: core.judge.Input, log: [core.log.Line]) -> Window fails { core.Problem, core.evidence.Absent } {
+    let first = core.record.needed(input.start.measured, "the measured seconds")?.first_second
+    let wanted = stretch_of(input.check, input.record.options)?.seconds
+    let all = core.ab.samples(log)?
+    if wanted == 0 || all.len() < first + wanted { fail core.evidence.Absent { field: "log of $wanted measured seconds: it has ${all.len()} seconds, and the first measured one is number ${first + 1}" } }
+    let samples = all.slice(first, first + wanted)
+    Window { from: time_of(samples[0])?, to: time_of(samples[samples.len() - 1])?, samples }
+}
+
+priv fn time_of(one: core.ab.Sample) -> f64 fails { core.evidence.Absent } { core.record.needed(one.at, "the time of a measured second")? }
+
+priv fn Window.draws(w: Window) -> Vec<f64> { [one.draws.to_f64() for one in w.samples] }
+
+priv fn extremes(all: Vec<f64>) -> (f64, f64) {
+    let (least, most) = (all[0], all[0])
+    for one in all { least = std.f64.min(least, one); most = std.f64.max(most, one) }
+    (least, most)
+}
+
+priv fn time_text(at: f64) -> str { "${std.text.fmt_f64_fixed(at, 1)} s" }
+
+pub fn wanted_draws(options: Vec<str>) -> u64 fails { core.evidence.Absent } { core.record.needed(core.ab.option_number(options, core.ab.WANTED_DRAWS), "the number behind ${core.ab.WANTED_DRAWS}")? }
+
+priv fn end_frame(w: Window, picture: core.record.Picture, seen: view image.Image, rule: values.PictureRule, least: values.Limit, screen: Option<str>) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let at = core.record.needed(picture.captured_at, "the time at which `${picture.name}` was captured")?
+    if at <= w.to { return .Fail("`${picture.name}` was captured at ${time_text(at)}, before the end of the measured seconds at ${time_text(w.to)}") }
+    let look = core.picture.judge(core.picture.look(seen, rule)?, rule, .Whole)
+    if look is .Fail(_) { return look }
+    let draws = core.picture.judge_draws(core.record.needed(picture.draw_count, "the draws of `${picture.name}`")?, [least.clone()])
+    if draws is .Fail(_) { return draws }
+    if screen is .Some(wanted) {
+        let shown = core.screen.word(seen)
+        if shown != wanted { return .Fail("`${picture.name}` shows $shown, and not $wanted") }
+    }
+    look.saw("captured at ${time_text(at)}, ${time_text(at - w.to)} behind the last second: ${look.text()}, ${draws.text()}")
+}
+
+pub fn holds_without(compiles: core.cold.Compiles, part: values.PerfPart, input: core.judge.Input, log: [core.log.Line]) -> bool fails { core.Problem, core.evidence.Absent } {
+    part is .NoShaderBuilt && core.ab.builds_nothing_without(compiles, window(input, log)?.samples)
+}
+
+pub fn judge(part: values.PerfPart, input: core.judge.Input, log: [core.log.Line]) -> core.Verdict needs { core.evidence.Evidence } fails { core.Problem, core.evidence.Absent } {
+    let w = window(input, log)?
+    let count = w.samples.len()
+    let (low, high) = extremes(w.draws())
+    match part {
+        .LeastDraws(least) => {
+            let got = core.measured.one(low, .Count("draws"), [least.clone()])
+            if got.holds() { core.Verdict.passed(count).saw("${got.text} in the lowest of $count seconds") } else { .Fail("a measured second has ${got.text}, so it does not show the scene") }
+        }
+        .DrawsHold(change) => {
+            let got = core.measured.one(if low == ZERO { std.f64.INFINITY } else { (high - low) / low }, .Share, [change.clone()])
+            let shown = "${values.number_text(low)} to ${values.number_text(high)} draws in $count seconds, change ${got.text}"
+            if got.holds() { core.Verdict.passed(count).saw(shown) } else { .Fail("the scene did not hold still: $shown") }
+        }
+        .DrawsWanted(off) => {
+            let wanted = wanted_draws(input.record.options)?
+            if wanted == 0 { return .Fail("${core.ab.WANTED_DRAWS} 0 names no scene") }
+            let middle = core.rates.median(w.draws())
+            let got = core.measured.one(std.f64.abs(middle - wanted.to_f64()) / wanted.to_f64(), .Share, [off.clone()])
+            if got.holds() { core.Verdict.passed(count).saw("a median of ${values.number_text(middle)} draws, ${got.text} off the $wanted") } else { .Fail("a median of ${values.number_text(middle)} draws, not $wanted: ${got.text}") }
+        }
+        .NoShaderBuilt => core.ab.judge_shaders(w.samples),
+        .WalkDoneFirst => {
+            let pressed = core.record.needed(core.record.needed(input.start.measured, "the measured seconds")?.last_press_at, "the time of the last press of the walk")?
+            if pressed < w.from { core.Verdict.passed(1).saw("the last press at ${time_text(pressed)}, the first measured second at ${time_text(w.from)}") } else { .Fail("the walk still pressed a button at ${time_text(pressed)}, and the measured seconds begin at ${time_text(w.from)}") }
+        }
+        .NoCapture => {
+            let taken = core.ab.captures(log)?
+            if core.ab.capture_among(taken, w.samples, "")? is .Some(at) { .Fail("the game took a capture at ${time_text(at)}, in the measured seconds") } else { core.Verdict.passed(count).saw("${taken.len()} captures, and none in the $count measured seconds") }
+        }
+        .EndFrame { picture, rule, least, screen } => {
+            let kept = input.start.picture(picture)?
+            let seen = core.evidence.Evidence.picture(kept.file)?
+            end_frame(w, kept, seen, rule, least, screen)?
+        }
+    }
+}

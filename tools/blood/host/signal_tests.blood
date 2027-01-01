@@ -10,6 +10,39 @@ test "a number that names no single program may get no signal" {
     for pid in [2u64, 77, 2147483647] { assert one_program(pid)?.pid == pid }
 }
 
+priv struct Middles { wait: u64, sleep: u64 }
+
+priv fn middle(times: Vec<u64>) -> u64 {
+    let sorted = times.clone()
+    sorted.sort()
+    sorted[sorted.len() / 2]
+}
+
+priv fn middles(signals: std.sys.SignalWatcher, time_ns: u64, count: u64) -> Middles needs { std.sys.Clock, std.sys.Signals } {
+    let (waits, sleeps): (Vec<u64>, Vec<u64>) = ([], [])
+    for _ in 0..count {
+        let began = std.sys.Clock.now()
+        let _ = next_within(signals, time_ns) ?? .None
+        let between = std.sys.Clock.now()
+        std.sys.Clock.sleep(std.time.nanos(time_ns))
+        waits.push(between - began)
+        sleeps.push(std.sys.Clock.now() - between)
+    }
+    Middles { wait: middle(waits), sleep: middle(sleeps) }
+}
+
+@target(os: "windows")
+test "on Windows, a wait for a signal is over about when a sleep of the same time is" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Signals.Live } {
+        let signals = std.sys.Signals.open([.Int])?
+        let (short, long) = (middles(signals, 1000000, 41), middles(signals, 200000000, 5))
+        std.sys.Signals.close(move signals)?
+        assert short.wait * 2 < short.sleep * 3
+        assert long.wait * 2 < long.sleep * 3
+        assert long.wait >= 199000000
+    }
+}
+
 test "the words for a group name its leader" {
     let leader = one_program(77)?
     assert words_for_a_group(leader, "TERM", .Linux) == ["kill", "-TERM", "--", "-77"] && words_for_a_group(leader, "KILL", .MacOs) == ["kill", "-KILL", "--", "-77"]

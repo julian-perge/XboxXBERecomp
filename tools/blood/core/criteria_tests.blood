@@ -109,6 +109,18 @@ test "what a criterion needs must come from the visit" {
         (.Waits { limit: FRAMES, borders: values.FrameBorders { loading_from: "start", ..borders() } }, "the mark `start`"),
         (.LateFramesLogged(values.FrameBorders { play_from: "play", ..borders() }), "the wait for `play`"),
         (.LateFramesLogged(values.FrameBorders { rows_from: .Some("rows"), ..borders() }), "the mark `rows`"),
+        (.NoBars { picture: "city", bars: values.Bars { from_line: 1, to_line: 2, lit: RATE } }, "the picture `city`"),
+        (.Box { picture: "start", rule: values.BoxRule { offset: FRAMES, smaller: FRAMES } }, "the picture `start`"),
+        (.PanelSays { row: "HDR", says: ".+" }, "the open settings panel"),
+        (.HdrRowSays, "the HDR rows"),
+        (.WindowOnHdrDisplay, "the move to the HDR display"),
+        (.WindowIcons, "the look at the icons of the window"),
+        (.DrawsWithItsRenderer, "the name of a renderer"),
+        (.Perf(.NoShaderBuilt), "the measured seconds"),
+        (.AbUncapped(.Seconds), "the turns without the frame limit"),
+        (.LooksOther { first: "scene", then: "nodisc", least: LIT }, "the picture `nodisc`"),
+        (.SavedDisc("play"), "the settings saved as `play`"),
+        (.CompiledEach("at the end"), "the look at the files at the end"),
     ]
     for (judge, what) in cases { assert faults_of(with_row(row("scene.new", judge))) == ["Linux scene: scene.new needs $what, and nothing in the visit gives it"] }
 }
@@ -127,8 +139,8 @@ test "the display rows need the rows with their times, and give what their crite
     assert faults_of(check) == ["Linux scene: no row limits the time of the panel commands", "Linux scene: no row limits the time of the picture `panel`"]
     check.visit = .None
     assert faults_of(check) == [
-        "Linux scene: scene.boxes needs the display rows, and nothing in the visit gives it", "Linux scene: scene.rows needs the display rows, and nothing in the visit gives it",
-        "Linux scene: scene.label needs the display rows, and nothing in the visit gives it", "Linux scene: scene.saved needs the settings saved as `display`, and nothing in the visit gives it",
+        "Linux scene: scene.boxes needs the display rows, and nothing in the visit gives it", "Linux scene: scene.rows needs the open settings panel, and nothing in the visit gives it",
+        "Linux scene: scene.label needs the open settings panel, and nothing in the visit gives it", "Linux scene: scene.saved needs the settings saved as `display`, and nothing in the visit gives it",
         "Linux scene: scene.picture needs the picture `panel`, and nothing in the visit gives it",
     ]
     assert [limit.limits.clone() for limit in limits(check)] == ["frames", "frames", "seconds"]
@@ -185,6 +197,27 @@ test "a folder that must be hidden stands in the visit" {
     assert faults_of(packed(.Tools, ["/a"])) == ["Linux tools: tools.hidden needs the folder /b hidden from the game, and nothing in the visit gives it"]
 }
 
+const AT_THE_END: str = "at the end"
+
+priv fn checked(judge: values.Judge, acts_of_the_first: Vec<values.Act>) -> Vec<str> {
+    let acts_of_the_second: Vec<values.Act> = [.Build(.LookAtFiles(AT_THE_END)), .Build(.WatchWindows { when: "in the build", until: values.LogLine { pattern: "ready" } })]
+    faults_of(values.Check {
+        mode: .FirstStart, rows: [row("firststart.first", .Host), values.Row { starts: ["second"], ..row("firststart.second", judge) }], visit: .Some(values.Visit { settings: "", switches: [], acts: acts_of_the_first.clone() })
+        later: [values.Visit { settings: "", switches: [], start: "second", code: .OfTheStartBefore, acts: acts_of_the_second }]
+    })
+}
+
+test "a row that compares two starts needs the look at the files in both, and a row about a class needs the watched windows" {
+    let missing = ["Linux firststart: firststart.second needs the look at the files at the end, and nothing in the visit gives it"]
+    let judges: Vec<values.Judge> = [
+        .LibrarySince { when: AT_THE_END, start: "first", is: .Same }, .ObjectsSince { when: AT_THE_END, start: "first", is: .Same }, .ObjectsSince { when: AT_THE_END, start: "second", is: .EachNew("first") },
+    ]
+    for judge in judges { assert checked(judge, [.Build(.LookAtFiles(AT_THE_END))]) == [] && checked(judge, []) == missing }
+    assert checked(.ObjectsSince { when: AT_THE_END, start: "third", is: .Same }, []) == ["Linux firststart: firststart.second names the start third, and no visit has it"]
+    assert checked(.WindowOfClass { when: "in the build", ends_in: "GameCode" }, []) == []
+    assert checked(.WindowOfClass { when: "later", ends_in: "GameCode" }, []) == ["Linux firststart: firststart.second needs the look at the windows later, and nothing in the visit gives it"]
+}
+
 test "a row about the compiler or the renderer of the app needs the look at the same moment" {
     let acts: Vec<values.Act> = [.Build(.WatchCompilers { when: "in the build", until: values.LogLine { pattern: "ready" } }), .Build(.LookAtLibraries("in the play"))]
     let with_rows: fn(Vec<values.Act>, str) -> values.Check = { acts, when => values.Check {
@@ -195,7 +228,8 @@ test "a row about the compiler or the renderer of the app needs the look at the 
     assert faults_of(with_rows(acts, "later")) == ["Linux tools: tools.moltenvk needs the look at the libraries of the game later, and nothing in the visit gives it"]
     assert faults_of(with_rows(acts[1..].to_vec(), "in the play")) == ["Linux tools: tools.compiler needs the look at the programs of the game in the build, and nothing in the visit gives it"]
     let limited = values.LogLine { pattern: "ready", within: .Some(TIME) }
-    assert limits(with_rows([.Build(.WatchCompilers { when: "in the build", until: limited })], "")) == [TIME]
+    assert limits(with_rows([.Build(.WatchCompilers { when: "in the build", until: limited.clone() })], "")) == [TIME]
+    assert limits(with_rows([.Build(.WatchWindows { when: "in the build", until: limited })], "")) == [TIME]
 }
 
 test "a step of the release belongs to the modes that take it" {
@@ -213,6 +247,13 @@ test "a row has a partner only in a row with the same judge and the same limit" 
     assert one.without_a_partner(same) == []
     let looser = values.Check { rows: [row("display.a", .Cursor(values.Limit { value: TIME.value + 1.0, ..TIME })), row("display.b", .Quit(.Code)), row("display.c", .Icon)], ..same }
     assert one.without_a_partner(looser) == ["scene.quit", "scene.cursor"]
+}
+
+test "the acts that a system cannot do are named, each once" {
+    let check = scene()
+    check.later = [values.Visit { settings: "", switches: [], start: "second", acts: [.LookAtIcons, .TurnUncapped, .KeepOnTop(true), .LookAtIcons, .Build(.Kill), .Build(.LookAtCompilers("after the kill")), .MoveToHdrDisplay] }]
+    for system in [values.System.Macos, .Linux] { assert not_driven(check, system) == ["the look at the icons of the window", "a window above the others", "the move to the HDR display"] }
+    assert not_driven(check, .Windows) == ["the end of a game that the check kills", "the look at the compilers after the kill"]
 }
 
 test "a visit stops only by a row of its own start" {
@@ -266,8 +307,10 @@ test "a mode builds the code of its game when a start gets the compiler" {
 }
 
 test "a mode without a visit has starts that nothing drives" {
-    assert not_driven(scene()) == [] && not_driven(first_start("second")) == []
-    assert not_driven(values.Check { visit: .None, ..scene() }) == ["its starts"] && not_driven(values.Check { visit: .None, mode: .Build, ..scene() }) == []
+    for system in SYSTEMS {
+        assert not_driven(scene(), system) == []
+        assert not_driven(values.Check { visit: .None, ..scene() }, system) == ["its starts"] && not_driven(values.Check { visit: .None, mode: .Build, ..scene() }, system) == []
+    }
 }
 
 test "a camera that does not say when the pause menu is open is a fault" {
@@ -286,6 +329,23 @@ test "a camera that does not say when the pause menu is open is a fault" {
     }
     assert faults_of(with(camera)) == ["Linux scene: the camera does not say when the pause menu is open"]
     assert faults_of(with(values.Camera { menu_is_open: [values.MemoryTest { number, is: .Not(0) }], ..camera })) == []
+}
+
+priv fn bars(value: f64) -> values.Bars { values.Bars { from_line: 30, to_line: 95, lit: values.Limit { value, direction: .Below, accepted: .NotAccepted, limits: "bars" } } }
+
+priv fn faults_of_a_still_city(of_the_walk: f64, of_the_row: f64) -> Vec<str> {
+    let still = values.Still { captures: 5, draws: DRAWS, spread: RATE, bars: bars(of_the_walk) }
+    let check = values.Check {
+        mode: .City
+        rows: [row("city.no_cutscene", .NoBars { picture: "city", bars: bars(of_the_row) })]
+        visit: .Some(values.Visit { settings: "", switches: [], acts: [.Walk(values.Walk { name: "city", steps: [.StandStill { button: .A, still, limit: second() }] }), .NewestCapture("city")] })
+    }
+    faults(game_with([check], [DRAWS, RATE, bars(of_the_walk).lit, bars(of_the_row).lit]))
+}
+
+test "a walk that waits for the end of a cutscene ends by the number of its judge" {
+    assert faults_of_a_still_city(0.5, 0.5) == []
+    assert faults_of_a_still_city(0.05, 0.5) == ["Linux city: the walk city finds a cutscene where less than 0.05 of the bars is lit, and city.no_cutscene where less than 0.5 is"]
 }
 
 test "the limits of a mode are those of its criteria and of its visit" {

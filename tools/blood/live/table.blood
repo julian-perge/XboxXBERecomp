@@ -30,8 +30,8 @@ pub enum How {
 
 @derive(Copy)
 pub enum Own {
-    Bridge, BuildAgain, BuildAgainBat, BuildBat, BuildSh, BuiltProgram, CheckAll, ConfigChain, DriverEnds, ExitCodes, GameCodeStamp, Launcher, Log, MacApp, MacPackage, MacPacked, MacStart, MacVisit, Release, Run, Settings, Setup, ShaderOracle, Speed, Stage, StageNames, StageRealFolders,
-    StandIn, StandInXbe, StaticLibraries, TitleImage, Turn, Visit, Walk, Window, WindowsPaths, WindowsStart, X86Oracle, XbeSymbols,
+    Bridge, BuildAgain, BuildAgainBat, BuildBat, BuildSh, BuiltProgram, CheckAll, ConfigChain, DriverEnds, ExitCodes, GameCodeStamp, Holds, Launcher, Log, MacApp, MacPackage, MacPacked, MacStart, MacVisit, Release, Round, Run, Settings, Setup, ShaderOracle, Sound, Speed, Stage, StageNames, StageRealFolders,
+    StandIn, StandInXbe, StaticLibraries, TitleImage, Turn, Visit, Walk, Window, WindowsPaths, WindowsStart, WindowsVisit, X86Oracle, XbeSymbols,
 }
 
 pub enum Turn {
@@ -84,11 +84,14 @@ pub fn table() -> Vec<Test> {
             name: "memory",
             how: .Host(live.cxx.Host { build: .Clang(["tests/memory/host.cpp", "runtime/kernel/memory.cpp"]), address_sanitizer: true }),
         },
+        Test { name: "round", how: .Blood(.Round), only_on: .Some(.Windows) },
         Test { name: "release", how: .Blood(.Release), only_on: .Some(.Linux), seconds: 18 },
         Test { name: "run", how: .Blood(.Run), turn: .Alone("a made-up game must end within a second after it is asked to") },
         Test { name: "settings", how: .Blood(.Settings) },
         Test { name: "setup", how: .Blood(.Setup) },
         Test { name: "shader_oracle", how: .Blood(.ShaderOracle), only_on: .Some(.Windows), seconds: 10 },
+        Test { name: "sound", how: .Blood(.Sound) },
+        Test { name: "holds", how: .Blood(.Holds), only_on: .Some(.Windows), seconds: 30, turn: .Alone("the made-up game must see each press and each release in time") },
         Test { name: "speed", how: .Blood(.Speed), only_on: .Some(.Linux), seconds: 136, seconds_of_long_cases: [("a speed with two limits", 33), ("beside a compiler", 36)], turn: .Alone("a made-up game must keep its rate within 1%, and a compiler beside it is a disturbance") },
         Test { name: "check_all", how: .Blood(.CheckAll), only_on: .Some(.Linux), seconds: 145, seconds_of_long_cases: [("a round with two limits", 35), ("a round after three walks", 92)], turn: .Alone("a made-up game must keep its rate within 1%, and a compiler beside it is a disturbance") },
         Test { name: "stage", how: .Blood(.Stage) },
@@ -100,12 +103,13 @@ pub fn table() -> Vec<Test> {
         Test { name: "texcoords", how: .Host(live.cxx.Host { build: .Clang(["tests/texcoords/host.cpp"]) }) },
         Test { name: "title_image", how: .Blood(.TitleImage) },
         Test { name: "turn", how: .Blood(.Turn) },
-        Test { name: "visit", how: .Blood(.Visit), only_on: .Some(.Linux), seconds: 145, seconds_of_long_cases: [("the display rows", 12)], turn: .Alone("a made-up game must take each panel command and end within seconds, and a compiler beside it is a disturbance") },
+        Test { name: "visit", how: .Blood(.Visit), only_on: .Some(.Linux), seconds: 193, seconds_of_long_cases: [("the display rows", 12), ("a cold start", 24)], turn: .Alone("a made-up game must take each panel command and end within seconds, and a compiler beside it is a disturbance") },
         Test { name: "walk", how: .Blood(.Walk), seconds: 10, turn: .Alone("the end of a dead game must be seen within 2 seconds") },
         Test { name: "window", how: .Blood(.Window) },
         Test { name: "windows_paths", how: .Blood(.WindowsPaths), only_on: .Some(.Windows) },
         Test { name: "windows_round", how: .Script },
         Test { name: "windows_start", how: .Blood(.WindowsStart), only_on: .Some(.Windows), turn: .Alone("a made-up game must end within a second after it is asked to") },
+        Test { name: "windows_visit", how: .Blood(.WindowsVisit), only_on: .Some(.Windows), seconds: 45, turn: .Alone("it moves the mouse, and another window above the made-up game would be in its picture") },
         Test { name: "xbe_symbols", how: .Blood(.XbeSymbols) },
     ]
 }
@@ -143,10 +147,12 @@ pub fn Test.build(t: Test, mut place: live.place.Place, case: Option<str>) needs
             .BuildSh => live.own.build_sh.build(mut place)?,
             .BuiltProgram => live.own.built_program.build(place)?,
             .DriverEnds => live.own.driver_ends.build(mut place)?,
+            .Round => live.own.round.build(mut place)?,
             .Release => live.own.release.build(place)?,
             .Run => live.own.run.build(mut place)?,
             .ExitCodes => live.own.exit_codes.build(mut place)?,
             .GameCodeStamp => live.own.game_code_stamp.build(mut place)?,
+            .Holds => live.own.holds.build(mut place)?,
             .ConfigChain | .Launcher => {}
             .Log => live.own.log.build(mut place)?,
             .MacApp => live.own.mac_app.build(mut place)?,
@@ -156,6 +162,7 @@ pub fn Test.build(t: Test, mut place: live.place.Place, case: Option<str>) needs
             .MacVisit => live.own.mac_visit.build(mut place)?,
             .Settings => live.own.settings.build(mut place)?,
             .Setup => live.own.setup.build(mut place)?,
+            .Sound => live.own.sound.build(mut place)?,
             .ShaderOracle | .StandIn => {}
             .Speed => live.own.speed.build(mut place, case)?,
             .CheckAll => live.own.check_all.build(mut place, case)?,
@@ -171,6 +178,7 @@ pub fn Test.build(t: Test, mut place: live.place.Place, case: Option<str>) needs
             .Window => live.own.window.build(mut place)?,
             .WindowsPaths => live.own.windows_paths.build(mut place)?,
             .WindowsStart => live.own.windows_start.build(mut place)?,
+            .WindowsVisit => live.own.windows_visit.build(mut place)?,
             .X86Oracle => live.own.x86_oracle.build(mut place)?,
             .XbeSymbols => live.own.xbe_symbols.build(mut place)?,
         },
@@ -204,11 +212,13 @@ priv fn run_own(own: Own, mut place: live.place.Place, mut c: live.checks.Checks
         .BuildSh => live.own.build_sh.run(mut place, mut c)?,
         .BuiltProgram => live.own.built_program.run(place, mut c)?,
         .DriverEnds => live.own.driver_ends.run(place, mut c)?,
+        .Round => live.own.round.run(place, mut c)?,
         .Release => live.own.release.run(mut place, mut c)?,
         .Run => live.own.run.run(place, mut c)?,
         .ConfigChain => live.own.config_chain.run(place, mut c)?,
         .ExitCodes => live.own.exit_codes.run(mut place, mut c)?,
         .GameCodeStamp => live.own.game_code_stamp.run(mut place, mut c)?,
+        .Holds => live.own.holds.run(mut place, mut c)?,
         .Launcher => live.own.launcher.run(mut place, mut c)?,
         .Log => live.own.log.run(mut place, mut c),
         .MacApp => live.own.mac_app.run(place, mut c)?,
@@ -218,6 +228,7 @@ priv fn run_own(own: Own, mut place: live.place.Place, mut c: live.checks.Checks
         .MacVisit => live.own.mac_visit.run(place, mut c)?,
         .Settings => live.own.settings.run(mut place, mut c)?,
         .Setup => live.own.setup.run(mut place, mut c)?,
+        .Sound => live.own.sound.run(place, mut c)?,
         .ShaderOracle => live.own.shader_oracle.run(mut place, mut c)?,
         .StandIn => live.own.stand_in.run(mut place, mut c)?,
         .Speed => live.own.speed.run(place, mut c)?,
@@ -234,6 +245,7 @@ priv fn run_own(own: Own, mut place: live.place.Place, mut c: live.checks.Checks
         .Window => live.own.window.run(mut place, mut c)?,
         .WindowsPaths => live.own.windows_paths.run(mut place, mut c)?,
         .WindowsStart => live.own.windows_start.run(place, mut c)?,
+        .WindowsVisit => live.own.windows_visit.run(place, mut c)?,
         .X86Oracle => live.own.x86_oracle.run(mut place, mut c),
         .XbeSymbols => live.own.xbe_symbols.run(mut place, mut c)?,
     }

@@ -30,6 +30,15 @@ pub struct Options {
     still: bool
     /// No limit of the frame rate and no vsync
     uncapped: bool
+    /// Draw with this renderer: vulkan, d3d12 or d3d11. Only a check of Windows takes it
+    @cli.Command(value_name: "NAME")
+    renderer: Option<str>
+    /// The name of the measurement
+    @cli.Command(value_name: "NAME")
+    label: Option<str>
+    /// Then turn the limit of the frame rate and vsync off in the same game, and measure again under this name
+    @cli.Command(value_name: "NAME")
+    then_uncapped: Option<str>
 }
 
 priv fn words(options: Options) -> Vec<str> fails { cli.Usage } {
@@ -44,10 +53,21 @@ priv fn words(options: Options) -> Vec<str> fails { cli.Usage } {
     for name in options.switch { out.append_move([core.ab.SWITCH.clone(), name.clone()]) }
     if options.still { out.push(core.ab.STILL.clone()) }
     if options.uncapped { out.push(core.ab.UNCAPPED.clone()) }
+    out.append_move(named([(core.perf.LABEL, options.label.clone()), (core.ab.THEN_UNCAPPED, options.then_uncapped.clone())])?)
+    out
+}
+
+pub fn named(names: Vec<(str, Option<str>)>) -> Vec<str> fails { cli.Usage } {
+    let out: Vec<str> = []
+    for (option, name) in names {
+        let .Some(given) = name else { continue }
+        if given.is_empty() || given.starts_with("--") { fail cli.refuse("$option takes a name, and not `$given`") }
+        out.append_move([option.clone(), given.clone()])
+    }
     out
 }
 
 pub fn run(game: values.Game, options: Options) -> recomp.Done needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { cli.Usage, core.Problem, core.run.Interrupted } {
-    let of_every_mode = recomp.check_mode.Options { replay: options.replay.clone(), again: options.again.clone(), evidence: options.evidence.clone(), package: options.package.clone() }
+    let of_every_mode = recomp.check_mode.Options { replay: options.replay.clone(), again: options.again.clone(), evidence: options.evidence.clone(), package: options.package.clone(), renderer: options.renderer.clone() }
     recomp.check_mode.run_with(game, .Ab, of_every_mode, words(options)?)?
 }

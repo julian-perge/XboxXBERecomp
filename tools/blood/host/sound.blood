@@ -1,0 +1,134 @@
+/// The output device of a Windows computer, which is muted while a check runs its game. One file for the computer names
+/// the checks that muted it and the state before the first of them. The last one puts that state back. A check that was
+/// killed cannot do that, so the next one finds its line, and still knows the state before.
+namespace host.sound
+
+/// A file that takes the place of the device in a test. It holds `muted` or `on`, and without it there is no device.
+pub const STAND_IN: str = "RECOMP_SOUND_DEVICE"
+const FILE: str = "sound.json"
+const LOCK: str = "sound"
+const LOCKED_WITHIN: std.time.Duration = std.time.Duration { ns: 30000000000 }
+const MUTED: str = "muted"
+const ON: str = "on"
+
+@derive(Eq, Show, std.Json)
+pub struct Check { pub pid: u64, pub program: str }
+
+@derive(Eq, Show, std.Json)
+pub struct Noted { pub was_muted: bool, pub by: Vec<Check> }
+
+priv enum Device { Real, StandIn { file: str }, Nothing }
+
+priv fn device() -> Device needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty(STAND_IN) is .Some(file) { return .StandIn(file.clone()) }
+    if std.os.target() is .Windows { .Real } else { .Nothing }
+}
+
+/// None, when the computer has no output device.
+priv fn Device.is_muted(d: Device) -> Option<bool> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    match d {
+        .Nothing => .None,
+        .StandIn(file) => if host.files.is_there(file)? { .Some(host.files.read_text(file)?.trim() == MUTED) } else { .None },
+        .Real => host.sound_device.is_muted()?,
+    }
+}
+
+priv fn Device.set_muted(d: Device, on: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    match d {
+        .Nothing => {}
+        .StandIn(file) => host.files.write(file, if on { MUTED } else { ON })?,
+        .Real => host.sound_device.set_muted(on)?,
+    }
+}
+
+priv struct Place { file: str }
+
+priv fn Place.noted(p: Place) -> Option<Noted> needs { std.sys.Fs } fails { core.Problem } {
+    if !host.files.is_there(p.file)? { return .None }
+    let text = host.files.read_text(p.file)?
+    .Some(std.json.decode<Noted>(text) catch { e => fail core.Problem { why: "${p.file} cannot be read: $e" } })
+}
+
+priv fn Place.note(p: Place, noted: Noted) needs { std.sys.Fs } fails { core.Problem } {
+    std.sys.Fs.write_atomic(p.file, std.json.encode(noted)) catch { e => fail host.files.problem(e) }
+}
+
+const SAYS_THAT_THE_OWNER_MUTED_IT: str = "\"was_muted\":true"
+
+priv struct Before { noted: Option<Noted>, told: Option<str> }
+
+/// A note that cannot be read is kept under another name. Only a check mutes the device after it wrote a note, so a muted
+/// device beside such a note comes from a check that was killed, but for a note that still says that the owner muted it.
+priv fn Place.before(p: Place, is_muted: Option<bool>) -> Before needs { std.sys.Clock, std.sys.Fs } {
+    try { Before { noted: p.noted()?, told: .None } } catch {
+        core.Problem { why } => {
+            let aside = "${p.file}.unreadable-${std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%Y%m%d-%H%M%S")}"
+            let is_of_the_owner = std.text.from_utf8_lossy(host.files.read(p.file) ?? []).replace(" ", "").contains(SAYS_THAT_THE_OWNER_MUTED_IT)
+            let kept = if (try host.files.rename(p.file, aside)).is_ok() { "It is now $aside" } else { "It could not get another name" }
+            let state = match is_muted {
+                .Some(true) if is_of_the_owner => "The output device is muted, and the note still says that it was so before the first check, so it stays muted"
+                .Some(true) => "The output device is muted, probably by a check that was killed, so the sound comes back when this check ends"
+                .Some(false) => "The output device is on"
+                .None => "There is no output device"
+            }
+            Before { noted: if is_muted == .Some(true) { .Some(Noted { was_muted: is_of_the_owner, by: [] }) } else { .None }, told: .Some("The note about the sound cannot be read: $why. $kept. $state") }
+        }
+    }
+}
+
+/// `muted`, `on` or why nobody knows it.
+pub fn now() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    try { match device().is_muted()? { .Some(true) => MUTED.clone(), .Some(false) => ON.clone(), .None => "not there" } } catch { core.Problem { why } => "in a state that nobody knows: $why" }
+}
+
+/// A pid is given again after a program ended, so its program must be the same too.
+priv fn still_running(checks: Vec<Check>) -> Vec<Check> needs { host.system.System } fails { core.Problem } {
+    if checks.is_empty() { return [] }
+    let running = [Check { pid: process.pid, program: process.program.clone() } for process in host.system.System.processes()?]
+    [one.clone() for one in checks if running.contains(one)]
+}
+
+priv fn own() -> Check needs { host.system.System, std.sys.Process } fails { core.Problem } {
+    let pid = std.sys.Process.pid().to_u64()
+    for process in host.system.System.processes()? { if process.pid == pid { return Check { pid, program: process.program.clone() } } }
+    fail core.Problem { why: "this check does not find itself among the programs of the computer" }
+}
+
+priv fn locked() -> (Place, std.sys.Fs.Lock) needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let folder = host.turn.state_folder()?
+    host.files.make_folder(folder)?
+    let lock = std.sys.Fs.lock_path_within(std.path.join(folder, LOCK), LOCKED_WITHIN) catch { e => fail host.files.problem(e) }
+    (Place { file: std.path.join(folder, FILE) }, move lock)
+}
+
+/// The note is written before the device is muted. So a check that is killed between the two leaves nothing muted that
+/// nobody knows of. The answer is what the owner has to know about a note that could not be read.
+pub fn mute() -> Option<str> needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let device = device()
+    if device is .Nothing { return .None }
+    let (place, lock) = locked()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let is_muted = device.is_muted()?
+    let Before { noted, told } = place.before(is_muted)
+    let was_muted = if noted is .Some(before) { before.was_muted } else if is_muted is .Some(now) { now } else { return told }
+    let by = still_running(if noted is .Some(before) { before.by.clone() } else { [] })?
+    by.push(own()?)
+    place.note(Noted { was_muted, by })?
+    if is_muted == .Some(false) { device.set_muted(true)? }
+    told
+}
+
+pub fn put_back() -> Option<str> needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let device = device()
+    if device is .Nothing { return .None }
+    let (place, lock) = locked()?
+    defer std.sys.Fs.Lock.release(move lock)
+    let Before { noted, told } = place.before(device.is_muted()?)
+    let .Some(before) = noted else { return told }
+    let me = own()?
+    let others = [one.clone() for one in still_running(before.by)? if one != me]
+    if !others.is_empty() { place.note(Noted { was_muted: before.was_muted, by: others })?; return told }
+    device.set_muted(before.was_muted)?
+    host.files.remove_file(place.file)?
+    told
+}

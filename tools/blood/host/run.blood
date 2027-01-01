@@ -5,11 +5,16 @@ pub struct Start {
     pub words: Vec<str> = []
     pub through: Vec<str> = []
     pub skips_launcher: bool = true
+    /// The game opens its sound only behind that build, so the start does not wait for the line about it.
+    pub may_build_its_code: bool = false
     pub kind: host.turn.Kind = .Timed
     pub builds_the_code: bool = false
 }
 
-pub struct Ended { pub stopped: core.run.Stopped, pub disturbed: Option<Vec<core.record.Disturbance>> }
+pub struct Ended { pub stopped: core.run.Stopped, pub disturbed: Option<Vec<core.record.Disturbance>>, pub covered: Vec<core.record.Covered> }
+
+/// The window that must lie above all others, until `Running.may_be_covered`.
+priv struct InView { window: Option<u64>, next_ns: u64, covered: Vec<core.record.Covered> }
 
 pub linear struct Running {
     priv kind: host.turn.Kind
@@ -22,6 +27,7 @@ pub linear struct Running {
     priv ended: Option<u64>
     priv ended_at: Option<u64>
     priv signal: Option<u8>
+    priv in_view: InView
 }
 
 pub const PREPARED: str = "prepare.log"
@@ -82,7 +88,7 @@ priv fn command_of(stage: host.stage.Stage, start: Start, more: Vec<str>, enviro
 }
 
 priv fn watch(signals: std.sys.SignalWatcher, time: u64) needs { std.sys.Clock, std.sys.Signals } fails { core.run.Interrupted } {
-    let seen = std.sys.Signals.wait(signals, .Some(time)) catch { std.sys.IoError { .. } => { std.sys.Clock.sleep(std.time.nanos(time)); .None } }
+    let seen = host.signal.next_within(signals, time) catch { std.sys.IoError { .. } => { std.sys.Clock.sleep(std.time.nanos(time)); .None } }
     if seen is .Some(signal) { fail core.run.Interrupted { signal: number(signal) } }
 }
 
@@ -140,12 +146,12 @@ pub fn start(game: values.Game, stage: host.stage.Stage, start: Start) -> Runnin
             fail core.Problem { why: "${stage.program()} does not start" }
         }
     }
-    let r = Running { kind: start.kind, watch: host.turn.Watch.begin(game.program, start.builds_the_code), began: std.sys.Clock.now(), child, signals, stage: stage.clone(), run: run.clone(), ended: .None, ended_at: .None, signal: .None }
+    let r = Running { kind: start.kind, watch: host.turn.Watch.begin(game.program, start.builds_the_code), began: std.sys.Clock.now(), child, signals, stage: stage.clone(), run: run.clone(), ended: .None, ended_at: .None, signal: .None, in_view: InView { window: .None, next_ns: 0, covered: [] } }
     try {
         stage.note_pid(host.stage.Left { pid: r.pid(), program: stage.program() })?
         r.look_around()?
         host.system.System.keep_awake(r.pid())?
-        if std.os.target() is .Windows { r.wait_until_the_sound_is_off()? }
+        if std.os.target() is .Windows && !start.may_build_its_code { r.wait_until_the_sound_is_off()? }
     } catch {
         core.Problem { why } => {
             let why = why.clone()
@@ -211,7 +217,25 @@ pub fn Running.kill(mut r: Running) needs { host.system.System, std.sys.Clock, s
 priv fn Running.look_around(mut r: Running) needs { host.system.System, std.sys.Clock } fails { core.Problem } {
     let own: Vec<u64> = [r.pid()]
     if r.kind is .Timed && r.ended.is_none() { r.watch.look(own)? }
+    if r.in_view.window is .Some(window) && r.ended.is_none() && std.sys.Clock.now() >= r.in_view.next_ns {
+        r.in_view.next_ns = std.sys.Clock.now() + SECOND.to_u64()
+        let _ = r.is_covered(window, .None)?
+    }
 }
+
+pub fn Running.must_stay_in_view(mut r: Running, window: u64) { r.in_view = InView { window: .Some(window), ..r.in_view.clone() } }
+
+pub fn Running.may_be_covered(mut r: Running) { r.in_view = InView { window: .None, ..r.in_view.clone() } }
+
+/// Notes what lies over the window now. `picture`: the check wants a picture of the screen under this name.
+pub fn Running.is_covered(mut r: Running, window: u64, picture: Option<str>) -> bool needs { host.system.System, std.sys.Clock } fails { core.Problem } {
+    let by = host.system.System.over(window)?
+    if by.is_empty() { return false }
+    r.in_view.covered.push(core.record.Covered { at: (std.sys.Clock.now() - r.began).to_f64() / SECOND, by, picture: picture.clone() })
+    true
+}
+
+pub fn Running.covered(r: Running) -> Vec<core.record.Covered> { r.in_view.covered.clone() }
 
 /// The programs that disturbed the measurement so far. A mode that no program can disturb has none.
 pub fn Running.beside(mut r: Running) -> Vec<core.record.Disturbance> needs { host.system.System, std.sys.Clock } fails { core.Problem } {
@@ -287,10 +311,10 @@ priv fn Running.end(mut r: Running) -> core.run.Stopped needs { host.system.Syst
 
 pub fn Running.stop(move r: Running) -> Ended needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals } {
     let stopped = r.end()
-    let Running { kind, watch, began: _, child, signals, stage, run: _, ended: _, ended_at: _, signal: _ } = move r
+    let Running { kind, watch, began: _, child, signals, stage, run: _, ended: _, ended_at: _, signal: _, in_view } = move r
     child.abort()
     stage.forget_pid() ?? ()
     close(move signals)
     let seen = watch.end()
-    Ended { stopped, disturbed: if kind is .Timed { .Some(seen) } else { .None } }
+    Ended { stopped, disturbed: if kind is .Timed { .Some(seen) } else { .None }, covered: in_view.covered }
 }

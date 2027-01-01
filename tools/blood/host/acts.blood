@@ -27,7 +27,7 @@ pub fn act(act: values.Act, setting: Setting, mut running: host.run.Running, mut
         .NewestCapture(picture) => if newest_capture(setting, running)? is .Some(newest) { keep(newest, picture, .None, setting.folder, running, mut start)? },
         .Build(one) => build(one, setting, mut running, mut start)?,
         .Pad(one) => host.pad.act(one, setting, mut running, mut start)?,
-        .Turns(turns) => host.ab.turns(turns, setting, mut running, mut start)?,
+        .Turns(turns) => host.ab.turns(turns, core.ab.FRAMES, setting, mut running, mut start)?,
         .OpenPauseMenu { first, then } => host.ab.open_pause_menu((first.clone(), then.clone()), setting, mut running, mut start)?,
         _ => fail core.Problem { why: "this act needs the bridge" },
     }
@@ -37,6 +37,7 @@ priv fn build(act: values.BuildAct, setting: Setting, mut running: host.run.Runn
     match act {
         .LookAtFiles(when) => look_at_files(when, running.stage(), mut start)?,
         .LookAtWindows(when) => look_at_windows(when, mut running, mut start)?,
+        .WatchWindows { when, until } => watch_windows(when, until, mut running, mut start)?,
         .LookAtCompilers(when) => look_at_compilers(when, setting.check, mut running, mut start)?,
         .WatchCompilers { when, until } => watch_compilers(when, until, mut running, mut start)?,
         .LookAtLibraries(when) => look_at_libraries(when, mut running, mut start)?,
@@ -73,11 +74,34 @@ priv fn stay(time: values.Seconds, mut running: host.run.Running, mut start: cor
 
 priv fn look_at_windows(when: str, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs } fails { core.Problem } {
     let is_running = running.why_it_stopped()?.is_none()
+    let shown = shown_windows(running)?
+    note_windows(core.record.WindowsSeen { when: when.clone(), is_running, sizes: [size_of(window) for window in shown], classes: classes_of(shown) }, mut start)
+}
+
+priv fn shown_windows(running: host.run.Running) -> Vec<host.system.Window> needs { host.system.System } fails { core.Problem } {
     let listed: Vec<host.system.Window> = match host.system.System.windows(running.pid())? { .Listed(windows) => windows.clone(), .CannotTell(why) => fail core.Problem { why: why.clone() } }
-    let sizes = [values.Size { width: window.box.width, height: window.box.height } for window in listed if window.is_on_screen]
+    [window.clone() for window in listed if window.is_on_screen]
+}
+
+priv fn size_of(window: host.system.Window) -> values.Size { values.Size { width: window.box.width, height: window.box.height } }
+
+priv fn classes_of(windows: Vec<host.system.Window>) -> Option<Vec<str>> { if std.os.target() is .Windows { .Some([window.class.clone() for window in windows]) } else { .None } }
+
+priv fn note_windows(seen: core.record.WindowsSeen, mut start: core.record.Start) {
     let windows = start.windows.clone() ?? []
-    windows.push(core.record.WindowsSeen { when: when.clone(), is_running, sizes })
+    windows.push(seen.clone())
     start.windows = .Some(windows)
+}
+
+/// Notes each window once, also one that is gone before the line comes.
+priv fn watch_windows(when: str, until: values.LogLine, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let all: Vec<host.system.Window> = []
+    let wait = Wait.of(until)
+    loop {
+        for window in shown_windows(running)? { if ![one.id for one in all].contains(window.id) { all.push(window.clone()) } }
+        if wait.is_over(mut running)? { break }
+    }
+    note_windows(core.record.WindowsSeen { when: when.clone(), is_running: true, sizes: [size_of(window) for window in all], classes: classes_of(all) }, mut start)
 }
 
 /// Without a limit in the row this is one look, and with one it looks until no compiler runs.
@@ -152,7 +176,7 @@ pub fn keep(capture: host.captures.Capture, name: str, seen_after: Option<f64>, 
     let has_list = host.files.is_file(source)?
     if has_list { host.files.copy(source, std.path.join(folder, list))? }
     let draws: Option<u64> = if has_list { .Some(host.captures.draws(capture)?) } else { .None }
-    start.pictures.push(core.record.Picture { name: name.clone(), file, taken_as: .Capture, draws: if has_list { .Some(list) } else { .None }, draw_count: draws, shown: .None, seen_after, looked })
+    start.pictures.push(core.record.Picture { name: name.clone(), file, taken_as: .Capture, draws: if has_list { .Some(list) } else { .None }, draw_count: draws, shown: .None, seen_after, captured_at: capture.logged_at(running.log()?), looked })
 }
 
 priv fn stands_there(wanted: values.LogLine, log: [core.log.Line]) -> bool fails { core.Problem } {
@@ -203,12 +227,23 @@ pub fn keep_picture(name: str, file: str, stage: host.stage.Stage, folder: str, 
 pub fn look_at_files(when: str, stage: host.stage.Stage, mut start: core.record.Start) needs { std.sys.Fs } fails { core.Problem } {
     let work = stage.work_folder()
     let has_work_folder = host.files.is_there(work)?
-    let names: Vec<str> = if has_work_folder { host.files.names(work)? } else { [] }
+    let names: Vec<str> = if has_work_folder { host.files.below(work)? } else { [] }
     let object = if std.os.target() is .Windows { ".obj" } else { ".o" }
-    let objects: u64 = 0
-    for name in names { if name.ends_with(object) { objects += 1 } }
+    let compiled: Vec<core.record.ObjectSeen> = []
+    for name in names { if name.ends_with(object) { compiled.push(core.record.ObjectSeen { name: name.clone(), time: host.files.stat(std.path.join(work, name))?.modified.ns }) } }
+    let sources = [name.clone() for name in names if is_generated(name)].len()
     let half_written = [name.clone() for name in names if name.ends_with(HALF_WRITTEN)]
     let files = start.files.clone() ?? []
-    files.push(core.record.FilesSeen { when: when.clone(), library_bytes: host.files.size_behind(stage.library())?, has_stamp: host.files.is_file(stage.stamp())?, objects, half_written, has_work_folder })
+    let has_stamp = host.files.is_file(stage.stamp())?
+    files.push(core.record.FilesSeen {
+        when: when.clone(), library_bytes: host.files.size_behind(stage.library())?, has_stamp, objects: compiled.len(), half_written, has_work_folder, sources: .Some(sources)
+        library_time: if host.files.is_file(stage.library())? { .Some(host.files.stat(stage.library())?.modified.ns) } else { .None }
+        stamp: if has_stamp { .Some(host.files.sha256(stage.stamp())?) } else { .None }, compiled: .Some(compiled)
+    })
     start.files = .Some(files)
+}
+
+priv fn is_generated(file: str) -> bool {
+    let name = host.files.name(file)
+    name.starts_with("x86_") && name.ends_with(".cpp")
 }

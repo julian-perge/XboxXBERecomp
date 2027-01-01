@@ -1,0 +1,154 @@
+/// A failed start that compiled shaders. The game keeps them, so one more start shows its times without that work.
+namespace core.cold
+
+@derive(Eq, Show)
+pub struct Started { pub start: str, pub has_failed: bool, pub shaders: Option<u64>, pub lost_pipelines: Option<str>, pub has_read_pipelines: bool, pub longest: Option<core.log.LateFrame>, pub end: Option<core.run.Stopped> }
+
+/// The spans of the log in which the game compiled shaders, each from one count of a second to the next one. A count that
+/// comes later than that says nothing about the time long before it.
+pub struct Compiles { priv spans: Vec<(f64, f64)> }
+
+/// The game writes its count once a second, and later when a frame of that second was long.
+const FROM_ONE_COUNT_TO_THE_NEXT: f64 = 1.5
+
+/// After a new driver the game compiles its pipelines without a shader, so they count when the log says that they were lost.
+pub fn Compiles.of(log: [core.log.Line]) -> Compiles {
+    let has_lost_pipelines = core.frames.pipelines_not_read(log).is_some()
+    let (spans, before): (Vec<(f64, f64)>, f64) = ([], 0.0)
+    for second in core.log.seconds(log) {
+        let .Some(at) = log[second.line].at else { continue }
+        let began = std.f64.max(before, at - FROM_ONE_COUNT_TO_THE_NEXT)
+        if second.made is .Some(made) && (made.shaders > 0 || has_lost_pipelines && made.pipelines > 0) { spans.push((began, at)) }
+        before = at
+    }
+    Compiles { spans }
+}
+
+/// Whether the game compiled in the second of this time or in the one before it.
+pub fn Compiles.during(c: Compiles, from: f64, to: f64) -> bool {
+    for (began, ended) in c.spans { if ended >= from - FROM_ONE_COUNT_TO_THE_NEXT && began < to { return true } }
+    false
+}
+
+pub const NO_SHADER: str = "no shader compiled"
+/// The first words of the share of a verdict that a second start decided.
+pub const IN_A_VERDICT: str = "cold start "
+
+pub fn Started.of(start: core.record.Start, log: Option<Vec<core.log.Line>>, has_failed: bool) -> Started {
+    let end = start.stopped.clone()
+    let .Some(lines) = log else { return Started { start: start.name.clone(), has_failed, shaders: .None, lost_pipelines: .None, has_read_pipelines: false, longest: .None, end } }
+    let longest: Option<core.log.LateFrame> = .None
+    for one in core.log.late_frames(lines) {
+        let is_shorter = longest is .Some(most) && one.ms <= most.ms
+        if !is_shorter { longest = .Some(one) }
+    }
+    Started { start: start.name.clone(), has_failed, shaders: core.frames.shaders(lines), lost_pipelines: core.frames.pipelines_not_read(lines), has_read_pipelines: core.frames.pipelines_read(lines), longest, end }
+}
+
+priv fn Started.fault(s: Started) -> Option<str> { if s.end is .Some(end) { end.fault() } else { .None } }
+
+/// A game that crashed, left or hung needs no second start: its shaders did not end it.
+pub fn Started.is_cold(s: Started) -> bool { s.has_failed && s.fault().is_none() && ((s.shaders ?? 0) > 0 || s.lost_pipelines.is_some()) }
+
+/// Only pipelines were lost: neither start compiled a shader, and the second one did not lose them again.
+priv fn Started.may_have_its_pipelines_back(s: Started, first: Started) -> bool {
+    first.shaders == .Some(0) && s.shaders == .Some(0) && first.lost_pipelines.is_some() && s.lost_pipelines.is_none()
+}
+
+/// Why the second run of a mode cannot decide the rows that waited for it. Each of its own starts must end with code 0,
+/// each start of the first run must be in it, and the ones that were cold must be warmer.
+pub fn why_it_does_not_count(first: Vec<Started>, second: Vec<Started>) -> Option<core.Verdict> {
+    let open: Option<core.Verdict> = .None
+    for one in second {
+        match one.end {
+            .None => open = .Some(.CouldNotJudge("the record of the second start does not say how ${one.start} ended")),
+            .Some(.Closed(0)) => {}
+            .Some(.Closed(code)) => return .Some(.Fail("in the second start, ${one.start}: the game ended with exit code $code")),
+            .Some(end) => return .Some(.Fail("in the second start, ${one.start}: ${end.fault() ?? "$end"}")),
+        }
+    }
+    for one in first {
+        let mine = same(second, [one.clone()])
+        if mine.is_empty() { open = .Some(.CouldNotJudge("the second start has no start ${one.start}")); continue }
+        let again = mine[0].clone()
+        if !one.is_cold() || again.has_read_pipelines && again.may_have_its_pipelines_back(one) { continue }
+        let .Some(shaders) = again.shaders else { open = .Some(.CouldNotJudge("the log of the second start ${one.start} does not count its shaders")); continue }
+        if again.may_have_its_pipelines_back(one) { open = .Some(.CouldNotJudge("the log of the second start ${one.start} does not say that it read its pipelines")); continue }
+        if shaders >= (one.shaders ?? 0) { return .Some(.Fail("the second start is not warmer, so the shader cache does not work: ${one.named(again.made())}, and in the first start ${one.made()}")) }
+    }
+    open
+}
+
+pub fn cold(starts: Vec<Started>) -> Vec<Started> { [one.clone() for one in starts if one.is_cold()] }
+
+pub fn failed(starts: Vec<Started>) -> Vec<Started> { [one.clone() for one in starts if one.has_failed] }
+
+/// These starts in another run of the same mode.
+pub fn same(starts: Vec<Started>, wanted: Vec<Started>) -> Vec<Started> {
+    let names = [one.start.clone() for one in wanted]
+    [one.clone() for one in starts if names.contains(one.start)]
+}
+
+priv fn Started.named(s: Started, what: str) -> str { if s.start == values.FIRST_START { what.clone() } else { "${s.start}: $what" } }
+
+/// What the start made that a warm one takes from the cache.
+priv fn Started.made(s: Started) -> str {
+    let shaders = s.shaders ?? 0
+    if shaders == 0 && s.lost_pipelines is .Some(why) { why.clone() } else { "$shaders shaders compiled" }
+}
+
+/// The shaders of these starts in words. Nothing, when no log counts them.
+pub fn told(starts: Vec<Started>) -> Option<str> {
+    let counted: Vec<Started> = [one.clone() for one in starts if one.shaders.is_some() || one.lost_pipelines.is_some()]
+    if counted.is_empty() { return .None }
+    let made = [one.named(one.made()) for one in counted if (one.shaders ?? 0) > 0 || one.lost_pipelines.is_some()]
+    .Some(if made.is_empty() { NO_SHADER.clone() } else { std.text.join(made, ", ") })
+}
+
+/// The shaders and the longest frame of each of these starts.
+pub fn stops(starts: Vec<Started>) -> str {
+    std.text.join([one.named("${one.made()}, longest frame ${milliseconds(one.longest_ms())}") for one in starts], ", ")
+}
+
+priv fn Started.longest_ms(s: Started) -> Option<f64> { if s.longest is .Some(one) { .Some(one.ms) } else { .None } }
+
+/// One line of the file that keeps each cold failure of this computer.
+@derive(Eq, Show, std.Json)
+pub struct Kept {
+    pub date: str
+    pub game: str
+    pub mode: str
+    pub start: str
+    pub commit: str
+    pub shaders: u64
+    pub frame: Option<u64>
+    pub longest_ms: Option<f64>
+    pub folder: str
+}
+
+pub fn Kept.of(s: Started, record: core.record.Record, date: str, folder: str) -> Kept {
+    Kept {
+        date: date.clone(), game: record.game.clone(), mode: record.mode.name(), start: s.start.clone(), commit: if record.made is .Some(made) { made.commit.clone() } else { "" }, shaders: s.shaders ?? 0
+        frame: if s.longest is .Some(one) { .Some(one.number) } else { .None }, longest_ms: s.longest_ms(), folder: folder.clone()
+    }
+}
+
+pub fn read(text: str, file: str) -> Vec<Kept> fails { core.Problem } {
+    let out: Vec<Kept> = []
+    for line in text.lines() {
+        if line.trim().is_empty() { continue }
+        out.push(std.json.decode<Kept>(line) catch { e => fail core.Problem { why: "$file cannot be read: $e" } })
+    }
+    out
+}
+
+priv fn milliseconds(longest_ms: Option<f64>) -> str { if longest_ms is .Some(ms) { "${std.text.fmt_f64_fixed(ms, 1)} ms" } else { "no late frame" } }
+
+/// Compares with the last cold failure of the same start, so a frame that grows is seen.
+pub fn Kept.beside(k: Kept, before: Vec<Kept>) -> str {
+    let last: Option<Kept> = .None
+    for one in before { if one.game == k.game && one.mode == k.mode && one.start == k.start { last = .Some(one.clone()) } }
+    let now = "cold failure of the start ${k.start}: ${k.shaders} shaders compiled, longest frame ${milliseconds(k.longest_ms)}"
+    let .Some(one) = last else { return "$now. No earlier one is kept" }
+    "$now. The one before it, of ${one.date}: ${one.shaders} shaders, ${milliseconds(one.longest_ms)}"
+}

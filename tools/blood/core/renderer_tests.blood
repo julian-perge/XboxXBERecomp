@@ -1,0 +1,67 @@
+namespace core.renderer
+
+priv fn told(renderer: values.Renderer, log: str) -> str { told_in(.Scene, renderer, log) }
+
+priv fn told_in(mode: values.Mode, renderer: values.Renderer, log: str) -> str {
+    match (try judge(renderer, mode, core.log.lines(log))) { .Ok(.Fail(why)) => why, .Ok(verdict) => "pass: ${verdict.text()}", .Err(problem) => problem.why }
+}
+
+const VULKAN: str = "[ 1.0] Vulkan device: a\n"
+
+test "the log names the renderer of the start, and no other one took its place" {
+    assert told(.Vulkan, VULKAN) == "pass: Vulkan device: a" && told(.Direct3D11, "[ 1.0] D3D11 adapter: b\n") == "pass: D3D11 adapter: b"
+    assert told(.Direct3D12, VULKAN) == "the log has no line `D3D12 adapter:`, so it does not show that the game draws with d3d12"
+    assert told(.Vulkan, "").contains("no line `Vulkan device:`")
+    for line in ["Renderer: d3d12 failed, using vulkan", "error: Renderer: Direct3D 12 lost the GPU"] {
+        assert told(.Vulkan, "$VULKAN[ 2.0] $line\n") == "another renderer took the place of vulkan: $line"
+    }
+}
+
+/// Four kept runs of `scene`, `display`, `household` and `launcher` have these lines, such as UB/scene/2026-12-15_2338-21de2a8.
+const LOST_AT_THE_END: str = "[ 1.0] D3D12 adapter: c\n[   44.157] Exit (0)\n[   44.187] error: Renderer: Direct3D 12 lost the GPU\n"
+
+test "perf and ab read the whole log, and the other modes read it until the exit of the game" {
+    for mode in [values.Mode.Scene, .City, .Display, .Household, .Launcher, .Speed] {
+        assert told_in(mode, .Direct3D12, LOST_AT_THE_END) == "pass: D3D12 adapter: c"
+        assert told_in(mode, .Vulkan, "[ 2.0] Exit (0)\n$VULKAN").contains("no line `Vulkan device:`")
+    }
+    for mode in [values.Mode.Perf, .Ab] { assert told_in(mode, .Direct3D12, LOST_AT_THE_END) == "another renderer took the place of d3d12: error: Renderer: Direct3D 12 lost the GPU" }
+}
+
+test "the option names the renderer of a run" {
+    assert named(["--renderer", "d3d11"]) == .Some(.Direct3D11) && named(["--renderer", "vulkan"]) == .Some(.Vulkan)
+    let without: Vec<Vec<str>> = [["--renderer"], ["--renderer", "metal"], ["d3d11"], ["--label", "d3d11"], []]
+    for options in without { assert named(options).is_none() }
+}
+
+test "a run of perf or ab names its renderer and its label" {
+    let cases: Vec<(Vec<str>, str)> = [
+        (["--renderer", "d3d12", "--label", "pin"], "pin in d3d12"), (["--label", "pin"], "--renderer names none of vulkan, d3d12, d3d11"), (["--renderer", "metal", "--label", "pin"], "--renderer names none of vulkan, d3d12, d3d11"),
+        (["--renderer", "d3d12"], "the run has no --label"), (["--renderer", "d3d12", "--label"], "the run has no --label"), (["--renderer", "d3d12", "--label", "--still"], "the run has no --label"),
+    ]
+    for (options, want) in cases { assert judge_name(options).text() == want && (judge_name(options) is .Pass(_)) == (want == "pin in d3d12") }
+}
+
+test "a run that goes on without the frame limit has two labels" {
+    let cases: Vec<(Vec<str>, str)> = [
+        (["--label", "a", "--then-uncapped", "b"], "a with the frame limit, then b without it"), (["--label", "a", "--then-uncapped", "a"], "the two measurements have the same label `a`"),
+        (["--label", "a", "--then-uncapped", "b", "--uncapped"], "--then-uncapped needs a run that begins with the frame limit, and this one has --uncapped"), (["--label", "a"], "--then-uncapped names no label"),
+    ]
+    for (options, want) in cases { assert judge_labels(options).text() == want && (judge_labels(options) is .Pass(_)) == want.starts_with("a with") }
+}
+
+priv fn visit(start: str, renderer: values.RendererOf) -> values.Visit { values.Visit { start: start.clone(), renderer, settings: "", switches: [], acts: [] } }
+
+test "each start has a renderer of its own, or the one of the option" {
+    let check = values.Check { mode: .Scene, rows: [], visit: .Some(visit("a", .Always(.Vulkan))), later: [visit("b", .Always(.Direct3D12)), visit("c", .OfTheOption), visit("d", .OfTheSystem), visit("f", .OfTheOptionOr(.Vulkan))] }
+    let cases: Vec<(str, Vec<str>, str)> = [
+        ("a", [], "vulkan"), ("b", [], "d3d12"), ("c", ["--renderer", "d3d11"], "d3d11"), ("c", [], "absent: the renderer behind --renderer"),
+        ("f", [], "vulkan"), ("f", ["--renderer", "d3d12"], "d3d12"), ("d", [], "the start `d` names no renderer"), ("e", [], "the mode scene has no start `e`"),
+    ]
+    for (start, options, want) in cases { assert renderer_of(check, start, options) == want }
+}
+
+priv fn renderer_of(check: values.Check, start: str, options: Vec<str>) -> str {
+    let renderer = of_start(check, start, options) catch { core.Problem { why } => return why.clone(), core.evidence.Absent { field } => return "absent: $field" }
+    renderer.key().clone()
+}

@@ -25,8 +25,20 @@ test "a round without a mode, with an unknown one, with one twice or with one wi
 }
 
 priv fn text(exits: Vec<(values.Mode, u8)>, walks: u64, limit: Option<values.Limit>) -> (str, u8) {
+    text_with(exits, Walks { counted: walks }, limit)
+}
+
+priv fn text_with(exits: Vec<(values.Mode, u8)>, walks: Walks, limit: Option<values.Limit>) -> (str, u8) {
     let report = judge(my_game([], limit), [.Build, .Household, .Speed], [Ended { mode, exit } for (mode, exit) in exits], walks)
     (report.text(), report.exit_code())
+}
+
+test "the walks of a second start stand beside the count, and there are never more of them than of the first starts" {
+    let all: Vec<(values.Mode, u8)> = [(.Build, 0), (.Household, 0), (.Speed, 0)]
+    let (told, passed) = text_with(all, Walks { counted: 2, after_a_cold_start: 2 }, .Some(TWO_WALKS))
+    assert passed == 0 && told.contains("PASS MyGame all.walks: 2 walks in this round (at most 2), and 2 of a second start after a cold one")
+    let (too_many, exit) = text_with(all, Walks { counted: 1, after_a_cold_start: 2 }, .Some(TWO_WALKS))
+    assert exit == 1 && too_many.contains("FAIL MyGame all.walks: 2 walks are of a second start after a cold one, and the first starts have only 1")
 }
 
 test "a mode that ends with another code than 0, or does not run, fails the round and is named" {
@@ -49,6 +61,6 @@ test "the walks of all modes are counted together" {
 }
 
 test "each mode gets the reason and a folder of its own" {
-    let options = recomp.check_mode.Options { replay: .None, again: .Some("a reason"), evidence: .Some("/out"), package: .None }
+    let options = recomp.check_mode.Options { replay: .None, again: .Some("a reason"), evidence: .Some("/out"), package: .None, renderer: .None }
     assert words_of(.Scene, options) == ["check", "scene", "--again", "a reason", "--evidence", "/out/scene"]
 }

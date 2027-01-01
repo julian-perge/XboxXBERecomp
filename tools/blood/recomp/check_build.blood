@@ -24,7 +24,16 @@ pub fn facts(place: recomp.check_mode.Place) -> core.record.Build needs { host.s
     if !host.files.is_file(place.program)? { fail core.Problem { why: "no built program at ${place.program}: run $builder first" } }
     let is_built_here = place.program == recomp.check_mode.built_program(place.game, place.checkout)
     let build_folder = if is_built_here { host.files.parent(place.program) } else { "" }
-    core.record.Build { exit: .None, xbe_sha1: .Some(sha1), program: .Some(host.system.System.program(place.program, build_folder, place.game.xbe)?) }
+    core.record.Build { exit: .None, xbe_sha1: .Some(sha1), program: .Some(host.system.System.program(place.program, build_folder, place.game.xbe)?), launcher_files: launcher_files(place.checkout)? }
+}
+
+const FILES_OF_THE_LAUNCHER: str = "launcher"
+
+/// The program for Windows holds the files of this folder, so their names show what it can hold.
+priv fn launcher_files(checkout: str) -> Option<Vec<str>> needs { std.sys.Fs } fails { core.Problem } {
+    let folder = std.path.join(checkout, FILES_OF_THE_LAUNCHER)
+    if !(std.os.target() is .Windows) || !host.files.is_there(folder)? { return .None }
+    .Some(host.files.below(folder)?)
 }
 
 priv fn build(place: recomp.check_mode.Place) -> u64 needs { host.system.System, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {

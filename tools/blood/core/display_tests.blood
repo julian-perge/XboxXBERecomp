@@ -147,6 +147,40 @@ test "a display setting without its picture, its window or its shape cannot be j
     }
 }
 
+priv fn one_box(narrow: values.Box) -> str {
+    let start = core.record.Start { pictures: [taken("start", "4:3", WIDE)], ..core.record.Start.with_nothing("first") }
+    provide { Pictures([("start.png", with_box(WIDE, narrow))]) } {
+        let got = judge_box(start, "start", RULE) catch { core.evidence.Absent { field } => return "absent: $field" }
+        got.text()
+    }
+}
+
+test "the first picture of a start has its box" {
+    assert one_box(values.Box { x: 41, y: 0, width: 239, height: 180 }) == "x 1 pixels (at most 1), y 0 pixels (at most 1), width 1 pixels (at most 1), height 0 pixels (at most 1)"
+    assert one_box(values.Box { x: 42, y: 0, width: 238, height: 180 }).starts_with("start: aspect_ratio 4:3: ")
+}
+
+test "a borderless window has the size of the display, and a window the size of its setting" {
+    let rows = values.Display { changes: [setting("display_mode", "Borderless"), setting("display_mode", "Windowed")], ..display() }
+    assert [step.fills_the_display for step in steps(rows)?] == [false, true, false]
+    assert after_borderless(rows, WIDE)? is .Pass(_) && after_borderless(rows, NARROW)? is .Fail(why) && why.contains("in a window of 160x120, and not 21:9 in 320x180")
+}
+
+priv fn after_borderless(rows: values.Display, last: values.Size) -> core.Verdict fails { core.Problem, core.evidence.Absent } {
+    let names: Vec<str> = ["box 01-start", "box 03-display_mode-Borderless", "box 04-display_mode-Windowed"]
+    let sizes: Vec<values.Size> = [WIDE, NARROW, last]
+    let pictures = [taken(names[i], "21:9", sizes[i]) for i in 0..3]
+    let files = [("${names[i]}.png", with_box(sizes[i], core.aspect.box_of_setting("21:9", sizes[i]))) for i in 0..3]
+    provide { Pictures(move files) } { judge_boxes(core.record.Start { pictures, ..core.record.Start.with_nothing("first") }, RULE, rows)? }
+}
+
+test "each time the panel opens its row says the whole text" {
+    let line = "overlay: the HDR row says: HDR is off: it needs a.\n"
+    assert judge_says(core.log.lines("$line$line"), "HDR", r"HDR is off: it needs a\.")? == core.Verdict.passed(2).saw("the HDR row says `HDR is off: it needs a.`")
+    assert judge_says(core.log.lines("${line}overlay: the HDR row says: HDR is off: it needs a. Or b.\n"), "HDR", r"HDR is off: it needs a\.")? is .Fail(why) && why.contains("says `HDR is off: it needs a. Or b.`, expected ")
+    assert judge_says(core.log.lines(line), "Ultrawide", ".+")? == .Fail("the log does not say what the Ultrawide row of the settings panel says")
+}
+
 const SAVED: str = "aspect_ratio = '4:3'\nultrawide = false\nfps_cap = 1\nhdr_peak = 600\n"
 
 priv fn saved(files: Vec<(str, str)>) -> core.Verdict fails { core.evidence.Absent } {

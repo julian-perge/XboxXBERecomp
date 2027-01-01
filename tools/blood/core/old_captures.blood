@@ -7,10 +7,16 @@ pub struct Shot { pub at: f64, pub folder: str }
 
 pub fn shots(folders: Vec<str>, log: [core.log.Line]) -> Vec<Shot> {
     let out: Vec<Shot> = []
+    for shot in logged(log) { for folder in folders { if name_of(folder) == shot.folder { out.push(Shot { at: shot.at, folder: folder.clone() }) } } }
+    out
+}
+
+/// Each capture that the log names, by the name of its folder, also when nobody kept that folder.
+pub fn logged(log: [core.log.Line]) -> Vec<Shot> {
+    let out: Vec<Shot> = []
     for line in log {
         let at = std.text.find(line.text, CAPTURED) catch { NotFound { .. } => continue }
-        let taken = name_of(line.text[at + CAPTURED.len()..].clone().replace("\\", "/"))
-        for folder in folders { if name_of(folder) == taken && line.at is .Some(time) { out.push(Shot { at: time, folder: folder.clone() }) } }
+        if line.at is .Some(time) { out.push(Shot { at: time, folder: name_of(line.text[at + CAPTURED.len()..].trim().replace("\\", "/")) }) }
     }
     out
 }
@@ -22,12 +28,21 @@ priv fn name_of(path: str) -> str {
 
 priv struct Viewer { shots: Vec<Shot>, next: u64 = 0 }
 
-pub fn walks(wanted: Vec<values.Walk>, shots: Vec<Shot>, after: f64) -> Vec<core.record.WalkEnd> needs { core.evidence.Evidence } {
+/// Does the log name a capture from then on that is not kept? The old check of Windows kept only the last ones.
+pub fn lacks_some(folders: Vec<str>, log: [core.log.Line], after: f64) -> bool {
+    let taken = [line.at.is_some() for line in log if line.text.contains(CAPTURED) && (line.at ?? 0.0) >= after].len()
+    taken > [shot.at for shot in shots(folders, log) if shot.at >= after].len()
+}
+
+pub fn walks(wanted: Vec<values.Walk>, shots: Vec<Shot>, after: f64, lacks_some: bool) -> Vec<core.record.WalkEnd> needs { core.evidence.Evidence } {
     let v = Viewer { shots: [shot.clone() for shot in shots if shot.at >= after] }
     let out: Vec<core.record.WalkEnd> = []
     for walk in wanted {
-        for step in walk.steps { if !v.shows(step) { return out } }
-        out.push(core.record.WalkEnd { name: walk.name.clone(), steps: walk.steps.len(), missed: .None })
+        let began = v.next
+        let is_shown = for step in walk.steps { if !v.shows(step) { break false } } else { true }
+        if is_shown { out.push(core.record.WalkEnd { name: walk.name.clone(), steps: walk.steps.len(), missed: .None }); continue }
+        if !lacks_some { return out }
+        v.next = began
     }
     out
 }

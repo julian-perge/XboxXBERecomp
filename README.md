@@ -104,14 +104,33 @@ blood run recomp.main -- config add-misses config/game.toml out/build/release/lo
 
 A command that judges ends with a `VERDICT` line and one of these exit codes: 0 passed, 1 failed, 2 wrong command line, 3 could not be judged, 4 nothing ran.
 
-The checks of the games keep two things in one folder for each user of a computer: `~/Library/Application Support/recomp` on macOS, `%LOCALAPPDATA%\recomp` on Windows, and `~/.local/state/recomp` on Linux (`$XDG_STATE_HOME/recomp` when that is set).
+The checks of the games keep these things in one folder for each user of a computer: `~/Library/Application Support/recomp` on macOS, `%LOCALAPPDATA%\recomp` on Windows, and `~/.local/state/recomp` on Linux (`$XDG_STATE_HOME/recomp` when that is set).
 
 - `passes.jsonl` is the ledger of passes, with one line for each pass. A mode that has passed on this commit and computer does not start the game again. It prints the verdict from the ledger with its date and ends with 0. `--again "<reason>"` runs it anyway, and the reason goes into the ledger. A pass counts only for a program that `build.sh` or `build.bat` built from a commit without changes, with the same compiler. The build writes the SHA-256 of the program and of its library into `built_with.txt`, and a pass counts only while both files still have these bytes. A run that fails or cannot be judged after a pass adds a line that withdraws the pass, so the next start runs the mode. A commit that changes only documents keeps the passes of the commit before it. A damaged line stops the check, which names the file and the line to remove.
 - `turn` is the lock that lets one check run at a time, and `turn.json` names its owner. A check that waits for it says so at the start and once a minute on stderr, with the game, the mode, the folder and the time of the owner. The lock is free as soon as its owner ends, also when it was killed. A game that a killed check left must be closed first, and the next check names its pid. The owner passes its id in `RECOMP_TURN` to the modes that it starts, so they run in its turn. Each of them holds the lock `steps`, and the next owner waits for it, so a mode whose owner was killed still ends before the next check begins. A measured run looks once a second for a compiler or another game. One that starts and ends between two looks stays unseen.
+- `shadercache/<game>` holds the compiled shaders that all checks of a game share. The stage of a check links to it, so a new checkout and a clean build start with the shaders of the runs before them. The first check copies what the folder of its build has. Each file is named by its shader source and its compiler, and the Vulkan pipeline file names its device and driver, so the game compiles again what another version made and skips a damaged file. A game whose values say `shader_cache: .Cold` starts without it, and gets no second start, because that one would be as cold. To start cold once, delete the folder. It must be a real folder: a check refuses a link there.
+- `cold-failures.jsonl` has one line for each failed start that compiled shaders, with its longest frame. The check prints it beside the one before it, so a stop that grows is seen.
+- `sound.json` stands there on Windows while a check has muted the output device. It names the checks that did so and the state before them. The last check to end puts that state back. After a killed check, the next one does. Set `RECOMP_SOUND_DEVICE` to a file to use that file in place of the device.
+
+A start that compiles shaders is slow for that reason, so its times say nothing about the next start. Late frames, waits for a pipeline, the rates of `speed`, the time until a picture comes, and the shaders and medians of a measurement can wait for a warm start (`Judge.is_slowed_by_a_compile` in `tools/blood/values/check.blood`). Such a row waits only when it would hold without the frames and the seconds in which the game compiled shaders. A missing line or counter never waits. When nothing else keeps the mode from passing, the mode starts once more by itself, and otherwise it fails at once.
+
+The second start decides the rows that waited. Every other row must hold in it too: a failure, a crash, a compiler beside it or a missing start is the result of the mode. It must also compile fewer shaders than the first start. If it compiles as many, the cache does not work, and the mode fails and says so. The verdict line names the shaders, the longest frame of the cold start and the rows that the second start decided. Its walks do not count towards the limit of a round. `--replay` judges both starts, and takes a second record only from the same run.
 
 ### Windows measurement round
 
-`tools/windows_round.py` runs one measurement round of the two game repositories on a Windows PC with one command, and writes the time of each step:
+`recomp round` runs one measurement round of the two game repositories on a Windows PC, and prints the time and the verdict of each step:
+
+```
+blood run recomp.main -- round --bustinout ../bustinout-recomp --urbz ../urbz-recomp
+```
+
+It asks each game for its modes with `recomp check --list`. When a step names a mode that the game lacks, or an `--only` names no step, it ends with 2 before it builds. Then it takes the turn of the computer for the whole round and builds both games at the same time with `build.bat`, after `ninja -t clean`. `--full-clean` deletes `out/build/release` first, as a release check needs. Each step is `recomp check <mode>` in the checkout of its game, so it uses the values and the pinned SDK of that game. `--urbz-city` adds the two steps of the city, which the measurements of The Urbz walk to anyway. `--plan` prints the steps and starts nothing.
+
+A step passes only when it ends with 0 and prints a verdict that passes. After a failed build no step starts, and without the saved game of `household` no measurement of Bustin' Out does. The round starts no step twice. A step that was only slow because it compiled shaders starts once more by itself, and the round takes the verdict of both starts and names the step. The out folder (`out/round/<time>`, or `--out`) holds the output and the record of each step, and `round.md` with the times and with the medians beside the round at `f6f205a`.
+
+`--replay <folder>` judges the kept output of a round that `tools/windows_round.py` ran. A step that passed only at its second try is a failure there.
+
+`tools/windows_round.py` is the old command for the same round:
 
 ```
 uv run tools/windows_round.py --bustinout ../bustinout-recomp --urbz ../urbz-recomp

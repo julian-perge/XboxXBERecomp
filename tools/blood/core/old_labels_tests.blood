@@ -1,0 +1,59 @@
+namespace core.old_labels
+
+layer Folder(move files: Vec<(str, str)>): core.evidence.Evidence {
+    fn names() -> Vec<str> { [name.clone() for (name, _) in files] }
+    fn text(file: str) -> str fails { core.evidence.Absent } {
+        for (name, text) in files { if name == file { return text.clone() } }
+        fail core.evidence.Absent { field: file.clone() }
+    }
+    fn picture(file: str) -> image.Image fails { core.evidence.Absent } { fail core.evidence.Absent { field: file.clone() } }
+}
+
+const CAPPED: str = r#"{"label": "capped", "renderer": "d3d12", "switches": ["no_state_dirty"], "seconds": 15, "uncapped": false, "windows": [{"code": "old"}, {"code": "new"}, {"code": "old"}, {"code": "new"}], "reference_draws": 743}"#
+const UNCAPPED: str = CAPPED.replace("\"capped\"", "\"uncapped\"").replace("false", "true")
+const NAMES: Vec<str> = ["a/ab-round-capped.log", "a/ab-round-capped.json", "a/ab-round-capped-walk.log", "a/ab-round-uncapped.json", "a/ab-round-uncapped-last.png", "a/ab-other.log", "a/ab-other.json", "a/ab-other-city.png", "stage/cap/1/final.bmp"]
+
+priv fn options(files: Vec<(str, str)>, mode: values.Mode, log: str) -> Vec<str> { provide { Folder(files.clone()) } { run([name.clone() for (name, _) in files], mode, log).options } }
+
+test "a run has the options that its file names, and the label of a second measurement" {
+    let files: Vec<(str, str)> = [("a/ab-round-capped.log", ""), ("a/ab-round-capped.json", CAPPED), ("a/ab-round-uncapped.json", UNCAPPED)]
+    assert options(files, .Ab, "a/ab-round-capped.log") == ["--seconds", "15", "--windows", "2", "--renderer", "d3d12", "--label", "capped", "--switch", "no_state_dirty", "--draws", "743", "--then-uncapped", "uncapped"]
+    files[2] = ("a/ab-round-uncapped.json", UNCAPPED.replace("d3d12", "vulkan"))
+    assert !options(files, .Ab, "a/ab-round-capped.log").contains("--then-uncapped")
+    files[2] = ("a/ab-round-uncapped.json", UNCAPPED)
+    files.push(("a/ab-round-uncapped.log", ""))
+    assert !options(files, .Ab, "a/ab-round-capped.log").contains("--then-uncapped") && options(files, .Ab, "a/ab-round-uncapped.log").contains("--uncapped")
+}
+
+test "a run of perf names its first second" {
+    let files: Vec<(str, str)> = [("perf-a.log", ""), ("perf-a.json", "{\"label\": \"a\", \"renderer\": \"vulkan\", \"seconds\": 30, \"settle\": 5, \"uncapped\": false, \"first_second\": 98}")]
+    provide { Folder(files) } {
+        let got = run(["perf-a.log", "perf-a.json"], .Perf, "perf-a.log")
+        assert got.first_second == .Some(98) && got.options == ["--seconds", "30", "--settle", "5", "--renderer", "vulkan", "--label", "a"]
+        assert run(["perf-a.log"], .Perf, "perf-a.log").options.is_empty()
+    }
+}
+
+test "the files of another label do not belong to the run" {
+    assert of_the_run(NAMES, .Ab, "a/ab-round-capped.log") == ["a/ab-round-capped.log", "a/ab-round-capped.json", "a/ab-round-capped-walk.log", "stage/cap/1/final.bmp"]
+    assert of_the_run(["ab-pin.log", "ab-pin.json", "ab-pin-2.json", "ab-pin-2.png", "ab-pin-walk.png"], .Ab, "ab-pin.log") == ["ab-pin.log", "ab-pin.json", "ab-pin-walk.png"]
+}
+
+test "the stage belongs to the log that names its captures" {
+    let logs: Vec<(str, str)> = [("a.log", "[ 1.0] d3d12: frame captured to C:\\a\\cap\\7\n"), ("b.log", "[ 1.0] vulkan: frame captured to C:\\a\\cap\\8\n"), ("c.log", "")]
+    provide { Folder(logs) } { assert chosen(["a.log", "b.log", "c.log"], ["cap/8"]) == 1 && chosen(["a.log", "b.log", "c.log"], []) == 2 }
+}
+
+test "the pictures of a label have the names of the table" {
+    assert [picture_name(stem) for stem in ["ab-pin-walk", "ab-pin-city", "ab-pin-frame-3", "ab-pin-last", "perf-pin-walk", "perf-pin"]] == ["walk", "city", "frame 3", "ab-pin-last", "walk", "end"]
+}
+
+priv fn turn(at: f64) -> str { "[ $at] perf: from here XBE_NO_STATE_DIRTY is on and XBE_NO_DRAW_REUSE is off\n" }
+
+test "the frame of a turn is the last capture before the next turn begins" {
+    let shots = [core.old_captures.Shot { at, folder: "cap/$at" } for at in [1.0f64, 2.0, 12.5, 23.0, 24.0, 35.5]]
+    let log = "${turn(2.5)}${turn(13.0)}[ 23.5] ${core.ab.UNCAPPED_LINE}\n${turn(25.0)}${turn(36.0)}"
+    let got = ["${one.name}: ${values.number_text(one.shot.at)}" for one in frames(shots, core.log.lines(log))]
+    assert got == ["frame 0: 2", "frame 1: 12.5", "frame 2: 23", "uncapped frame 1: 35.5"]
+    assert frames(shots, core.log.lines("[ 1.0] a\n")).is_empty() && frames([], core.log.lines(log)).is_empty()
+}

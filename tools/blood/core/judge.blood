@@ -1,6 +1,8 @@
 namespace core.judge
 
-pub struct Judged { pub report: core.Report, pub told: Vec<str> }
+/// `waits_for_a_warm_start` has the rows over their limit that a compile disturbed, when nothing else keeps the mode from
+/// passing. Only then is a second start worth its walks.
+pub struct Judged { pub report: core.Report, pub told: Vec<str>, pub starts: Vec<core.cold.Started>, pub waits_for_a_warm_start: Vec<str> }
 
 pub struct Input {
     pub game: values.Game
@@ -11,26 +13,94 @@ pub struct Input {
     pub log: Option<Vec<core.log.Line>>
 }
 
-priv struct Seen { name: str, input: Input, has_start: bool }
+priv struct Seen { name: str, input: Input, has_start: bool, leaves_out_compiles: bool = false }
+
+priv fn table_of(game: values.Game, record: core.record.Record) -> (values.Check, values.Run) fails { core.Problem } {
+    if record.game != game.program { fail core.Problem { why: "the record is of ${record.game}, not of ${game.program}" } }
+    let .Some(table) = core.criteria.find(game, record.mode, record.system) else { fail core.Problem { why: "${game.program} has no mode ${record.mode.name()} on ${record.system.name()}" } }
+    let .Some(run) = game.run else { fail core.Problem { why: "the values of ${game.program} do not say how a check runs it" } }
+    (table.of_options(record.options), run.clone())
+}
+
+priv fn look_at(game: values.Game, check: values.Check, run: values.Run, record: core.record.Record, name: str) -> Seen needs { core.evidence.Evidence } {
+    let found = try record.start(name)
+    let start = if found is .Ok(start) { start.clone() } else { core.record.Start.with_nothing(name) }
+    let log: Option<Vec<core.log.Line>> = if start.log is .Some(file) { (try lines_of(file)).ok() } else { .None }
+    Seen { name: name.clone(), has_start: found.is_ok() || record.mode is .Build, input: Input { game: game.clone(), check: check.clone(), run: run.clone(), record: record.clone(), start, log } }
+}
 
 pub fn record(game: values.Game, record: core.record.Record) -> Judged needs { core.evidence.Evidence } fails { core.Problem } {
-    if record.game != game.program { fail core.Problem { why: "the record is of ${record.game}, not of ${game.program}" } }
-    let .Some(check) = core.criteria.find(game, record.mode, record.system) else { fail core.Problem { why: "${game.program} has no mode ${record.mode.name()} on ${record.system.name()}" } }
-    let .Some(run) = game.run else { fail core.Problem { why: "the values of ${game.program} do not say how a check runs it" } }
+    let (check, run) = table_of(game, record)?
     let seen: Vec<Seen> = []
+    for row in check.rows { for name in row.starts { if ![one.name == name for one in seen].contains(true) { seen.push(look_at(game, check, run, record, name)) } } }
+    let lines: Vec<core.Line> = []
+    let failing: Set<str> = Set.new()
+    let slowed: Vec<str> = []
+    let has_warm_starts = run.shader_cache.on(record.system) is .OfTheBuild
     for row in check.rows {
-        for name in row.starts {
-            if [one.name.clone() for one in seen].contains(name) { continue }
-            let found = try record.start(name)
-            let start = if found is .Ok(start) { start.clone() } else { core.record.Start.with_nothing(name) }
-            let log: Option<Vec<core.log.Line>> = if start.log is .Some(file) { (try lines_of(file)).ok() } else { .None }
-            seen.push(Seen { name: name.clone(), has_start: found.is_ok() || record.mode is .Build, input: Input { game: game.clone(), check: check.clone(), run: run.clone(), record: record.clone(), start, log } })
-        }
+        let in_starts = in_each_start(row, seen)
+        for (start, verdict) in in_starts { if verdict is .Fail(_) { failing.insert(start.clone()) } }
+        if has_warm_starts && only_a_compile_fails(row, seen, in_starts) { slowed.push(row.id.clone()) }
+        lines.push(core.Line { criterion: row.id.clone(), verdict: together([verdict.clone() for (_, verdict) in in_starts]) })
     }
-    let lines = [core.Line { criterion: row.id.clone(), verdict: in_each_start(row, seen) } for row in check.rows]
     let told: Vec<str> = []
-    for one in seen { told.append_move(speed_told(check, one)); told.append_move(frames_told([row.clone() for row in check.rows if row.starts.contains(one.name)], one)) }
-    Judged { report: core.Report.of(game.program, core.criteria.of(check), lines), told }
+    let starts = [core.cold.Started.of(one.input.start, one.input.log, failing.contains(one.name)) for one in seen]
+    for start in record.starts {
+        if [one.name == start.name for one in seen].contains(true) { continue }
+        let of_no_row = look_at(game, check, run, record, start.name)
+        starts.push(core.cold.Started.of(of_no_row.input.start, of_no_row.input.log, false))
+    }
+    for one in seen {
+        let mine: Vec<values.Judge> = []
+        for row in check.rows { mine.append_move(row.leaves_in(one.name)) }
+        told.append_move(speed_told(check, mine, one))
+        told.append_move(frames_told(mine, one))
+    }
+    let report = core.Report.of(game.program, core.criteria.of(check), lines)
+    let waits_for_a_warm_start: Vec<str> = if report.passes_without(slowed) { slowed } else { [] }
+    if core.cold.told(core.cold.failed(starts)) is .Some(shaders) { report = report.with_share(shaders) }
+    Judged { report, told, starts, waits_for_a_warm_start }
+}
+
+priv fn only_a_compile_fails(row: values.Row, seen: Vec<Seen>, in_starts: Vec<(str, core.Verdict)>) -> bool needs { core.evidence.Evidence } {
+    let failed: Vec<bool> = []
+    for (name, verdict) in in_starts { for one in seen { if one.name == name && !holds(verdict) { failed.push(verdict is .Fail(_) && is_slowed(row, one)) } } }
+    !failed.is_empty() && !failed.contains(false)
+}
+
+priv fn holds(verdict: core.Verdict) -> bool { verdict is .Pass(_) || verdict is .NotRun(_) }
+
+/// The row holds in this start without the frames and the seconds in which the game compiled shaders.
+priv fn is_slowed(row: values.Row, one: Seen) -> bool needs { core.evidence.Evidence } {
+    core.cold.Started.of(one.input.start, one.input.log, true).is_cold() && holds(in_start(row, Seen { leaves_out_compiles: true, ..one.clone() }))
+}
+
+/// Only for a judge that Judge.is_slowed_by_a_compile names. A counter or a line that is missing holds in no case.
+priv fn holds_without_compiles(judge: values.Judge, input: Input) -> bool needs { core.evidence.Evidence } fails { core.Problem, core.evidence.Absent } {
+    let log = log(input)?
+    let compiles = core.cold.Compiles.of(log)
+    match judge {
+        .LateFrames { part, limits, borders } => core.frames.holds_without(compiles, input.start, log, part, limits, borders)?,
+        .Waits { limit, borders } => core.frames.waits_hold_without(compiles, input.start, log, limit, borders)?,
+        .Speed(part) => core.rates.holds_without(compiles, part, core.rates.speed_of(input.check)?, input.start, log)?,
+        .Ab(part) => core.ab.holds_without(compiles, part, input, log)?,
+        .AbUncapped(part) => core.ab.uncapped_holds_without(compiles, part, input, log)?,
+        .Perf(part) => core.perf.holds_without(compiles, part, input, log)?,
+        .PictureInTime { picture, .. } => {
+            let seen = input.start.picture(picture)?
+            let after = core.record.needed(seen.seen_after, "the time at which the picture `$picture` was seen")?
+            seen.captured_at is .Some(at) && !core.clock.runs_backwards(after) && compiles.during(at - after, at)
+        }
+        _ => false,
+    }
+}
+
+/// The verdict on a mode whose second start judges the rows that waited for a warm one.
+pub fn after_a_second_start(first: Judged, second: Judged) -> core.Report {
+    let cold = core.cold.cold(first.starts)
+    let warm = core.cold.told(core.cold.same(second.starts, cold)) ?? "its log counts no shaders"
+    let unfit = core.cold.why_it_does_not_count(first.starts, second.starts)
+    first.report.decided_by(first.waits_for_a_warm_start, second.report, unfit).with_share("${core.cold.IN_A_VERDICT}${core.cold.stops(cold)}; ${if warm == core.cold.NO_SHADER { "the warm start" } else { "the second start, $warm," }} ${if unfit.is_none() { "decided" } else { "does not count for" }} ${std.text.join(first.waits_for_a_warm_start, ", ")}")
 }
 
 priv fn lines_of(file: str) -> Vec<core.log.Line> needs { core.evidence.Evidence } fails { core.evidence.Absent } { core.log.lines(core.evidence.Evidence.text(file)?) }
@@ -39,30 +109,76 @@ priv fn lacks(field: str) -> str { "the record has no ${std.text.strip_prefix(fi
 
 priv fn all_in_start(judges: Vec<values.Judge>, one: Seen) -> core.Verdict needs { core.evidence.Evidence } {
     let parts: Vec<values.Judge> = []
-    for judge in judges { parts.append_move(judge.parts()) }
+    for judge in judges { parts.append_move(parts_for(judge, one.name)) }
     together([part_in_start(judge, one) for judge in parts])
 }
+
+priv fn parts_for(judge: values.Judge, start: str) -> Vec<values.Judge> {
+    let out: Vec<values.Judge> = []
+    match judge {
+        .All(of) => for one in of { out.append_move(parts_for(one, start)) },
+        .InStart { start: named, of } => if named == start { for one in of { out.append_move(parts_for(one, start)) } },
+        _ => out.push(judge.clone()),
+    }
+    out
+}
+
+priv fn on_display(wants_hdr: bool, of: Vec<values.Judge>, one: Seen) -> core.Verdict needs { core.evidence.Evidence } {
+    let .Some(display) = one.input.start.hdr_display else { return .CouldNotJudge(if one.has_start { lacks("look at the displays") } else { lacks("start `${one.name}`") }) }
+    if display.is_there == wants_hdr { return all_in_start(of, one) }
+    let reason: values.Reason = if wants_hdr { .NoHdrDisplay } else { .HasHdrDisplay }
+    .NotRun(reason.text())
+}
+
+priv fn nobody_wrote_down(option: str) -> core.Verdict { .CouldNotJudge("the old record does not say whether the run had $option") }
 
 priv fn part_in_start(judge: values.Judge, one: Seen) -> core.Verdict needs { core.evidence.Evidence } {
     let options = one.input.record.options.clone()
     let not_written_down = one.input.record.options_nobody_wrote_down ?? []
-    let asked: Option<str> = match judge { .OnlyWith { option, .. } => .Some(option.clone()), .OnlyWithout { option, .. } => .Some(option.clone()), _ => .None }
-    if asked is .Some(option) && not_written_down.contains(option) { return .CouldNotJudge("the old record does not say whether the run had $option") }
-    if judge is .OnlyWith { option, of } { return if options.contains(option) { all_in_start(of, one) } else { .NotRun(values.Reason.OptionNotGiven { option: option.clone() }.text()) } }
+    if judge is .OnlyWith { option, of } {
+        let missing = [word.clone() for word in option.split(" ") if !options.contains(word)]
+        if missing.is_empty() { return all_in_start(of, one) }
+        for word in missing { if !not_written_down.contains(word) { return .NotRun(values.Reason.OptionNotGiven { option: option.clone() }.text()) } }
+        return nobody_wrote_down(missing[0])
+    }
+    if judge is .OnlyWithout { option, .. } && not_written_down.contains(option) { return nobody_wrote_down(option) }
     if judge is .OnlyWithout { option, of } { return if options.contains(option) { .NotRun(values.Reason.OptionGiven { option: option.clone() }.text()) } else { all_in_start(of, one) } }
-    try { row(judge, one.input)?.must_say() } catch {
+    if judge is .OnHdrDisplay(of) { return on_display(true, of, one) }
+    if judge is .OnSdrDisplay(of) { return on_display(false, of, one) }
+    let verdict: core.Verdict = try { row(judge, one.input)?.must_say() } catch {
         core.evidence.Absent { field } => .CouldNotJudge(if one.has_start { lacks(field) } else { lacks("start `${one.name}`") }),
         core.Problem { why } => .CouldNotJudge(why.clone()),
     }
+    let may_wait = one.leaves_out_compiles && verdict is .Fail(_) && judge.is_slowed_by_a_compile()
+    if may_wait && (holds_without_compiles(judge, one.input) ?? false) { core.Verdict.passed(1).saw("it holds without the compiles") } else { verdict }
 }
 
 priv fn in_start(row: values.Row, one: Seen) -> core.Verdict needs { core.evidence.Evidence } {
     let verdict = all_in_start([row.judge.clone()], one)
     if ended_before(one) is .Some(id) {
-        if row.id == id { verdict = so_far(id, one.input) } else if is_not_reached(row, verdict) { verdict = .CouldNotJudge("not reached: the visit ended when $id did not hold") }
+        if row.id == id { verdict = so_far(id, one.input) } else if is_not_reached(row, one.input.start, verdict) { verdict = .CouldNotJudge("not reached: the visit ended when $id did not hold") }
     }
-    if one.input.start.ended_beside == .Some(true) && is_not_reached(row, verdict) && core.rates.ran_beside(one.input.start.disturbed ?? []) is .Some(why) { return .CouldNotJudge(why) }
+    if one.input.start.ended_beside == .Some(true) && is_not_reached(row, one.input.start, verdict) {
+        if core.rates.ran_beside(one.input.start.disturbed ?? []) is .Some(why) { return .CouldNotJudge(why) }
+        if one.input.start.was_covered() is .Some(why) { return .CouldNotJudge(why) }
+    }
     core.rates.undisturbed(one.input.start, verdict)
+}
+
+/// The first row of the starts so far that does not hold. A row that waits for a start that did not come yet counts too.
+/// One that waits for a warm start does not: the mode can still pass, so the next start is worth its walk.
+pub fn first_that_fails(game: values.Game, record: core.record.Record) -> Option<str> needs { core.evidence.Evidence } fails { core.Problem } {
+    let (check, run) = table_of(game, record)?
+    for start in record.starts {
+        let one = look_at(game, check, run, record, start.name)
+        for row in check.rows {
+            if !row.starts.contains(start.name) { continue }
+            let verdict = in_start(row, one)
+            if verdict is .Fail(_) && run.shader_cache.on(record.system) is .OfTheBuild && is_slowed(row, one) { continue }
+            if verdict is .Fail(_) || verdict is .CouldNotJudge(_) { return .Some("${row.id} does not hold in the start ${start.name}: ${verdict.text()}") }
+        }
+    }
+    .None
 }
 
 /// The row that ended the visit in this start or, for a start that never came, in one before it.
@@ -72,9 +188,12 @@ priv fn ended_before(one: Seen) -> Option<str> {
     .None
 }
 
-/// A row that found what it looks for keeps its verdict. One that only misses a line or a press waits for an act that did not come.
-priv fn is_not_reached(row: values.Row, verdict: core.Verdict) -> bool {
-    let waits = [leaf is .Logged(_) || leaf is .Pad(_) || leaf is .BridgeAnswers(_) || leaf is .PanelRows { .. } || leaf is .PanelCapLabel(_) for leaf in row.leaves()]
+/// A row that found what it looks for keeps its verdict. One that only misses a line, a press or a panel command waits for an
+/// act that did not come. A panel command that the game did not take was sent, so it stays a failure.
+priv fn is_not_reached(row: values.Row, start: core.record.Start, verdict: core.Verdict) -> bool {
+    let took_each_command = ![call.answered_after.is_none() for call in start.panel ?? []].contains(true)
+    let sent_open = [call.commands.contains("open") for call in start.panel ?? []].contains(true)
+    let waits = [leaf is .PanelTook(_) && took_each_command || leaf is .PanelSays { .. } && !sent_open || leaf is .Logged(_) || leaf is .Pad(_) || leaf is .BridgeAnswers(_) || leaf is .PanelRows { .. } || leaf is .PanelCapLabel(_) for leaf in row.leaves()]
     verdict is .CouldNotJudge(_) || verdict is .Fail(_) && !waits.contains(false)
 }
 
@@ -108,14 +227,14 @@ priv fn together(all: Vec<core.Verdict>) -> core.Verdict {
     core.Verdict.passed(count).saw(std.text.join([one.text() for one in all], "; "))
 }
 
-priv fn in_each_start(row: values.Row, seen: Vec<Seen>) -> core.Verdict needs { core.evidence.Evidence } {
-    let all: Vec<core.Verdict> = []
+priv fn in_each_start(row: values.Row, seen: Vec<Seen>) -> Vec<(str, core.Verdict)> needs { core.evidence.Evidence } {
+    let all: Vec<(str, core.Verdict)> = []
     for one in seen {
         if !row.starts.contains(one.name) { continue }
         let verdict = in_start(row, one)
-        all.push(if row.starts.len() == 1 { verdict } else { verdict.of_start(one.name) })
+        all.push((one.name.clone(), if row.starts.len() == 1 { verdict } else { verdict.of_start(one.name) }))
     }
-    together(all)
+    all
 }
 
 priv fn core.Verdict.of_start(v: core.Verdict, name: str) -> core.Verdict {
@@ -123,15 +242,14 @@ priv fn core.Verdict.of_start(v: core.Verdict, name: str) -> core.Verdict {
     match v { .Fail(_) => .Fail(text), .CouldNotJudge(_) => .CouldNotJudge(text), .Pass(_) => v.saw(text), .NotRun(_) => v.clone() }
 }
 
-priv fn speed_told(check: values.Check, one: Seen) -> Vec<str> {
-    let mine = values.leaves_of([row.clone() for row in check.rows if row.starts.contains(one.name)])
+priv fn speed_told(check: values.Check, mine: Vec<values.Judge>, one: Seen) -> Vec<str> {
     let measures = [judge is .Speed(_) for judge in mine].contains(true)
     if measures && one.input.log is .Some(log) && (try core.rates.speed_of(check)) is .Ok(speed) { core.rates.table(speed, one.input.start, log) } else { [] }
 }
 
-priv fn frames_told(rows: Vec<values.Row>, one: Seen) -> Vec<str> {
+priv fn frames_told(mine: Vec<values.Judge>, one: Seen) -> Vec<str> {
     let out: Vec<str> = []
-    for judge in values.leaves_of(rows) {
+    for judge in mine {
         let borders = match judge { .LateFrames { borders, .. } => borders.clone(), .LateFramesLogged(borders) => borders.clone(), .LateFramesToldOnly(borders) => borders.clone(), _ => continue }
         let .Some(log) = one.input.log else { return ["late frames: not counted, ${lacks("log of the game")}"] }
         let late = core.frames.late(one.input.start, log, borders) catch { core.evidence.Absent { field } => return ["late frames: not counted, ${lacks(field)}"] }
@@ -145,6 +263,8 @@ priv fn frames_told(rows: Vec<values.Row>, one: Seen) -> Vec<str> {
 }
 
 pub fn row(judge: values.Judge, input: Input) -> core.Verdict needs { core.evidence.Evidence } fails { core.Problem, core.evidence.Absent } {
+    let measures_frames = judge is .LateFrames { .. } || judge is .LateFramesLogged(_) || judge is .Waits { .. }
+    if measures_frames && input.start.was_covered() is .Some(why) { return .CouldNotJudge(why) }
     match judge {
         .BuildExit => core.program.judge_exit(core.record.needed(build(input)?.exit, "the exit code of the build")?),
         .Host | .StageReady | .BridgeAnswers { .. } | .Walk { .. } | .RanWithoutButton { .. } | .StateAt { .. } | .NoCrash
@@ -156,6 +276,7 @@ pub fn row(judge: values.Judge, input: Input) -> core.Verdict needs { core.evide
             let size = core.picture.size_of(pixels(input, picture)?)
             core.Verdict.passed(1).saw("a picture of ${size.width}x${size.height}")
         }
+        .NoBars { picture, bars } => core.picture.judge_no_bars(picture, pixels(input, picture)?, bars),
         .PictureInTime { picture, within } => in_time(picture, core.record.needed(input.start.picture(picture)?.seen_after, "the time at which the picture `$picture` was seen")?, within)?,
         .Draws { picture, limits } => core.picture.judge_draws(core.record.needed(input.start.picture(picture)?.draw_count, "the draws of $picture")?, limits),
         .Boxes(rule) => core.display.judge_boxes(input.start, rule, core.display.of(input.check)?)?,
@@ -166,6 +287,7 @@ pub fn row(judge: values.Judge, input: Input) -> core.Verdict needs { core.evide
         .Logged(line) => core.logged.judge(line, log(input)?)?,
         .NotLogged { pattern, before } => core.logged.judge_absent(pattern, before, log(input)?)?,
         .WindowShown(when) => core.first_build.judge_window(input.start, when)?,
+        .WindowOfClass { when, ends_in } => core.first_build.judge_class(input.start, when, ends_in)?,
         .ProgressBar { picture, rule } => core.first_build.judge_bar(pixels(input, picture)?, rule)?,
         .Files { when, facts } => core.first_build.judge_files(input.start, when, facts)?,
         .NoCompilerLeft { when, within } => core.first_build.judge_compilers(input.start, when, within)?,
@@ -193,10 +315,45 @@ pub fn row(judge: values.Judge, input: Input) -> core.Verdict needs { core.evide
         .RendererOfTheApp(when) => core.packaged.judge_renderer(input.start, when)?,
         .Released(step) => core.packaged.judge_step(input.record, step)?,
         .LauncherScript(script) => core.packaged.judge_script(script, log(input)?),
-        .All { .. } | .OnlyWith { .. } | .OnlyWithout { .. } => fail core.Problem { why: "a criterion of several parts is judged part by part" },
+        .DrawsWithItsRenderer => core.renderer.judge(core.renderer.of_start(input.check, input.start.name, input.record.options)?, input.check.mode, log(input)?)?,
+        .Box { picture, rule } => core.display.judge_box(input.start, picture, rule)?,
+        .PanelSays { row, says } => core.display.judge_says(log(input)?, row, says)?,
+        .WindowOnHdrDisplay => core.hdr.judge_window(displays(input)?),
+        .ShowsPanel { picture, one_colour, is_open } => core.hdr.judge_panel(picture, pixels(input, picture)?, one_colour, is_open),
+        .HdrLogged(within) => core.hdr.judge_logged(hdr_steps(input)?, log(input)?, within)?,
+        .HdrRowSays => core.hdr.judge_says(hdr_steps(input)?, log(input)?)?,
+        .HdrPictures(one_colour) => {
+            let all: Vec<core.Verdict> = []
+            for step in hdr_steps(input)? { if step.picture is .Some(picture) { all.push(core.hdr.judge_panel(picture, pixels(input, picture)?, one_colour, true)) } }
+            together(all)
+        }
+        .WindowIcons => {
+            let seen = core.record.needed(input.start.icons, "the look at the icons of the window")?
+            if seen.has_small && seen.has_big { core.Verdict.passed(2).saw("a small and a big icon") } else { .Fail("the window has no ${if seen.has_small { "big" } else if seen.has_big { "small" } else { "small and no big" }} icon") }
+        }
+        .Perf(part) => core.perf.judge(part, input, log(input)?)?,
+        .AbUncapped(part) => core.ab.judge_uncapped(part, input, log(input)?)?,
+        .UncappedInTime(within) => {
+            let after = core.record.needed(input.start.uncapped_after, "the time until the frame limit was off")?
+            let time = core.measured.one(core.clock.since_the_begin("the file that turns the frame limit off", "the line that says so", after)?, .Seconds, [within.clone()])
+            time.or("the frame limit was off after ${time.text}")
+        }
+        .NamesItsRun => core.renderer.judge_name(input.record.options),
+        .TwoLabels => core.renderer.judge_labels(input.record.options),
+        .LooksOther { first, then, least } => core.picture.judge_other(pixels(input, first)?, pixels(input, then)?, least)?,
+        .SkinFiles(kinds) => core.packaged.judge_skin(build(input)?, kinds)?,
+        .SavedDisc(when) => core.packaged.judge_disc(input.start, when)?,
+        .CompiledEach(when) => core.first_build.judge_each_compiled(input.start, when, log(input)?)?,
+        .LibrarySince { when, start, is } => core.first_build.judge_library_since(is, when, input.start, input.record.start(start)?)?,
+        .ObjectsSince { when, start, is } => core.first_build.judge_objects_since(is, when, input.start, input.record.start(start)?, if is is .EachNew(of) { .Some(input.record.start(of)?) } else { .None })?,
+        .All { .. } | .OnlyWith { .. } | .OnlyWithout { .. } | .InStart { .. } | .OnHdrDisplay { .. } | .OnSdrDisplay { .. } => fail core.Problem { why: "a criterion of several parts is judged part by part" },
         .Later(limit) => .CouldNotJudge("no judge is written yet for: $limit"),
     }
 }
+
+priv fn displays(input: Input) -> core.record.HdrDisplay fails { core.evidence.Absent } { core.record.needed(input.start.hdr_display, "the look at the displays")? }
+
+priv fn hdr_steps(input: Input) -> Vec<values.HdrStep> fails { core.Problem, core.evidence.Absent } { core.hdr.steps(core.hdr.of(input.check)?, displays(input)?) }
 
 priv fn in_time(picture: str, after: f64, within: values.Limit) -> core.Verdict fails { core.Problem } {
     let time = core.measured.one(core.clock.since_the_begin("the first look for the picture `$picture`", "the picture", after)?, .Seconds, [within.clone()])

@@ -14,8 +14,52 @@ pub fn drive(check: values.Check, place: recomp.check_mode.Place) -> core.record
         return record
     }
     recomp.say("The game starts in ${stage.folder()}")?
-    let stage = stage.clone()
+    let signals = std.sys.Signals.open([.Term, .Hup, .Int]) catch { std.sys.IoError { .. } => fail core.Problem { why: "this system tells the check of no signal" } }
+    let driven = try muted(record, check, place, stage, signals)
+    let last = asked_to_end(signals)
+    std.sys.Signals.close(move signals) ?? ()
+    match move driven {
+        .Ok(whole) => if last is .Some(signal) { fail core.run.Interrupted { signal } } else { whole },
+        .Err(broken) => broken.raise()?,
+    }
+}
+
+/// Without a watch, a signal ends this program at once, also between two starts, and nobody turns the sound on again.
+priv fn asked_to_end(signals: std.sys.SignalWatcher) -> Option<u8> needs { std.sys.Signals } {
+    if (std.sys.Signals.try_recv(signals) ?? .None) is .Some(signal) { .Some(host.run.number(signal)) } else { .None }
+}
+
+priv fn muted(record: core.record.Record, check: values.Check, place: recomp.check_mode.Place, stage: host.stage.Stage, signals: std.sys.SignalWatcher) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.run.Broken } {
+    let off = host.sound.mute() catch { core.Problem { why } => .Some("The check cannot turn the sound off: $why. The output device is ${host.sound.now()}") }
+    let driven: Result<core.record.Record, core.run.Broken> = try {
+        if off is .Some(line) { recomp.say(line)? }
+        .Ok(with_its_starts(record, check, place, stage, signals)?)
+    } catch {
+        core.Problem { why } => .Err(.Problem(why)),
+        core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
+    }
+    let back = host.sound.put_back() catch { core.Problem { why } => .Some("The check cannot put the sound back: $why. The output device is ${host.sound.now()}") }
+    if back is .Some(line) { recomp.say(line) catch { core.Problem { why } => fail core.run.Broken.Problem(why) } }
+    match move driven { .Ok(whole) => whole, .Err(broken) => fail broken }
+}
+
+/// Why the start stays out: a row of the starts before it does not hold, so the mode cannot pass, and its walk would count for nothing.
+priv fn why_not_next(one: values.Visit, before: core.record.Record, place: recomp.check_mode.Place) -> Option<str> needs { std.sys.Fs } fails { core.Problem } {
+    if before.starts.is_empty() || one.after_a_failure is .GoesOn || !one.takes_a_counted_walk() { return .None }
+    let root = place.folder.clone()
+    provide { host.evidence.Folder(move root) } { core.judge.first_that_fails(place.game, core.record.Record { options: place.words.clone(), ..before.clone() })? }
+}
+
+priv fn with_its_starts(before: core.record.Record, check: values.Check, place: recomp.check_mode.Place, of_the_mode: host.stage.Stage, signals: std.sys.SignalWatcher) -> core.record.Record needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
+    let (record, stage) = (before.clone(), of_the_mode.clone())
+    let did_all_acts = true
     for one in check.visits() {
+        if !did_all_acts && !(one.after_a_failure is .GoesOn) { break }
+        if why_not_next(one, record, place)? is .Some(why) {
+            recomp.say("The start ${one.start} stays out: $why")?
+            break
+        }
+        if asked_to_end(signals) is .Some(signal) { fail core.run.Interrupted { signal } }
         if record.starts.len() > 0 { recomp.say("The start ${one.start}")? }
         let seen: Result<host.visit.Driven, core.run.Broken> = try { .Ok(host.visit.drive(place.game, check, one, staging(place, one)?, mut stage, place.round, place.folder, place.words)?) } catch {
             core.Problem { why } => .Err(.Problem(why)),
@@ -25,7 +69,7 @@ pub fn drive(check: values.Check, place: recomp.check_mode.Place) -> core.record
         let driven = match move seen { .Ok(driven) => driven, .Err(broken) => broken.raise()? }
         record.starts.push(driven.start)
         if driven.ended_early is .Some(why) { recomp.say("The visit ended early: $why")? }
-        if !driven.did_all_acts { break }
+        did_all_acts = driven.did_all_acts
     }
     stage.finish()?
     core.record.Record { made: .Some(host.ledger.made_as_before(place.made, place.checkout, place.program)?), ..record }
@@ -33,15 +77,20 @@ pub fn drive(check: values.Check, place: recomp.check_mode.Place) -> core.record
 
 pub fn staging(place: recomp.check_mode.Place, visit: values.Visit) -> host.visit.Staging needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
     let launcher_script: Option<str> = if visit.launcher_script.is_empty() { .None } else { .Some("${std.text.join(visit.launcher_script, "\n")}\n") }
-    if visit.code is .OfTheStartBefore { return .GoesOn { changed: visit.changed.clone(), launcher_script } }
-    if !visit.changed.is_empty() { fail core.Problem { why: "the start ${visit.start} changes files of the start before, and its stage is a new one" } }
+    if visit.code is .OfTheStartBefore {
+        return .GoesOn(host.stage.NextStart {
+            changed: visit.changed.clone(), has_changed_program: visit.has_changed_program, has_new_program_time: visit.has_new_program_time, lacks_compiler: visit.lacks_compiler, launcher_script
+        })
+    }
+    if !visit.changed.is_empty() || visit.has_changed_program || visit.has_new_program_time || visit.lacks_compiler { fail core.Problem { why: "the start ${visit.start} changes files of the start before, and its stage is a new one" } }
     let code: host.stage.Code = if visit.code is .Compiler { .Compiler } else if place.is_of_a_package { .OfThePackage } else { .Library }
     let keeps_the_defaults = visit.settings.is_empty() && launcher_script.is_some()
-    let settings = settings(place.game, visit)
-    if place.words.contains(core.ab.UNCAPPED) { settings = uncapped(settings)? }
+    let settings = settings(place.game, visit, place.words)?
+    let turns_it_off_later = [act is .TurnUncapped for act in visit.acts].contains(true)
+    if place.words.contains(core.ab.UNCAPPED) && !turns_it_off_later { settings = uncapped(settings)? }
     .Filled(host.stage.Contents {
         program: place.program.clone(), code, xbe: if visit.has_other_xbe { .Bytes(other_xbe(place.checkout)?) } else { .OfTheOwner }
-        settings: if keeps_the_defaults { .None } else { .Some(settings) }, hard_disk: if visit.hard_disk_of is .Some(mode) { .Some(hard_disk_of(place.checkout, mode)?) } else { .None }, launcher_script
+        settings: if keeps_the_defaults { .None } else { .Some(settings) }, hard_disk: if visit.hard_disk_of is .Some(mode) { .Some(hard_disk_of(place, mode)?) } else { .None }, launcher_script
     })
 }
 
@@ -62,15 +111,28 @@ priv fn other_xbe(checkout: str) -> Vec<u8> needs { std.sys.Fs } fails { core.Pr
     bytes
 }
 
-priv fn hard_disk_of(checkout: str, mode: values.Mode) -> str needs { std.sys.Fs } fails { core.Problem } {
-    let stage = host.stage.Stage.of(checkout, mode.name())?
-    let folder = stage.hard_disk()
-    if stage.is_unfinished()? { fail core.Problem { why: "the last run of `recomp check ${mode.name()}` was cut off, so its hard disk in ${stage.folder()} proves nothing: run it again first" } }
+/// A later start of a mode can take the hard disk that the start before it left. The check is not over then, and its stage says so.
+priv fn hard_disk_of(place: recomp.check_mode.Place, mode: values.Mode) -> str needs { std.sys.Fs } fails { core.Problem } {
+    let stage = host.stage.Stage.of(place.checkout, mode.name())?
+    let is_of_this_check = place.stage is .Some(own) && own.folder() == stage.folder()
+    let folder = if is_of_this_check { stage.hard_disk() } else { stage.hard_disk_for_another_mode()? }
+    if !is_of_this_check && stage.is_unfinished()? { fail core.Problem { why: "the last run of `recomp check ${mode.name()}` was cut off, so its hard disk in ${stage.folder()} proves nothing: run it again first" } }
     if !host.files.is_folder(folder)? { fail core.Problem { why: "no hard disk at $folder: run `recomp check ${mode.name()}` first" } }
     folder
 }
 
-priv fn settings(game: values.Game, visit: values.Visit) -> str needs { std.sys.Env } { "${visit.settings}${std.sys.Env.var_non_empty("${game.env_prefix}SETTINGS") ?? ""}\n" }
+priv fn renderer_of(visit: values.Visit, words: Vec<str>) -> str fails { core.Problem } {
+    let renderer: Option<values.Renderer> = match visit.renderer {
+        .OfTheSystem => return "",
+        .Always(renderer) => .Some(renderer),
+        .OfTheOption => core.renderer.named(words),
+        .OfTheOptionOr(renderer) => .Some(core.renderer.named(words) ?? renderer),
+    }
+    let .Some(one) = renderer else { fail core.Problem { why: "the start ${visit.start} needs ${values.RENDERER_OPTION}" } }
+    "renderer = \"${one.key()}\"\n"
+}
+
+priv fn settings(game: values.Game, visit: values.Visit, words: Vec<str>) -> str needs { std.sys.Env } fails { core.Problem } { "${renderer_of(visit, words)?}${visit.settings}${std.sys.Env.var_non_empty("${game.env_prefix}SETTINGS") ?? ""}\n" }
 
 pub fn wrong_facts(check: values.Check, build: core.record.Build, xbe: values.Xbe) -> Option<str> {
     for row in check.rows {

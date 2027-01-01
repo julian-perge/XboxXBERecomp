@@ -41,6 +41,8 @@ const auto kHalfAList = std::chrono::milliseconds(10);
 const auto kUntilThePresent = std::chrono::milliseconds(20);
 const auto kUntilTheCursorFollows = std::chrono::milliseconds(20);
 const int kLateFrame = 70;
+const uint32_t kPressesUntilPlay = 10;
+const int kFrameOfTheCompile = 300;
 const auto g_start = std::chrono::steady_clock::now();
 
 const char g_made_from[] = "made from 509866399ae1623d7f363994627acf47ea60affc";
@@ -211,13 +213,26 @@ void Captures() {
     }
 }
 
+bool CompilesInPlay() {
+    const fs::path compiled = "shadercache/made-up";
+    if (g_fault.rfind("starts-cold", 0) != 0 || (g_fault != "starts-cold-each-time" && fs::exists(compiled))) return false;
+    std::ofstream(compiled) << "a shader";
+    return true;
+}
+
 void Frames() {
+    int frames_of_play = 0;
     for (int number = 1;; number++) {
         std::this_thread::sleep_for(kFrame);
         if (g_hangs) continue;
+        if (g_presses >= kPressesUntilPlay && ++frames_of_play == kFrameOfTheCompile && CompilesInPlay()) {
+            Log("perf: late frame " + std::to_string(number) + ": guest 2301.7 ms, present 1.3 ms");
+            Log("perf: per frame 585 draws (585 raw) 30k verts 3.0 MB upload 0.0 overflow | 66 shaders 66 psos this second, 0 stand-in draws 0 waits");
+        }
         if (number == kLateFrame && std::getenv("XBE_PERF")) {
             Log("perf: late frame " + std::to_string(number) + ": guest 46.5 ms, present 0.0 ms");
-            Log("perf: per frame 585 draws (585 raw) 30k verts 3.0 MB upload 0.0 overflow | 3 shaders 5 psos this second, 0 stand-in draws 0 waits");
+            const char* shaders = g_fault.rfind("starts-cold", 0) == 0 ? "0" : "3";
+            Log(std::string("perf: per frame 585 draws (585 raw) 30k verts 3.0 MB upload 0.0 overflow | ") + shaders + " shaders 5 psos this second, 0 stand-in draws 0 waits");
         }
         if (bridge::FrameWanted()) {
             g_frame_given = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -521,7 +536,7 @@ int main(int count, char** words) {
     Log(kSystem);
     LoadSettings();
     if (std::getenv("XBE_STATE_VERIFY")) Log("render thread: XBE_STATE_VERIFY, all draw state compared on every command, a change that no mark covered is logged");
-    Log("icon: title image 128x128");
+    if (g_fault != "starts-cold-without-an-icon") Log("icon: title image 128x128");
     if (const char* file = std::getenv("XBE_VIRTUAL_PAD")) std::thread(VirtualPad, std::string(file)).detach();
     if (const char* file = std::getenv("GAME_STEP")) std::thread(ScriptedPad, std::string(file)).detach();
     AskAboutAnotherRelease();

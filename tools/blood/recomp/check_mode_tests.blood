@@ -4,7 +4,7 @@ priv fn program_name() -> str { match values.System.here() { .Macos => "MyGame.a
 
 priv fn my_game() -> values.Game { values.Game { program: "MyGame", env_prefix: "MYGAME_", ..game.GAME.clone() } }
 
-priv fn with_package(package: Option<str>) -> Options { Options { replay: .None, again: .None, evidence: .None, package: package.clone() } }
+priv fn with_package(package: Option<str>) -> Options { Options { replay: .None, again: .None, evidence: .None, package: package.clone(), renderer: .None } }
 
 test "a mode judges the program of the build, and with a package the one in it" {
     provide { std.sys.Host } {
@@ -55,12 +55,77 @@ test "a replay judges only a record of its own mode and game" {
     }
 }
 
+const MADE: core.record.Made = core.record.Made { computer: "a computer", commit: "game a", sdk: "sdk a", has_changes: false, compiler: "clang", date: "2026-12-31T22:28:25Z", built: .Some(.FromTheCommit), note_sha256: .Some("a note") }
+const PROGRAM: core.record.Build = core.record.Build { exit: .None, xbe_sha1: .Some("an XBE"), program: .None }
+
+priv fn kept_start(made: core.record.Made) -> core.record.Record {
+    core.record.Record { version: core.record.VERSION, writer: .Driver, mode: .Household, system: .here(), game: "MyGame", options: [], made: .Some(made.clone()), build: .Some(PROGRAM), starts: [core.judge.start("first")], run: .Some("a run") }
+}
+
+priv fn keep_a_start(folder: str, record: core.record.Record, log: str) needs { std.sys.Fs } fails { core.Problem } {
+    host.files.write("$folder/first.log", log)?
+    host.evidence.save(folder, record)?
+}
+
+test "a replay of a cold start takes the verdict of the warm start beside it" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        let checks: Vec<values.Check> = [values.Check { mode: .Household, rows: [values.Row { id: "household.play", judge: core.judge.play(66.7) }] }]
+        let game = values.Game { run: .Some(core.judge.run()), checks: values.PerSystem { macos: checks.clone(), windows: checks.clone(), linux: checks }, ..my_game() }
+        let below = "/evidence/$FOLDER_OF_THE_SECOND_START"
+        keep_a_start("/evidence", kept_start(MADE), core.judge.LOG)?
+        let alone = replay(game, .Household, "/evidence", [])?
+        assert alone.exit_code() == 1 && alone.verdict_line().ends_with("; the folder has no record of a second start, which would decide household.play)")
+        let warm = core.judge.LOG.replace("34 shaders", "0 shaders")
+        let fast = warm.replace("79.5", "9.5")
+        keep_a_start(below, kept_start(MADE), fast)?
+        assert replay(game, .Household, "/evidence", [])?.exit_code() == 0
+        keep_a_start(below, kept_start(MADE), warm)?
+        assert replay(game, .Household, "/evidence", [])?.exit_code() == 1
+
+        let of_another: Vec<(core.record.Record, str)> = [
+            (core.record.Record { options: ["--uncapped"], ..kept_start(MADE) }, "it has another game, mode, system or other options"),
+            (kept_start(core.record.Made { commit: "game b", ..MADE }), "it is of another commit or computer"), (kept_start(core.record.Made { sdk: "sdk b", ..MADE }), "it is of another commit or computer"),
+            (kept_start(core.record.Made { note_sha256: .Some("another note"), ..MADE }), "it is of another program"), (core.record.Record { build: .Some(core.record.Build { xbe_sha1: .Some("another XBE"), ..PROGRAM }), ..kept_start(MADE) }, "it is of another program"),
+            (core.record.Record { run: .Some("another run"), ..kept_start(MADE) }, "it is of another run"), (core.record.Record { run: .None, ..kept_start(MADE) }, "it is of another run"),
+            (core.record.Record { made: .None, ..kept_start(MADE) }, "a record does not say which build it judged"),
+        ]
+        for (record, why) in of_another {
+            keep_a_start(below, record, fast)?
+            let refused = try { let _ = replay(game, .Household, "/evidence", [])?; "judged" } catch { cli.Usage { message, .. } => message.clone(), core.Problem { why } => why.clone() }
+            assert refused == "$below is no second start of this run: $why"
+        }
+    }
+}
+
+test "a second start that names no run must be later than the first one" {
+    let at: fn(str) -> core.record.Record = { date => core.record.Record { run: .None, ..kept_start(core.record.Made { date: date.clone(), ..MADE }) } }
+    assert at("2026-12-31T22:32:46Z").why_no_second_start_of(at("2026-12-31T22:28:25Z")).is_none()
+    for date in ["2026-12-31T22:28:25Z", "2026-12-31T22:32:46Z"] { assert at(date).why_no_second_start_of(at("2026-12-31T22:32:46Z")) == .Some("it is not later than the first start") }
+}
+
 test "a mode that nothing drives starts no game" {
     let pad = values.Check { mode: .Pad, rows: [] }
-    assert (try refuse_what_nothing_drives(pad)) is .Err(usage) && usage.code == 2
+    assert (try refuse_what_nothing_drives(pad, .Macos)) is .Err(usage) && usage.code == 2
         && usage.message == "the mode pad is not in Blood yet: nothing drives its starts. It judges a kept record with --replay"
-    assert (try refuse_what_nothing_drives(values.Check { visit: .Some(values.Visit { settings: "", switches: [], acts: [.Quit] }), ..pad.clone() })).is_ok()
-    assert (try refuse_what_nothing_drives(values.Check { mode: .Build, ..pad })).is_ok()
+    assert (try refuse_what_nothing_drives(values.Check { visit: .Some(values.Visit { settings: "", switches: [], acts: [.Quit] }), ..pad.clone() }, .Macos)).is_ok()
+    let of_windows = values.Check { visit: .Some(values.Visit { settings: "", switches: [], acts: [.LookAtIcons] }), ..pad.clone() }
+    assert (try refuse_what_nothing_drives(of_windows, .Windows)).is_ok() && (try refuse_what_nothing_drives(of_windows, .Linux)).is_err()
+    assert (try refuse_what_nothing_drives(values.Check { mode: .Build, ..pad }, .Macos)).is_ok()
+}
+
+priv fn names(renderer: values.RendererOf, rows: Vec<values.Row>, words: Vec<str>) -> str {
+    let check = values.Check { mode: .Ab, rows: rows.clone(), visit: .Some(values.Visit { settings: "", switches: [], acts: [], renderer }) }
+    refuse_a_run_without_its_names(check, words) catch { usage => return usage.message.clone() }
+    "goes on"
+}
+
+test "a run without the names that its judges read starts no game" {
+    let usage: Vec<values.Row> = [values.Row { id: "ab.usage", judge: .NamesItsRun }]
+    assert names(.OfTheSystem, [], []) == "goes on" && names(.Always(.Vulkan), [], ["--renderer", "vulkan"]) == "the mode ab takes no --renderer"
+    assert names(.OfTheOption, [], []) == "the mode ab needs --renderer with one of vulkan, d3d12, d3d11" && names(.OfTheOption, [], ["--renderer", "d3d12"]) == "goes on"
+    assert names(.OfTheOptionOr(.Vulkan), [], []) == "goes on" && names(.OfTheOptionOr(.Vulkan), [], ["--renderer", "metal"]).contains(" needs --renderer with one of ")
+    assert names(.OfTheOption, usage, ["--renderer", "d3d12"]) == "the run has no --label" && names(.OfTheOption, usage,["--renderer", "d3d12", "--label", "a"]) == "goes on"
+    assert names(.OfTheOption, [], ["--renderer", "d3d12", "--label", "a", "--then-uncapped", "a"]) == "the two measurements have the same label `a`"
 }
 
 test "a mode that builds or packs judges what it made, and takes no package" {

@@ -1,0 +1,63 @@
+namespace core.renderer
+
+const LINES: [(values.Renderer, str); 3] = [(.Vulkan, "Vulkan device:"), (.Direct3D12, "D3D12 adapter:"), (.Direct3D11, "D3D11 adapter:")]
+const REPLACED: str = "^(error: )?Renderer: "
+
+pub fn named(options: Vec<str>) -> Option<values.Renderer> {
+    for i in 1..options.len() {
+        if options[i - 1] != values.RENDERER_OPTION { continue }
+        for renderer in values.RENDERERS { if renderer.key() == options[i] { return .Some(renderer) } }
+    }
+    .None
+}
+
+priv fn behind(options: Vec<str>, name: str) -> Option<str> {
+    for i in 1..options.len() { if options[i - 1] == name && !options[i].starts_with("--") { return .Some(options[i].clone()) } }
+    .None
+}
+
+pub fn judge_name(options: Vec<str>) -> core.Verdict {
+    let .Some(renderer) = named(options) else { return .Fail("${values.RENDERER_OPTION} names none of ${std.text.join([one.key() for one in values.RENDERERS], ", ")}") }
+    let .Some(label) = behind(options, core.perf.LABEL) else { return .Fail("the run has no ${core.perf.LABEL}") }
+    core.Verdict.passed(2).saw("$label in ${renderer.key()}")
+}
+
+pub fn judge_labels(options: Vec<str>) -> core.Verdict {
+    let .Some(then) = behind(options, core.ab.THEN_UNCAPPED) else { return .Fail("${core.ab.THEN_UNCAPPED} names no label") }
+    if options.contains(core.ab.UNCAPPED) { return .Fail("${core.ab.THEN_UNCAPPED} needs a run that begins with the frame limit, and this one has ${core.ab.UNCAPPED}") }
+    let first = behind(options, core.perf.LABEL) ?? ""
+    if first == then { return .Fail("the two measurements have the same label `$then`") }
+    core.Verdict.passed(2).saw("$first with the frame limit, then $then without it")
+}
+
+pub fn of_start(check: values.Check, start: str, options: Vec<str>) -> values.Renderer fails { core.Problem, core.evidence.Absent } {
+    for visit in check.visits() {
+        if visit.start != start { continue }
+        return match visit.renderer {
+            .Always(renderer) => renderer,
+            .OfTheOptionOr(renderer) => named(options) ?? renderer,
+            .OfTheOption => core.record.needed(named(options), "the renderer behind ${values.RENDERER_OPTION}")?,
+            .OfTheSystem => fail core.Problem { why: "the start `$start` names no renderer" },
+        }
+    }
+    fail core.Problem { why: "the mode ${check.mode.name()} has no start `$start`" }
+}
+
+/// The old checks of these modes read the log after they had stopped the game. The other ones read it before, and Direct3D
+/// 12 can lose the GPU while the game ends, behind the line with its exit code.
+const READ_AFTER_THE_STOP: Vec<values.Mode> = [.Perf, .Ab]
+
+priv fn until_the_exit(log: [core.log.Line]) -> Vec<core.log.Line> {
+    let out: Vec<core.log.Line> = []
+    for line in log { if line.text.starts_with(core.log.EXIT) { return out } else { out.push(line.clone()) } }
+    out
+}
+
+pub fn judge(renderer: values.Renderer, mode: values.Mode, whole_log: [core.log.Line]) -> core.Verdict fails { core.Problem } {
+    let log = if READ_AFTER_THE_STOP.contains(mode) { whole_log.to_vec() } else { until_the_exit(whole_log) }
+    let wanted = ""
+    for (one, line) in LINES { if one == renderer { wanted = line.clone() } }
+    if core.run.line_with(log, 0, REPLACED)? is .Some(at) { return .Fail("another renderer took the place of ${renderer.key()}: ${log[at].text.trim()}") }
+    for line in log { if line.text.starts_with(wanted) { return core.Verdict.passed(1).saw(line.text.trim()) } }
+    .Fail("the log has no line `$wanted`, so it does not show that the game draws with ${renderer.key()}")
+}

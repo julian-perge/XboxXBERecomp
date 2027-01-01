@@ -1,7 +1,15 @@
 namespace host.captures
 
 @derive(Eq, Show)
-pub struct Capture { pub folder: str, pub written: std.time.Timestamp }
+pub struct Capture {
+    pub folder: str
+    pub written: std.time.Timestamp
+    /// The time at which the log names it.
+    pub at: Option<f64> = .None
+}
+
+@derive(Eq, Show)
+priv struct Named { name: str, at: Option<f64> }
 
 const SECOND: f64 = 1000000000.0
 const PICTURE: str = "final.bmp"
@@ -58,13 +66,22 @@ pub fn next(mut game: host.run.Running, seen: Vec<Capture>, limit: values.Second
     }
 }
 
-priv fn newest_in(log: [core.log.Line], from_line: u64) -> Option<str> {
-    let out: Option<str> = .None
-    for i in from_line..log.len() {
-        let at = std.text.find(log[i].text, CAPTURED) catch { NotFound { .. } => continue }
-        out = .Some(host.files.name(log[i].text[at + CAPTURED.len()..].trim().replace("\\", "/")))
-    }
+priv fn newest_in(log: [core.log.Line], from_line: u64) -> Option<Named> {
+    let out: Option<Named> = .None
+    for i in from_line..log.len() { if named_in(log[i]) is .Some(named) { out = .Some(named.clone()) } }
     out
+}
+
+priv fn named_in(line: core.log.Line) -> Option<Named> {
+    let at = std.text.find(line.text, CAPTURED) catch { NotFound { .. } => return .None }
+    .Some(Named { name: host.files.name(line.text[at + CAPTURED.len()..].trim().replace("\\", "/")), at: line.at })
+}
+
+/// The time at which the log names this capture.
+pub fn Capture.logged_at(c: Capture, log: [core.log.Line]) -> Option<f64> {
+    if c.at.is_some() { return c.at }
+    for line in log { if named_in(line) is .Some(named) && named.name == host.files.name(c.folder) { return named.at } }
+    .None
 }
 
 pub fn take_now(mut game: host.run.Running, limit: values.Seconds) -> Option<Capture> needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
@@ -83,8 +100,8 @@ pub fn take_now(mut game: host.run.Running, limit: values.Seconds) -> Option<Cap
     let seen: core.run.Waited = match waited { .Ok(waited) => waited.clone(), .Err(broken) => broken.raise()? }
     if !(seen is .Found(_)) { return .None }
     game.sleep(UNTIL_THE_PAUSE_HOLDS)?
-    let .Some(name) = newest_in(game.log()?, from_line) else { return .None }
-    let taken = std.path.join(folder, name)
+    let .Some(newest) = newest_in(game.log()?, from_line) else { return .None }
+    let taken = std.path.join(folder, newest.name)
     for file in [PICTURE, LIST] { if !host.files.is_there(std.path.join(taken, file))? { return .None } }
-    .Some(Capture { folder: taken, written: host.files.stat(taken)?.modified })
+    .Some(Capture { folder: taken, written: host.files.stat(taken)?.modified, at: newest.at })
 }

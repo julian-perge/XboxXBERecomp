@@ -2,7 +2,11 @@ namespace host.walker
 
 pub struct Hands { pub session: host.bridge.Session, pub states: str, pub step_file: Option<str>, priv began: u64 }
 
-pub struct Round { priv limit: Option<values.Limit>, priv file: str }
+/// The walks of a round, one line of the file for each. The second start after a cold one marks its lines, and the limit
+/// does not count them.
+pub struct Round { priv limit: Option<values.Limit>, priv file: str, priv is_after_a_cold_start: bool = false }
+
+const AFTER_A_COLD_START: str = " (second start after a cold one)"
 
 pub const WALKS_FILE: str = "walks.txt"
 pub const STEP_FILE: str = "step.txt"
@@ -16,12 +20,23 @@ const TRIES_TO_WRITE_A_STEP: u64 = 20
 
 pub fn Round.of(limit: Option<values.Limit>, file: str) -> Round { Round { limit: if limit is .Some(l) { .Some(l.clone()) } else { .None }, file: file.clone() } }
 
-pub fn Round.walks(r: Round) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
+pub fn Round.after_a_cold_start(r: Round) -> Round { Round { is_after_a_cold_start: true, ..r.clone() } }
+
+priv fn Round.lines(r: Round) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
     if !host.files.is_there(r.file)? { return [] }
     [line.clone() for line in host.files.read_text(r.file)?.lines() if !line.is_empty()]
 }
 
+pub fn Round.walks(r: Round) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } { [line.clone() for line in r.lines()? if !line.ends_with(AFTER_A_COLD_START)] }
+
+pub fn Round.walks_after_a_cold_start(r: Round) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } { [line.clone() for line in r.lines()? if line.ends_with(AFTER_A_COLD_START)] }
+
 pub fn Round.add(r: Round, walk: str) needs { std.sys.Fs } fails { core.Problem } {
+    if r.is_after_a_cold_start {
+        host.files.make_folder(host.files.parent(r.file))?
+        host.files.append(r.file, "$walk$AFTER_A_COLD_START\n")?
+        return
+    }
     let before = r.walks()?
     if r.limit is .Some(limit) && !limit.allows((before.len() + 1).to_f64()) {
         fail core.Problem { why: "the walk $walk is number ${before.len() + 1} of this round, and a round has ${core.measured.wanted(limit, .Count("walks"))} (before it: ${std.text.join(before, ", ")})" }
@@ -185,6 +200,11 @@ priv fn mark(name: str, h: Hands, game: host.run.Running, mut start: core.record
 pub fn take(walk: values.Walk, run: values.Run, mut game: host.run.Running, hands: Hands, round: Round, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     if walk.counts {
         if core.rates.ran_beside(game.beside()?) is .Some(why) {
+            start.ended_beside = .Some(true)
+            fail core.Problem { why: "the walk ${walk.name} was not taken: $why" }
+        }
+        let so_far = core.record.Start { covered: .Some(game.covered()), ..start.clone() }
+        if so_far.was_covered() is .Some(why) {
             start.ended_beside = .Some(true)
             fail core.Problem { why: "the walk ${walk.name} was not taken: $why" }
         }
