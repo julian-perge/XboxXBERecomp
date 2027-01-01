@@ -547,7 +547,9 @@ int main(int count, char** words) {
             else Leave(0);
         });
     std::fprintf(stderr, "%s\n", g_made_from);
-    Log("Path: " + fs::current_path().string());
+    bridge::Config config = {"Game", Status, ReadGuest, nullptr, SetPad};
+    if (!bridge::Start(config)) return 1;
+    Log("Path: " +fs::current_path().string());
     Log(kSystem);
     LoadSettings();
     if (std::getenv("XBE_STATE_VERIFY")) Log("render thread: XBE_STATE_VERIFY, all draw state compared on every command, a change that no mark covered is logged");
@@ -567,8 +569,6 @@ int main(int count, char** words) {
     std::string panel;
     for (const char* name : {"SIMSBO_PANEL", "URBZ_PANEL"})
         if (const char* file = std::getenv(name)) panel = file;
-    bridge::Config config = {"Game", Status, ReadGuest, nullptr, SetPad};
-    if (!bridge::Start(config)) return 1;
     std::thread(Frames).detach();
     std::thread(Captures).detach();
     if (std::getenv("XBE_PERF")) std::thread(std::getenv("GAME_STEP") ? Turns : Performance).detach();

@@ -116,12 +116,10 @@ priv fn how_it_ended(stopped: core.run.Stopped, quit: Option<core.record.Quit>) 
 
 priv fn visit_it(setting: host.acts.Setting, states: str, round: host.walker.Round, mut running: host.run.Running, mut start: core.record.Start) -> bool needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let acts = setting.visit.acts.clone()
-    let done: u64 = 0
-    while done < acts.len() && !host.acts.needs_the_bridge(acts[done]) {
-        host.acts.act(acts[done], setting, mut running, mut start)?
-        done += 1
+    if !acts.any({ act => host.acts.needs_the_bridge(act) }) {
+        for one in acts { host.acts.act(one, setting, mut running, mut start)? }
+        return true
     }
-    if done == acts.len() { return true }
     let asked = std.sys.Clock.now()
     let hands = host.walker.connect(mut running, setting.run, states) catch {
         core.Problem { why } => {
@@ -131,9 +129,10 @@ priv fn visit_it(setting: host.acts.Setting, states: str, round: host.walker.Rou
         }
         core.run.Interrupted { signal } => fail core.run.Interrupted { signal },
     }
+    hands.greet(setting.run, mut running, mut start)?
     let panel = host.panel.Panel.of(running.stage(), hands)
     let tools = Tools { game: setting.game.clone(), check: setting.check.clone(), run: setting.run.clone(), folder: setting.folder.clone(), hands, panel, round: round.clone(), setting: setting.clone() }
-    for one in acts[done..] { if !act(one, mut tools, mut running, mut start)? { return false } }
+    for one in acts { if !act(one, mut tools, mut running, mut start)? { return false } }
     true
 }
 

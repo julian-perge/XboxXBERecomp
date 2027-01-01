@@ -64,7 +64,7 @@ pub fn connect(mut game: host.run.Running, run: values.Run, states: str) -> Hand
         if game.why_it_stopped()? is .Some(why) { fail core.Problem { why: "$why before its bridge answered" } }
         let found = try host.bridge.find(.None, .Some(game.pid().to_i64()))
         match found {
-            .Ok(found) => return Hands { session: found.session.clone(), states: states.clone(), step_file, began },
+            .Ok(found) => return Hands { session: found.session.clone(), states: states.clone(), step_file, began: game.began() },
             .Err(refusal) => if is_late { fail core.Problem { why: "the bridge of the game ${game.pid()} did not answer within ${values.number_text(run.pace.connect.count)} s: ${refusal.why}" } },
         }
         game.sleep(BETWEEN_TWO_TRIES)?
@@ -147,6 +147,17 @@ pub fn Hands.ask(h: Hands, call: core.walk.Call, mut game: host.run.Running, mut
     match heard {
         .Reply(value) => .Answer(if value.get_view("matched") is .Some(matched) { matched.as_bool() == .Some(true) } else { false }),
         .Refused(why) | .Stopped(why) => .Refused(why.clone()),
+    }
+}
+
+pub fn Hands.greet(h: Hands, run: values.Run, mut game: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
+    let until = std.sys.Clock.now() + ns(run.pace.connect)
+    loop {
+        match h.ask(.Status, mut game, mut start)? {
+            .Stopped(why) => fail core.Problem { why: "$why before its bridge answered" },
+            .Refused(why) => if std.sys.Clock.now() >= until { fail core.Problem { why: "the bridge did not answer within ${values.number_text(run.pace.connect.count)} s: $why" } },
+            _ => return,
+        }
     }
 }
 
