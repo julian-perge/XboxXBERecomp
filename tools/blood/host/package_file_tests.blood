@@ -1,0 +1,23 @@
+namespace host.package_file
+
+const TIME: std.time.Timestamp = std.time.Timestamp { ns: 1767225600000000000 }
+const PLAIN_FILE: u32 = 0o100644
+const PROGRAM_FILE: u32 = 0o100755
+const LINK: u32 = 0o120755
+
+test "a .zip with a link is read, with the mode of the link" {
+    provide { std.sys.MemFs } {
+        let items: Vec<host.archive.Item> = [
+            host.archive.Item.file("Game.app/Contents/MacOS/Game", std.bytes.of_str("a program"), host.archive.PROGRAM),
+            host.archive.Item { path: "Game.app/Contents/compiler/ld64.lld", mode: host.archive.PROGRAM, content: .Link("lld") },
+            host.archive.Item.file("Game.app/Contents/Info.plist", std.bytes.of_str("a list")),
+        ]
+        host.files.write("/release/Game-macos.zip", host.archive.to_zip(items, TIME)?)?
+        let package = read("/release/Game-macos.zip")?
+        let shown: Vec<str> = []
+        package.entries.for_each { path, entry => if entry is .File { bytes, mode } { shown.push("$path $mode ${std.text.from_utf8_lossy(bytes)}") } }
+        shown.sort()
+        assert std.text.join(shown, "|") == "Game.app/Contents/Info.plist $PLAIN_FILE a list|Game.app/Contents/MacOS/Game $PROGRAM_FILE |Game.app/Contents/compiler/ld64.lld $LINK "
+        assert package.release == ["Game-macos.zip"]
+    }
+}

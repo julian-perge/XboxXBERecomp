@@ -6,22 +6,22 @@ No file of a game goes into a repository: no disc image, no `default.xbe`, nothi
 
 ## 1. Install the tools
 
-You need [Blood](https://github.com/anomalyco/blood) 0.0.28 on every system, because `workspace.blood` pins that version. On macOS and Linux, install it with its own installer:
+You need [Blood](https://github.com/anomalyco/blood) 0.0.29 on every system, because `workspace.blood` pins that version. On macOS and Linux, install it with its own installer:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.sh -o ~/install-blood.sh
-sh ~/install-blood.sh --version 0.0.28
+curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.29/tools/install/install.sh -o ~/install-blood.sh
+sh ~/install-blood.sh --version 0.0.29
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
 Put the last line into the start file of your shell too. On Windows, run this in PowerShell, and open a new terminal after it:
 
 ```
-Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.28/tools/install/install.ps1 -OutFile $HOME\install-blood.ps1
-powershell -ExecutionPolicy Bypass -File $HOME\install-blood.ps1 -Version 0.0.28
+Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.29/tools/install/install.ps1 -OutFile $HOME\install-blood.ps1
+powershell -ExecutionPolicy Bypass -File $HOME\install-blood.ps1 -Version 0.0.29
 ```
 
-`blood --version` must print `blood 0.0.28`. The other tools depend on the system:
+`blood --version` must print `blood 0.0.29`. The other tools depend on the system:
 
 | System | Tools |
 | --- | --- |

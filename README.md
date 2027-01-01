@@ -77,7 +77,7 @@ A new XDK build needs `xdk/<build>/layout.toml` and signatures made from titles 
 
 ### Tools
 
-The tools move from Python and shell to one [Blood](https://github.com/anomalyco/blood) program, `recomp`, whose source is `tools/blood`. Install Blood 0.0.28, which `workspace.blood` pins, and start it in the folder of the SDK:
+The tools move from Python and shell to one [Blood](https://github.com/anomalyco/blood) program, `recomp`, whose source is `tools/blood`. Install Blood 0.0.29, which `workspace.blood` pins, and start it in the folder of the SDK:
 
 ```
 blood run recomp.main -- --help
