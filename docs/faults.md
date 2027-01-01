@@ -81,6 +81,6 @@ Seen in The Sims: Bustin' Out ([#131](https://github.com/julian-perge/XboxXBERec
 
 ## After the fix
 
-- Put the program that proved the fix into a test. `AGENTS.md` says where.
+- Put the program that proved the fix into a test. `rules.fixes` in [tests/README.md](../tests/README.md) says where.
 - See the test fail without the fix.
 - Write down a theory that the evidence refuted, so that nobody tries it again.

@@ -214,7 +214,7 @@ void PutBustinOut(Memory& m, const World& w) {
     m.Put<uint32_t>(0x322E8C, w.message || w.menu);
 }
 
-// The addresses and what stands in them: src/game/hud_state.cpp, src/game/hooks.cpp and docs/status.md of
+// The addresses and what stands in them: src/game/hud_state.cpp, src/game/hooks.cpp and tools/game/walks.blood of
 // https://github.com/julian-perge/urbz-recomp
 void PutUrbz(Memory& m, const World& w) {
     const uint32_t hud = 0x500000, camera = 0x510000, view = 0x520000, director = 0x530000, clock = 0x540000, sound = 0x550000;
