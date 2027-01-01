@@ -1,0 +1,61 @@
+namespace recomp.own_checks
+
+const START: str = "own."
+const FOLDER: str = "tools/own"
+const RECORD: str = "out/own-check.json"
+const HAS_A_MAIN: str = "\npub fn main("
+
+pub fn is_id(name: str) -> bool { name.starts_with(START) }
+
+pub fn id(name: str) -> str { "$START$name" }
+
+priv fn file_of(name: str) -> str { "$FOLDER/$name.blood" }
+
+pub fn chosen(names: Vec<str>, part: Option<core.part.Part>, own: Vec<str>) -> Vec<str> fails { cli.Usage } {
+    let known = [id(name) for name in own]
+    for name in names { if is_id(name) && !known.contains(name) { fail cli.refuse("no check `$name` in tools/own. ${if known.is_empty() { "This game has none" } else { "This game has ${std.text.join(known, ", ")}" }}") } }
+    if part is .Some(share) { return [own[i].clone() for i in 0..own.len() if share.holds(i)] }
+    if names.is_empty() { own.clone() } else { [name.clone() for name in own if names.contains(id(name))] }
+}
+
+pub fn judged(exit: u64, record: Option<core.Record>) -> core.Verdict {
+    let .Some(there) = record else { return .Fail("it ended with $exit and wrote no record") }
+    if there.exit != exit { return .Fail("it ended with $exit, and its record says ${there.exit}") }
+    let said: fn(core.Record, str) -> Vec<str> = { record, word => ["${one.criterion}: ${one.text}" for one in record.outcomes if one.word == word] }
+    match exit {
+        0 => core.Verdict.passed(said(there, "PASS").len()),
+        1 => .Fail(said(there, "FAIL").get(0) ?? "it failed, and its record names no failure"),
+        3 => .CouldNotJudge(said(there, "COULD NOT JUDGE").get(0) ?? "its record does not say why"),
+        _ => .Fail("it ended with $exit, so it compared nothing"),
+    }
+}
+
+/// The programs in `tools/own` that the values do not name.
+pub fn not_listed(folder: str, own: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
+    let there = std.path.join(folder, FOLDER)
+    if !host.files.is_folder(there)? { return [] }
+    let listed = ["$name.blood" for name in own]
+    [
+        "$FOLDER/$file"
+        for file in host.files.below(there)?
+        if file.ends_with(".blood") && !listed.contains(file) && host.files.read_text(std.path.join(there, file))?.contains(HAS_A_MAIN)
+    ]
+}
+
+pub struct Ran { pub verdict: core.Verdict, pub text: str }
+
+pub fn run(folder: str, name: str, blood: str = "blood") -> Ran needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if !host.files.is_there(std.path.join(folder, file_of(name)))? { return Ran { verdict: .Fail("the values name it, and ${file_of(name)} is not there"), text: "" } }
+    let record = std.path.join(folder, RECORD)
+    host.files.make_folder(host.files.parent(record))?
+    host.files.remove_file(record)?
+    let call = host.program.Call { words: [blood.clone(), "--frozen", "run", "own.$name.main"], folder: folder.clone(), env: [(host.program.RECORD_TO, record.clone())], stderr_into_stdout: true }
+    match host.program.start(call)? {
+        .NoExitCode(why) => Ran { verdict: .Fail(why.clone()), text: "" },
+        .Ended(ended) => {
+            let text = if host.files.is_there(record)? { host.files.read_text(record)? } else { "" }
+            let read = (try std.json.decode<core.Record>(text)).ok()
+            Ran { verdict: judged(ended.exit, read), text: ended.stdout.clone() }
+        }
+    }
+}

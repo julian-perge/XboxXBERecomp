@@ -6,3 +6,46 @@ test "a home of its own is refused only on Windows, where the launcher would ope
         assert (try refuse_a_home_on(system, .Some("home"))).is_ok() == !(system is .Windows)
     }
 }
+
+test "a launcher that ended before the signal is not told as stopped" {
+    provide { std.sys.Host, host.windows.Api } {
+        let command = std.sys.command("git")
+        std.sys.arg(mut command, "--version")
+        let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true })?
+        let pid = child.pid().to_u64()
+        let _ = std.sys.IoChild.wait(move child)?
+        assert end(host.identity.Identity { pid, program: "a launcher", started: "before" })? == "nothing to stop: the launcher with the pid $pid ended before it got a signal"
+    }
+}
+
+@derive(Eq, Show)
+priv struct Ends { without_a_signal: str, before_the_signal: str }
+
+priv fn said(ended: Result<str, core.Problem>, pid: u64) -> str {
+    let text = match ended { .Ok(text) => text.clone(), .Err(problem) => "refused: ${problem.why}" }
+    text.replace("$pid", "PID")
+}
+
+priv fn ends() -> Ends needs { host.windows.Api, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem, std.sys.IoError } {
+    let command = std.sys.command("sleep")
+    std.sys.arg(mut command, "20")
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    let pid = child.pid().to_u64()
+    let noted = try host.identity.of(pid)
+    let none: Result<str, core.Problem> = .Ok("it is not there")
+    let leads_no_group = match noted { .Ok(.Some(program)) => try end(program), _ => none.clone() }
+    child.abort()
+    let gone = match noted { .Ok(.Some(program)) => try end(program), _ => none.clone() }
+    Ends { without_a_signal: said(leads_no_group, pid), before_the_signal: said(gone, pid) }
+}
+
+const TOLD: Ends = Ends {
+    without_a_signal: "refused: the launcher with the pid PID still runs, because the system gave it no signal to end"
+    before_the_signal: "nothing to stop: the launcher with the pid PID ended before it got a signal"
+}
+
+@target(os: "macos")
+test "on macOS, a stop without a signal says what it found, and never that it stopped the launcher" { provide { std.sys.Host, host.windows.Api } { assert ends()? == TOLD } }
+
+@target(os: "linux")
+test "on Linux, a stop without a signal says what it found, and never that it stopped the launcher" { provide { std.sys.Host, host.windows.Api } { assert ends()? == TOLD } }

@@ -131,11 +131,45 @@ const HYPHEN: u8 = 45
 
 const FIRST_PROGRAM: u64 = 1
 
-pub linear struct Watch { priv game: str, priv builds_the_code: bool, priv from_ns: u64, priv next_ns: u64, priv seen: Vec<core.record.Disturbance> }
+@derive(Eq, Show)
+pub enum Counted { EveryProgram, ProgramsInside { folder: str } }
 
-pub fn Watch.begin(game: str, builds_the_code: bool) -> Watch needs { std.sys.Clock } {
+pub fn counted(game: values.Game, checkout: str) -> Counted needs { std.sys.Fs } fails { core.Problem } {
+    let xbe = std.path.join(checkout, "assets/default.xbe")
+    if !core.made_up.names_it(game) || !host.files.is_file(xbe)? || !core.made_up.is_it(host.files.read(xbe)?) { return .EveryProgram }
+    .ProgramsInside(host.files.parent(host.files.absolute(checkout)?))
+}
+
+priv fn as_compared(path: str, system: values.System) -> str { match system { .Macos | .Windows => std.text.lower(path), .Linux => path.clone() } }
+
+priv fn is_inside(path: str, folder: str, system: values.System) -> bool {
+    let (one, all) = (as_compared(path, system), as_compared(folder, system))
+    one == all || one.starts_with("$all/")
+}
+
+priv fn is_a_full_path(program: str) -> bool { program.starts_with("/") || program.len() > 2 && program[1..3] == ":/" }
+
+priv fn leads_into(path: str, folder: str) -> bool needs { host.system.System } {
+    if !is_a_full_path(path) { return false }
+    if is_inside(path, folder, .here()) { return true }
+    host.system.System.real_path(path) is .Some(real) && is_inside(real, folder, .here())
+}
+
+priv fn Counted.has(c: Counted, process: host.system.Process) -> bool needs { host.system.System } fails { core.Problem } {
+    let .ProgramsInside(folder) = c else { return true }
+    if is_a_full_path(process.program) { return leads_into(process.program, folder) }
+    if host.system.System.folder_of(process.pid)? is .Some(own) && leads_into(own, folder) { return true }
+    for word in host.system.System.words_of(process.pid)? { for part in word.split("=") { if leads_into(part, folder) { return true } } }
+    false
+}
+
+pub struct Seen { pub disturbed: Vec<core.record.Disturbance>, pub not_counted: Vec<core.record.Disturbance> }
+
+pub linear struct Watch { priv game: str, priv builds_the_code: bool, priv counted: Counted, priv from_ns: u64, priv next_ns: u64, priv seen: Seen }
+
+pub fn Watch.begin(game: str, builds_the_code: bool, counted: Counted) -> Watch needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
-    Watch { game: game.clone(), builds_the_code, from_ns: now, next_ns: now, seen: [] }
+    Watch { game: game.clone(), builds_the_code, counted: counted.clone(), from_ns: now, next_ns: now, seen: Seen { disturbed: [], not_counted: [] } }
 }
 
 const BLOOD: str = "blood"
@@ -190,13 +224,13 @@ priv fn line_of(process: host.system.Process, all: Vec<host.system.Process>) -> 
 }
 
 /// A check that itself runs in `blood test` has that program above it, and it is no other build.
-priv fn blood_builds(own: Vec<u64>, all: Vec<host.system.Process>) -> Vec<host.system.Process> needs { host.system.System } fails { core.Problem } {
+priv fn blood_builds(own: Vec<u64>, all: Vec<host.system.Process>) -> Vec<(host.system.Process, str)> needs { host.system.System } fails { core.Problem } {
     let above: Vec<u64> = []
     for process in all { if own.contains(process.pid) { for one in line_of(process, all) { above.push(one.pid) } } }
-    let out: Vec<host.system.Process> = []
+    let out: Vec<(host.system.Process, str)> = []
     for process in all {
         if without_exe(process.program) != BLOOD || above.contains(process.pid) { continue }
-        if compiles_blood(host.system.System.words_of(process.pid)?) is .Some(command) { out.push(host.system.Process { program: "${process.program} $command", ..process.clone() }) }
+        if compiles_blood(host.system.System.words_of(process.pid)?) is .Some(command) { out.push((process.clone(), "${process.program} $command")) }
     }
     out
 }
@@ -214,33 +248,46 @@ priv fn named(process: host.system.Process, game: str, all: Vec<host.system.Proc
     process.program.clone()
 }
 
+priv fn all_beside(own: Vec<u64>, all: Vec<host.system.Process>, w: Watch) -> Vec<(host.system.Process, str)> needs { host.system.System } fails { core.Problem } {
+    let out: Vec<(host.system.Process, str)> = []
+    for process in all {
+        let is_its_own = own.contains(process.pid) || w.builds_the_code && is_started_by(process, own, all)
+        if disturbs(process.program, w.game) && !is_its_own { out.push((process.clone(), named(process, w.game, all))) }
+    }
+    out.append_move(blood_builds(own, all)?)
+    out
+}
+
 pub fn Watch.look(mut w: Watch, own: Vec<u64>) needs { host.system.System, std.sys.Clock } fails { core.Problem } {
     let now = std.sys.Clock.now()
     if now < w.next_ns { return }
     w.next_ns = now + SECOND_NS
     let all = host.system.System.processes()?
-    let (programs, pids): (Vec<str>, Vec<u64>) = ([], [])
-    for process in all {
-        let is_its_own = own.contains(process.pid) || w.builds_the_code && is_started_by(process, own, all)
-        if disturbs(process.program, w.game) && !is_its_own { programs.push(named(process, w.game, all)); pids.push(process.pid) }
-    }
-    for build in blood_builds(own, all)? { programs.push(build.program.clone()); pids.push(build.pid) }
-    if !programs.is_empty() { w.seen.push(core.record.Disturbance { at: (now - w.from_ns).to_f64() / 1000000000.0, load: host.system.System.load(), programs, pids: .Some(pids) }) }
+    let (counted, others): (Vec<(u64, str)>, Vec<(u64, str)>) = ([], [])
+    for (process, name) in all_beside(own, all, w)? { if w.counted.has(process)? { counted.push((process.pid, name.clone())) } else { others.push((process.pid, name.clone())) } }
+    if counted.is_empty() && others.is_empty() { return }
+    let (at, load) = ((now - w.from_ns).to_f64() / 1000000000.0, host.system.System.load())
+    if !counted.is_empty() { w.seen.disturbed.push(disturbance(at, load, counted)) }
+    if !others.is_empty() { w.seen.not_counted.push(disturbance(at, load, others)) }
+}
+
+priv fn disturbance(at: f64, load: Option<f64>, beside: Vec<(u64, str)>) -> core.record.Disturbance {
+    core.record.Disturbance { at, load, programs: [name.clone() for (_, name) in beside], pids: .Some([pid for (pid, _) in beside]) }
 }
 
 /// What it has seen so far, with a look right now.
 pub fn Watch.seen_so_far(mut w: Watch, own: Vec<u64>) -> Vec<core.record.Disturbance> needs { host.system.System, std.sys.Clock } fails { core.Problem } {
     w.next_ns = std.sys.Clock.now()
     w.look(own)?
-    w.seen.clone()
+    w.seen.disturbed.clone()
 }
 
-pub fn beside_now(game: str, builds_the_code: bool) -> Vec<core.record.Disturbance> needs { host.system.System, std.sys.Clock, std.sys.Process } fails { core.Problem } {
-    let watch = Watch.begin(game, builds_the_code)
+pub fn beside_now(game: str, builds_the_code: bool, counted: Counted) -> Vec<core.record.Disturbance> needs { host.system.System, std.sys.Clock, std.sys.Process } fails { core.Problem } {
+    let watch = Watch.begin(game, builds_the_code, counted)
     let looked = try watch.look([std.sys.Process.pid().to_u64()])
     let seen = watch.end()
     looked?
-    seen
+    seen.disturbed
 }
 
-pub fn Watch.end(move w: Watch) -> Vec<core.record.Disturbance> { let Watch { game: _, builds_the_code: _, from_ns: _, next_ns: _, seen } = move w; seen }
+pub fn Watch.end(move w: Watch) -> Seen { let Watch { game: _, builds_the_code: _, counted: _, from_ns: _, next_ns: _, seen } = move w; seen }

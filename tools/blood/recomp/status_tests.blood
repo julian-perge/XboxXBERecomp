@@ -3,6 +3,7 @@ namespace recomp.status
 const ON_WINDOWS: str = "steps.changes.outputs.docs_only != 'true' && runner.os == 'Windows'"
 const NOT_ON_WINDOWS: str = "steps.changes.outputs.docs_only != 'true' && runner.os != 'Windows'"
 const WITH_CODE: str = "steps.changes.outputs.docs_only != 'true'"
+const CHECK_BUILD: str = r"check-build: ${{ matrix.game == 'templates/game' }}"
 const DOCS_OF_A_GAME: str = "inputs.changes-in == '.' && runner.os == 'Linux'"
 const FAULTS: str = r"blood --frozen run --dev recomp.main -- mutations --part ${{ matrix.part }}/${{ strategy.job-total }}"
 const TESTS: str = r"blood --frozen run recomp.main -- test --part ${{ matrix.part }}/${{ strategy.job-total }}"
@@ -21,6 +22,10 @@ const TOOLS_END: str = r#"
       git fetch --quiet --no-recurse-submodules --depth=2147483647 origin "+refs/heads/*:refs/remotes/origin/*"
       blood --frozen run recomp.main -- rules
     fi
+    "#
+const RULES: str = r#"
+    git fetch --quiet --no-recurse-submodules --depth=2147483647 origin "+refs/heads/*:refs/remotes/origin/*"
+    blood --frozen run recomp.main -- rules
     "#
 const EXIT_CODES: str = r#"
     name=$(sed -n 's/^GAME_EXE="\(.*\)"$/\1/p' build.sh)
@@ -61,7 +66,7 @@ priv fn system_yml() -> Vec<core.workflow.Job> {
         if own.name == "blood-build" { compare.push(compilers.clone()) }
         if own.name != "tests" && own.name != "mutations" { compare.push(does(std.text.join(own.words, " "))) }
     }
-    let game = core.workflow.Step { inputs: ["changes-in: sdk"],..does("./sdk/.github/actions/build-game") }
+    let game = core.workflow.Step { inputs: ["changes-in: sdk", CHECK_BUILD], ..does("./sdk/.github/actions/build-game") }
     let jobs: Vec<core.workflow.Job> = [
         core.workflow.Job { id: "game", matrix: ["game: bustinout-recomp urbz-recomp templates/game"], steps: [game] },
         core.workflow.Job { id: "tests", matrix: [TEST_PARTS.trim()], steps: [blood.clone(), compilers.clone(), does(TESTS)] },
@@ -76,10 +81,12 @@ priv fn build_game() -> Vec<core.workflow.Job> {
     [core.workflow.Job { id: "runs", steps: [
         core.workflow.Step { inputs: ["sdk: sdk"], ..only_when("$WITH_CODE || ($DOCS_OF_A_GAME)", "./sdk/.github/actions/blood") },
         only_when(DOCS_OF_A_GAME, "blood --frozen run recomp.main -- docs"),
+        only_when("$DOCS_OF_A_GAME && steps.changes.outputs.docs_only == 'true'", RULES),
         core.workflow.Step { folder: "sdk", ..only_when(WITH_CODE, "blood --frozen run recomp.main -- xbe stand-in ..") },
         only_when(ON_WINDOWS, r"call .\build.bat || call .\build.bat"),
         only_when(NOT_ON_WINDOWS, "bash build.sh || bash build.sh"),
         only_when(WITH_CODE, tools),
+        only_when("$WITH_CODE && inputs.check-build == 'true'", "blood --frozen run recomp.main -- check build"),
         only_when(WITH_CODE, EXIT_CODES),
     ] }]
 }
@@ -187,6 +194,7 @@ test "a workflow that leaves a check out, or passes over its failure, is refused
             ("      - run: blood --frozen run recomp.main -- compare\n", ""),
             ("      - uses: ./sdk/.github/actions/build-game\n", "      - uses: ./sdk/.github/actions/build-game\n        if: matrix.game == 'urbz-recomp'\n"),
             ("          changes-in: sdk\n", "          changes-in: .\n"),
+            ("          $CHECK_BUILD\n", ""),
             ("permissions:\n", "defaults:\n  run:\n    shell: bash {0}\npermissions:\n"),
         ]
         for name in [r"${{ matrix.game }}", r"tests ${{ matrix.part }}", "compare", r"mutations ${{ matrix.part }}"] {

@@ -29,6 +29,27 @@ test "the line of a link counts the line ends of code, of breaks and of tags bef
     assert lines == ["4 x", "6 a", "6 b", "8 c", "10 d", "12 e"]
 }
 
+priv fn codes(content: str) -> Vec<str> { ["${code.line} ${code.text}${if code.is_history { " (history)" } else { "" }}" for code in Doc.parse("a.md", content).codes] }
+
+test "the code of sentences, tables and blocks has its line" {
+    assert codes("# `a`\n\nb `c`\n`d`\n\n| x |\n| --- |\n| `e` |\n\n```sh\nf\ng h\n```\n") == ["1 a", "3 c", "4 d", "8 e", "11 f", "12 g h"]
+}
+
+test "a history mark holds up to the next heading of its level" {
+    let mark = "> **History.** From an old\n> base.\n\n"
+    assert codes("# A\n\n`a`\n\n${mark}`b`\n\n## B\n\n`c`\n") == ["3 a", "8 b (history)", "12 c (history)"]
+    assert codes("# A\n\n## B\n\n$mark### C\n\n`c`\n\n## D\n\n`d`\n") == ["10 c (history)", "14 d"]
+}
+
+test "only a quote marks history, and it ends with its quote" {
+    for no_mark in ["**History.** Old.\n\n", "- **History.** Old.\n\n", "> A quote.\n\n**History.** Old.\n\n"] { assert codes("# A\n\n$no_mark`a`\n").len() == 1 && !codes("# A\n\n$no_mark`a`\n")[0].contains("(history)") }
+    assert codes("# A\n\n- > **History.** Old.\n\n`a`\n")[0].contains("(history)")
+}
+
+test "a block of HTML with code is read without its tags" {
+    assert codes("# A\n\n<pre>\nrun <b>a</b>\n</pre>\n\n<p align=\"center\">no code</p>\n") == ["3 ", "4 run a", "5 "]
+}
+
 test "a function that a macro replaces is found once, and the original is none" {
     let source = "X86_EXTERN_FUNC(__imp__sub_1);\nX86_FUNC(sub_1) {\nX86_FUNC(__imp__sub_1);\n X86_FUNC(sub_2)\nHLE_STDCALL(sub_3, 1)\nHLE_FASTCALL(sub_4, 1)\nHLE_CDECL(sub_5)\nHLE_WRAP(sub_6, 1)\nHLE_WRAP(sub_6, 1)\n"
     assert replaced(source)? == ["sub_1", "sub_3", "sub_4", "sub_5", "sub_6"]

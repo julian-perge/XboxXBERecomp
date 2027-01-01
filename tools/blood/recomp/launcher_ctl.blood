@@ -67,7 +67,7 @@ pub enum Command {
         /// The whole screen
         screen: bool
     }
-    /// Stop the launcher
+    /// Stop the launcher. It believes the program and the start time in rlctl.json, also when somebody wrote them by hand
     Stop {
         @cli.Command(positional: true)
         state: str
@@ -96,12 +96,13 @@ pub struct Start {
 }
 
 @derive(std.Json)
-priv struct Session { port: u64, token: str, pid: u64 }
+priv struct Session { port: u64, token: str, pid: u64, program: str = "", started: str = "" }
 
 const SESSION: str = "rlctl.json"
 const OUTPUT: str = "launcher-output.txt"
 const LOG: str = "log.jsonl"
 const START_LIMIT_S: u64 = 120
+const END_LIMIT_S: u64 = 10
 const NS: u64 = 1000000000
 
 priv fn session(state: str) -> Session needs { std.sys.Fs } fails { core.Problem } {
@@ -197,7 +198,7 @@ priv fn parsed(text: str) -> std.json.Value fails { core.Problem } {
     core.json.parse(text) catch { std.json.Bad { at, .. } => fail core.Problem { why: "the arguments are no JSON at byte $at: $text" } }
 }
 
-pub fn run(command: Command) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { core.Problem } {
+pub fn run(command: Command) needs { host.windows.Api, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { core.Problem } {
     let state = match command {
         .Start(options) => return start(options)?,
         .Call { state, .. } | .Snap { state, .. } | .Click { state, .. } | .Pick { state, .. } | .Wait { state, .. } | .Press { state, .. } | .Shot { state, .. } | .Stop { state } => state.clone(),
@@ -226,8 +227,34 @@ pub fn run(command: Command) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std
             host.files.write(file, png)?
             recomp.say(file)?
         }
-        .Stop { .. } => { host.signal.ask_a_group_to_end(there.pid)?; recomp.say("stopped")? }
+        .Stop { .. } => recomp.say(stop(there, std.path.join(state, SESSION))?)?,
     }
+}
+
+priv fn stop(there: Session, file: str) -> str needs { host.windows.Api, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let launcher = host.identity.Identity { pid: there.pid, program: there.program.clone(), started: there.started.clone() }
+    match launcher.now()? {
+        .Gone => "nothing to stop: the launcher with the pid ${there.pid} has ended already",
+        .Another(other) => {
+            let noted = if there.started.is_empty() { "$file does not say which program it was" } else { "$file names ${there.program}, started ${there.started}" }
+            fail core.Problem { why: "the pid ${there.pid} is ${other.program} now, started ${other.started}, and $noted. Nothing was stopped" }
+        }
+        .Same => end(launcher)?,
+    }
+}
+
+priv fn end(launcher: host.identity.Identity) -> str needs { host.windows.Api, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let pid = launcher.pid
+    if !host.signal.tells_a_group_to_end(pid)? {
+        if launcher.now()? is .Same { fail core.Problem { why: "the launcher with the pid $pid still runs, because the system gave it no signal to end" } }
+        return "nothing to stop: the launcher with the pid $pid ended before it got a signal"
+    }
+    let start = std.sys.Clock.now()
+    while launcher.now()? is .Same {
+        if std.sys.Clock.now() - start > END_LIMIT_S * NS { fail core.Problem { why: "the launcher with the pid $pid still runs $END_LIMIT_S s after it was asked to end" } }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    "stopped"
 }
 
 priv fn joined(first: str, others: Vec<str>) -> Vec<str> {
@@ -289,7 +316,12 @@ priv fn ready(mut launcher: host.test_control.Launcher, first_run: bool) -> Opti
     if first_run || !core.json.is_empty(drawn) { .Some(status) } else { .None }
 }
 
-priv fn start(options: Start) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { core.Problem } {
+priv fn note(state: str, session: Session) needs { host.windows.Api, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let (program, started) = match host.identity.of(session.pid)? { .Some(launcher) => (launcher.program.clone(), launcher.started.clone()), .None => ("", "") }
+    host.files.write(std.path.join(state, SESSION), std.json.encode(Session { program, started, ..session.clone() }))?
+}
+
+priv fn start(options: Start) needs { host.windows.Api, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { core.Problem } {
     refuse_a_home_on(std.os.target(), options.home)?
     host.files.make_folder(options.state)?
     let port = free_port()?
@@ -297,13 +329,15 @@ priv fn start(options: Start) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, st
     let env = variables(options, port, token)?
     let output = std.path.join(options.state, OUTPUT)
     let child = host.program.in_background(host.program.Call { words: [options.program.clone()], env }, output)?
-    let pid = child.pid().to_u64()
+    let session = Session { port, token: token.clone(), pid: child.pid().to_u64() }
     let launched = try {
-        host.files.write(std.path.join(options.state, SESSION), std.json.encode(Session { port, token: token.clone(), pid }))?
+        note(options.state, session)?
         host.files.remove_file(std.path.join(options.state, LOG))?
         until_ready(mut child, port, token, options, output)?
     }
+    let noted_after_a_script_became_the_launcher = try note(options.state, session)
     host.program.leave(move child)
+    noted_after_a_script_became_the_launcher?
     match launched {
         .Ok(status) => { log(options.state, Event { did: "start", what: options.program.clone(), result: "ready" })?; recomp.say(core.json.spaced(status))? }
         .Err(problem) => fail core.Problem { why: problem.why.clone() },

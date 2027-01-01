@@ -64,6 +64,22 @@ test "a script that only the whole branch adds is found, because a merge commit 
     assert scripts(branch).wrong == ["the branch adds tests/odd/run.py: write a new tool or test in Blood, in tools/blood"]
 }
 
+test "a script that is not on the kept list is found in every folder, and so is a kept one that is gone" {
+    let sdk: Vec<str> = [".github/docs_only.sh", "build.sh", "build.bat", "templates/game/build.sh", "templates/game/build.bat", "README.md"]
+    assert kept(sdk, ["build.sh"], .Sdk) == Found { wrong: [], count: 5 }
+    assert kept(sdk, ["README.md"], .Sdk).wrong == ["README.md is a script, and only ${std.text.join(SCRIPTS_THAT_STAY_IN_THE_SDK, ", ")} stay: write it in Blood, in tools/blood"]
+    assert starts_as_a_script(b"#!/bin/sh\n") && !starts_as_a_script(b"# a title") && !starts_as_a_script(b"")
+    for path in ["run.ps1", "docs/a.PY", ".github/other.sh", "tools/deep/er/b.bat"] {
+        let more = sdk.clone()
+        more.push(path.clone())
+        let found = kept(more, [], .Sdk)
+        assert found.wrong.len() == 1 && found.wrong[0].starts_with("$path is a script, and only .github/docs_only.sh, ")
+    }
+    assert kept(sdk, [], .Game).wrong.len() == 3
+    assert kept(["build.sh"], [], .Game).wrong == ["build.bat is not there, and it is one of the scripts that stay"]
+    assert kept(["build.sh", "build.bat", "tools/check_windows.sh"], [], .Game).wrong == ["tools/check_windows.sh is a script, and only build.sh, build.bat stay: write it in Blood, in tools/blood"]
+}
+
 test "a caller of the build scripts differs from the template only in its values" {
     let own = "#!/usr/bin/env bash\nGAME_EXE=\"Urbz\"\nCONFIG_RULE=\"keep\"\nexec sdk/build.sh\n"
     let shell = Caller { name: "build.sh", of_the_game: own.clone(), of_the_template: "#!/usr/bin/env bash\nGAME_EXE=\"Game\"\nCONFIG_RULE=\"symbols\"\nexec sdk/build.sh\n" }

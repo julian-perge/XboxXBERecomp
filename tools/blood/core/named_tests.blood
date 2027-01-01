@@ -1,0 +1,56 @@
+namespace core.named
+
+priv fn commands(code: str) -> Vec<str> fails { core.Problem } { [std.text.join(words, ",") for words in Reader.new()?.commands(code)] }
+
+test "a command is read from a block and from a sentence, without what the shell does with it" {
+    assert commands("blood --frozen run recomp.main -- check build")? == ["check,build"]
+    assert commands("  blood run recomp.main -- xbe to-pe config/game.toml game.exe  # for Ghidra")? == ["xbe,to-pe,config/game.toml,game.exe"]
+    assert commands("cd sdk && blood run recomp.main -- xbe stand-in .. && ls")? == ["xbe,stand-in,.."]
+    assert commands("recomp test [NAME...] [--part K/N]")? == ["test,NAME,--part,K/N"]
+    assert commands("recomp check exit-codes <program> <folder with its XBE>")? == ["check,exit-codes,<program>,<folder with its XBE>"]
+    assert commands("recomp disc info \"<your image>.iso\"")? == ["disc,info,\"<your image>.iso\""]
+    for other in ["blood --frozen build recomp.main -o out/recomp", "the recomp check"] { assert commands(other)?.is_empty() }
+}
+
+test "each command of a line is read, and one of the built program too" {
+    assert commands("blood run recomp.main -- pins && blood run recomp.main -- docs; recomp rules")? == ["pins", "docs", "rules"]
+    assert commands("out/recomp disc info a.iso | head")? == ["disc,info,a.iso"]
+    assert commands("./out/recomp pins >pins.txt")? == ["pins"]
+}
+
+test "a switch counts by its start, and once" {
+    let r = Reader.new()?
+    assert r.switches("XBE_MUTE=1 XBE_MUTE=1 GAME_STEP=a PATH_TO_IT=b MY_XBE_MUTE=1", ["XBE_", "GAME_"]) == ["XBE_MUTE", "GAME_STEP"]
+    assert r.switches_of_the_game("var(\"$${game.env_prefix}BIN\")", "GAME_") == ["GAME_BIN"]
+}
+
+priv fn paths(code: str) -> Vec<str> fails { core.Problem } { ["${path.commit}${path.text}${if path.is_whole { "" } else { " .." }}" for path in Reader.new()?.paths(code)] }
+
+test "a path is read without its line, and only up to the part that stands for something else" {
+    assert paths("tools/a.blood:12")? == ["tools/a.blood"]
+    assert paths("tools/a.blood:12-14")? == ["tools/a.blood"]
+    assert paths("tools/a.py:main")? == ["tools/a.py"]
+    assert paths("./build.sh linux-debug")? == ["build.sh", "linux-debug"]
+    assert paths(r"tools\release\a.txt")? == ["tools/release/a.txt"]
+    assert paths("tools/release/<system>-files.txt docs/*.md")? == ["tools/release ..", "docs .."]
+    assert paths("tests/compare/")? == ["tests/compare"]
+    for other in ["https://a.test/tools/b", "~/tools/b", "/tools/b", "<game>/tools/b", "../tools/b", "$$HOME/tools/b", "--part"] { assert paths(other)?.is_empty() }
+}
+
+test "a file of an older commit keeps its commit" {
+    let found = Reader.new()?.paths("64442d3:tools/gone/run.py --all")
+    assert found[0] == Path { text: "tools/gone/run.py", is_whole: true, commit: "64442d3" }
+    assert Reader.new()?.paths("harness:tools/a.py")[0].commit == ""
+}
+
+test "a path below a folder of the repository or of its SDK must be there" {
+    let places: Vec<Place> = [
+        Place { folder: "", tree: Tree.of(["tools/game/values.blood", "README.md"]) },
+        Place { folder: "sdk", tree: Tree.of(["runtime/a.cpp", "tools/blood/core/b.blood"]) },
+    ]
+    for there in ["tools/game", "tools/game/values.blood", "sdk/runtime/a.cpp", "runtime/a.cpp", "tools/blood", "b.blood", "core/b.blood"] { assert !is_missing(whole(there), places) }
+    for gone in ["tools/gone.py", "tools/game/gone.txt", "sdk/harness", "sdk/runtime/gone.cpp", "gone.sh", "runtme/a.cpp", "harness/config.toml"] { assert is_missing(whole(gone), places) }
+    for of_something_else in ["linux-debug", "windows.h", "out/check/a.sh", "assets/default.xbe", "a/b", ".sh"] { assert !is_missing(whole(of_something_else), places) }
+}
+
+priv fn whole(text: str) -> Path { Path { text: text.clone(), is_whole: true } }

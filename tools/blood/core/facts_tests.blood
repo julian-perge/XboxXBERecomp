@@ -119,6 +119,19 @@ test "the hashes come from the XBE itself" {
     assert hashes(values.Xbe { sha1: SHA1, also_accepted: [values.PatchedXbe { byte_at: 3, ..patched }] }, b"abc").wrong == ["the XBE has no byte 3"]
 }
 
+test "the stand-in of a changed config is another one, and so is an XBE of a game" {
+    let made = core.xbe_write.build(core.xbe_write.Image { section: .None }, [(0xF00, b"STAND-IN XBE, NOT THE GAME")])
+    let changed = core.xbe_write.build(core.xbe_write.Image { section: .None, title_id: 1 }, [(0xF00, b"STAND-IN XBE, NOT THE GAME")])
+    let real = core.xbe_write.build(core.xbe_write.Image { section: .None }, [])
+    let xbe = values.Xbe { sha1: std.enc.hex_str(std.crypto.sha1(made)), also_accepted: [], is_stand_in: true }
+    assert stand_in(xbe, made, .None) == core.rules.Found { wrong: [], count: 1 }
+    assert stand_in(xbe, made, .Some(made.clone())) == core.rules.Found { wrong: [], count: 2 }
+    assert stand_in(xbe, changed, .None).wrong.len() == 1
+    assert stand_in(xbe, made, .Some(changed.clone())).wrong.len() == 1
+    let of_a_game = stand_in(xbe, made, .Some(real.clone())).wrong
+    assert of_a_game == ["the XBE in assets is no stand-in: write its SHA-1 ${std.enc.hex_str(std.crypto.sha1(real))} into tools/game, and take out is_stand_in"]
+}
+
 test "a quote with an empty part fails" {
     let limit = values.Limit { value: 1.0, direction: .AtMost, accepted: .Quote { who: "Julian", date: "2026-12-29", place: "a", text: "b" }, limits: "walks" }
     assert quotes([limit.clone(), values.Limit { accepted: .NotAccepted, ..limit.clone() }]) == core.rules.Found { wrong: [], count: 2 }

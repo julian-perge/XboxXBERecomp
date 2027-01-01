@@ -89,6 +89,21 @@ test "an act that waits needs the row with its time" {
     assert (try deadline(scene(), .Picture("panel"))) is .Err(problem) && problem.why == "no row of the mode scene limits the time of the picture `panel`"
 }
 
+test "an act that needs a new picture while the captures are paused is a fault on each system, also with a named renderer" {
+    let check = scene()
+    if check.visit is .Some(visit) {
+        let acts: Vec<values.Act> = [.PauseCaptures(true)]
+        acts.append_cloned(visit.acts)
+        check.visit = .Some(values.Visit { acts, ..visit.clone() })
+    }
+    let why = "the start first: `WaitForDraws` of `room` needs a new picture, and the captures are paused since `PauseCaptures(true)`: `PauseCaptures(false)` is missing between them"
+    assert faults_of(check) == ["Linux scene: $why"]
+    let (.Some(visit), .Some(good)) = (check.visit.clone(), scene().visit) else { assert false; return }
+    let named = values.Check { visit: .Some(good.clone()), named: .Some(values.Named { rows: check.rows.clone(), visit: visit.clone() }), ..scene() }
+    let on_each = values.Game { checks: values.PerSystem { macos: [check.clone()], windows: [named.clone()], linux: [] }, ..game_with([], LIMITS) }
+    assert faults(on_each) == ["macOS scene: $why", "Windows scene --renderer: $why"]
+}
+
 test "the row of the bridge and the start wait for the same time" {
     let bridge: fn(f64) -> values.Game = { seconds => values.Game { run: .Some(core.judge.run()), ..game_with([with_row(row("scene.bridge", .BridgeAnswers(values.Limit { value: seconds, ..TIME })))], [FRAMES, DRAWS, LIT, COLOURS, RATE, TIME, values.Limit { value: seconds, ..TIME }]) } }
     assert faults(bridge(1.0)) == [] && faults(bridge(2.0)) == ["Linux scene: scene.bridge allows 2 s, and a start waits 1 s"]

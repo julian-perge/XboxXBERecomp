@@ -1,0 +1,85 @@
+namespace core.movies
+
+pub const SCALE: u64 = 6
+pub const SCALE_OF_THE_NET: u64 = 4
+const PIXELS: str = "yuv420p"
+const PROFILE: str = "High"
+
+@derive(Copy, Eq, Show)
+pub struct Rate { pub over: u64, pub under: u64 }
+
+pub fn Rate.parse(text: str) -> Rate fails { core.Problem } {
+    let numbers = [std.num.parse_u64(word) catch { std.Malformed { .. } | std.Overflow { .. } => 0 } for word in text.split("/")]
+    if numbers.len() == 1 { numbers.push(1) }
+    if numbers.len() != 2 || numbers[0] == 0 || numbers[1] == 0 { fail core.Problem { why: "`$text` is no frame rate" } }
+    let (a, b) = (numbers[0], numbers[1])
+    while b != 0 { let rest = a % b; a = b; b = rest }
+    Rate { over: numbers[0] / a, under: numbers[1] / a }
+}
+
+pub fn Rate.text(r: Rate) -> str { if r.under == 1 { "${r.over}" } else { "${r.over}/${r.under}" } }
+
+@derive(Eq, Show)
+pub struct Movie { pub name: str, pub width: u64, pub height: u64, pub frames: u64, pub rate: Rate }
+
+pub fn Movie.wide(m: Movie) -> u64 { m.width * SCALE }
+
+pub fn Movie.high(m: Movie) -> u64 { m.height * SCALE }
+
+priv fn stream(answer: str, file: str) -> std.json.Value fails { core.Problem } {
+    let read = core.json.parse(answer) catch { std.json.Bad { at, .. } => fail core.Problem { why: "ffprobe gives no JSON for $file at byte $at" } }
+    let streams = core.json.items(core.json.field(read, "streams"))
+    if streams.is_empty() { fail core.Problem { why: "no video stream in $file" } }
+    streams[0].clone()
+}
+
+priv fn number(stream: std.json.Value, name: str, file: str) -> u64 fails { core.Problem } {
+    let value = core.json.field(stream, name)
+    if value.as_u64() is .Some(number) { return number }
+    std.num.parse_u64(value.as_str() ?? "") catch { std.Malformed { .. } | std.Overflow { .. } => fail core.Problem { why: "ffprobe says no $name of $file" } }
+}
+
+priv fn word(stream: std.json.Value, name: str) -> str { core.json.field(stream, name).as_str() ?? "nothing" }
+
+pub fn count_in(answer: str, name: str, file: str) -> u64 fails { core.Problem } { number(stream(answer, file)?, name, file)? }
+
+pub fn source(name: str, answer: str, frames: u64) -> Movie fails { core.Problem } {
+    let file = "$name.xmv"
+    let stream = stream(answer, file)?
+    Movie { name: name.clone(), width: number(stream, "width", file)?, height: number(stream, "height", file)?, frames, rate: Rate.parse(word(stream, "r_frame_rate"))? }
+}
+
+@derive(Eq, Show)
+pub struct Made { pub width: u64, pub height: u64, pub profile: str, pub pixels: str, pub rate: str, pub frames: u64, pub has_sound: bool }
+
+pub fn made(answer: str, file: str, frames: u64, has_sound: bool) -> Made fails { core.Problem } {
+    let stream = stream(answer, file)?
+    Made { width: number(stream, "width", file)?, height: number(stream, "height", file)?, profile: word(stream, "profile"), pixels: word(stream, "pix_fmt"), rate: word(stream, "r_frame_rate"), frames, has_sound }
+}
+
+pub fn Movie.judge(m: Movie, made: Made) -> core.Verdict {
+    let wrong: Vec<str> = []
+    if made.width != m.wide() || made.height != m.high() { wrong.push("size ${made.width}x${made.height} != ${m.wide()}x${m.high()}") }
+    if made.frames != m.frames { wrong.push("frames ${made.frames} != ${m.frames}") }
+    if made.has_sound { wrong.push("has an audio stream") }
+    if made.pixels != PIXELS { wrong.push("pix_fmt ${made.pixels}") }
+    if made.profile != PROFILE { wrong.push("profile ${made.profile}") }
+    if (try Rate.parse(made.rate)) != .Ok(m.rate) { wrong.push("fps ${made.rate} != ${m.rate.text()}") }
+    if !wrong.is_empty() { return .Fail(std.text.join(wrong, "; ")) }
+    core.Verdict.passed(made.frames).saw("${made.width}x${made.height} ${made.frames}f ${made.rate} no audio")
+}
+
+priv fn cells(cells: [(str, u64, bool)]) -> str {
+    let out = ""
+    let blank = std.text.Char(' ')
+    for (text, width, is_number) in cells { if is_number { std.text.push_pad_start(mut out, text, width, blank) } else { std.text.push_pad_end(mut out, text, width, blank) } }
+    out
+}
+
+pub fn head() -> str { cells([("source", 25, false), ("src size", 10, true), ("target", 13, true), ("frames", 8, true), ("fps", 11, true)]) }
+
+pub fn Movie.line(m: Movie) -> str {
+    let (from, to) = (cells([("${m.height}", 7, false)]), cells([("${m.high()}", 8, false)]))
+    let end = cells([("${m.frames}", 7, true), (m.rate.text(), 11, true)])
+    "${cells([(m.name.clone(), 25, false)])}${m.width}x$from${m.wide()}x$to$end"
+}

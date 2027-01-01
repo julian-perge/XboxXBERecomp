@@ -1,0 +1,83 @@
+namespace core.captures
+
+@derive(Eq, Show, Copy)
+priv enum Use {
+    Pause
+    PauseWithAnOption
+    GoOn
+    NeedANewOne
+}
+
+pub fn waits_for_nothing(visit: values.Visit) -> Vec<str> {
+    let out: Vec<str> = []
+    let paused_by: Option<str> = .None
+    for act in visit.acts {
+        for one in uses(act) {
+            match one {
+                .Pause | .PauseWithAnOption => paused_by = .Some(name_of(act)),
+                .GoOn => paused_by = .None,
+                .NeedANewOne => if paused_by is .Some(before) { out.push("the start ${visit.start}: ${name_of(act)} needs a new picture, and the captures are paused since $before: `PauseCaptures(false)` is missing between them") },
+            }
+        }
+    }
+    out
+}
+
+priv fn uses(act: values.Act) -> Vec<Use> {
+    match act {
+        .PauseCaptures(paused) => [if paused { .Pause } else { .GoOn }],
+        .Capture(_) | .MeasureSeconds { .. } | .Turns(_) => [.Pause],
+        .UncappedTurns(_) => [.PauseWithAnOption],
+        .WaitForDraws { .. } | .WaitForBox { .. } | .PanelPicture(_) | .DisplayRows(_) | .NewestCapture(_) | .OpenPauseMenu { .. } => [.NeedANewOne],
+        .Pad(one) => of_the_pad(one),
+        .Walk(walk) => of_a_walk(walk),
+        .Measure(speed) => if speed.trip is .Some(trip) { of_walks([trip.walk.clone(), trip.destination.clone()]) } else { [] },
+        .Frame(_) | .AskState { .. } | .Cursor | .Quit | .WaitForLine(_) | .Stay(_) | .MustHold(_) | .KeepPicture { .. } | .Build(_) | .KeepOnTop(_) | .MoveToHdrDisplay
+        | .HdrRows(_) | .LookAtIcons | .KeepSettings(_) | .TurnUncapped => [],
+    }
+}
+
+priv fn of_the_pad(act: values.PadAct) -> Vec<Use> {
+    match act {
+        .PressUntilDraws { .. } => [.NeedANewOne],
+        .States(_) | .Press { .. } | .PressUntil { .. } => [],
+    }
+}
+
+priv fn of_walks(walks: Vec<values.Walk>) -> Vec<Use> {
+    for walk in walks { if !of_a_walk(walk).is_empty() { return [.NeedANewOne] } }
+    []
+}
+
+priv fn of_a_walk(walk: values.Walk) -> Vec<Use> {
+    for step in walk.steps { if looks_at_pictures(step) { return [.NeedANewOne] } }
+    []
+}
+
+priv fn looks_at_pictures(step: values.Step) -> bool {
+    match step {
+        .Choose(_) | .LeavePage(_) | .Answer { .. } | .StandStill { .. } => true,
+        .Mark(_) | .Press { .. } | .Wait { .. } | .Tap { .. } | .Delay(_) | .HoldNoButton(_) | .CloseMessages { .. } | .TapUntil { .. } => false,
+    }
+}
+
+priv fn name_of(act: values.Act) -> str {
+    match act {
+        .PauseCaptures(paused) => "`PauseCaptures($paused)`",
+        .Capture(picture) => "`Capture` of `$picture`",
+        .MeasureSeconds { picture, .. } => "`MeasureSeconds` with `$picture`",
+        .Turns(_) => "`Turns`",
+        .UncappedTurns(_) => "`UncappedTurns`",
+        .WaitForDraws { picture, .. } => "`WaitForDraws` of `$picture`",
+        .WaitForBox { picture, .. } => "`WaitForBox` of `$picture`",
+        .PanelPicture(picture) => "`PanelPicture` of `$picture`",
+        .DisplayRows(_) => "`DisplayRows`",
+        .NewestCapture(picture) => "`NewestCapture` of `$picture`",
+        .OpenPauseMenu { first, .. } => "`OpenPauseMenu` with `$first`",
+        .Pad(.PressUntilDraws { picture, .. }) => "`PressUntilDraws` of `$picture`",
+        .Walk(walk) => "`Walk` ${walk.name}",
+        .Measure(_) => "`Measure`",
+        .Frame(_) | .AskState { .. } | .Cursor | .Quit | .WaitForLine(_) | .Stay(_) | .MustHold(_) | .KeepPicture { .. } | .Build(_) | .KeepOnTop(_) | .MoveToHdrDisplay
+        | .HdrRows(_) | .LookAtIcons | .KeepSettings(_) | .TurnUncapped | .Pad(_) => "an act without a capture",
+    }
+}

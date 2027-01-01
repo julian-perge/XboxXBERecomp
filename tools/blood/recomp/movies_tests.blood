@@ -1,0 +1,44 @@
+namespace recomp.movies
+
+const ENCODES: str = "cat > \"$$last\""
+const ENCODES_ALL_BUT_THE_LAST: str = "sed '$$d' > \"$$last\""
+const ENLARGES: str = "cp \"$$2\"/*.png \"$$4\""
+const LOSES_THE_LAST: str = "cp \"$$2\"/*.png \"$$4\"\nrm -f \"$$4/00000002.png\""
+const PROBES: str = "case \"$$*\" in\n    *\"-select_streams a\"*) ;;\n    *) printf '{\"streams\": [{\"width\": 12, \"height\": 12, \"profile\": \"High\", \"pix_fmt\": \"yuv420p\", \"r_frame_rate\": \"30/1\", \"nb_read_packets\": \"%d\"}]}' \"$$(wc -l < \"$$last\")\" ;;\nesac"
+
+priv fn ffmpeg(encodes: str) -> str { "case \"$$*\" in\n    *image2pipe*) $encodes ;;\n    *) for i in 0 1 2; do echo \"picture $$i\" > \"$${last%/*}/0000000$$i.png\"; done ;;\nesac" }
+
+@derive(Eq, Show)
+priv struct Left { why: str, films: Vec<str>, work: Vec<str>, text: str }
+
+priv fn upscaled(net: str, encodes: str) -> Left needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { core.Problem, std.sys.IoError } {
+    let folder = std.r#test.TempDir.with_prefix("films")?
+    let root = folder.path().clone()
+    let left = try {
+        for (name, script) in [("ffmpeg", ffmpeg(encodes)), ("ffprobe", PROBES), ("realesrgan/realesrgan-ncnn-vulkan", net.clone())] {
+            host.files.write("$root/tools/bin/$name", "#!/bin/sh\nfor last; do :; done\n$script\n")?
+            host.files.set_mode("$root/tools/bin/$name", 0o755)?
+        }
+        let place = host.movies.Place.of(root)
+        let film = core.movies.Movie { name: "intro", width: 2, height: 2, frames: 3, rate: core.movies.Rate { over: 30, under: 1 } }
+        let done = provide { std.sys.Stdio.Capture } { try place.upscale(film, 2) }
+        let films = host.files.names(place.out())?
+        Left { why: if done is .Err(problem) { problem.why.replace(root, "") } else { "" }, films: films.clone(), work: host.files.names(place.work())?, text: if films.is_empty() { "" } else { host.files.read_text(place.made(film))? } }
+    }
+    folder.close()?
+    left?
+}
+
+priv fn nothing_left(why: str) -> Left { Left { why: why.clone(), films: [], work: [], text: "" } }
+
+priv fn keeps_only_a_whole_film() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { core.Problem, std.sys.IoError } {
+    upscaled(ENLARGES, ENCODES)? == Left { why: "", films: ["intro.mp4"], work: [], text: "picture 0\npicture 1\npicture 2\n" }
+        && upscaled(LOSES_THE_LAST, ENCODES)? == nothing_left("the upscaler made 0 of 1 frames in /out/upscale_tmp/intro/out_00000002")
+        && upscaled(ENLARGES, ENCODES_ALL_BUT_THE_LAST)? == nothing_left("the encoder made a wrong film of intro, so it gets no name: frames 2 != 3")
+}
+
+@target(os: "macos")
+test "on macOS, the pictures of a film reach the encoder in their order, and a film that lacks one gets no name" { provide { std.sys.Host, std.tasks.PoolTasks } { assert keeps_only_a_whole_film()? } }
+
+@target(os: "linux")
+test "on Linux, the pictures of a film reach the encoder in their order, and a film that lacks one gets no name" { provide { std.sys.Host, std.tasks.PoolTasks } { assert keeps_only_a_whole_film()? } }

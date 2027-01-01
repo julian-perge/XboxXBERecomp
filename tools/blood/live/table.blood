@@ -25,13 +25,12 @@ pub fn Test.seconds_of(t: Test, case: Option<str>) -> u64 {
 pub enum How {
     Host { host: live.cxx.Host }
     Blood { own: Own }
-    Script
 }
 
 @derive(Copy)
 pub enum Own {
     Bridge, BuildAgain, BuildAgainBat, BuildBat, BuildSh, BuiltProgram, CheckAll, ConfigChain, DriverEnds, ExitCodes, GameCodeStamp, Holds, Launcher, Log, MacApp, MacPackage, MacPacked, MacStart, MacVisit, Release, Round, Run, Settings, Setup, ShaderOracle, Sound, Speed, Stage, StageNames, StageRealFolders,
-    StandIn, StandInXbe, StaticLibraries, TitleImage, Turn, Visit, Walk, Window, WindowsPaths, WindowsStart, WindowsVisit, X86Oracle, XbeSymbols,
+    StandIn, StandInXbe, StaticLibraries, Template, TitleImage, Turn, Visit, Walk, Window, WindowsPaths, WindowsStart, WindowsVisit, X86Oracle, XbeSymbols,
 }
 
 pub enum Turn {
@@ -79,7 +78,7 @@ pub fn table() -> Vec<Test> {
         Test { name: "mac_package", how: .Blood(.MacPackage), only_on: .Some(.MacOs) },
         Test { name: "mac_packed", how: .Blood(.MacPacked), only_on: .Some(.MacOs) },
         Test { name: "mac_start", how: .Blood(.MacStart), only_on: .Some(.MacOs), turn: .Alone("a made-up game must end within a second after it is asked to") },
-        Test { name: "mac_visit", how: .Blood(.MacVisit), only_on: .Some(.MacOs), turn: .Alone("a made-up game must take each panel command and end within seconds, and a compiler beside it is a disturbance") },
+        Test { name: "mac_visit", how: .Blood(.MacVisit), only_on: .Some(.MacOs), turn: .Alone("a made-up game must take each panel command and end within seconds") },
         Test {
             name: "memory",
             how: .Host(live.cxx.Host { build: .Clang(["tests/memory/host.cpp", "runtime/kernel/memory.cpp"]), address_sanitizer: true }),
@@ -92,22 +91,22 @@ pub fn table() -> Vec<Test> {
         Test { name: "shader_oracle", how: .Blood(.ShaderOracle), only_on: .Some(.Windows), seconds: 10 },
         Test { name: "sound", how: .Blood(.Sound) },
         Test { name: "holds", how: .Blood(.Holds), only_on: .Some(.Windows), seconds: 30, turn: .Alone("the made-up game must see each press and each release in time") },
-        Test { name: "speed", how: .Blood(.Speed), only_on: .Some(.Linux), seconds: 136, seconds_of_long_cases: [("a speed with two limits", 33), ("beside a compiler", 36)], turn: .Alone("a made-up game must keep its rate within 1%, and a compiler beside it is a disturbance") },
-        Test { name: "check_all", how: .Blood(.CheckAll), only_on: .Some(.Linux), seconds: 145, seconds_of_long_cases: [("a round with two limits", 35), ("a round after three walks", 92)], turn: .Alone("a made-up game must keep its rate within 1%, and a compiler beside it is a disturbance") },
+        Test { name: "speed", how: .Blood(.Speed), only_on: .Some(.Linux), seconds: 136, seconds_of_long_cases: [("a speed with two limits", 33), ("beside a compiler", 36)], turn: .Alone("a made-up game must keep its rate within 1%") },
+        Test { name: "check_all", how: .Blood(.CheckAll), only_on: .Some(.Linux), seconds: 145, seconds_of_long_cases: [("a round with two limits", 35), ("a round after three walks", 92)], turn: .Alone("a made-up game must keep its rate within 1%") },
         Test { name: "stage", how: .Blood(.Stage) },
         Test { name: "stage_names", how: .Blood(.StageNames), disk: .WithoutCase },
         Test { name: "stage_real_folders", how: .Blood(.StageRealFolders), only_on: .Some(.Windows) },
         Test { name: "stand_in", how: .Blood(.StandIn), only_on: .Some(.MacOs), seconds: 65 },
         Test { name: "stand_in_xbe", how: .Blood(.StandInXbe), turn: .After("x86_oracle") },
         Test { name: "static_libraries", how: .Blood(.StaticLibraries) },
+        Test { name: "template", how: .Blood(.Template) },
         Test { name: "texcoords", how: .Host(live.cxx.Host { build: .Clang(["tests/texcoords/host.cpp"]) }) },
         Test { name: "title_image", how: .Blood(.TitleImage) },
         Test { name: "turn", how: .Blood(.Turn) },
-        Test { name: "visit", how: .Blood(.Visit), only_on: .Some(.Linux), seconds: 193, seconds_of_long_cases: [("the display rows", 12), ("a cold start", 24)], turn: .Alone("a made-up game must take each panel command and end within seconds, and a compiler beside it is a disturbance") },
+        Test { name: "visit", how: .Blood(.Visit), only_on: .Some(.Linux), seconds: 193, seconds_of_long_cases: [("the display rows", 12), ("a cold start", 24)], turn: .Alone("a made-up game must take each panel command and end within seconds") },
         Test { name: "walk", how: .Blood(.Walk), seconds: 10, turn: .Alone("the end of a dead game must be seen within 2 seconds") },
         Test { name: "window", how: .Blood(.Window) },
         Test { name: "windows_paths", how: .Blood(.WindowsPaths), only_on: .Some(.Windows) },
-        Test { name: "windows_round", how: .Script },
         Test { name: "windows_start", how: .Blood(.WindowsStart), only_on: .Some(.Windows), turn: .Alone("a made-up game must end within a second after it is asked to") },
         Test { name: "windows_visit", how: .Blood(.WindowsVisit), only_on: .Some(.Windows), seconds: 45, turn: .Alone("it moves the mouse, and another window above the made-up game would be in its picture") },
         Test { name: "xbe_symbols", how: .Blood(.XbeSymbols) },
@@ -126,7 +125,6 @@ pub fn Test.runs_here(t: Test) -> bool { t.why_not_on(std.os.target()).is_none()
 
 pub fn Test.files(t: Test) -> Vec<str> {
     match t.how {
-        .Script => ["tests/${t.name}/run.py"],
         .Blood(_) => ["tools/blood/live/own/${t.name}.blood"],
         .Host(host) => match host.build {
             .Clang(sources) => sources.clone(),
@@ -137,7 +135,6 @@ pub fn Test.files(t: Test) -> Vec<str> {
 
 pub fn Test.build(t: Test, mut place: live.place.Place, case: Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.tasks.Tasks } fails { core.Problem } {
     match t.how {
-        .Script => {}
         .Host(host) => live.cxx.build(host, t.name, mut place)?,
         .Blood(own) => match own {
             .Bridge => live.bridge_host.build(mut place)?,
@@ -170,6 +167,7 @@ pub fn Test.build(t: Test, mut place: live.place.Place, case: Option<str>) needs
             .StageNames => live.own.stage_names.build(mut place)?,
             .StageRealFolders => live.own.stage_real_folders.build(mut place)?,
             .StandInXbe => live.own.stand_in_xbe.build(mut place)?,
+            .Template => live.own.template.build(place)?,
             .StaticLibraries => {}
             .TitleImage => live.own.title_image.build(mut place)?,
             .Turn => live.own.turn.build(mut place)?,
@@ -189,7 +187,6 @@ pub fn Test.run(t: Test, mut place: live.place.Place, case: Option<str>) -> core
     if t.disk.reason() is .Some(why) && host.files.has_case(place.out)? != (t.disk == .WithCase) { return .NotRun(why) }
     if case.is_some() && !(t.how is .Blood(_)) { return .Fail("only a Blood test has cases") }
     match t.how {
-        .Script => judge(place.start(host.program.Call { words: ["uv", "run", "tests/${t.name}/run.py"], folder: place.sdk.clone() })?),
         .Host(host) => {
             let exit = live.cxx.run(host, mut place)?
             let failures = [line.clone() for line in place.log.lines() if line.starts_with("FAIL")]
@@ -238,6 +235,7 @@ priv fn run_own(own: Own, mut place: live.place.Place, mut c: live.checks.Checks
         .StageRealFolders => live.own.stage_real_folders.run(place, mut c)?,
         .StandInXbe => live.own.stand_in_xbe.run(mut place, mut c)?,
         .StaticLibraries => live.own.static_libraries.run(mut place, mut c)?,
+        .Template => live.own.template.run(place, mut c)?,
         .TitleImage => live.own.title_image.run(mut place, mut c)?,
         .Turn => live.own.turn.run(mut place, mut c)?,
         .Visit => live.own.visit.run(place, mut c)?,

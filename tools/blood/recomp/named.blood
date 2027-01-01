@@ -1,0 +1,112 @@
+namespace recomp.named
+
+const SWITCHES_OF_THE_SDK: Vec<str> = ["XBE_", "RECOMP_", "RECOMPLAUNCHER_"]
+const SOURCES: Vec<str> = [".cpp", ".h", ".mm", ".blood", ".cmake", "CMakeLists.txt", ".sh", ".bat", ".py", ".yml"]
+const NOT_READ: Vec<str> = ["third_party/", "tests/compare/", "tests/mutations/"]
+const NAMES_SWITCHES_THAT_IT_DOES_NOT_READ: Vec<str> = ["tests/", "tools/game/", "tools/blood/stand_ins/", "tools/blood/recomp/cases/"]
+const TEMPLATE: str = "templates/game"
+const NAMED_BY_THE_TOOLS: Vec<str> = [core.docs.DEVIATIONS, core.rules.FIXTURES, "tools/states.toml", "tools/release/linux-files.txt"]
+const COMMANDS_THAT_ARE_NO_MODE: Vec<str> = ["all", "camera", "exit-codes"]
+
+priv fn is_read(path: str) -> bool { ![path.starts_with(folder) || path.contains("/$folder") for folder in NOT_READ].contains(true) }
+
+priv fn is_source(path: str) -> bool {
+    if path.ends_with("_tests.blood") || [path.starts_with(folder) for folder in NAMES_SWITCHES_THAT_IT_DOES_NOT_READ].contains(true) { return false }
+    [path.ends_with(end) for end in SOURCES].contains(true)
+}
+
+priv fn read_switches(reader: core.named.Reader, folder: str, tracked: Vec<str>, starts: Vec<str>, mut out: Set<str>) needs { std.sys.Fs } fails { core.Problem } {
+    for path in tracked {
+        if !is_source(path) || !is_read(path) || !host.files.is_file(std.path.join(folder, path))? { continue }
+        let source = host.files.read_text(std.path.join(folder, path))?
+        for name in reader.switches(source, starts) { out.insert(name.clone()) }
+        if !game.GAME.env_prefix.is_empty() { for name in reader.switches_of_the_game(source, game.GAME.env_prefix) { out.insert(name.clone()) } }
+    }
+}
+
+/// A placeholder in the place of a command stands for each command there. One of them must take the rest of the line.
+priv fn why_each_refuses(words: Vec<str>, placeholder: str) -> Option<str> {
+    let spec = cli.describe<recomp.Command>("recomp")
+    let parent = cli.ROOT_CMD
+    for word in words {
+        if word == placeholder { break }
+        parent = spec.find_child(parent, word) ?? parent
+    }
+    let why: Option<str> = .None
+    for command in spec.cmds {
+        if spec.find_child(parent, command.name).is_none() { continue }
+        why = why_refused([if word == placeholder { command.name.clone() } else { word.clone() } for word in words])
+        if why.is_none() { return .None }
+    }
+    why
+}
+
+priv fn why_refused(words: Vec<str>) -> Option<str> {
+    if words.len() > 1 && core.named.stands_for_others(words[0]) { return why_each_refuses(words, words[0]) }
+    let .Err(cli.Usage { kind, .. }) = try cli.parse_versioned<recomp.Command>("recomp", "", words) else { return .None }
+    match kind {
+        .Error(.UnknownSubcommand { name, .. }) => if core.named.stands_for_others(name) { why_each_refuses(words, name) } else { .Some("recomp has no command `$name` there") },
+        .Error(.UnknownFlag { flag, .. }) => .Some("the command has no option `$flag`"),
+        .Error(.UnexpectedArgument { token, .. }) => if core.named.stands_for_others(token) { why_each_refuses(words, token) } else if core.named.is_a_placeholder(token) { .None } else { .Some("the command takes no `$token`") },
+        _ => .None,
+    }
+}
+
+priv fn modes_of_the_game() -> Vec<str> {
+    let out: Vec<str> = []
+    for system in [values.System.Macos, .Windows, .Linux] {
+        out.append_cloned(game.GAME.modes.on(system))
+        for check in game.GAME.checks.on(system) { out.push(check.mode.name()) }
+    }
+    out
+}
+
+priv fn why_no_mode(words: Vec<str>, modes: Vec<str>) -> Option<str> {
+    if words.len() < 2 || words[0] != "check" || core.named.is_a_placeholder(words[1]) || words[1].starts_with("-") || COMMANDS_THAT_ARE_NO_MODE.contains(words[1]) { return .None }
+    if modes.contains(words[1]) { .None } else { .Some("the game has no mode `${words[1]}`") }
+}
+
+pub fn find(root: str) -> core.rules.Found needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let is_game = host.sdk.has_values(root)?
+    let reader = core.named.Reader.new()?
+    let tracked = host.history.tracked(root)?
+    let starts = SWITCHES_OF_THE_SDK.clone()
+    let known: Set<str> = Set.new()
+    let places: Vec<core.named.Place> = [core.named.Place { folder: "", tree: core.named.Tree.of(tracked) }]
+    if is_game {
+        if !game.GAME.env_prefix.is_empty() { starts.push(game.GAME.env_prefix.clone()) }
+        let sdk = std.path.join(root, "sdk")
+        let of_the_sdk = host.history.tracked(sdk)?
+        read_switches(reader, sdk, of_the_sdk, starts, mut known)?
+        places.push(core.named.Place { folder: "sdk", tree: core.named.Tree.of(of_the_sdk) })
+    } else {
+        places.push(core.named.Place { folder: "sdk", tree: places[0].tree.clone() })
+        let of_a_game = NAMED_BY_THE_TOOLS.clone()
+        for path in tracked { if path.starts_with("$TEMPLATE/") { of_a_game.push(path[TEMPLATE.len() + 1..].clone()) } }
+        places.push(core.named.Place { folder: TEMPLATE, tree: core.named.Tree.of(of_a_game) })
+    }
+    read_switches(reader, root, tracked, starts, mut known)?
+
+    let wrong: Vec<str> = []
+    let count: u64 = 0
+    for path in tracked {
+        if !path.ends_with(".md") || !is_read(path) || !host.files.is_file(std.path.join(root, path))? { continue }
+        let doc = core.docs.Doc.parse(path, host.files.read_text(std.path.join(root, path))?.replace("\r\n", "\n"))
+        for code in doc.codes {
+            if code.is_history { continue }
+            count += 1
+            let whys: Vec<str> = []
+            for words in reader.commands(code.text) {
+                if why_refused(words) is .Some(why) { whys.push("`${code.text.trim()}`: $why") }
+                else if is_game && why_no_mode(words, modes_of_the_game()) is .Some(why) { whys.push("`${code.text.trim()}`: $why") }
+            }
+            for name in reader.switches(code.text, starts) { if !known.contains(name) { whys.push("no source reads the switch $name") } }
+            for named in reader.paths(code.text) {
+                if !named.commit.is_empty() { if !host.history.holds(root, "${named.commit}:${named.text}")? { whys.push("the commit ${named.commit} with ${named.text} is not in the history") } }
+                else if core.named.is_missing(named, places) { whys.push("${named.text} is not there") }
+            }
+            for why in whys { wrong.push("$path:${code.line}: $why") }
+        }
+    }
+    core.rules.Found { wrong, count }
+}

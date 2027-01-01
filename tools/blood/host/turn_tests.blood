@@ -19,6 +19,8 @@ layer Computer(beside: str): host.system.System needs { std.sys.Clock } {
     fn mapped_files(pids: Vec<u64>) -> Vec<Vec<str>> fails { core.Problem } { fail not_here() }
     fn command_lines() -> Vec<str> fails { core.Problem } { fail not_here() }
     fn words_of(pid: u64) -> Vec<str> fails { core.Problem } { if pid == 9 { ["blood", "--db", "../store", "--frozen", "test", "-k", "run"] } else { [] } }
+    fn folder_of(pid: u64) -> Option<str> fails { core.Problem } { fail not_here() }
+    fn real_path(path: str) -> Option<str> { .None }
     fn exit_code(mut child: std.sys.IoChild) -> Option<u64> fails { core.Problem } { fail not_here() }
     fn windows(pid: u64) -> host.system.Windows fails { core.Problem } { fail not_here() }
     fn keep_on_top(window: u64, on: bool) fails { core.Problem } { fail not_here() }
@@ -44,12 +46,12 @@ layer Computer(beside: str): host.system.System needs { std.sys.Clock } {
 priv fn not_here() -> core.Problem { core.Problem { why: "the watch of the turn does not need this" } }
 
 priv fn seen_in_ten_seconds() -> Vec<core.record.Disturbance> needs { host.system.System, std.sys.Clock } fails { core.Problem } {
-    let watch = Watch.begin(THIRD_GAME, false)
+    let watch = Watch.begin(THIRD_GAME, false, .EveryProgram)
     for _ in 0..100 {
         watch.look([OWN_GAME]) catch { e => { let _ = watch.end(); fail e } }
         std.sys.Clock.sleep(std.time.millis(100))
     }
-    watch.end()
+    watch.end().disturbed
 }
 
 test "a compiler that starts and ends inside the measured time is seen, once in each second" {
@@ -87,9 +89,9 @@ test "a second start of the game itself disturbs, and the game that this run sta
     provide { std.sys.Clock.Test } { provide { Computer("/other/Game") } { assert seen_in_ten_seconds()? == [] } }
     provide { std.sys.Clock.Test } {
         provide { Computer("/usr/bin/ninja") } {
-            let watch = Watch.begin("SimsBustinOut", false)
+            let watch = Watch.begin("SimsBustinOut", false, .EveryProgram)
             let looked = try watch.look([OWN_GAME])
-            assert watch.end().is_empty() && looked.is_ok()
+            assert watch.end().disturbed.is_empty() && looked.is_ok()
         }
     }
 }
@@ -129,9 +131,9 @@ layer BloodAboveTheGame: host.system.System needs { host.system.System } {
 }
 
 priv fn seen_below_the_game(builds_the_code: bool) -> Vec<core.record.Disturbance> needs { host.system.System, std.sys.Clock } fails { core.Problem } {
-    let watch = Watch.begin(THIRD_GAME, builds_the_code)
+    let watch = Watch.begin(THIRD_GAME, builds_the_code, .EveryProgram)
     watch.look([OWN_GAME]) catch { e => { let _ = watch.end(); fail e } }
-    watch.end()
+    watch.end().disturbed
 }
 
 test "a compiler below the game disturbs a mode that measures play, and not one that builds the code. The build above the check never does" {
@@ -142,6 +144,122 @@ test "a compiler below the game disturbs a mode that measures play, and not one 
                 let seen = seen_below_the_game(false)?
                 assert seen.len() == 1 && seen[0].programs == ["/usr/bin/clang++, started by Game,"]
             }
+        }
+    }
+}
+
+const FOLDER_OF_THE_TEST: str = "/sdk/out/visit/household"
+const INSIDE_THE_TEST: Counted = .ProgramsInside { folder: FOLDER_OF_THE_TEST }
+
+const A_LINK: str = "/elsewhere/link"
+
+struct Started { program: str, folder: Option<str> = .None, words: Vec<str> = [], link_leads_to: str = FOLDER_OF_THE_TEST }
+
+layer Beside(move one: Started): host.system.System needs { host.system.System } {
+    fn processes() -> Vec<host.system.Process> fails { core.Problem } { [host.system.Process { pid: 1, program: "/sbin/launchd" }, host.system.Process { pid: 9, program: one.program.clone(), parent: 1 }] }
+    fn folder_of(pid: u64) -> Option<str> fails { core.Problem } { one.folder.clone() }
+    fn words_of(pid: u64) -> Vec<str> fails { core.Problem } { one.words.clone() }
+    fn real_path(path: str) -> Option<str> { if path.starts_with("$A_LINK/") { .Some(path.replace(A_LINK, one.link_leads_to)) } else { .None } }
+    ..
+}
+
+priv fn seen_beside(counted: Counted, one: Started) -> Seen needs { host.system.System, std.sys.Clock } fails { core.Problem } {
+    provide { Beside(one.clone()) } {
+        let watch = Watch.begin(THIRD_GAME, false, counted)
+        watch.look([OWN_GAME]) catch { e => { let _ = watch.end(); fail e } }
+        watch.end()
+    }
+}
+
+priv fn counts_in_the_test(one: Started) -> bool needs { host.system.System, std.sys.Clock } fails { core.Problem } {
+    let (of_the_test, of_a_real_game) = (seen_beside(INSIDE_THE_TEST, one)?, seen_beside(.EveryProgram, one)?)
+    assert of_a_real_game.disturbed.len() == 1 && of_a_real_game.not_counted.is_empty()
+    let name = of_a_real_game.disturbed[0].programs.clone()
+    let (counted, others) = ([seen.programs.clone() for seen in of_the_test.disturbed], [seen.programs.clone() for seen in of_the_test.not_counted])
+    assert counted.len() + others.len() == 1 && counted.contains(name) != others.contains(name)
+    !counted.is_empty()
+}
+
+test "a made-up game is disturbed by the programs in the folder of its test, and another one is named as not counted" {
+    provide { std.sys.Clock.Test } {
+        provide { Computer("") } {
+            for program in ["$FOLDER_OF_THE_TEST/ninja", "$FOLDER_OF_THE_TEST/checkout/build/clang++"] { assert counts_in_the_test(Started { program: program.clone() })? }
+            for program in ["/usr/bin/ninja", "/sdk/out/visit/ninja", "/sdk/out/visit/household-2/ninja", "/a/sdk/out/visit/household/ninja", "C:/tools/ninja.exe"] { assert !counts_in_the_test(Started { program: program.clone() })? }
+            let of_windows = seen_beside(.ProgramsInside("D:/sdk/out/visit"), Started { program: "D:/sdk/out/visit/ninja.exe" })?
+            assert of_windows.disturbed.len() == 1 && of_windows.not_counted.is_empty()
+        }
+    }
+}
+
+test "a program without its full path counts for a made-up game only when its folder or its words lie in the folder of the test" {
+    provide { std.sys.Clock.Test } {
+        provide { Computer("") } {
+            for program in ["ninja", "./ninja"] {
+                assert !counts_in_the_test(Started { program: program.clone() })?
+                for folder in [FOLDER_OF_THE_TEST, "$FOLDER_OF_THE_TEST/checkout"] { assert counts_in_the_test(Started { program: program.clone(), folder: .Some(folder.clone()) })? }
+                for folder in ["/sdk/out/visit", "${FOLDER_OF_THE_TEST}-2", "/"] { assert !counts_in_the_test(Started { program: program.clone(), folder: .Some(folder.clone()) })? }
+                for word in ["$FOLDER_OF_THE_TEST/a.cpp", "--out=$FOLDER_OF_THE_TEST/build", FOLDER_OF_THE_TEST] { assert counts_in_the_test(Started { program: program.clone(), folder: .Some("/"), words: [program.clone(), word.clone()] })? }
+                for word in ["/sdk/a.cpp", "${FOLDER_OF_THE_TEST}-2/a.cpp", "/a$FOLDER_OF_THE_TEST/a.cpp"] { assert !counts_in_the_test(Started { program: program.clone(), words: [program.clone(), word.clone()] })? }
+            }
+        }
+    }
+}
+
+test "a full path outside of the test does not count, also when its folder and its words lie in it" {
+    provide { std.sys.Clock.Test } {
+        provide { Computer("") } { assert !counts_in_the_test(Started { program: "/usr/bin/ninja", folder: .Some(FOLDER_OF_THE_TEST), words: ["ninja", "$FOLDER_OF_THE_TEST/a.cpp"] })? }
+    }
+}
+
+test "a Blood build of another folder is named as not counted beside a made-up game" {
+    provide { std.sys.Clock.Test } {
+        provide { Computer("") } {
+            let seen = seen_beside(INSIDE_THE_TEST, Started { program: "/a/blood", words: ["blood", "build", "recomp.main"] })?
+            assert seen.disturbed.is_empty() && [one.programs.clone() for one in seen.not_counted] == [["/a/blood build"]]
+        }
+    }
+}
+
+test "a program that was started through a link to the folder of the test counts, and one behind another link does not" {
+    provide { std.sys.Clock.Test } {
+        provide { Computer("") } {
+            assert counts_in_the_test(Started { program: "$A_LINK/ninja" })?
+            assert counts_in_the_test(Started { program: "$A_LINK/blood", words: ["blood", "build"] })?
+            assert counts_in_the_test(Started { program: "ninja", folder: .Some("$A_LINK/checkout") })?
+            assert counts_in_the_test(Started { program: "ninja", words: ["ninja", "--out=$A_LINK/build"] })?
+            for folder in ["/sdk/out/visit", "${FOLDER_OF_THE_TEST}-2"] { assert !counts_in_the_test(Started { program: "$A_LINK/ninja", link_leads_to: folder.clone() })? }
+        }
+    }
+}
+
+test "another letter case is the same folder on macOS and on Windows, and another one on Linux" {
+    let same: Vec<(str, str)> = [("/Sdk/OUT/Visit/household/ninja", FOLDER_OF_THE_TEST), ("d:/SDK/TEST/ninja.exe", "D:/sdk/Test"), ("D:/SDK/TEST", "D:/sdk/Test")]
+    for (program, folder) in same { assert is_inside(program, folder, .Macos) && is_inside(program, folder, .Windows) && !is_inside(program, folder, .Linux) }
+    let others: Vec<(str, str)> = [("/Sdk/OUT/Visit/household-2/ninja", FOLDER_OF_THE_TEST), ("d:/SDK/TEST2/ninja.exe", "D:/sdk/Test"), ("D:/SDK", "D:/sdk/Test")]
+    for (program, folder) in others { for system in [values.System.Macos, values.System.Windows, values.System.Linux] { assert !is_inside(program, folder, system) } }
+    provide { std.sys.Clock.Test } {
+        provide { Computer("") } { assert counts_in_the_test(Started { program: "/SDK/out/visit/household/ninja" })? != (values.System.here() == .Linux) }
+    }
+}
+
+const SHA1_OF_A_GAME: str = "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+
+test "only a game whose values and whose checkout both have the made-up XBE is a made-up one" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-made-up")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = host.files.absolute(temp.path())?
+        let (checkout, xbe) = ("$folder/checkout", "$folder/checkout/assets/default.xbe")
+        let (made_up, real) = (host.run.game(.Names([])), host.run.game(.Names([])))
+        made_up.xbe.sha1 = std.enc.hex_str(std.crypto.sha1(std.bytes.of_str(core.made_up.XBE)))
+        real.xbe.sha1 = SHA1_OF_A_GAME
+        host.files.make_folder(checkout)?
+        assert counted(made_up, checkout)? == .EveryProgram && counted(real, checkout)? == .EveryProgram
+        host.files.write(xbe, core.made_up.XBE)?
+        assert counted(made_up, checkout)? == .ProgramsInside(folder) && counted(real, checkout)? == .EveryProgram
+        for other in ["XBEH", "", "a made-up XBE "] {
+            host.files.write(xbe, other)?
+            assert counted(made_up, checkout)? == .EveryProgram && counted(real, checkout)? == .EveryProgram
         }
     }
 }

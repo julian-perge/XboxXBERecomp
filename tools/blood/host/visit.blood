@@ -71,7 +71,8 @@ pub fn drive(game: values.Game, check: values.Check, visit: values.Visit, stagin
     if visit.hard_disk_of.is_some() { start.has_saved_game = .Some(has_a_save(stage.hard_disk())?) }
     let setting = host.acts.Setting { game: game.clone(), check: check.clone(), run: run.clone(), visit: visit.clone(), folder: folder.clone(), options: options.clone() }
     if host.acts.why_not_to_start(setting, mut start) is .Some(why) { return Driven { start, ended_early: .Some(why.clone()), did_all_acts: false } }
-    let beside = if host.turn.kind(check.mode) is .Timed { host.turn.beside_now(game.program, check.builds_the_code())? } else { [] }
+    let counted = host.turn.counted(game, stage.checkout())?
+    let beside = if host.turn.kind(check.mode) is .Timed { host.turn.beside_now(game.program, check.builds_the_code(), counted)? } else { [] }
     if core.rates.ran_beside(beside) is .Some(why) {
         start.disturbed = .Some(beside)
         start.ended_beside = .Some(true)
@@ -79,7 +80,7 @@ pub fn drive(game: values.Game, check: values.Check, visit: values.Visit, stagin
     }
     let running = host.run.start(game, stage, host.run.Start {
         switches: visit.switches.clone(), through: host.sandbox.without(visit.hides)?, skips_launcher: !visit.settings.contains(SETTING_OF_THE_LAUNCHER)
-        may_build_its_code: !(visit.code is .Library), kind: host.turn.kind(check.mode), builds_the_code: check.builds_the_code()
+        may_build_its_code: !(visit.code is .Library), kind: host.turn.kind(check.mode), builds_the_code: check.builds_the_code(), counted
     })?
     let did_all_acts = false
     let ended: Option<core.run.Broken> = try {
@@ -94,6 +95,7 @@ pub fn drive(game: values.Game, check: values.Check, visit: values.Visit, stagin
     if ended is .Some(.Interrupted(signal)) { fail core.run.Interrupted { signal } }
     start.stopped = .Some(how_it_ended(last.stopped, if start.signalled.is_some() { start.signalled } else { start.quit }))
     start.disturbed = last.disturbed.clone()
+    if !last.not_counted.is_empty() { start.not_counted = .Some(last.not_counted.clone()) }
     if !last.covered.is_empty() { start.covered = .Some(last.covered.clone()) }
     if stage.builds_code_first() {
         keep_log(std.path.join(stage.data(), host.run.PREPARED), std.path.join(folder, host.run.PREPARED), stage)?

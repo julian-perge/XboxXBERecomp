@@ -1,0 +1,70 @@
+namespace live.own.template
+
+const TEMPLATE: str = "templates/game"
+const CONFIG: str = "config/game.toml"
+const VALUES: Vec<str> = ["tools/game/values.blood", "tools/game/criteria.blood"]
+const ONE_FUNCTION_MORE: str = "\n[functions]\n\"0x00020000\" = \"\"\n"
+
+priv fn tools() -> live.blood_program.Program { live.blood_program.of_a_game("template", [("$TEMPLATE/$path", path.clone()) for path in VALUES]) }
+
+pub fn build(place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { tools().build(place.sdk)? }
+
+priv struct Game { folder: str, place: live.place.Place }
+
+priv fn Game.copied(place: live.place.Place, name: str) -> Game needs { std.sys.Fs } fails { core.Problem } {
+    let folder = place.new_folder(name)?
+    host.files.copy_folder(std.path.join(place.sdk, TEMPLATE), folder, "out")?
+    host.files.remove(std.path.join(folder, "assets"))?
+    Game { folder, place: place.clone() }
+}
+
+priv fn Game.runs(g: Game, words: str) -> host.program.Ended needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let all: Vec<str> = [tools().path(g.place.sdk)]
+    all.append_cloned(words.split(" "))
+    let state = "${g.folder}/state"
+    let env: Vec<(str, str)> = [("HOME", state.clone()), ("LOCALAPPDATA", live.place.native(state)), ("XDG_STATE_HOME", state), (host.turn.OWNER, "")]
+    g.place.ended(host.program.Call { words: all, folder: g.folder.clone(), env, limit_s: 60 })?
+}
+
+priv fn shown(e: host.program.Ended) -> str { "it ended with ${e.exit}: ${e.stdout}${e.stderr}" }
+
+priv fn Game.passes(g: Game, mut c: live.checks.Checks, words: str) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let ended = g.runs(words)?
+    c.that(ended.exit == 0, "$words: ${shown(ended)}")
+}
+
+priv fn Game.fails(g: Game, mut c: live.checks.Checks, words: str, line: str) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let ended = g.runs(words)?
+    c.that(ended.exit == 1 && ended.stdout.contains(line), "$words with a changed config must say `$line`, and ${shown(ended)}")
+}
+
+priv fn Game.change(g: Game, from_text: str, to_text: str) needs { std.sys.Fs } fails { core.Problem } {
+    let path = std.path.join(g.folder, CONFIG)
+    let config = host.files.read_text(path)?.replace("\r\n", "\n")
+    if std.text.count(config, from_text) != 1 { fail core.Problem { why: "$CONFIG of the template has `$from_text` ${std.text.count(config, from_text)} times" } }
+    host.files.write(path, config.replace(from_text, to_text))?
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if c.starts("the template") {
+        let game = Game.copied(place, "same")?
+        for judged in ["1 compared", "2 compared"] {
+            let ended = game.runs("facts --check")?
+            c.that(ended.exit == 0 && ended.stdout.contains("PASS Game facts.xbe: $judged"), "facts of the template must judge its XBE, and ${shown(ended)}")
+            game.passes(mut c, "xbe stand-in .")?
+        }
+    }
+    if c.starts("one function more") {
+        let game = Game.copied(place, "function")?
+        game.passes(mut c, "xbe stand-in .")?
+        game.change("[xbe]\n", "$ONE_FUNCTION_MORE[xbe]\n")?
+        game.fails(mut c, "facts --check", "FAIL Game facts.xbe: config/game.toml and src give a stand-in XBE with SHA-1 ")?
+        game.passes(mut c, "xbe stand-in .")?
+        game.fails(mut c, "check build", "FAIL Game build.xbe_sha1: the XBE has SHA-1 ")?
+    }
+    if c.starts("another library") {
+        let game = Game.copied(place, "library")?
+        game.change("library = \"Game.dll\"", "library = \"Other.dll\"")?
+        game.fails(mut c, "facts --check", "FAIL Game facts.config/game.toml: `library = \"Other.dll\"`, and tools/game says `Game`")?
+    }
+}

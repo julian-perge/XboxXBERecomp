@@ -1,0 +1,50 @@
+namespace recomp.own_checks
+
+const TWO: Vec<str> = ["text", "sound"]
+
+priv fn record(exit: u64, outcomes: Vec<(str, str)>) -> Option<core.Record> {
+    .Some(core.Record { program: "Game", exit, outcomes: [core.Outcome { criterion: "text.words", word: word.clone(), text: text.clone() } for (word, text) in outcomes] })
+}
+
+test "every check of the game starts without a name, a named one alone, and none beside a test of the SDK" {
+    assert chosen([], .None, TWO)? == TWO && chosen(["own.sound", "memory"], .None, TWO)? == ["sound"] && chosen(["memory"], .None, TWO)? == []
+    let first = chosen([], .Some(core.part.Part.parse("1/2")?), TWO)?
+    first.append_move(chosen([], .Some(core.part.Part.parse("2/2")?), TWO)?)
+    assert first == TWO
+    assert (try chosen(["own.other"], .None, TWO)) is .Err(refused) && refused.message.contains("no check `own.other` in tools/own. This game has own.text, own.sound")
+}
+
+test "a check of a game passes only with a record that says the same and compared something" {
+    assert judged(0, record(0, [("PASS", "54 compared"), ("NOT RUN", "no display")])) == core.Verdict.passed(1)
+    assert judged(0, .None) == .Fail("it ended with 0 and wrote no record") && judged(0, record(1, [("PASS", "a")])) == .Fail("it ended with 0, and its record says 1")
+    assert judged(0, record(0, [])) == .Fail("it compared nothing") && judged(4, record(4, [])) == .Fail("it ended with 4, so it compared nothing")
+    assert judged(1, record(1, [("PASS", "a"), ("FAIL", "a word is gone")])) == .Fail("text.words: a word is gone")
+    assert judged(3, record(3, [("COULD NOT JUDGE", "no log")])) == .CouldNotJudge("text.words: no log")
+}
+
+const ENDS_WELL: str = "#!/bin/sh\necho \"$$*\"\nprintf '{\"program\": \"Game\", \"exit\": 0, \"outcomes\": [{\"criterion\": \"text\", \"word\": \"PASS\", \"text\": \"1 compared\"}]}' > \"$$RECOMP_RECORD_TO\"\n"
+
+priv fn started() -> (Ran, Ran, Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem, std.sys.IoError, std.Malformed } {
+    let folder = std.r#test.TempDir.with_prefix("own")?
+    let root = folder.path().clone()
+    let done = try {
+        host.files.write("$root/bin/blood", ENDS_WELL)?
+        host.files.set_mode("$root/bin/blood", 0o755)?
+        for name in ["text", "stray"] { host.files.write("$root/tools/own/$name.blood", "namespace own.$name\n\npub fn main() -> u8 { 0 }\n")? }
+        host.files.write("$root/tools/own/package.blood", "Package { name: \"own\" }\n")?
+        (run(root, "text", "$root/bin/blood")?, run(root, "gone")?, not_listed(root, ["text"])?)
+    }
+    folder.close()?
+    done?
+}
+
+priv fn starts_and_lists() -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem, std.sys.IoError, std.Malformed } {
+    let (good, gone, strays) = started()?
+    good.verdict == core.Verdict.passed(1) && good.text == "--frozen run own.text.main\n" && gone.verdict == .Fail("the values name it, and tools/own/gone.blood is not there") && strays == ["tools/own/stray.blood"]
+}
+
+@target(os: "macos")
+test "on macOS, a check of a game starts from its folder, and one that the values do not name is found" { provide { std.sys.Host } { assert starts_and_lists()? } }
+
+@target(os: "linux")
+test "on Linux, a check of a game starts from its folder, and one that the values do not name is found" { provide { std.sys.Host } { assert starts_and_lists()? } }

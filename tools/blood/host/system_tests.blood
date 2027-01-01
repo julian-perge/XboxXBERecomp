@@ -21,6 +21,36 @@ test "on macOS, a process tells its real path, and one that has ended tells noth
     }
 }
 
+priv fn own_folder_as_the_system_tells_it() -> (Option<str>, str) needs { System, std.sys.Fs, std.sys.Process } fails { core.Problem } { (System.folder_of(std.sys.Process.pid().to_u64())?, host.files.absolute(".")?) }
+
+@target(os: "macos")
+test "on macOS, a process tells the folder in which it runs, and one that has ended tells none" {
+    provide { std.sys.Host, System.Native, host.macos.Api, host.windows.Api } {
+        let (told, here) = own_folder_as_the_system_tells_it()?
+        assert told == .Some(here) && System.folder_of(99999999)?.is_none()
+    }
+}
+
+@target(os: "linux")
+test "on Linux, a process tells the folder in which it runs, and one that has ended tells none" {
+    provide { std.sys.Host, System.Native, host.macos.Api, host.windows.Api } {
+        let (told, here) = own_folder_as_the_system_tells_it()?
+        assert told == .Some(here) && System.folder_of(99999999)?.is_none()
+    }
+}
+
+test "the real path of a file behind a link is the one without the link" {
+    provide { std.sys.Host, System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        host.files.write("$root/test/ninja", "a program")?
+        System.link_folder("$root/link", "$root/test")?
+        assert System.real_path("$root/link/ninja") == .Some("$root/test/ninja") && System.real_path("$root/test/ninja") == .Some("$root/test/ninja")
+    }
+}
+
 test "this computer says which system it runs" {
     provide { std.sys.Host, System.Native, host.macos.Api, host.windows.Api } {
         assert System.os() is .Some(name) && core.log.system_named(name) == .Some(values.System.here())

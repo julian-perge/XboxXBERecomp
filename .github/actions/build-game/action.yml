@@ -6,6 +6,9 @@ inputs:
   changes-in:
     description: The checkout whose pull request this is. One that changes only documents skips the build.
     default: .
+  check-build:
+    description: Run `recomp check build` too. It passes only when tools/game holds the SHA-1 of the stand-in, as the template does.
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -34,6 +37,12 @@ runs:
     - if: inputs.changes-in == '.' && runner.os == 'Linux'
       shell: bash
       run: blood --frozen run recomp.main -- docs
+    # A pull request with code runs the rules below, on each system.
+    - if: inputs.changes-in == '.' && runner.os == 'Linux' && steps.changes.outputs.docs_only == 'true'
+      shell: bash
+      run: |
+        git fetch --quiet --no-recurse-submodules --depth=2147483647 origin "+refs/heads/*:refs/remotes/origin/*"
+        blood --frozen run recomp.main -- rules
     # Blood starts in the SDK, because a game needs no Blood file for this.
     - if: steps.changes.outputs.docs_only != 'true'
       shell: bash
@@ -61,6 +70,9 @@ runs:
           git fetch --quiet --no-recurse-submodules --depth=2147483647 origin "+refs/heads/*:refs/remotes/origin/*"
           blood --frozen run recomp.main -- rules
         fi
+    - if: steps.changes.outputs.docs_only != 'true' && inputs.check-build == 'true'
+      shell: bash
+      run: blood --frozen run recomp.main -- check build
     # The starts end before the program runs any code of the XBE.
     - if: steps.changes.outputs.docs_only != 'true'
       shell: bash

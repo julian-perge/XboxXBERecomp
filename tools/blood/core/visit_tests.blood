@@ -23,7 +23,7 @@ priv fn on_each<T: std.Clone>(value: T) -> values.PerSystem<T> { values.PerSyste
 priv fn run() -> values.Run {
     let frame = values.Frames { count: 1 }
     values.Run {
-        stop: on_each(values.Stop.Terminate(seconds(1.0))), crash_words: on_each("guest trap|signal \\d+"), taken_out: on_each(values.TakenOut.EveryXbeAnd([])), shader_cache: on_each(values.ShaderCache.Cold)
+        stop: on_each(values.Stop.Terminate(seconds(1.0))), crash_words: values.PerSystem { macos: "guest trap|signal \\d+", windows: "guest trap|unhandled exception", linux: "guest trap|signal \\d+" }, taken_out: on_each(values.TakenOut.EveryXbeAnd([])), shader_cache: on_each(values.ShaderCache.Cold)
         kept_captures: on_each(values.KeptCaptures.All), log: on_each(values.LogFile.Output("run.log"))
         icon_lines: values.PerSystem { macos: [TITLE_IMAGE], windows: [TITLE_IMAGE], linux: [TITLE_IMAGE, NO_PROTOCOL] }
         pace: values.Pace { connect: seconds(1.0), press: frame, gap_after_tap: seconds(1.0), slice_after_press: frame, slice_in_wait: frame, cuts_last_slice_to_the_limit: true }
@@ -89,7 +89,7 @@ priv fn input_of(record: core.record.Record, log: Option<str>) -> core.judge.Inp
     let game = game_with([])
     let start = if record.starts.is_empty() { core.record.Start.with_nothing("first") } else { record.starts[0].clone() }
     let lines: Option<Vec<core.log.Line>> = if log is .Some(text) { .Some(core.log.lines(text)) } else { .None }
-    core.judge.Input { game: game.clone(), check: game.checks.linux[0].clone(), run: run(), record: record.clone(), start, log: lines }
+    core.judge.Input { game: game.clone(), check: game.checks.linux[0].clone(), record: record.clone(), start, log: lines }
 }
 
 priv fn told_of(record: core.record.Record, wanted: values.Judge, log: Option<str>) -> str {
@@ -226,6 +226,14 @@ test "a message that is still open fails" {
 }
 
 priv fn gone(stopped: Option<core.run.Stopped>) -> core.record.Start { core.record.Start { stopped: stopped.clone(), ..whole_start() } }
+
+test "the crash words are those of the system that the record is of" {
+    let (line, of_unix) = ("[ 1.0] unhandled exception C0000005", "[ 1.0] signal 11 on guest thread")
+    assert crash_on(.Windows, line) == "FAIL the game log reports a crash: unhandled exception C0000005" && crash_on(.Windows, of_unix) == "pass"
+    for system in [values.System.Macos, .Linux] { assert crash_on(system, line) == "pass" && crash_on(system, of_unix) == "FAIL the game log reports a crash: signal 11 on guest thread" }
+}
+
+priv fn crash_on(system: values.System, line: str) -> str { told_of(core.record.Record { system, ..record_of(whole_start()) }, .NoCrash, .Some("$GOOD_LOG\n$line\n")) }
 
 test "a crash word fails also when nobody knows how the game ended, and so does a game that is gone" {
     assert told_of(record_of(gone(.None)), .NoCrash, .Some("[ 1.0] signal 11 on guest thread")) == "FAIL the game log reports a crash: signal 11 on guest thread"

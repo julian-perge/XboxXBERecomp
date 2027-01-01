@@ -23,6 +23,10 @@ pub struct Options {
     gone: bool
     /// Run the command once before, without its output
     twice: bool
+    /// Note another start time of the launcher, as when its pid went to another program
+    another: bool
+    /// Put a script beside the launcher, `scene/launcher/start.sh`, that becomes the launcher after a second
+    script: bool
     @cli.Command(positional: true, trailing_var_arg: true)
     command: Vec<str>
 }
@@ -120,15 +124,16 @@ priv fn free_port() -> u64 needs { std.sys.Net } fails { core.Problem } {
     } catch { std.sys.IoError { .. } => fail core.Problem { why: "no free port" } }
 }
 
-priv fn started(folder: str, scene: str, env: Vec<(str, str)>) -> std.sys.IoChild needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { core.Problem } {
+priv fn started(folder: str, scene: str, env: Vec<(str, str)>) -> std.sys.IoChild needs { host.windows.Api, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { core.Problem } {
     let port = free_port()?
     let all = env.clone()
     all.append_cloned([(TOKEN_VARIABLE.clone(), "stand-in-token"), (PORT_VARIABLE.clone(), "$port")].to_vec())
     let child = host.program.in_background(host.program.Call { words: [std.path.join(scene, "launcher/$NAME.exe")], env: all }, std.path.join(scene, "output.txt"))?
-    let pid = child.pid()
+    let pid = child.pid().to_u64()
     let ready = try {
-        host.files.write(std.path.join(folder, "state/rlctl.json"), "{\"port\": $port, \"token\": \"stand-in-token\", \"pid\": $pid}")?
         until_it_serves(port)?
+        let .Some(launcher) = host.identity.of(pid)? else { fail core.Problem { why: "the stand-in has no pid" } }
+        note(folder, Session { port, token: "stand-in-token", pid, program: launcher.program.clone(), started: launcher.started.clone() })?
     }
     if ready is .Err(problem) { std.sys.IoChild.abort(move child); fail core.Problem { why: problem.why.clone() } }
     child
@@ -169,22 +174,26 @@ priv fn shown(path: str, title: str, folder: str) needs { std.sys.Fs, std.sys.St
     host.files.remove_file(path)?
 }
 
-pub fn run(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+pub fn run(options: Options) -> u8 needs { host.windows.Api, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let folder = host.files.absolute(options.folder)?
     let scene = "$folder/scene"
     let env = environment(scene, options.answers)?
-    let own: Option<(u64, u64)> = .None
+    let own = NO_SESSION
+    if options.script {
+        host.files.write("$scene/launcher/start.sh", "#!/bin/sh\nsleep 1\nexec \"$$(dirname \"$$0\")/$NAME.exe\"\n")?
+        host.files.set_mode("$scene/launcher/start.sh", 0o755)?
+    }
     if !options.not_running {
         let child = started(folder, scene, env)?
         if options.gone { std.sys.IoChild.abort(move child) } else { host.program.leave(move child) }
-        own = session(folder)?
+        own = session(folder)? ?? NO_SESSION
+        if options.another { note(folder, Session { started: "another time", ..own.clone() })? }
     }
     let call = host.program.Call { words: options.command.clone(), folder: folder.clone(), env }
-    let port = "${(own ?? (0, 0)).0}"
     if options.twice { let _ = host.program.start(call)? }
-    let exit = stand_ins.passed_on(call, { text => plain(text, folder, port) })?
-    if options.not_running { own = session(folder)? }
-    if options.command.contains("stop") { until_nothing_serves((own ?? (0, 0)).0)? }
+    let exit = stand_ins.passed_on(call, { text => plain(text, folder, own) })?
+    if options.not_running { own = session(folder)? ?? NO_SESSION }
+    if options.command.contains("stop") && exit == 0 { until_nothing_serves(own.port)? }
     show(folder, scene, folder)?
     host.files.remove(scene)?
     exit
@@ -201,12 +210,16 @@ pub fn environment(scene: str, answers: str) -> Vec<(str, str)> needs { std.sys.
     env
 }
 
-pub fn run_beside(folder: str, scene: str, env: Vec<(str, str)>) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { core.Problem } { host.program.leave(started(folder, scene, env)?) }
+pub fn run_beside(folder: str, scene: str, env: Vec<(str, str)>) needs { host.windows.Api, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process } fails { core.Problem } { host.program.leave(started(folder, scene, env)?) }
 
-pub fn show(folder: str, scene: str, root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
-    if session(folder)? is .Some((port, pid)) {
-        stand_ins.say("--- the launcher ${if serves(port) { "runs" } else { "has ended" }}\n")?
-        if serves(port) { host.signal.ask_a_group_to_end(pid)? }
+pub fn show(folder: str, scene: str, root: str) needs { host.windows.Api, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    if session(folder)? is .Some(there) {
+        let runs = serves(there.port)
+        stand_ins.say("--- the launcher ${if runs { "runs" } else { "has ended" }}\n")?
+        if host.identity.of(there.pid)? is .Some(now) {
+            if !there.program.is_empty() && now.program != there.program { stand_ins.say("--- its note names another program\n")? }
+            if runs && now.program.ends_with("$NAME.exe") { host.signal.ask_a_group_to_end(there.pid)? }
+        }
     }
     shown("$scene/$REQUESTS", "requests", root)?
     shown("$scene/variables.txt", "variables", root)?
@@ -220,9 +233,10 @@ pub fn show(folder: str, scene: str, root: str) needs { std.sys.Env, std.sys.Fs,
 
 const LIBRARY: str = "com.recomplauncher.app/library.json"
 
-priv fn plain(text: str, folder: str, port: str) -> str {
+priv fn plain(text: str, folder: str, own: Session) -> str {
     let out = without_times(with_slashes(text)).replace(folder, "{folder}").replace("[Errno 61]", "[Errno {refused}]").replace("[Errno 111]", "[Errno {refused}]")
-    if port == "0" { out } else { out.replace(port, "{port}") }
+    if own.port == 0 { return out }
+    out.replace("started ${own.started}", "started {start}").replace("pid ${own.pid}", "pid {pid}").replace("${own.port}", "{port}")
 }
 
 pub fn until_nothing_serves(port: u64) needs { std.sys.Clock, std.sys.Net } fails { core.Problem } {
@@ -233,12 +247,19 @@ pub fn until_nothing_serves(port: u64) needs { std.sys.Clock, std.sys.Net } fail
     fail core.Problem { why: "a program still serves port $port" }
 }
 
-priv fn session(folder: str) -> Option<(u64, u64)> needs { std.sys.Fs } fails { core.Problem } {
+@derive(std.Json)
+priv struct Session { port: u64, token: str, pid: u64, program: str = "", started: str = "" }
+
+const NO_SESSION: Session = Session { port: 0, token: "", pid: 0 }
+
+priv fn session(folder: str) -> Option<Session> needs { std.sys.Fs } fails { core.Problem } {
     let path = "$folder/state/rlctl.json"
     if !host.files.is_there(path)? { return .None }
-    let there = std.json.Value.parse(host.files.read_text(path)?) catch { _ => fail core.Problem { why: "$path is no JSON" } }
-    .Some((core.json.field(there, "port").as_u64() ?? 0, core.json.field(there, "pid").as_u64() ?? 0))
+    let text = host.files.read_text(path)?
+    .Some(std.json.decode<Session>(text) catch { std.json.Bad { .. } => fail core.Problem { why: "$path is no note of a launcher" } })
 }
+
+priv fn note(folder: str, session: Session) needs { std.sys.Fs } fails { core.Problem } { host.files.write("$folder/state/rlctl.json", std.json.encode(session))? }
 
 priv fn serves(port: u64) -> bool needs { std.sys.Net } {
     let there = try std.sys.Net.connect(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(http.LOOPBACK), port.to_u16()), .None)

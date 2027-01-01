@@ -5,7 +5,8 @@ const AMBIGUOUS: str = "two controls that fit are refused, because the first one
 const EXACT: str = "the one control with this label is meant, and not the first one that starts with it, SDK issue 188"
 const REPEATED: str = "a second click without a change of the screen fails, because it hides a control that does not work"
 const OWN_WORDS: str = "a sentence of the new tool"
-
+const TOLD: str = "a stop says that nothing ran, because the old one said `stopped` then too"
+const ANOTHER: str = "the pid of a launcher that ended can belong to another program, and the old stop ended that one"
 
 priv fn control(id: str, label: str, more: str) -> str { "{\"ref\": \"$id\", \"role\": \"button\", \"label\": \"$label\"$more}" }
 
@@ -64,7 +65,7 @@ priv fn ctl(c: Ctl) -> core.compare.Case {
 
 priv fn fails_with(old: str, new: str) -> core.compare.Difference { differs(.Stderr, "$old\n", "$new\n", OWN_WORDS) }
 
-const WITH_A_HOME: Vec<str> = ["start_in_a_new_home", "start_as_a_new_player"]
+const WITH_A_HOME: Vec<str> = ["start_in_a_new_home", "start_as_a_new_player", "start_by_a_script"]
 
 pub fn launcher_ctl() -> core.compare.Tool {
     let page = screens([settings_page()])
@@ -109,9 +110,17 @@ pub fn launcher_ctl() -> core.compare.Tool {
         ctl(Ctl { name: "shot", answers: "{\"screenshot\": [{\"image\": \"iVBORw0KGgo=\"}]}", words: ["shot", "window.png"] }),
         ctl(Ctl { name: "shot_of_the_screen", answers: "{\"screenshot\": [{\"image\": \"iVBORw0KGgo=\"}]}", words: ["shot", "screen.png", "--screen"] }),
         ctl(Ctl { name: "stop", words: ["stop"] }),
-        ctl(Ctl { name: "stop_when_it_is_gone", scene: ["--gone"], words: ["stop"] }),
+        ctl(Ctl { name: "stop_when_it_is_gone", scene: ["--gone"], words: ["stop"], more: [
+            differs(.Stdout, "stopped\n--- the launcher has ended\n", "nothing to stop: the launcher with the pid {pid} has ended already\n--- the launcher has ended\n", TOLD),
+        ] }),
+        ctl(Ctl { name: "stop_of_another_start", scene: ["--another"], words: ["stop"], more: [
+            differs(.Exit, "0", "1", ANOTHER),
+            differs(.Stdout, "stopped\n--- the launcher has ended\n", "--- the launcher runs\n", ANOTHER),
+            differs(.Stderr, "", "the pid {pid} is {folder}/scene/launcher/recomplauncher.exe now, started {start}, and state/rlctl.json names {folder}/scene/launcher/recomplauncher.exe, started another time. Nothing was stopped\n", ANOTHER),
+        ] }),
+        ctl(Ctl { name: "start_by_a_script", scene: ["--not-running", "--script"], answers: DRAWN, words: ["start", "scene/launcher/start.sh", "--home=home"], old: STARTED_AT_HOME, log: "start scene/launcher/start.sh: ready\n" }),
         ctl(Ctl { name: "start_in_a_new_home", scene: ["--not-running"], answers: DRAWN, words: ["start", PROGRAM, "--home", "home", "--library", "games", "--api", "http://127.0.0.1:1", "--env", "XBE_MUTE=1=2"], old: "{\"version\": \"1\", \"games\": []}\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nlauncher_status {}\nui_eval {\"code\": \"return (document.getElementById('main')||{dataset:{}}).dataset.v||''\"}\nlauncher_status {}\nui_eval {\"code\": \"return (document.getElementById('main')||{dataset:{}}).dataset.v||''\"}\n--- variables\nHOME={folder}/home\nRL_API=http://127.0.0.1:1\nXDG_CONFIG_HOME={folder}/home/.config\nXDG_DATA_HOME={folder}/home/.local/share\nXDG_CACHE_HOME={folder}/home/.cache\nXDG_STATE_HOME={folder}/home/.local/state\nXBE_MUTE=1=2\n--- output of the launcher\nthe stand-in started\n--- home/{data}/com.recomplauncher.app/library.json\n{\"format\": 4, \"installed\": {}, \"settings\": {\"library_dir\": \"games\", \"setup_done\": true, \"asked_location\": true, \"data_asked\": true}}\n", log: "start scene/launcher/recomplauncher.exe: ready\n" }),
-        core.compare.Case { systems: [.MacOs, .Linux], ..ctl(Ctl { name: "start_in_a_home_without_a_library", scene: ["--not-running"], answers: DRAWN, words: ["start", PROGRAM, "--home=home"], old: "{\"version\": \"1\", \"games\": []}\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nlauncher_status {}\nui_eval {\"code\": \"return (document.getElementById('main')||{dataset:{}}).dataset.v||''\"}\nlauncher_status {}\nui_eval {\"code\": \"return (document.getElementById('main')||{dataset:{}}).dataset.v||''\"}\n--- variables\nHOME={folder}/home\nXDG_CONFIG_HOME={folder}/home/.config\nXDG_DATA_HOME={folder}/home/.local/share\nXDG_CACHE_HOME={folder}/home/.cache\nXDG_STATE_HOME={folder}/home/.local/state\n--- output of the launcher\nthe stand-in started\n--- home/{data}/com.recomplauncher.app/library.json\n{\"format\": 4, \"installed\": {}, \"settings\": {\"library_dir\": \"{folder}/home/Recomp Library\", \"setup_done\": true, \"asked_location\": true, \"data_asked\": true}}\n", log: "start scene/launcher/recomplauncher.exe: ready\n" }) },
+        core.compare.Case { systems: [.MacOs, .Linux], ..ctl(Ctl { name: "start_in_a_home_without_a_library", scene: ["--not-running"], answers: DRAWN, words: ["start", PROGRAM, "--home=home"], old: STARTED_AT_HOME, log: "start scene/launcher/recomplauncher.exe: ready\n" }) },
         ctl(Ctl { name: "start_as_a_new_player", scene: ["--not-running"], answers: "{\"launcher_status\": [{\"json\": {\"version\": \"1\"}}]}", words: ["start", PROGRAM, "--home=home", "--first-run"], old: "{\"version\": \"1\"}\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nlauncher_status {}\nui_eval {\"code\": \"return (document.getElementById('main')||{dataset:{}}).dataset.v||''\"}\n--- variables\nHOME={folder}/home\nXDG_CONFIG_HOME={folder}/home/.config\nXDG_DATA_HOME={folder}/home/.local/share\nXDG_CACHE_HOME={folder}/home/.cache\nXDG_STATE_HOME={folder}/home/.local/state\n--- output of the launcher\nthe stand-in started\n", log: "start scene/launcher/recomplauncher.exe: ready\n" }),
         ctl(Ctl { name: "start_that_closes_by_itself", scene: ["--not-running"], answers: "{\"exit\": 3}", words: ["start", PROGRAM], more: [fails_with("the launcher closed by itself with code 3, see launcher-output.txt", "the launcher closed by itself with code 3, see state/launcher-output.txt")] }),
         ctl(Ctl { name: "a_tool_that_fails", answers: "{\"ui_eval\": [{\"fails\": \"no such thing\"}]}", words: ["call", "ui_eval"], more: [fails_with("{traceback} RuntimeError: no such thing", "the launcher: no such thing")] }),
@@ -130,6 +139,7 @@ pub fn launcher_ctl() -> core.compare.Tool {
 }
 
 const PROGRAM: str = "scene/launcher/recomplauncher.exe"
+const STARTED_AT_HOME: str = "{\"version\": \"1\", \"games\": []}\n--- the launcher runs\n--- requests\ninitialize 2025-06-18\nnotifications/initialized\nlauncher_status {}\nui_eval {\"code\": \"return (document.getElementById('main')||{dataset:{}}).dataset.v||''\"}\nlauncher_status {}\nui_eval {\"code\": \"return (document.getElementById('main')||{dataset:{}}).dataset.v||''\"}\n--- variables\nHOME={folder}/home\nXDG_CONFIG_HOME={folder}/home/.config\nXDG_DATA_HOME={folder}/home/.local/share\nXDG_CACHE_HOME={folder}/home/.cache\nXDG_STATE_HOME={folder}/home/.local/state\n--- output of the launcher\nthe stand-in started\n--- home/{data}/com.recomplauncher.app/library.json\n{\"format\": 4, \"installed\": {}, \"settings\": {\"library_dir\": \"{folder}/home/Recomp Library\", \"setup_done\": true, \"asked_location\": true, \"data_asked\": true}}\n"
 const DRAWN: str = "{\"launcher_status\": [{\"json\": {\"version\": \"1\", \"games\": []}}], \"ui_eval\": [{\"text\": \"\"}, {\"text\": \"home\"}]}"
 
 priv fn picks() -> str {

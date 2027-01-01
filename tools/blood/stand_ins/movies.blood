@@ -1,0 +1,105 @@
+namespace stand_ins.movies
+
+@derive(cli.Command)
+pub struct Options {
+    /// The game folder. Each film in it is a text with a line `name=value` for its width, height, rate, frames and sound
+    @cli.Command(positional: true)
+    folder: str
+    /// Leave out this program
+    @cli.Command(value_name: "NAME")
+    without: Option<str>
+    /// The encoder ends with 7 after it took all pictures
+    encoder_fails: bool
+    /// The encoder leaves out the last picture and ends with 0
+    encoder_loses_one: bool
+    @cli.Command(positional: true, trailing_var_arg: true)
+    command: Vec<str>
+}
+
+const FFMPEG: str = "ffmpeg"
+const FFPROBE: str = "ffprobe"
+const NET: str = "realesrgan-ncnn-vulkan"
+pub const TOOLS: [str; 3] = [FFMPEG, FFPROBE, NET]
+const CALLS: str = "STAND_IN_CALLS"
+const ENCODER_FAILS: str = "STAND_IN_ENCODER_FAILS"
+const ENCODER_LOSES_ONE: str = "STAND_IN_ENCODER_LOSES_ONE"
+const LONGEST_FILM: u64 = 1000000
+
+priv fn variable(name: str) -> str needs { std.sys.Env } { std.sys.Env.var_non_empty(name) ?? "" }
+
+priv fn after(words: Vec<str>, option: str) -> str {
+    for i in 1..words.len() { if words[i - 1] == option { return words[i].clone() } }
+    ""
+}
+
+priv fn value_of(film: str, name: str) -> str {
+    for line in film.lines() { if line.starts_with("$name=") { return line[name.len() + 1..].clone() } }
+    ""
+}
+
+pub fn tool(name: str) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let words = std.os.args()
+    host.files.append(variable(CALLS), "$name ${std.text.join(words, " ")}\n")?
+    if name == FFPROBE { return probe(words)? }
+    if name == NET { return enlarge(words)? }
+    if after(words, "-f") == "image2pipe" { encode(words)? } else { take_apart(words)? }
+}
+
+const TEXTS: Vec<str> = ["r_frame_rate", "profile", "pix_fmt", "nb_read_frames", "nb_read_packets"]
+
+priv fn probe(words: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let film = host.files.read_text(words[words.len() - 1])?
+    if after(words, "-select_streams") == "a" { if value_of(film, "sound") == "yes" { stand_ins.say("1\n")? }; return 0 }
+    let members: Vec<str> = []
+    for name in after(words, "-show_entries").replace("stream=", "").split(",") {
+        let value = value_of(film, match name { "nb_read_frames" | "nb_read_packets" => "frames", _ => name })
+        members.push("\"$name\": ${if TEXTS.contains(name) { "\"$value\"" } else { value }}")
+    }
+    stand_ins.say("{\"programs\": [], \"streams\": [${if film.is_empty() { "" } else { "{${std.text.join(members, ", ")}}" }}]}\n")?
+    0
+}
+
+priv fn take_apart(words: Vec<str>) -> u8 needs { std.sys.Fs } fails { core.Problem } {
+    let film = host.files.read_text(after(words, "-i"))?
+    let folder = host.files.parent(words[words.len() - 1])
+    let count = std.num.parse_u64(value_of(film, "frames")) catch { _ => fail core.Problem { why: "the film has no frames" } }
+    for i in 0..count { host.files.write("$folder/0000000$i.png", "picture $i\n")? }
+    0
+}
+
+priv fn enlarge(words: Vec<str>) -> u8 needs { std.sys.Fs } fails { core.Problem } {
+    let (from, to) = (after(words, "-i"), after(words, "-o"))
+    for name in host.files.names(from)? { host.files.write("$to/$name", "enlarged ${host.files.read_text("$from/$name")?}")? }
+    0
+}
+
+priv fn encode(words: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { core.Problem } {
+    let read = std.sys.Stdio.read_all_bytes(LONGEST_FILM) catch { std.sys.IoError { .. } => fail core.Problem { why: "stdin cannot be read" } }
+    let pictures = std.text.from_utf8_lossy(read)
+    if !variable(ENCODER_FAILS).is_empty() { std.sys.Stdio.eprintln("no such codec"); return 7 }
+    if !variable(ENCODER_LOSES_ONE).is_empty() { let lines = pictures.lines(); pictures = std.text.join(["$line\n" for line in lines.slice(0, lines.len() - 1)], "") }
+    let size = after(words, "-vf").replace("scale=", "").split(":")
+    host.files.write(words[words.len() - 1], "width=${size[0]}\nheight=${size[1]}\nr_frame_rate=${after(words, "-r")}\nprofile=High\npix_fmt=${after(words, "-pix_fmt")}\nframes=${pictures.lines().len()}\nsound=no\n$pictures")?
+    0
+}
+
+priv fn plain(text: str, folder: str) -> str { text.replace("\\", "/").replace(folder, "{folder}").replace(".exe", "") }
+
+pub fn run(options: Options) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let folder = host.files.absolute(options.folder)?
+    let (bin, log) = ("$folder/tools/bin", "$folder/calls.txt")
+    for name in TOOLS {
+        if options.without == .Some(name.clone()) { continue }
+        stand_ins.copy_as("$bin/${if name == NET { "realesrgan/" } else { "" }}$name${if std.os.target() is .Windows { ".exe" } else { "" }}")?
+    }
+    host.files.write("$bin/realesrgan/models/realesr-animevideov3-x4.param", "")?
+    host.files.write(log, "")?
+    let env: Vec<(str, str)> = [(CALLS, log.clone()), (ENCODER_FAILS, if options.encoder_fails { "yes" } else { "" }), (ENCODER_LOSES_ONE, if options.encoder_loses_one { "yes" } else { "" })]
+    let exit = stand_ins.passed_on(host.program.Call { words: options.command.clone(), folder: folder.clone(), env }, { text => plain(text, folder) })?
+    let calls = plain(host.files.read_text(log)?, folder).lines()
+    calls.sort()
+    stand_ins.say("--- calls\n${std.text.join(["$call\n" for call in calls], "")}")?
+    host.files.remove(bin)?
+    host.files.remove_file(log)?
+    exit
+}

@@ -1327,7 +1327,7 @@ void PrintScan(const xbe::Image& x, const std::map<std::string, uint32_t>& symbo
                  data_found, data.size());
     for (auto& r : report) std::fprintf(stderr, "%s\n", r.c_str());
     if (!miss.empty())
-        std::fprintf(stderr, "  missing (0, the host traps if the game calls one):%s\n", miss.c_str());
+        std::fprintf(stderr, "  missing (0, the game runs its own copy, and the host traps when it needs one):%s\n", miss.c_str());
     for (auto& l : x.libraries)
         if (l.name.size() > 4 && l.name.compare(l.name.size() - 4, 4, "LTCG") == 0)
             std::fprintf(stderr, "  %s is link time code generated: check the functions found by constants and the missing ones by hand\n", l.name.c_str());

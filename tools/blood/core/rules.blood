@@ -10,10 +10,14 @@ pub struct Commit {
     pub short_sha: str
     pub message: str
     pub changes: Vec<Change>
+    /// The author and the committer, each with the mail address.
+    pub people: str = ""
 }
 
 pub struct Branch {
     pub commits_without_merges: Vec<Commit>
+    /// Their changes are those of the commits that they join.
+    pub merges: Vec<Commit> = []
     pub base_to_head: Vec<Change>
 }
 
@@ -213,6 +217,24 @@ pub fn scripts(branch: Branch) -> Found {
 }
 
 pub const BUILD_SCRIPTS: Vec<str> = ["build.sh", "build.bat"]
+
+@derive(Copy)
+pub enum Repository { Sdk, Game }
+
+const SCRIPTS_THAT_STAY_IN_THE_SDK: Vec<str> = [".github/docs_only.sh", "build.sh", "build.bat", "templates/game/build.sh", "templates/game/build.bat"]
+
+priv fn is_script(path: str) -> bool { [std.text.ascii_lower_str(path).ends_with(suffix) for suffix in SCRIPTS].contains(true) }
+
+pub fn starts_as_a_script(file: [u8]) -> bool { std.bytes.starts_with(file, "#!") }
+
+/// `programs` are the files that start with a shebang, whatever their names are.
+pub fn kept(tracked: Vec<str>, programs: Vec<str>, repository: Repository) -> Found {
+    let stay = match repository { .Sdk => SCRIPTS_THAT_STAY_IN_THE_SDK, .Game => BUILD_SCRIPTS }
+    let scripts = [path.clone() for path in tracked if is_script(path) || programs.contains(path)]
+    let wrong = [ "$path is a script, and only ${std.text.join(stay, ", ")} stay: write it in Blood, in tools/blood" for path in scripts if !stay.contains(path) ]
+    for path in stay { if !scripts.contains(path) { wrong.push("$path is not there, and it is one of the scripts that stay") } }
+    Found { wrong, count: scripts.len() }
+}
 const VALUES_OF_A_CALLER: Vec<str> = ["GAME_EXE=", "GAME_TITLE=", "CONFIG_RULE="]
 
 pub struct Caller { pub name: str, pub of_the_game: str, pub of_the_template: str }

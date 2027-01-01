@@ -1,0 +1,30 @@
+namespace recomp.rules
+
+const PROGRAM: str = "a/program"
+
+priv fn scripts_in(names: Vec<str>) -> Option<core.rules.Found> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem, std.sys.IoError } {
+    let folder = std.r#test.TempDir.with_prefix("rules")?
+    let root = folder.path().clone()
+    let found = try {
+        for name in names { host.files.write(std.path.join(root, name), if name == PROGRAM { "#!/bin/sh\n" } else { "a\n" })? }
+        let _ = host.program.must(["git", "init", "--quiet", root.clone()], root, [])?
+        let _ = host.program.must(["git", "-C", root.clone(), "add", "--all"], root, [])?
+        host.files.write(std.path.join(root, "not_tracked.py"), "a\n")?
+        kept(root)?
+    }
+    folder.close()?
+    found?
+}
+
+test "the scripts of a repository are read from what Git tracks in it, and the list is the one of its kind" {
+    provide { std.sys.Host } {
+        let none = core.rules.Found { wrong: [], count: 0 }
+        let sdk = scripts_in([TABLE, "build.sh", "build.bat", ".github/docs_only.sh", "templates/game/build.sh", "templates/game/build.bat", "a/new.py"])? ?? none.clone()
+        assert sdk.count == 6 && sdk.wrong.len() == 1 && sdk.wrong[0].starts_with("a/new.py is a script")
+        let game = scripts_in([host.sdk.VALUES, "build.sh", "build.bat", ".github/docs_only.sh"])? ?? none
+        assert game.count == 3 && game.wrong.len() == 1 && game.wrong[0].starts_with(".github/docs_only.sh is a script, and only build.sh, build.bat stay")
+        let with_a_program = scripts_in([host.sdk.VALUES, "build.sh", "build.bat", PROGRAM, "a/notes"])? ?? core.rules.Found { wrong: [], count: 0 }
+        assert with_a_program.count == 3 && with_a_program.wrong.len() == 1 && with_a_program.wrong[0].starts_with("$PROGRAM is a script")
+        assert scripts_in(["a/new.py"])?.is_none()
+    }
+}

@@ -1,0 +1,67 @@
+namespace recomp.rules
+
+priv fn git(root: str, person: str, words: Vec<str>) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let all: Vec<str> = ["git", "-c", "user.name=$person", "-c", "user.email=$person@example.com", "-c", "commit.gpgsign=false"]
+    all.append_cloned(words)
+    let _ = host.program.must(all, root, [])?
+}
+
+priv fn commit(root: str, person: str, message: str) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    git(root, "nobody", ["add", "--all"])?
+    git(root, person, ["commit", "--quiet", "--allow-empty", "--message", message.clone()])?
+}
+
+priv fn found_with(root: str, list: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.write("$root/../list.txt", list)?
+    private_names(root, host.history.branch(root, .Some("start"))?, .Some("$root/../list.txt"))?.wrong
+}
+
+priv fn is_said(wrong: Vec<str>, start: str) -> bool { wrong.len() == 1 && wrong[0].starts_with(start) && wrong[0].ends_with(" holds the private name in line 1 of the list") }
+
+test "each part of a branch that goes public is searched for the private names" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = "${host.files.absolute(path)?}/checkout"
+        host.files.write("$root/a.md", "of-the-start\n")?
+        git(root, "nobody", ["init", "--quiet", "--initial-branch", "start", "."])?
+        commit(root, "nobody", "start")?
+        git(root, "nobody", ["switch", "--quiet", "--create", "side"])?
+        commit(root, "of-the-author", "a commit of-the-message")?
+        host.files.write("$root/b.md", "of-the-change\n")?
+        commit(root, "nobody", "b")?
+        host.files.write("$root/b.md", "gone again\n")?
+        commit(root, "nobody", "c")?
+        git(root, "nobody", ["switch", "--quiet", "--create", "branch", "start"])?
+        git(root, "nobody", ["merge", "--quiet", "--no-ff", "--message", "join of-the-merge", "side"])?
+
+        assert found_with(root, "nothing-of-it\n")?.is_empty()
+        assert is_said(found_with(root, "of-the-start\n")?, "a.md:1")
+        assert is_said(found_with(root, "of-the-message\n")?, "the message of ")
+        assert is_said(found_with(root, "of-the-merge\n")?, "the message of ")
+        let of_the_author = found_with(root, "of-the-author@example.com\n")?
+        assert of_the_author.len() == 2 && of_the_author[0].starts_with("the author and the committer of ")
+        let of_the_change = found_with(root, "of-the-change\n")?
+        assert of_the_change.len() == 1 && of_the_change[0].contains(":b.md:1 ")
+
+        let missing = try private_names(root, host.history.branch(root, .Some("start"))?, .Some("$root/../no-list.txt"))
+        let .Err(core.Problem { why }) = missing else { assert false; return }
+        assert why == "the file that RECOMP_PRIVATE_NAMES names cannot be read as text"
+    }
+}
+
+@target(os: "linux", os: "macos")
+test "the target of a symbolic link is searched too" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = "${host.files.absolute(path)?}/checkout"
+        host.files.make_folder(root)?
+        git(root, "nobody", ["init", "--quiet", "--initial-branch", "start", "."])?
+        host.files.link("$root/docs/link", "/home/of-the-link/folder")?
+        commit(root, "nobody", "start")?
+        assert is_said(found_with(root, "/home/of-the-link/\n")?, "docs/link:1")
+    }
+}

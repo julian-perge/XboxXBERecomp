@@ -15,6 +15,8 @@ pub enum Command {
     Round(recomp.round.Options)
     /// Pictures of a game: the picture rule, the box for a shape of the window, a sheet, and two shapes beside each other
     Picture(recomp.picture.Command)
+    /// The films of a game
+    Movies(recomp.movies.Command)
     /// A running game that was started with XBE_BRIDGE=1
     Bridge(recomp.bridge.Command)
     /// What RecompLauncher needs of a release, and a rehearsal of one
@@ -50,7 +52,7 @@ pub enum Done {
     Ended { exit: u8 }
 }
 
-priv fn run(command: Command) -> Done needs { host.system.System, live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
+priv fn run(command: Command) -> Done needs { host.system.System, host.windows.Api, live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
     match command {
         .Xbe(inner) => recomp.xbe.run(inner)?,
         .Config(inner) => { recomp.config.run(inner)?; .Data }
@@ -58,6 +60,7 @@ priv fn run(command: Command) -> Done needs { host.system.System, live.pipe.Kern
         .Check(inner) => recomp.check.run(inner)?,
         .Round(options) => recomp.round.run(options)?,
         .Picture(inner) => recomp.picture.run(inner)?,
+        .Movies(inner) => recomp.movies.run(inner)?,
         .Bridge(inner) => { recomp.bridge.run(inner)?; .Data }
         .Launcher(inner) => recomp.launcher.run(inner)?,
         .Mac(inner) => { recomp.mac.run(inner)?; .Data }
@@ -87,15 +90,10 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
             .Data => 0,
             .No => 1,
             .Ended(exit) => exit,
-            .Judged(report) => {
-                std.sys.Stdio.write_out(report.text())?
-                if std.sys.Env.var_non_empty(host.program.RECORD_TO) is .Some(file) { host.files.write(file, std.json.encode(report.record()))? }
-                report.exit_code()
-            }
+            .Judged(report) => host.report.ended(report)?,
         }
     } catch {
         core.Problem { why } => { std.sys.Stdio.eprintln(why); 1 }
-        std.sys.IoError { .. } => 1,
         usage => {
             if usage.code == 0 || args.is_empty() || args[0] != "bridge" { return cli.report(usage) }
             std.sys.Stdio.eprintln(recomp.bridge.refusal(usage))

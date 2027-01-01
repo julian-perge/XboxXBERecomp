@@ -1,0 +1,154 @@
+namespace recomp.cases
+
+const OLD_UPSCALER: str = "tools/upscale_movies.py"
+const MOVIES_COMMIT: str = "53402d8ad07a3f949dfd689b2bfbb7e86a3dada1"
+const FILM_LINES: str = "a line for each film, and the verdict line of every command. A film gets its name after it was judged, because a run that broke left half a film and the next run skipped it"
+const NEW_SENTENCE: str = "a sentence of the new tool"
+const SHORT_FILM: str = "a film that is too short got its name, and the next run skipped it"
+
+priv struct Film { name: str, frames: u64, rate: str, from: str, to: str }
+
+const LOGO: Film = Film { name: "a_logo", frames: 2, rate: "15/1", from: "160:120", to: "960:720" }
+const INTRO: Film = Film { name: "intro", frames: 5, rate: "30000/1001", from: "320:224", to: "1920:1344" }
+const LOGO_LINE: str = "a_logo                   160x120    960x720           2         15\n"
+const INTRO_LINE: str = "intro                    320x224    1920x1344          5 30000/1001\n"
+const HEAD: str = "source                     src size       target  frames        fps\n"
+
+priv fn text_of(size: str, rate: str, frames: u64, more: str) -> str {
+    let sides = size.split(":")
+    "width=${sides[0]}\nheight=${sides[1]}\nr_frame_rate=$rate\n${more}frames=$frames\n"
+}
+
+priv fn made_of(f: Film, rate: str, sound: str) -> str { text_of(f.to, rate, f.frames, "profile=High\npix_fmt=yuv420p\nsound=$sound\n") }
+
+const PROBE: str = "ffprobe -v error -select_streams v:0 -show_entries stream="
+
+priv fn Film.asked(f: Film) -> Vec<str> {
+    let file = "{folder}/assets/movies/${f.name}.xmv"
+    ["${PROBE}width,height,r_frame_rate -of json $file", "${PROBE}nb_read_frames -of json -count_frames $file"]
+}
+
+priv fn Film.judged(f: Film, end: str = ".mp4") -> Vec<str> {
+    let file = "{folder}/assets/movies_4k/${f.name}$end"
+    ["${PROBE}width,height,profile,pix_fmt,r_frame_rate -of json $file", "ffprobe -v error -select_streams v:0 -count_packets -show_entries stream=nb_read_packets -of json $file", "ffprobe -v error -select_streams a -show_entries stream=index -of csv=p=0 $file"]
+}
+
+priv fn Film.taken_apart(f: Film) -> str { "ffmpeg -hide_banner -loglevel error -y -i {folder}/assets/movies/${f.name}.xmv -an -vf hqdn3d=1.5:1.5:6:6 -fps_mode passthrough -start_number 0 {folder}/out/upscale_tmp/${f.name}/src/%08d.png" }
+
+priv fn Film.enlarged(f: Film, first: u64) -> str { "realesrgan-ncnn-vulkan -i {folder}/out/upscale_tmp/${f.name}/in_0000000$first -o {folder}/out/upscale_tmp/${f.name}/out_0000000$first -n realesr-animevideov3 -s 4 -f png -m {folder}/tools/bin/realesrgan/models -g 0 -j 6:2:6" }
+
+priv fn Film.encoded(f: Film, end: str) -> str {
+    "ffmpeg -hide_banner -loglevel error -y -f image2pipe -framerate ${f.rate} -i - -vf scale=${f.to}:flags=lanczos -an -c:v libx264 -profile:v high -preset medium -crf 17 -pix_fmt yuv420p -fps_mode cfr -r ${f.rate} -movflags +faststart {folder}/assets/movies_4k/${f.name}$end"
+}
+
+priv struct Said { old: str, new: str, calls: Vec<str> = [], encoded: Vec<Film> = [], encoder_fails: bool = false, more_calls_of_the_old_tool: Vec<str> = [] }
+
+const HALF: str = ".part.mp4"
+
+priv fn Said.calls_of_the_new_tool(s: Said) -> Vec<str> {
+    let out = s.calls.clone()
+    if !s.encoder_fails { for film in s.encoded { out.append_move(film.judged(HALF)) } }
+    out
+}
+
+priv fn with_calls(said: str, calls: Vec<str>, encoded: Vec<Film>, end: str) -> str {
+    let all = calls.clone()
+    for film in encoded { all.push(film.encoded(end)) }
+    all.sort()
+    "$said--- calls\n${std.text.join(["$call\n" for call in all], "")}"
+}
+
+priv fn joined_calls(parts: Vec<Vec<str>>) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in parts { out.append_cloned(part) }
+    out
+}
+
+priv fn films(name: str, made: Vec<(str, str)>, scene: Vec<str>, words: Vec<str>, said: Said, more: Vec<core.compare.Difference>) -> core.compare.Case {
+    let files: Vec<core.compare.File> = [
+        core.compare.File { path: OLD_UPSCALER, content: .Old(OLD_UPSCALER) }, text_file("workspace.blood", ""), text_file("tools/game/values.blood", ""), text_file("assets/movies/notes.txt", "no film\n"),
+    ]
+    for film in [LOGO, INTRO] { files.push(text_file("assets/movies/${film.name}.xmv", text_of(film.from, film.rate, film.frames, "sound=yes\n"))) }
+    for (file, text) in made { files.push(text_file("assets/movies_4k/$file", text)) }
+    let through: Vec<str> = ["{stand_ins}", "movies", "{game}"]
+    through.append_cloned(scene)
+    through.push("--")
+    let old: Vec<str> = ["uv", "run", "--quiet", "--python", "3.15", OLD_UPSCALER]
+    old.append_cloned(words)
+    let new: Vec<str> = ["movies", "upscale"]
+    new.append_cloned(words)
+    let wanted = more.clone()
+    let (before, after) = (with_calls(said.old, joined_calls([said.calls.clone(), said.more_calls_of_the_old_tool.clone()]), said.encoded, ".mp4"), with_calls(said.new, said.calls_of_the_new_tool(), said.encoded, HALF))
+    if before != after { wanted.push(differs(.Stdout, before, after, FILM_LINES)) }
+    core.compare.Case { name: name.clone(), input: .Empty, files, through, start_in: .Game, old, new, wanted }
+}
+
+priv fn verdict(passed: u64, failed: u64) -> str { "VERDICT ${if failed == 0 { "pass" } else { "fail" }}: $passed passed, $failed failed, 0 could not be judged, 0 not run\n" }
+
+priv fn wrong_film(name: str, made: (str, str), why: str) -> core.compare.Case {
+    let said = Said { old: "$HEAD$LOGO_LINE\nverification:\n  FAIL a_logo                   $why\n\n1 output(s) failed verification: a_logo\n", new: "$HEAD${LOGO_LINE}FAIL Game movies.a_logo: $why\n${verdict(0, 1)}", calls: joined_calls([LOGO.asked(), LOGO.judged()]) }
+    films(name, [made.clone()], [], ["--verify-only", "--only", "a_logo"], said, [])
+}
+
+const LOGO_IS_RIGHT: str = "  ok   a_logo                   960x720 2f 15/1 no audio\n"
+const LOGO_PASSES: str = "PASS Game movies.a_logo: 960x720 2f 15/1 no audio\n"
+const INTRO_IS_RIGHT: str = "  ok   intro                    1920x1344 5f 30000/1001 no audio\n"
+const INTRO_PASSES: str = "PASS Game movies.intro: 1920x1344 5f 30000/1001 no audio\n"
+const INTRO_IN_CHUNKS: str = "  upscaling intro -> 1920x1344\n    intro: 2/5 frames\n    intro: 4/5 frames\n    intro: 5/5 frames\n"
+const ALL_VERIFIED: str = "output(s) verified in {folder}/assets/movies_4k\n"
+
+pub fn movies() -> core.compare.Tool {
+    let logo_there = ("a_logo.mp4", made_of(LOGO, LOGO.rate, "no"))
+    let intro_there = ("intro.mp4", made_of(INTRO, INTRO.rate, "no"))
+    let intro_made = joined_calls([INTRO.asked(), INTRO.judged(), [INTRO.taken_apart(), INTRO.enlarged(0), INTRO.enlarged(2), INTRO.enlarged(4)]])
+    core.compare.Tool {
+        name: "movies", game: .Some("urbz-recomp"), commit: MOVIES_COMMIT,
+        cases: [
+            films("all_films_in_chunks", [], [], ["--chunk", "2"], Said {
+                old: "$HEAD$LOGO_LINE$INTRO_LINE  upscaling a_logo -> 960x720\n    a_logo: 2/2 frames\n$INTRO_IN_CHUNKS\nverification:\n$LOGO_IS_RIGHT$INTRO_IS_RIGHT\n2 $ALL_VERIFIED",
+                new: "$HEAD$LOGO_LINE$INTRO_LINE  upscaling a_logo -> 960x720\n    a_logo: 2/2 frames\n$INTRO_IN_CHUNKS$LOGO_PASSES$INTRO_PASSES${verdict(2, 0)}",
+                calls: joined_calls([intro_made.clone(), LOGO.asked(), LOGO.judged(), [LOGO.taken_apart(), LOGO.enlarged(0)]]), encoded: [LOGO, INTRO],
+            }, []),
+            films("a_finished_film_is_skipped", [logo_there.clone()], [], ["--chunk=2"], Said {
+                old: "$HEAD$LOGO_LINE$INTRO_LINE  skip a_logo (output exists; --force to redo)\n$INTRO_IN_CHUNKS\nverification:\n$LOGO_IS_RIGHT$INTRO_IS_RIGHT\n2 $ALL_VERIFIED",
+                new: "$HEAD$LOGO_LINE$INTRO_LINE  skip a_logo (it is there, --force makes it again)\n$INTRO_IN_CHUNKS$LOGO_PASSES$INTRO_PASSES${verdict(2, 0)}",
+                calls: joined_calls([intro_made, LOGO.asked(), LOGO.judged()]), encoded: [INTRO],
+            }, []),
+            films("one_film_again", [logo_there.clone(), ("intro.mp4", "an older film\n")], [], ["--only", "intro", "--force"], Said {
+                old: "$HEAD$INTRO_LINE  upscaling intro -> 1920x1344\n    intro: 5/5 frames\n\nverification:\n$INTRO_IS_RIGHT\n1 $ALL_VERIFIED",
+                new: "$HEAD$INTRO_LINE  upscaling intro -> 1920x1344\n    intro: 5/5 frames\n$INTRO_PASSES${verdict(1, 0)}",
+                calls: joined_calls([INTRO.asked(), INTRO.judged(), [INTRO.taken_apart(), INTRO.enlarged(0)]]), encoded: [INTRO],
+            }, []),
+            films("the_plan_alone", [], [], ["--dry-run"], Said { old: "$HEAD$LOGO_LINE$INTRO_LINE", new: "$HEAD$LOGO_LINE$INTRO_LINE" }, []),
+            films("verify_without_the_net", [logo_there.clone(), intro_there], ["--without", "realesrgan-ncnn-vulkan"], ["--verify-only"], Said {
+                old: "$HEAD$LOGO_LINE$INTRO_LINE\nverification:\n$LOGO_IS_RIGHT$INTRO_IS_RIGHT\n2 $ALL_VERIFIED", new: "$HEAD$LOGO_LINE$INTRO_LINE$LOGO_PASSES$INTRO_PASSES${verdict(2, 0)}",
+                calls: joined_calls([LOGO.asked(), INTRO.asked(), LOGO.judged(), INTRO.judged()]),
+            }, []),
+            films("verify_a_missing_film", [], [], ["--verify-only", "--only=a_logo"], Said {
+                old: "$HEAD$LOGO_LINE\nverification:\n  FAIL a_logo                   missing\n\n1 output(s) failed verification: a_logo\n", new: "$HEAD${LOGO_LINE}FAIL Game movies.a_logo: missing\n${verdict(0, 1)}", calls: LOGO.asked(),
+            }, []),
+            wrong_film("a_wrong_rate", ("a_logo.mp4", made_of(LOGO, "30/1", "no")), "fps 30/1 != 15"),
+            wrong_film("a_sound", ("a_logo.mp4", made_of(LOGO, "15/1", "yes")), "has an audio stream"),
+            wrong_film("a_wrong_size_and_count", ("a_logo.mp4", text_of("640:480", "15/1", 3, "profile=Main\npix_fmt=yuv444p\nsound=no\n")), "size 640x480 != 960x720; frames 3 != 2; pix_fmt yuv444p; profile Main"),
+            films("a_name_that_is_no_film", [], [], ["--only", "none"], Said { old: "", new: "" }, [differs(.Stderr, "error: no source named none.xmv under {folder}/assets/movies\n", "no source named none.xmv under {folder}/assets/movies\n", NEW_SENTENCE)]),
+            films("a_program_is_missing", [], ["--without", "realesrgan-ncnn-vulkan"], [], Said { old: "", new: "" }, [differs(
+                .Stderr,
+                "error: missing upscaler binaries/models:\n  {folder}/tools/bin/realesrgan/realesrgan-ncnn-vulkan\nrealesrgan-ncnn-vulkan comes from the Real-ESRGAN v0.2.5.0 windows release;\nunpack realesrgan-ncnn-vulkan, vcomp140.dll and models/ into tools/bin/realesrgan/.\n",
+                "missing: {folder}/tools/bin/realesrgan/realesrgan-ncnn-vulkan. ffmpeg and ffprobe go into tools/bin. realesrgan-ncnn-vulkan and its folder models come from the release v0.2.5.0 of Real-ESRGAN and go into tools/bin/realesrgan\n",
+                NEW_SENTENCE,
+            )]),
+            films("the_encoder_fails", [], ["--encoder-fails"], ["--only", "intro"], Said {
+                old: "$HEAD$INTRO_LINE  upscaling intro -> 1920x1344\n    intro: 5/5 frames\n", new: "$HEAD$INTRO_LINE  upscaling intro -> 1920x1344\n    intro: 5/5 frames\n",
+                calls: joined_calls([INTRO.asked(), [INTRO.taken_apart(), INTRO.enlarged(0)]]), encoded: [INTRO], encoder_fails: true,
+            }, [differs(.Stderr, "error: intro: encoder failed (7)\nno such codec\n\n", "the encoder failed: no such codec\n", NEW_SENTENCE)]),
+            films("the_encoder_loses_a_picture", [], ["--encoder-loses-one"], ["--only", "intro"], Said {
+                old: "$HEAD$INTRO_LINE  upscaling intro -> 1920x1344\n    intro: 5/5 frames\n\nverification:\n  FAIL intro                    frames 4 != 5\n\n1 output(s) failed verification: intro\n",
+                new: "$HEAD$INTRO_LINE  upscaling intro -> 1920x1344\n    intro: 5/5 frames\n",
+                calls: joined_calls([INTRO.asked(), [INTRO.taken_apart(), INTRO.enlarged(0)]]), encoded: [INTRO], more_calls_of_the_old_tool: INTRO.judged(),
+            }, [
+                differs(.Stderr, "", "the encoder made a wrong film of intro, so it gets no name: frames 4 != 5\n", SHORT_FILM),
+                differs(.Written, "assets/movies_4k/intro.mp4 170 66d9904e74411ecbef0da364cef65dbf1bcf27fdffcb39aab542c6c96334ef25", "", SHORT_FILM),
+            ]),
+        ],
+    }
+}

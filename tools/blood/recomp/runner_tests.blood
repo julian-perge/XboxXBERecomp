@@ -1,11 +1,11 @@
 namespace recomp.runner
 
-priv fn script(name: str) -> live.Test { live.Test { name: name.clone(), how: .Script } }
+priv fn a_test(name: str) -> live.Test { live.Test { name: name.clone(), how: .Host(live.cxx.Host { build: .Cmake }) } }
 
-priv fn on(system: std.os.Os, name: str) -> live.Test { live.Test { only_on: .Some(system), ..script(name) } }
+priv fn on(system: std.os.Os, name: str) -> live.Test { live.Test { only_on: .Some(system), ..a_test(name) } }
 
 priv fn whole(table: Vec<live.Test>) -> Found {
-    Found { tests: [ "${row.name}/run.py" for row in table ], own: [], missing: [] }
+    Found { tests: [ "${row.name}/host.cpp" for row in table ], own: [], missing: [] }
 }
 
 priv fn report(table: Vec<live.Test>, names: Vec<str>, found: Found, exits: Vec<(str, u64)>) -> core.Report {
@@ -29,7 +29,7 @@ priv fn left_out(system: std.os.Os) -> Vec<str> {
 }
 
 test "a good test, a bad one, one of another system and nothing at all end with 0, 1, 0 and 4" {
-    let table: Vec<live.Test> = [script("good"), script("bad"), on(.MacOs, "mac")]
+    let table: Vec<live.Test> = [a_test("good"), a_test("bad"), on(.MacOs, "mac")]
     let exits: Vec<(str, u64)> = [("good", 0), ("bad", 9)]
     let whole = whole(table)
     assert report(table, ["good"], whole, exits).exit_code() == 0
@@ -45,22 +45,21 @@ test "no exit code but 0 is a pass" {
 }
 
 test "a ready test without a verdict fails" {
-    let table: Vec<live.Test> = [script("good"), script("lost")]
+    let table: Vec<live.Test> = [a_test("good"), a_test("lost")]
     assert report(table, [], whole(table), [("good", 0)]).text().contains("FAIL game lost: it has no line in the report\n")
 }
 
 test "a row whose file is gone fails, also on a system that cannot run it" {
-    let table: Vec<live.Test> = [script("good"), on(.MacOs, "mac")]
-    let found = Found { missing: ["tests/mac/run.py"], ..whole(table) }
+    let table: Vec<live.Test> = [a_test("good"), on(.MacOs, "mac")]
+    let found = Found { missing: ["tests/mac/host.cpp"], ..whole(table) }
     let out = report(table, [], found, [("good", 0)])
     assert out.exit_code() == 1
-    assert out.text().contains("FAIL game mac: its row names tests/mac/run.py, which is not there\n")
+    assert out.text().contains("FAIL game mac: its row names tests/mac/host.cpp, which is not there\n")
 }
 
-test "a test without a row fails: a folder, an old script beside a new row, and a Blood file" {
-    let host = live.Test { name: "files", how: .Host(live.cxx.Host { build: .Cmake }) }
-    let table: Vec<live.Test> = [script("good"), host]
-    let tests: Vec<str> = ["README.md", "good/run.py", "files/host.cpp", "files/run.py", "new/deep/host.cpp", "gone/__pycache__/run.pyc", "compare/tool/one.json"]
+test "a test without a row fails: a folder, a script beside a row, and a Blood file" {
+    let table: Vec<live.Test> = [a_test("good"), a_test("files")]
+    let tests: Vec<str> = ["README.md", "good/host.cpp", "files/host.cpp", "files/run.py", "new/deep/host.cpp", "gone/__pycache__/run.pyc", "compare/tool/one.json"]
     let out = report(table, ["good"], Found { tests, own: ["lost.blood"], missing: [] }, [("good", 0)])
     assert out.exit_code() == 1
     let row = "a test without a row in tools/blood/live/table.blood\n"
@@ -68,8 +67,8 @@ test "a test without a row fails: a folder, an old script beside a new row, and 
 }
 
 test "a test that needs the build of another starts after it, and alone when that one does not run" {
-    let after = live.Test { turn: .After("first"), ..script("after") }
-    let table: Vec<live.Test> = [after, script("other"), script("first")]
+    let after = live.Test { turn: .After("first"), ..a_test("after") }
+    let table: Vec<live.Test> = [after, a_test("other"), a_test("first")]
     assert lanes_of(table, []) == [["other"], ["first", "after"]]
     assert lanes_of(table, ["other", "after"]) == [["other"], ["after"]]
     assert lanes_of(table, ["after", "first", "after", "first"]) == [["first", "first (2)", "after", "after (2)"]]
@@ -108,7 +107,7 @@ test "a case needs the name of one test" {
 }
 
 test "a test that is named twice starts twice, one after the other, and each start has a line" {
-    let table: Vec<live.Test> = [script("a"), script("b"), on(.MacOs, "mac")]
+    let table: Vec<live.Test> = [a_test("a"), a_test("b"), on(.MacOs, "mac")]
     assert lanes_of(table, ["a", "b", "a"]) == [["a", "a (2)"], ["b"]]
     let out = report(table, ["a", "a", "mac", "mac"], whole(table), [("a", 0), ("a (2)", 9)])
     assert out.exit_code() == 1
@@ -126,13 +125,13 @@ test "a row runs on each system that the plan does not leave out, and on the usu
         let left_out = left_out(system)
         for row in live.table() { if row.disk == .Any { assert row.runs_on().contains(system) != left_out.contains(row.name) } }
     }
-    assert live.Test { not_on: .Some(.Windows), ..script("posix") }.runs_on() == [.Linux, .MacOs]
-    assert live.Test { disk: .WithoutCase, ..script("names") }.runs_on() == [.Windows, .MacOs]
+    assert live.Test { not_on: .Some(.Windows), ..a_test("posix") }.runs_on() == [.Linux, .MacOs]
+    assert live.Test { disk: .WithoutCase, ..a_test("names") }.runs_on() == [.Windows, .MacOs]
 }
 
 test "a test that needs a disk without case may be left out on the other kind, and only for that reason" {
-    let names = live.Test { disk: .WithoutCase, ..script("names") }
-    let table: Vec<live.Test> = [names, script("good")]
+    let names = live.Test { disk: .WithoutCase, ..a_test("names") }
+    let table: Vec<live.Test> = [names, a_test("good")]
     let plan = plan(table, [], .Linux, whole(table))
     let left_out = core.Verdict.NotRun { why: core.compare.Disk.WithoutCase.reason() ?? "" }
     let lines: Vec<core.Line> = [core.Line { criterion: "names", verdict: left_out.clone() }, core.Line { criterion: "good", verdict: left_out }]

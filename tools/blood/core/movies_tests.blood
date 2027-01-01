@@ -1,0 +1,32 @@
+namespace core.movies
+
+priv fn intro() -> Movie fails { core.Problem } {
+    source("intro", "{\"streams\": [{\"width\": 640, \"height\": 448, \"r_frame_rate\": \"60000/2002\"}]}", 60)?
+}
+
+priv fn answer(rate: str) -> str { "{\"streams\": [{\"width\": 3840, \"height\": 2688, \"profile\": \"High\", \"pix_fmt\": \"yuv420p\", \"r_frame_rate\": \"$rate\"}]}" }
+
+test "a rate is the same in its smallest numbers, and one with a zero is none" {
+    assert Rate.parse("60000/2002")? == Rate { over: 30000, under: 1001 } && Rate.parse("30/1")?.text() == "30" && Rate.parse("30000/1001")?.text() == "30000/1001" && Rate.parse("25")?.text() == "25"
+    for text in ["0/0", "30/0", "", "a/1", "1/2/3"] { assert (try Rate.parse(text)).is_err() }
+}
+
+test "a made film passes with 6 times the size, the frames and the rate of its source, and without a sound" {
+    let film = intro()?
+    assert film.judge(made(answer("30000/1001"), "intro.mp4", 60, false)?).text() == "3840x2688 60f 30000/1001 no audio"
+    assert film.judge(made(answer("30/1"), "intro.mp4", 60, false)?) == .Fail("fps 30/1 != 30000/1001")
+    assert film.judge(made(answer("30000/1001"), "intro.mp4", 59, true)?) == .Fail("frames 59 != 60; has an audio stream")
+}
+
+test "a film with one wrong side fails, also when all else is right" {
+    let film = intro()?
+    let right = made(answer("30000/1001"), "intro.mp4", 60, false)?
+    assert film.judge(Made { width: 1920, ..right.clone() }) == .Fail("size 1920x2688 != 3840x2688")
+    assert film.judge(Made { height: 1344, ..right }) == .Fail("size 3840x1344 != 3840x2688")
+}
+
+test "an answer without a stream or without a number is refused" {
+    assert (try source("intro", "{\"streams\": []}", 1)) == .Err(core.Problem { why: "no video stream in intro.xmv" })
+    assert (try source("intro", "{\"streams\": [{\"width\": 640, \"r_frame_rate\": \"30/1\"}]}", 1)) == .Err(core.Problem { why: "ffprobe says no height of intro.xmv" })
+    assert count_in("{\"streams\": [{\"nb_read_frames\": \"60\"}]}", "nb_read_frames", "a")? == 60 && (try count_in("no", "a", "b")).is_err()
+}

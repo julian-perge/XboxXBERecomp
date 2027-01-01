@@ -45,7 +45,7 @@ priv fn strays(table: Vec<live.Test>, found: Found) -> Vec<str> {
     }
     let out = [folder.clone() for folder in folders if ![row.name.clone() for row in table].contains(folder)]
     for row in table {
-        if !(row.how is .Script) && found.tests.contains("${row.name}/run.py") { out.push("${row.name}/run.py") }
+        if found.tests.contains("${row.name}/run.py") { out.push("${row.name}/run.py") }
     }
     for file in found.own {
         let name = file.replace(".blood", "")
@@ -178,9 +178,30 @@ priv fn printed(line: core.Line, text: str) -> core.Line needs { std.sys.Stdio }
 
 priv enum Step { Done { line: core.Line }, Waits { built: Built } }
 
+priv fn own_report(criteria: Vec<core.Criterion>, lines: Vec<core.Line>, own: Vec<str>) -> core.Report needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let folder = host.sdk.game_folder()?
+    let (all, judged) = (criteria.clone(), lines.clone())
+    for name in own {
+        let id = recomp.own_checks.id(name)
+        let ran = recomp.own_checks.run(folder, name)?
+        recomp.print("== $id\n${ran.text}")?
+        all.push(core.Criterion { id: id.clone() })
+        judged.push(core.Line { criterion: id, verdict: ran.verdict.clone() })
+    }
+    for file in recomp.own_checks.not_listed(folder, game.GAME.own)? {
+        all.push(core.Criterion { id: file.clone() })
+        judged.push(core.Line { criterion: file.clone(), verdict: .Fail("a check that `own` in tools/game/values.blood does not name") })
+    }
+    core.Report.of(game.GAME.program, all, judged)
+}
+
 pub fn run(options: Options) -> core.Report needs { live.pipe.Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { cli.Usage, core.Problem } {
     let table = live.table()
-    let names = chosen(options, table)?
+    let part: Option<core.part.Part> = if options.part is .Some(text) { .Some(core.part.Part.parse(text) catch { core.Problem { why } => fail cli.refuse(why.clone()) }) } else { .None }
+    let own = recomp.own_checks.chosen(options.names, part, game.GAME.own)?
+    let of_the_sdk = [name.clone() for name in options.names if !recomp.own_checks.is_id(name)]
+    if !options.names.is_empty() && of_the_sdk.is_empty() && options.case.is_none() && part.is_none() { return own_report([], [], own)? }
+    let names = chosen(Options { names: of_the_sdk, ..options.clone() }, table)?
     let sdk = host.sdk.folder()?
     let missing: Vec<str> = []
     for row in table {
@@ -190,6 +211,6 @@ pub fn run(options: Options) -> core.Report needs { live.pipe.Kernel, std.sys.Cl
     let plan = plan(table, names, std.os.target(), found)
     let lines = plan.settled.clone()
     lines.append_cloned(drive(sdk, plan.ready, options.case))
-    let report = core.Report.of(game.GAME.program, plan.criteria, lines)
+    let report = own_report(plan.criteria, lines, own)?
     if options.case is .Some(case) { report.with_share("only the case `$case`") } else if options.part is .Some(part) { report.with_share("part $part, ${names.len()} of ${table.len()} tests") } else { report }
 }
