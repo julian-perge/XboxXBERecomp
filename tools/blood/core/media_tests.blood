@@ -1,0 +1,38 @@
+namespace core.media
+
+priv fn tracked(path: str, size: u64, kind: Option<Kind>) -> Tracked { Tracked { path: path.clone(), size, kind } }
+
+test "a picture, a sound and a film are known by their names in any letter case" {
+    for (path, kind) in [("docs/a.png", Kind.Picture), ("a.JPG", Kind.Picture), ("a.dds", Kind.Picture), ("s/a.Wav", Kind.Sound), ("a.xwb", Kind.Sound), ("a.xmv", Kind.Film), ("a.MP4", Kind.Film)] { assert kind_of_name(path) == .Some(kind) }
+    for path in ["a.cpp", "png", "a.png.txt", "a.movie", "a.ttf", "a.state"] { assert kind_of_name(path).is_none() }
+}
+
+test "a picture, a sound and a film under another name are known by their first bytes" {
+    for (text, kind) in [("GIF89a....", Kind.Picture), ("RIFF1234WEBPVP8 ", Kind.Picture), ("RIFF1234WAVEfmt ", Kind.Sound), ("OggS", Kind.Sound), ("RIFF1234AVI LIST", Kind.Film), ("\0\0\0\u{18}ftypmp42", Kind.Film), ("123456789012xobX", Kind.Film)] {
+        assert kind_of_bytes(std.bytes.of_str(text)) == .Some(kind)
+    }
+    assert kind_of_bytes(b"\x89PNG\r\n\x1A\n....") == .Some(.Picture) && kind_of_bytes(b"\xFF\xD8\xFF\xE0") == .Some(.Picture) && kind_of_bytes(b"\x1A\x45\xDF\xA3") == .Some(.Film)
+    assert kind_of_bytes(b"BM\x08\x00\x00\x00..") == .Some(.Picture)
+    for text in ["", "RIF", "BMW is no picture","// a source", "# ID3 is a tag", "PNG"] { assert kind_of_bytes(std.bytes.of_str(text)).is_none() }
+}
+
+test "media and files over the size are found, and not the ones that the list names with a reason" {
+    let all: Vec<Tracked> = [tracked("a.cpp", 10, .None), tracked("docs/a.png", 10, .Some(.Picture)), tracked("big.json", MOST_BYTES + 1, .None), tracked("full.json", MOST_BYTES, .None)]
+    let found = find(all, [], [])
+    assert found.count == 4 && found.wrong.len() == 2
+    assert found.wrong[0].starts_with("docs/a.png is a picture. ") && found.wrong[1].starts_with("big.json has 1000001 bytes, and a file has at most 1000000. ")
+    let list = allowed_in("[[file]]\nfile = \"docs/a.png\"\nwhy = \"a dialog of macOS for the README\"\n[[file]]\nfile = \"big.json\"\nwhy = \"the record of a test of our own\"\n")?
+    assert find(all, [], list).wrong.is_empty()
+    assert find([], [], []).verdict() == .Fail("it compared nothing")
+}
+
+test "the list gives a reason for each file, and names none that is gone" {
+    let list = allowed_in("[[file]]\nfile = \"docs/a.png\"\nwhy = \"needed\"\n[[file]]\nfile = \"gone.png\"\nwhy = \"a dialog of macOS for the README\"\n")?
+    assert find([tracked("docs/a.png", 10, .Some(.Picture))], [], list).wrong == ["$LIST gives no reason for `docs/a.png`", "$LIST names `gone.png`, which is not there"]
+    assert (try allowed_in("[[file]\n")).is_err()
+}
+
+test "media that one commit adds and a later one takes out is found in the history" {
+    let found = find([tracked("a.cpp", 10, .None)], [("abc1234", "shots/a.png"), ("abc1234", "a.cpp"), ("abc1234", "gone.cpp")], [])
+    assert found.wrong.len() == 1 && found.wrong[0].starts_with("abc1234 adds shots/a.png, a picture, which stays in the history although it is gone now. ")
+}

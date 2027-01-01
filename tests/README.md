@@ -147,7 +147,7 @@ blood run recomp.main -- rules
 It searches the source and the commits of the branch for what `AGENTS.md` forbids, and each finding names what to use instead. It needs the history of the branch, so it fails in a shallow clone.
 `--root <checkout>` checks another checkout, and `--base <commit>` names the commit that the branch started from (default: the merge base with `origin/main` or `origin/master`).
 
-A game has only `rules.kept`, `rules.callers`, `rules.fixtures`, `rules.named`, `rules.history`, `rules.private` and `rules.limits`, because the others are for the source of the SDK.
+A game has only `rules.kept`, `rules.callers`, `rules.fixtures`, `rules.media`, `rules.named`, `rules.history`, `rules.private` and `rules.limits`, because the others are for the source of the SDK.
 
 - `rules.calls`: a message box, `std::_Exit` or a wait on an atomic in `runtime`, outside the one file that may have it.
 - `rules.fixes`: a commit that fixes an issue needs a new line in a test of its branch, or a line `Untested: ...`. A test is a file in `tests`, a file in `tools/blood/live/own` or a `*_tests.blood`. A line that only moved to another test does not count.
@@ -160,6 +160,14 @@ A game has only `rules.kept`, `rules.callers`, `rules.fixtures`, `rules.named`, 
 [[fixture]]
 file = "tests/compare/<tool>/<name>"
 command = "<the command that made the file>"
+```
+
+- `rules.media`: no tracked file is a picture, a sound or a film, by its name or by its first bytes, and none has more than 1,000,000 bytes. A commit of the branch adds none either, also when a later one takes it out, because the history keeps it. A file that is none of a game can stand in `tools/media.toml` of its repository, with a reason of at least 20 letters:
+
+```toml
+[[file]]
+file = "<path of the file>"
+why = "<what it shows and where it is used>"
 ```
 
 - `rules.named`: each Markdown file outside `third_party` names only what is there. The rule reads the text between backticks, the lines of code blocks and blocks of HTML with code. In them it looks for three things:

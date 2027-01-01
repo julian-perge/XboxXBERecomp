@@ -57,6 +57,31 @@ test "each part of a branch that goes public is searched for the private names" 
     }
 }
 
+test "media and large files of a checkout are found by what they hold, and media that is gone again by its commit" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = "${host.files.absolute(path)?}/checkout"
+        host.files.write("$root/a.cpp", "int a;\n")?
+        git(root, "nobody", ["init", "--quiet", "--initial-branch", "start", "."])?
+        commit(root, "nobody", "start")?
+        assert media(root, host.history.branch(root, .Some("start"))?)?.wrong.is_empty()
+        git(root, "nobody", ["switch", "--quiet", "--create", "side"])?
+        host.files.write("$root/shot.png", "gone")?
+        commit(root, "nobody", "a picture")?
+        host.files.remove_file("$root/shot.png")?
+        host.files.write("$root/picture.txt", "GIF89a")?
+        let large: Vec<u8> = Vec.filled(core.media.MOST_BYTES + 1, 'a')
+        host.files.write("$root/large.txt", large)?
+        commit(root, "nobody", "two more")?
+        let wrong = media(root, host.history.branch(root, .Some("start"))?)?.wrong
+        assert wrong.len() == 3 && wrong[0].starts_with("large.txt has ") && wrong[1].starts_with("picture.txt is a picture. ") && wrong[2].contains(" adds shot.png, a picture, ")
+        host.files.write("$root/${core.media.LIST}", "[[file]]\nfile = \"picture.txt\"\nwhy = \"a made-up picture of a test\"\n")?
+        assert media(root, host.history.branch(root, .Some("start"))?)?.wrong.len() == 2
+    }
+}
+
 @target(os: "linux", os: "macos")
 test "the target of a symbolic link is searched too" {
     provide { std.sys.Host } {

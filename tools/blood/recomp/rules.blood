@@ -36,6 +36,21 @@ priv fn fixtures(root: str) -> core.rules.Found needs { std.sys.Fs } fails { cor
     core.rules.fixtures(files, of_a_game, named)
 }
 
+priv fn media(root: str, branch: core.rules.Branch) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
+    let all: Vec<core.media.Tracked> = []
+    for path in host.history.tracked(root)? {
+        let at = std.path.join(root, path)
+        if !host.files.is_taken(at)? || !(host.files.stat(at)?.kind is .File) { continue }
+        let bytes = host.files.read(at)?
+        let named = core.media.kind_of_name(path)
+        all.push(core.media.Tracked { path: path.clone(), size: bytes.len(), kind: if named.is_some() { named } else { core.media.kind_of_bytes(bytes) } })
+    }
+    let added: Vec<(str, str)> = []
+    for commit in branch.commits_without_merges { for change in commit.changes { if change.old.is_none() { added.push((commit.short_sha.clone(), change.path.clone())) } } }
+    let list = std.path.join(root, core.media.LIST)
+    core.media.find(all, added, if host.files.is_file(list)? { core.media.allowed_in(host.files.read_text(list)?)? } else { [] })
+}
+
 priv fn limits(root: str, branch: core.rules.Branch) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
     let sources = [
         core.rules.Source { path: path.clone(), text: host.files.read_text(std.path.join(root, path))? }
@@ -122,6 +137,7 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Env, std.sys.Fs, std
         ("faults", no_table, core.rules.faults(rows, recomp.mutations.read_all(root)?)),
         ("callers", if is_game { .None } else { .Some(OF_A_GAME) }, if is_game { callers(root)? } else { nothing.clone() }),
         ("fixtures", .None, fixtures(root)?),
+        ("media", .None, media(root, branch)?),
         ("named", if named.count == 0 { .Some(NO_CODE) } else { .None }, named.clone()),
         ("history", if branch.base_to_head.is_empty() { .Some(NO_COMMITS) } else { .None }, core.rules.history(branch.base_to_head, documents)),
         ("private", if list_of_private_names.is_none() { .Some(NO_LIST) } else { .None }, private_names(root, branch, list_of_private_names)?),
