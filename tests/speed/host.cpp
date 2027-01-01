@@ -20,7 +20,16 @@
 #include <fcntl.h>
 #include <sys/syslimits.h>
 #endif
+#ifdef _WIN32
+#include <io.h>
+#include <process.h>
+static int Pid() { return _getpid(); }
+static void Say(const std::string& text) { _write(1, text.data(), unsigned(text.size())); }
+#else
 #include <unistd.h>
+static int Pid() { return getpid(); }
+static void Say(const std::string& text) { (void)!write(1, text.data(), text.size()); }
+#endif
 
 #include "bridge/bridge.h"
 
@@ -91,7 +100,7 @@ void LogAt(double at, const std::string& line) {
     char time[32];
     std::snprintf(time, sizeof time, "[%9.3f] ", at);
     std::string text = time + line + "\n";
-    (void)!write(1, text.data(), text.size());
+    Say(text);
     bridge::AddLogLine(text.data(), text.size() - 1);
 }
 
@@ -298,6 +307,8 @@ std::string LogFile() {
 #ifdef __APPLE__
     char path[PATH_MAX] = {};
     return fcntl(1, F_GETPATH, path) == 0 ? path : "";
+#elif defined(_WIN32)
+    return fs::absolute("run.log").generic_string();
 #else
     std::error_code error;
     return fs::read_symlink("/proc/self/fd/1", error).string();
@@ -306,7 +317,7 @@ std::string LogFile() {
 
 std::string Status() {
     std::ostringstream out;
-    out << "{\"game\":\"Game\",\"pid\":" << getpid() << ",\"uptime_s\":" << std::to_string(Uptime()) << ",\"frames\":" << g_frames
+    out << "{\"game\":\"Game\",\"pid\":" << Pid() << ",\"uptime_s\":" << std::to_string(Uptime()) << ",\"frames\":" << g_frames
         << ",\"renderer\":\"Vulkan\",\"cursor\":false,\"log\":" << bridge::JsonString(LogFile()) << "}";
     return out.str();
 }

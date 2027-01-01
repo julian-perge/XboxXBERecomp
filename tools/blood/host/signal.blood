@@ -21,6 +21,19 @@ pub fn send(pid: u64, number: i32) needs { std.sys.Process } fails { core.Proble
     deliver(one, number) catch { std.os.Errno { code } => fail core.Problem { why: "the process $pid gets no signal $number: error $code of the system" } }
 }
 
+const LATEST_END_OF_A_WAIT_NS: u64 = 32000000
+
+/// The next signal within this time, and no later than it. On Windows a wait for a signal ends with a tick of the system clock,
+/// and two ticks can lie behind its time: https://learn.microsoft.com/windows/win32/sync/wait-functions#wait-functions-and-time-out-intervals
+pub fn next_within(signals: std.sys.SignalWatcher, time_ns: u64) -> Option<std.sys.Signal> needs { std.sys.Clock, std.sys.Signals } fails { std.sys.IoError } {
+    if !(std.os.target() is .Windows) { return std.sys.Signals.wait(signals, .Some(time_ns))? }
+    let until = std.sys.Clock.now() + time_ns
+    if time_ns > LATEST_END_OF_A_WAIT_NS { if std.sys.Signals.wait(signals, .Some(time_ns - LATEST_END_OF_A_WAIT_NS))? is .Some(signal) { return .Some(signal) } }
+    let now = std.sys.Clock.now()
+    if until > now { std.sys.Clock.sleep(std.time.nanos(until - now)) }
+    std.sys.Signals.try_recv(signals)?
+}
+
 pub fn lives(pid: u64) -> bool needs { std.sys.Process } { (try send(pid, ONLY_ASK)).is_ok() }
 
 pub fn is_gone(pid: u64) -> bool needs { std.sys.Process } {

@@ -168,6 +168,21 @@ priv fn a_covered_game(place: live.place.Place, mut c: live.checks.Checks) needs
     c.equal("the pictures of the screen while another window lay over the game", std.text.join(pictures, ", "), "")
 }
 
+priv fn a_game_under_a_still_window(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "still")?
+    let ended = scene.check(place, mut c, ["household"], "is-covered-by-a-still-window")?
+    let is_whole = ended.exit == 0 && ended.stdout.contains(" passed, 0 failed, 0 could not be judged")
+    c.that(is_whole, "a household beside a window above all others that stays where it is ended with ${ended.exit}: ${others(ended)}")
+    c.equal("the walks of a household beside a window that stays where it is", scene.walks("household")?, "new_family, saved_family")
+}
+
+priv fn a_window_that_comes_later(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = Scene.of(place, "later")?
+    let ended = scene.check(place, mut c, ["household"], "is-covered-after-the-lift")?
+    c.equal("the walks of a household that a window came over before the walk", scene.walks("household")?, "none")
+    c.that(ended.exit == 3 && ended.stdout.contains("The visit ended early: the walk new_family was not taken: ") && ended.stdout.contains("made-up cover"), "a household that a window came over before the walk ended with ${ended.exit}: ${others(ended)}")
+}
+
 priv struct Stop { scene: Scene, words: Vec<str>, moment: str, before: str }
 
 priv fn Stop.of(place: live.place.Place, moment: str, words: Vec<str>) -> Stop needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
@@ -223,6 +238,18 @@ priv fn a_stop_beside_a_game(place: live.place.Place, mut c: live.checks.Checks,
     }
     s.judge(place, mut c, move child, pressed)?
     c.equal("the device while a game runs", during, SOUND_OFF)
+}
+
+priv fn a_stop_between_two_starts(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let s = Stop.of(place, "between two starts", ["household"])?
+    let child = s.begin()?
+    let pressed = try {
+        live.ctrl_c.until_file_has(s.game(), "")?
+        live.ctrl_c.until_file_is_gone(s.game())?
+        live.ctrl_c.press(place, child.pid().to_u64())?
+    }
+    s.judge(place, mut c, move child, pressed)?
+    c.equal("the walks of a household that was stopped between two starts", s.scene.walks("household")?, "new_family")
 }
 
 /// The game has ended, and the check waits to put the sound back.
@@ -320,6 +347,9 @@ pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.C
     if c.starts("a covered game") { a_covered_game(place, mut c)? }
     if c.starts("a stop before the start") { a_stop_before_the_start(place, mut c)? }
     if c.starts("a stop beside a game") { a_stop_beside_a_game(place, mut c, "beside a game", "household")? }
+    if c.starts("a game under a window that stays") { a_game_under_a_still_window(place, mut c)? }
+    if c.starts("a window that comes later") { a_window_that_comes_later(place, mut c)? }
+    if c.starts("a stop between two starts") { a_stop_between_two_starts(place, mut c)? }
     if c.starts("a stop of all modes") { a_stop_beside_a_game(place, mut c, "in check all", "all")? }
     if c.starts("a stop after the last game") { a_stop_after_the_last_game(place, mut c)? }
     if c.starts("a measurement") { a_measurement(place, mut c)? }

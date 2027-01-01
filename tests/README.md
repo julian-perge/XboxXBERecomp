@@ -457,7 +457,7 @@ When you fix one, remove the `KnownDifference` of its group in `main` of `test.c
 blood run recomp.main -- test windows_visit
 ```
 
-It runs `check household`, `perf`, `ab` and `firststart` against a made-up game with a real window, and checks that a game with faults fails in the right rows. It also checks that a mode takes no walk after a start that failed, that Ctrl+C before, beside and after a game puts the sound back, that a game under another window is not judged and gives no picture of the screen, and that each mode leaves the mouse and the sound as they were. A file takes the place of the output device. It runs on Windows only.
+It runs `check household`, `perf`, `ab` and `firststart` against a made-up game with a real window, and checks that a game with faults fails in the right rows. It also checks that a mode takes no walk after a start that failed, that Ctrl+C before, beside, between and after the games puts the sound back and takes no further walk, that a game comes above a window that stays where it is, that no walk is taken under a window that comes later, that a game under another window is not judged and gives no picture of the screen, and that each mode leaves the mouse and the sound as they were. A file takes the place of the output device. It runs on Windows only.
 Run it before you merge a change in what a check of Windows does with a game. The window lies above all others for some seconds, and the mouse moves to it and back, so do not use the computer during the test. The steps for a display in HDR run only on a computer that has one.
 
 ## Sound of the computer
@@ -635,6 +635,8 @@ It builds `recomp` with the values of a made-up game and runs its checks against
 - A whole `check speed` passes at the seven limits and measures the camera at three of them, although the game opens two messages and takes the camera over once.
 - The same check ends with 3 beside a program named `ninja`.
 - `check camera --pid` writes its numbers with `--out`, passes with `--base` at another limit, and fails for a camera that turns with the frames.
+
+`holds` runs on Windows only. It starts `check camera --pid` beside that program and reads from the log of the program how long DOWN was held in the pause menu: 5 times one second, and no hold may be 50 ms off. `blood run recomp.main -- test holds --case "all holds"` does it 50 times and takes about 4 minutes.
 
 `check_all` has the values of The Sims: Bustin' Out:
 

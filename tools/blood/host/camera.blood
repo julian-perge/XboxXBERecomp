@@ -25,6 +25,7 @@ pub struct Stick {
     priv file: str
     priv number: u64 = 0
     priv line: u64 = 0
+    priv written_at: f64 = 0.0
     pub interruptions: u64 = 0
     priv most: Option<values.Limit> = .None
 }
@@ -66,6 +67,7 @@ priv fn Stick.write(mut s: Stick, state: str) needs { std.sys.Clock, std.sys.Fs 
 }
 
 priv fn Stick.hold(mut s: Stick, state: str, m: host.meter.Meter, rest: |host.meter.Pause| -> Result<(), host.meter.Halt>) -> f64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net } fails { host.meter.Halt } {
+    s.written_at = m.now()
     s.write(state)?
     let until = m.now() + THE_GAME_REACTS_WITHIN
     while m.now() < until {
@@ -234,10 +236,11 @@ priv fn Scene.menu_moves(s: Scene, mut stick: Stick, mut m: host.meter.Meter, re
     let (number, button, falls) = match s.camera.menu { .Falls { number, button } => (number.clone(), button, true), .Changes { number, button } => (number.clone(), button, false) }
     let repeats = Repeats { last: if falls { 0.0 } else { known(m, number, "menu of the pause", rest)? } }
     let began = stick.hold("buttons=${name_on_the_pad(button)}", m, rest)?
-    let until = m.now() + s.camera.menu_time.count
+    let until = stick.written_at + s.camera.menu_time.count
     while m.now() < until {
         repeats.see(known(m, number, "menu of the pause", rest)?, falls)
-        m.sleep(BETWEEN_TWO_LOOKS_AT_THE_MENU, rest)?
+        let next_look = std.f64.min(m.now() + BETWEEN_TWO_LOOKS_AT_THE_MENU.count, until)
+        while m.now() < next_look { rest(.Nap)? }
     }
     let held = stick.hold(NOTHING_HELD, m, rest)? - began
     s.menu(.B, false, mut m, rest)?
