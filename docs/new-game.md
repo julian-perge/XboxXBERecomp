@@ -60,7 +60,7 @@ These texts stay for you:
 | --- | --- |
 | `.short_title` in `src/common/game_info.cpp` | The title in the message boxes |
 | `.log` in the same file | The start of the name of the log file |
-| `README.md` | Its placeholders, such as "Game Title" and `Game.exe` |
+| `README.md` | Each place with "Game Title" and `Game.exe`. Leave the empty headings below "Features" until you have something to write there |
 | `app` in `tools/game/values.blood` | The name of the macOS app, and its identifier, such as `io.github.somebody.my-game`. Only `recomp release pack macos` needs them |
 | `env_prefix` in `tools/game/values.blood` | The start of the variables of your game, such as `MYGAME_`. The checks that start the game need it, and `check build` does not |
 
@@ -110,7 +110,7 @@ Now give the check the XBE of your game. `facts --check` fails, and its line `fa
 blood run recomp.main -- facts --check
 ```
 
-In `tools/game/values.blood`, write that SHA-1 into `xbe` in place of `STAND_IN`, and take out `is_stand_in: true` and the constant `STAND_IN`. Run the command again. It must end with `VERDICT pass`.
+In `tools/game/values.blood`, write that SHA-1 into `xbe` in place of `STAND_IN`, and take out `is_stand_in: true` and the constant `STAND_IN`. Run the command again. It must end with `VERDICT pass`. Commit the change.
 
 ## 6. Build the game
 
