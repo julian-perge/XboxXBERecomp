@@ -240,6 +240,25 @@ test "a pass of speed stands for its version and its system, from any computer, 
     assert version_at(A).standing([], .Speed, .Linux) == .Nowhere
 }
 
+priv fn pass_on(date: str) -> Pass { pass_of(.Speed, core.record.Made { date: date.clone(), ..made_at(A) }) }
+
+priv fn failure_on(date: str) -> Entry { .Withdrawn(Withdrawal { key: pass_on(date).key.clone(), date: date.clone(), record: "out/evidence/a", why: "VERDICT fail", again: .None }) }
+
+test "the newest line of all ledgers decides about speed, and of two lines of one second the failure" {
+    let (day_1, day_2, day_3) = ("2027-01-01T10:00:00Z", "2027-01-02T10:00:00Z", "2027-01-03T10:00:00Z")
+    let old = book("old.jsonl", [.Passed(pass_on(day_1)), failure_on(day_2)])
+    let new = book("new.jsonl", [.Passed(pass_on(day_3))])
+    let both_orders: Vec<Vec<Book>> = [[old.clone(), new.clone()], [new.clone(), old.clone()]]
+    for books in both_orders {
+        assert version_at(A).standing(books, .Speed, .Linux) == .Stands { pass: pass_on(day_3), file: "new.jsonl" }
+    }
+    let same_second = book("same.jsonl", [failure_on(day_3)])
+    let both_orders_of_a_second: Vec<Vec<Book>> = [[same_second.clone(), new.clone()], [new.clone(), same_second.clone()]]
+    for books in both_orders_of_a_second {
+        assert version_at(A).standing(books, .Speed, .Linux) == .Withdrawn { why: "VERDICT fail", file: "same.jsonl" }
+    }
+}
+
 test "a release starts what has no pass, and always the modes that judge the package" {
     let modes: Vec<values.Mode> = [.Build, .Household, .Speed, .Tools, .Package, .FirstStart]
     let entries = [passed(mode, made_at(A)) for mode in modes]
