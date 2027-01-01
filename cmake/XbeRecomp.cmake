@@ -2,6 +2,7 @@
 include_guard(GLOBAL)
 
 include(${CMAKE_CURRENT_LIST_DIR}/XbeTools.cmake)
+include(${CMAKE_CURRENT_LIST_DIR}/XbeGameCode.cmake)
 
 if(WIN32)
     set(XBE_IMGUI_TAG v1.91.0)
@@ -461,8 +462,7 @@ function(add_xbe_image target xbe config partitions game_dir)
     endif()
 
     # without a C runtime: the executable passes on what the code calls
-    add_library(${target}_code SHARED ${GEN_SOURCES})
-    set_target_properties(${target}_code PROPERTIES OUTPUT_NAME ${target} CXX_EXTENSIONS OFF)
+    xbe_add_game_code(${target} ${GEN_SOURCES})
     set_source_files_properties(${GEN_SOURCES} PROPERTIES GENERATED TRUE)
     add_dependencies(${target}_code recompile_${target})
     target_include_directories(${target}_code PRIVATE ${XBE_SDK_DIR}/runtime ${GEN})
@@ -472,7 +472,6 @@ function(add_xbe_image target xbe config partitions game_dir)
     if(MINGW)
         # as app/game_code.cpp builds it: no entry point, no C runtime, and the two ends of the pseudo relocation list
         # exported for cpu/dispatch.cpp
-        set_target_properties(${target}_code PROPERTIES PREFIX "")
         target_compile_options(${target}_code PRIVATE -fms-extensions -O2 -fno-strict-aliasing -nostdinc -nostdinc++ -w)
         target_link_options(${target}_code PRIVATE -fuse-ld=lld -nostdlib -Wl,--entry=
             -Wl,--Xlink=-export:__RUNTIME_PSEUDO_RELOC_LIST__ -Wl,--Xlink=-export:__RUNTIME_PSEUDO_RELOC_LIST_END__
@@ -483,9 +482,6 @@ function(add_xbe_image target xbe config partitions game_dir)
         target_link_options(${target}_code PRIVATE -fuse-ld=lld -Wl,/noentry,/nodefaultlib,/opt:noicf
             -Wl,/def:${GEN}/exports.def)
     endif()
-    # a stamp from an earlier build on the executable's first start would outrank this DLL
-    add_custom_command(TARGET ${target}_code POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E rm -f $<TARGET_FILE_DIR:${target}_code>/${target}_built.txt)
 endfunction()
 else()
 # Off Windows: the same arguments and the same split. The image's code goes to <target>.dylib (macOS) or <target>.so
@@ -568,19 +564,13 @@ function(add_xbe_image target xbe config partitions game_dir)
         target_link_options(${target} PRIVATE -g $<$<CONFIG:Release>:-Wl,--strip-all>)
     endif()
 
-    add_library(${target}_code SHARED ${GEN_SOURCES} ${host_source})
-    # relinked after the executable: the executable takes a library without a stamp as current only when it is newer
-    set_target_properties(${target}_code PROPERTIES OUTPUT_NAME ${target} PREFIX "" CXX_EXTENSIONS OFF
-        LINK_DEPENDS $<TARGET_FILE:${target}>)
+    xbe_add_game_code(${target} ${GEN_SOURCES} ${host_source})
     set_source_files_properties(${GEN_SOURCES} PROPERTIES GENERATED TRUE)
-    add_dependencies(${target}_code recompile_${target} ${target})
+    add_dependencies(${target}_code recompile_${target})
     target_include_directories(${target}_code PRIVATE ${XBE_SDK_DIR}/runtime ${GEN})
     target_include_directories(${target}_code SYSTEM PRIVATE ${XBE_SDK_DIR}/runtime/cpu/freestanding)
     target_compile_definitions(${target}_code PRIVATE X86_GAME_CODE)
     target_compile_options(${target}_code PRIVATE ${XBE_CODE_COMPILE_OPTIONS})
     target_link_options(${target}_code PRIVATE ${XBE_CODE_LINK_OPTIONS})
-    # a stamp from an earlier build on the executable's first start would outrank this library
-    add_custom_command(TARGET ${target}_code POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E rm -f $<TARGET_FILE_DIR:${target}_code>/${target}_built.txt)
 endfunction()
 endif()

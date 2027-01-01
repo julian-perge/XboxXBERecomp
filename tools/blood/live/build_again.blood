@@ -1,6 +1,7 @@
 namespace live.build_again
 
 const PROJECT: str = "tests/build_again"
+const GAME_CODE: str = "cmake/XbeGameCode.cmake"
 const OBJECTS: u64 = 6
 const OBJECTS_BELOW_DEPS: u64 = 1
 const FIRST_FOLDER: str = "compiler"
@@ -81,6 +82,7 @@ pub fn run(place: live.place.Place, mut c: live.checks.Checks, run: live.build_s
     live.build_scripts.lay_out(run, live.build_scripts.Case { name: "" }, script.name, live.build_scripts.caller(place, live.build_scripts.TEMPLATE, script.name)?)?
     let project = std.path.join(place.sdk, PROJECT)
     for path in host.files.below(project)? { host.files.copy(std.path.join(project, path), "${run.folder}/game/$path")? }
+    host.files.copy("${place.sdk}/$GAME_CODE", "${run.folder}/game/sdk/$GAME_CODE")?
     let built: Option<Compiler> = .None
     for group in groups() {
         if !c.starts(group.steps[0].name) { continue }
@@ -206,6 +208,11 @@ priv fn notes_its_commit(mut c: live.checks.Checks, run: live.build_scripts.Run,
         c.that((got.exit != 0) == change.fails && got.stdout.contains(change.says), "$name: it ends with ${got.exit}: ${std.text.fmt_quoted("${got.stdout}${got.stderr}")}")
         let (all, older) = ages(build, start)?
         c.that(all > 0 && (all == older) == change.builds_nothing, "$name: $older of $all objects are older than its start")
+        if !change.builds_nothing {
+            let program = host.files.stat("$build/${live.cxx.file_name("Game")}")?.modified
+            c.that(program > host.files.stat(start)?.modified, "$name: it links the program again")
+            c.that(host.files.stat("$build/${name_of_library()}")?.modified >= program, "$name: its library is not older than its program")
+        }
         let note = core.ledger.Note.parse(host.files.read_text("$build/${core.ledger.NOTE}")?)
         let want: Option<core.ledger.Source> = match change.noted {
             .Source(has_changes) => .Some(core.ledger.Source { commit: git(game, ["rev-parse", "HEAD"])?, sdk: git("$game/sdk", ["rev-parse", "HEAD"])?, has_changes }),
