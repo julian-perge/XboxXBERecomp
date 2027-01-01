@@ -90,8 +90,7 @@ test "a stage holds the program, its library, the settings, the hard disk and th
         assert names == wanted
         assert stage.program() == "${stage.folder()}/${name_of_program()}" && stage.library() == "${stage.folder()}/${library()}"
         assert host.files.read_text(stage.program())? == "a program" && host.files.read_text(stage.library())? == "a library"
-        assert host.files.stat(stage.program())?.modified == host.files.stat(contents.program)?.modified
-        assert host.files.stat(stage.library())?.modified.ns > host.files.stat(stage.program())?.modified.ns
+        assert time_of(stage.library())? > time_of(stage.program())?
         assert host.files.read_text("${stage.folder()}/hdd/UDATA/family")? == "a family"
         assert host.files.read_text("${stage.data()}/settings.toml")? == "fps_cap = 60\n"
         assert stage.launcher_script() == .Some("${stage.folder()}/launcher.txt")
@@ -100,6 +99,42 @@ test "a stage holds the program, its library, the settings, the hard disk and th
         assert stage.is_unfinished()?
         stage.finish()?
         assert !stage.is_unfinished()? && !host.files.names(stage.folder())?.contains("unfinished.txt")
+    }
+}
+
+const TWO_HOURS_S: i64 = 7200
+const NS_OF_A_SECOND: i64 = 1000000000
+
+/// https://github.com/julian-perge/bustinout-recomp/issues/198: a program from a release zip lay five hours in the future.
+test "a program from the future gets a library that is newer" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let contents = built(root)?
+        host.files.set_modified(contents.program, std.sys.Clock.wall().ns / NS_OF_A_SECOND + TWO_HOURS_S)?
+        let stage = Stage.of("$root/checkout", "household")?
+        stage.fill(contents, .Cold)?
+        assert time_of(stage.library())? > time_of(stage.program())?
+    }
+}
+
+test "a library that is older than its program fills no stage, unless it has a stamp" {
+    provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        let contents = built(root)?
+        host.files.set_modified("$root/built/${library()}", 0)?
+        let stage = Stage.of("$root/checkout", "household")?
+        assert (try stage.fill(contents, .Cold)) == .Err(core.Problem { why: "$root/built/${library()} is older than ${contents.program}, so the game code was not built again: build the game first" })
+        assert !host.files.is_there(stage.library())?
+        stage.wipe()?
+        host.files.write("$root/built/Game_built.txt", "a stamp")?
+        stage.fill(contents, .Cold)?
+        assert host.files.read_text(stage.library())? == "a library"
     }
 }
 
