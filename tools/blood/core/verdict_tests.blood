@@ -75,6 +75,23 @@ test "a missing, a doubled and an unknown line fail" {
     assert unknown.text().contains("FAIL MyGame x: no criterion has this name")
 }
 
+priv fn both(first: Verdict, second: Verdict, waited: bool, unfit: Option<Verdict>) -> str {
+    let rows: Vec<str> = if waited { ["c0"] } else { [] }
+    let r = report([first.clone()], .Some("no game")).decided_by(rows, report([second.clone()], .Some("no game")), unfit)
+    "${r.exit_code()} ${r.record().outcomes[0].text}"
+}
+
+test "a row passes with a second run only when it takes part in that one and holds" {
+    let (good, open, bad, not_run) = (Verdict.passed(1).saw("good"), Verdict.CouldNotJudge("no log"), Verdict.Fail("too slow"), Verdict.NotRun("no game"))
+    assert both(good, good, false, .None) == "0 good" && both(bad, good, true, .None) == "0 the second start: good"
+    for (first, waited) in [(bad.clone(), true), (good.clone(), false)] {
+        assert both(first, bad, waited, .None) == "1 the second start: too slow" && both(first, open, waited, .None) == "3 the second start: no log"
+        assert both(first, not_run, waited, .None) == "3 it did not run in the second start: no game"
+    }
+    assert both(not_run, not_run, false, .None) == "4 no game"
+    assert both(bad, good, true, .Some(.Fail("as cold"))) == "1 as cold" && both(bad, bad, true, .Some(.CouldNotJudge("no count"))) == "1 the second start: too slow"
+}
+
 test "a criterion that stands twice in the list fails, also with one line or two" {
     let twice: Vec<Criterion> = [Criterion { id: "a" }, Criterion { id: "b" }, Criterion { id: "a" }]
     let (a, b) = (Line { criterion: "a", verdict: .passed(1) }, Line { criterion: "b", verdict: .passed(1) })

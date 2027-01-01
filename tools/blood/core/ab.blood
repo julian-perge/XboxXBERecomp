@@ -306,6 +306,42 @@ priv fn still_lines(all: Vec<core.record.Picture>) -> core.Verdict needs { core.
     core.Verdict.passed(first.len()).saw("the same ${first.len()} draw lines in ${all.len()} frames")
 }
 
+priv fn is_in(one: Sample, compiles: core.cold.Compiles) -> bool { one.at is .Some(at) && compiles.during(at, at) }
+
+pub fn builds_nothing_without(compiles: core.cold.Compiles, measured: Vec<Sample>) -> bool {
+    for one in measured { if one.made > 0 && !is_in(one, compiles) { return false } }
+    !measured.is_empty()
+}
+
+/// Whether the row holds without the measured seconds in which the game compiled shaders.
+pub fn holds_without(compiles: core.cold.Compiles, part: values.AbPart, input: core.judge.Input, log: Vec<core.log.Line>) -> bool fails { core.Problem } {
+    let end = if input.record.options.contains(THEN_UNCAPPED) { uncapped_line(log) ?? log.len() } else { log.len() }
+    turns_hold_without(compiles, part, input, log[..end].to_vec())?
+}
+
+pub fn uncapped_holds_without(compiles: core.cold.Compiles, part: values.AbPart, input: core.judge.Input, log: Vec<core.log.Line>) -> bool fails { core.Problem } {
+    let .Some(from_line) = uncapped_line(log) else { return false }
+    turns_hold_without(compiles, part, input, log[from_line..].to_vec())?
+}
+
+priv fn turns_hold_without(compiles: core.cold.Compiles, part: values.AbPart, input: core.judge.Input, log: Vec<core.log.Line>) -> bool fails { core.Problem } {
+    let .Ok(r) = run(input, log)? else { return false }
+    if r.short().is_some() { return false }
+    match part {
+        .NoShaderBuilt => builds_nothing_without(compiles, r.every()),
+        .Steady { ms, share } => {
+            let rest: Vec<Turn> = []
+            for turn in r.seen {
+                let samples = [one for one in turn.samples if !is_in(one, compiles)]
+                if !samples.is_empty() { rest.push(Turn { line: turn.line, is_old: turn.is_old, samples }) }
+            }
+            let codes = [turn.is_old for turn in rest]
+            !(codes.contains(true) && codes.contains(false)) || steady(Run { turns: r.turns.clone(), seen: rest, log: r.log.clone() }, ms, share) is .Pass(_)
+        }
+        _ => false,
+    }
+}
+
 /// The turns of the act `Turns`. A run with --then-uncapped has more turns behind them.
 pub fn judge(part: values.AbPart, input: core.judge.Input, log: Vec<core.log.Line>) -> core.Verdict needs { core.evidence.Evidence } fails { core.Problem, core.evidence.Absent } {
     if !input.record.options.contains(THEN_UNCAPPED) { return judge_turns(part, input, log)? }

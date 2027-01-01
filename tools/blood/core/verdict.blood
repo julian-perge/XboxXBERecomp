@@ -68,6 +68,33 @@ pub fn Report.of(program: str, criteria: Vec<Criterion>, lines: Vec<Line>) -> Re
     Report { program: program.clone(), lines: out }
 }
 
+/// Whether the report would pass if these rows did.
+pub fn Report.passes_without(r: Report, rows: Vec<str>) -> bool {
+    let rest = [Line { criterion: line.criterion.clone(), verdict: if rows.contains(line.criterion) { .passed(1) } else { line.verdict.clone() } } for line in r.lines]
+    Report { program: r.program.clone(), lines: rest }.exit_code() == 0
+}
+
+/// The report of a second run decides these rows. Every other row must hold in both runs, so a row that fails, cannot be
+/// judged or did not run in the second one does not pass. `unfit` says why the whole second run decides nothing.
+pub fn Report.decided_by(r: Report, rows: Vec<str>, later: Report, unfit: Option<Verdict>) -> Report {
+    let lines: Vec<Line> = []
+    for line in r.lines {
+        let again = Verdict.CouldNotJudge("it has no line in the report")
+        for other in later.lines { if other.criterion == line.criterion { again = other.verdict.clone() } }
+        let waited = rows.contains(line.criterion)
+        let is_told = "the second start: ${again.text()}"
+        let verdict: Verdict = match again {
+            .Fail(_) => .Fail(is_told),
+            .CouldNotJudge(_) => .CouldNotJudge(is_told),
+            .Pass(_) => if waited { again.saw(is_told) } else { line.verdict.clone() },
+            .NotRun(why) => if line.verdict is .NotRun(_) { line.verdict.clone() } else { .CouldNotJudge("it did not run in the second start: $why") },
+        }
+        if waited && unfit is .Some(whole) && (whole is .Fail(_) || !(verdict is .Fail(_))) { verdict = whole.clone() }
+        lines.push(Line { criterion: line.criterion.clone(), verdict })
+    }
+    Report { program: r.program.clone(), lines }
+}
+
 /// Words behind the counts of the verdict. A second call adds its words to those of the first.
 pub fn Report.with_share(r: Report, share: str) -> Report { Report { share: .Some(if r.share is .Some(before) { "$before; $share" } else { share.clone() }), ..r.clone() } }
 

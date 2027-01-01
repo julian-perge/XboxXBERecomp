@@ -68,11 +68,20 @@ pub fn next(mut game: host.run.Running, seen: Vec<Capture>, limit: values.Second
 
 priv fn newest_in(log: [core.log.Line], from_line: u64) -> Option<Named> {
     let out: Option<Named> = .None
-    for i in from_line..log.len() {
-        let at = std.text.find(log[i].text, CAPTURED) catch { NotFound { .. } => continue }
-        out = .Some(Named { name: host.files.name(log[i].text[at + CAPTURED.len()..].trim().replace("\\", "/")), at: log[i].at })
-    }
+    for i in from_line..log.len() { if named_in(log[i]) is .Some(named) { out = .Some(named.clone()) } }
     out
+}
+
+priv fn named_in(line: core.log.Line) -> Option<Named> {
+    let at = std.text.find(line.text, CAPTURED) catch { NotFound { .. } => return .None }
+    .Some(Named { name: host.files.name(line.text[at + CAPTURED.len()..].trim().replace("\\", "/")), at: line.at })
+}
+
+/// The time at which the log names this capture.
+pub fn Capture.logged_at(c: Capture, log: [core.log.Line]) -> Option<f64> {
+    if c.at.is_some() { return c.at }
+    for line in log { if named_in(line) is .Some(named) && named.name == host.files.name(c.folder) { return named.at } }
+    .None
 }
 
 pub fn take_now(mut game: host.run.Running, limit: values.Seconds) -> Option<Capture> needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {

@@ -34,7 +34,7 @@ priv fn states(game: values.Game) -> str needs { std.sys.Env, std.sys.Fs } fails
 
 priv fn has_a_save(hard_disk: str) -> bool needs { std.sys.Fs } fails { core.Problem } { host.files.is_folder(std.path.join(hard_disk, SAVED_GAMES))? }
 
-priv fn set_up(mut stage: host.stage.Stage, staging: Staging, run: values.Run) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+priv fn set_up(mut stage: host.stage.Stage, staging: Staging, run: values.Run) needs { host.system.System, std.sys.Env, std.sys.Fs } fails { core.Problem } {
     match staging {
         .Filled(contents) => {
             let keeps_its_own = contents.hard_disk == .Some(stage.hard_disk())
@@ -260,10 +260,10 @@ priv fn panel_picture(name: str, mut tools: Tools, mut running: host.run.Running
 pub fn keep_the_panel(name: str, tools: Tools, mut running: host.run.Running, mut start: core.record.Start) needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let .Some(presented) = next_presented(tools, mut running, tools.time_for(.Picture(name.clone()))?)? else { return }
     save_as_png(presented.bmp, std.path.join(tools.folder, "$name.png"))?
-    start.pictures.push(core.record.Picture { name: name.clone(), file: "$name.png", taken_as: .Present, draws: .None, draw_count: .None, shown: .None, seen_after: .Some(presented.seen_after) })
+    start.pictures.push(core.record.Picture { name: name.clone(), file: "$name.png", taken_as: .Present, draws: .None, draw_count: .None, shown: .None, seen_after: .Some(presented.seen_after), captured_at: presented.at })
 }
 
-pub struct Presented { pub bmp: str, pub seen_after: f64 }
+pub struct Presented { pub bmp: str, pub seen_after: f64, pub at: Option<f64> }
 
 pub fn next_presented(tools: Tools, mut running: host.run.Running, within: values.Seconds) -> Option<Presented> needs { host.system.System, std.sys.Clock, std.sys.Fs, std.sys.Signals } fails { core.Problem, core.run.Interrupted } {
     let folder = running.stage().captures()
@@ -276,7 +276,7 @@ pub fn next_presented(tools: Tools, mut running: host.run.Running, within: value
         let seen_after = tools.hands.now() - began
         if new.len() >= CAPTURES_WITH_THE_PANEL {
             let bmp = std.path.join(new[1].folder, PRESENTED)
-            if host.files.is_file(bmp)? { return .Some(Presented { bmp, seen_after }) }
+            if host.files.is_file(bmp)? { return .Some(Presented { bmp, seen_after, at: new[1].logged_at(running.log()?) }) }
         }
         if is_late || running.wait_for_end(BETWEEN_TWO_CAPTURES)? is .Ended(_) { return .None }
     }

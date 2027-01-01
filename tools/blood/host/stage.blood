@@ -42,8 +42,9 @@ const UNFINISHED: str = "unfinished.txt"
 const ASSETS: str = "assets"
 const SHADER_CACHE: str = "shadercache"
 /// The game reads its files behind `assets`, and the kernel of the runtime opens a file of D: for reading only
-/// (OpenOnDisc in runtime/kernel/files.cpp, tested in tests/files). The cache of the build holds nothing of the owner.
+/// (OpenOnDisc in runtime/kernel/files.cpp, tested in tests/files). The shared shader cache holds nothing of the owner.
 const LINKS_THAT_LEAD_OUT: Vec<str> = [ASSETS, SHADER_CACHE]
+const CACHES_OF_AN_APP: str = "cache"
 const COMPILER: str = "compiler"
 pub const LIBRARIES_OF_A_PACKAGE: str = "lib"
 const WORK_OF_AN_EARLIER_START: str = "work"
@@ -235,7 +236,7 @@ priv fn Stage.add_code_of_the_package(mut s: Stage, program: str) needs { host.s
     if s.builds_code_first { s.add_compiler(program)? } else { s.add_library_that_is_newer_than_the_program(program)? }
 }
 
-pub fn Stage.fill(mut s: Stage, given: Contents, cache: values.ShaderCache) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
+pub fn Stage.fill(mut s: Stage, given: Contents, cache: values.ShaderCache) needs { host.system.System, std.sys.Env, std.sys.Fs } fails { core.Problem } {
     let contents = Contents { program: host.files.absolute(given.program)?, ..given.clone() }
     s.refuse_a_link_that_came_later()?
     let old = host.files.names(s.folder)?
@@ -255,11 +256,6 @@ pub fn Stage.fill(mut s: Stage, given: Contents, cache: values.ShaderCache) need
             .Compiler => s.add_compiler(contents.program)?,
             .OfThePackage => s.add_code_of_the_package(contents.program)?,
         }
-        if cache is .OfTheBuild {
-            let shared = std.path.join(host.files.parent(contents.program), SHADER_CACHE)
-            host.files.make_folder(shared)?
-            host.system.System.link_folder(std.path.join(s.folder, SHADER_CACHE), shared)?
-        }
     }
     match contents.xbe {
         .OfTheOwner => host.system.System.link_folder(s.game_files(), std.path.join(s.checkout, ASSETS))?,
@@ -270,6 +266,25 @@ pub fn Stage.fill(mut s: Stage, given: Contents, cache: values.ShaderCache) need
     s.give_launcher_script(contents.launcher_script)?
     host.files.make_folder(s.captures())?
     host.whole.refuse_links_that_lead_out(s.folder, LINKS_THAT_LEAD_OUT)?
+    if cache is .OfTheBuild {
+        let shared = shader_cache_of(s.name_of_code(), host.files.parent(contents.program))?
+        host.system.System.link_folder(std.path.join(s.folder_of_caches(), SHADER_CACHE), shared)?
+    }
+}
+
+priv fn Stage.folder_of_caches(s: Stage) -> str { if s.is_app() { std.path.join(s.data, CACHES_OF_AN_APP) } else { s.folder.clone() } }
+
+pub fn shader_cache_of(game: str, build_folder: str) -> str needs { host.system.System, std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let shared = std.path.join(std.path.join(host.turn.state_folder()?, SHADER_CACHE), game)
+    if host.files.is_taken(shared)? {
+        if !(host.files.stat(shared)?.kind is .Dir) { fail core.Problem { why: "$shared is no real folder. The game writes its shaders there, so a link would lead them into another folder: remove it" } }
+        return shared
+    }
+    let (of_the_build, half_copied) = (std.path.join(build_folder, SHADER_CACHE), "$shared.half-copied")
+    host.files.remove(half_copied)?
+    if host.files.is_folder(of_the_build)? { host.whole.copy(of_the_build, half_copied)? } else { host.files.make_folder(half_copied)? }
+    host.files.rename(half_copied, shared)?
+    shared
 }
 
 /// The check has ended by itself, so another mode may take from the stage. A check that was killed never comes here.

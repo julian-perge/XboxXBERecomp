@@ -55,7 +55,18 @@ pub fn play_begins(calls: Vec<core.record.Call>, play_from: str) -> f64 fails { 
     fail core.evidence.Absent { field: "time at which play began: it needs a status reply with uptime_s and after it a wait for $play_from that matched" }
 }
 
-pub fn late(start: core.record.Start, log: [core.log.Line], borders: values.FrameBorders) -> Vec<Late> fails { core.evidence.Absent } {
+pub fn late(start: core.record.Start, log: [core.log.Line], borders: values.FrameBorders) -> Vec<Late> fails { core.evidence.Absent } { in_their_parts(core.log.late_frames(log), start, borders)? }
+
+const MS_PER_S: f64 = 1000.0
+
+/// Whether the row holds without the frames in which the game compiled shaders.
+pub fn holds_without(compiles: core.cold.Compiles, start: core.record.Start, log: [core.log.Line], part: values.FramePart, limits: values.FrameLimits, borders: values.FrameBorders) -> bool fails { core.evidence.Absent } {
+    let rest = [one for one in core.log.late_frames(log) if !compiles.during(one.at - one.ms / MS_PER_S, one.at)]
+    let all = rules(inside(in_their_parts(rest, start, borders)?, part), limits, borders.span)
+    !all.is_empty() && ![one.got.holds() for one in all].contains(false)
+}
+
+priv fn in_their_parts(frames: Vec<core.log.LateFrame>, start: core.record.Start, borders: values.FrameBorders) -> Vec<Late> fails { core.evidence.Absent } {
     let edges = Edges {
         play_from: play_begins(core.record.needed(start.calls, "calls of the bridge")?, borders.play_from)?
         load: start.mark(borders.loading_from)?.log_line
@@ -65,7 +76,7 @@ pub fn late(start: core.record.Start, log: [core.log.Line], borders: values.Fram
     }
     [
         Late { frame: one.number, ms: one.ms, part: if borders.not_judged.allows(one.number.to_f64()) { .First } else { edges.part_of(one) } }
-        for one in core.log.late_frames(log)
+        for one in frames
     ]
 }
 
@@ -135,15 +146,29 @@ pub fn judge_logged(late: Vec<Late>) -> core.Verdict {
 }
 
 pub fn judge_waits(start: core.record.Start, log: [core.log.Line], limit: values.Limit, borders: values.FrameBorders) -> core.Verdict fails { core.evidence.Absent } {
-    let (load, end) = (start.mark(borders.loading_from)?.log_line, start.mark(borders.end_at)?.log_line)
-    let (seconds, waits): (u64, u64) = (0, 0)
-    for second in core.log.seconds(log) {
-        if second.line < load || second.line >= end { continue }
-        if second.stand_ins is .Some(counted) { seconds += 1; waits += counted.waits }
-    }
+    let (seconds, waits) = waits_in(seconds_that_count_waits(start, log, borders)?)
     if seconds == 0 { return .Fail("frames on time: the log has no 'stand-in draws ... waits' count from the mark `${borders.loading_from}` to the mark `${borders.end_at}`: the game counts them with XBE_PERF=1") }
     let counted = core.measured.one(waits.to_f64(), .Count("waits"), [limit.clone()])
     if counted.holds() { core.Verdict.passed(seconds).saw("${counted.text}, counted in $seconds seconds of the log") } else { .Fail("frames on time: ${counted.text}: the render thread built or waited for the pipeline of a draw") }
+}
+
+/// Whether the row holds without the seconds in which the game compiled shaders. A log that counts no waits does not.
+pub fn waits_hold_without(compiles: core.cold.Compiles, start: core.record.Start, log: [core.log.Line], limit: values.Limit, borders: values.FrameBorders) -> bool fails { core.evidence.Absent } {
+    let all = seconds_that_count_waits(start, log, borders)?
+    let rest: Vec<core.log.Second> = []
+    for one in all { if !(log[one.line].at is .Some(at) && compiles.during(at, at)) { rest.push(one) } }
+    !all.is_empty() && limit.allows(waits_in(rest).1.to_f64())
+}
+
+priv fn seconds_that_count_waits(start: core.record.Start, log: [core.log.Line], borders: values.FrameBorders) -> Vec<core.log.Second> fails { core.evidence.Absent } {
+    let (load, end) = (start.mark(borders.loading_from)?.log_line, start.mark(borders.end_at)?.log_line)
+    [second for second in core.log.seconds(log) if second.line >= load && second.line < end && second.stand_ins.is_some()]
+}
+
+priv fn waits_in(seconds: Vec<core.log.Second>) -> (u64, u64) {
+    let waits: u64 = 0
+    for one in seconds { if one.stand_ins is .Some(counted) { waits += counted.waits } }
+    (seconds.len(), waits)
 }
 
 const VERIFY_IS_ON: str = "render thread: XBE_STATE_VERIFY"
@@ -164,6 +189,21 @@ pub fn shaders(log: [core.log.Line]) -> Option<u64> {
     let compiled: u64 = 0
     for one in made { if one is .Some(counted) { compiled += counted.shaders } }
     .Some(compiled)
+}
+
+const PIPELINES_NOT_READ: str = "pipeline.bin not read: "
+
+/// Why the Vulkan renderer made all pipelines again, such as after a new driver, although it compiled no shader.
+/// VulkanBackend::OpenShaderCache in runtime/gpu/vulkan.cpp writes the line.
+pub fn pipelines_not_read(log: [core.log.Line]) -> Option<str> {
+    for line in log { if (try std.text.split_once(line.text, PIPELINES_NOT_READ)) is .Ok(parts) { return .Some("$PIPELINES_NOT_READ${parts.after}") } }
+    .None
+}
+
+/// OpenShaderCache writes `pipeline.bin of <count> bytes read` when it could use the file.
+pub fn pipelines_read(log: [core.log.Line]) -> bool {
+    for line in log { if line.text.contains("pipeline.bin of ") && line.text.trim_end().ends_with(" bytes read") { return true } }
+    false
 }
 
 pub fn shaders_told(log: [core.log.Line]) -> str { "shader cache (0 compiled is a warm one): ${if shaders(log) is .Some(compiled) { "$compiled shaders compiled" } else { "the log has no line about it" }}" }
