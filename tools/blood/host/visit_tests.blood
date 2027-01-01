@@ -40,8 +40,8 @@ priv fn seen(root: str, visits: Vec<values.Visit>) -> Vec<Driven> needs { host.s
     out
 }
 
-priv fn built_in(root: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    host.files.write("$root/built/Game", GAME_THAT_BUILDS_ONCE)?
+priv fn built_in(root: str, game: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    host.files.write("$root/built/Game", game)?
     host.program.must(["chmod", "+x", "$root/built/Game"], ".", [])?
     host.files.write("$root/built/${if std.os.target() is .MacOs { "Game.dylib" } else { "Game.so" }}", "a library")?
     host.files.write("$root/states.toml", "")?
@@ -67,7 +67,7 @@ priv fn two_starts_and_a_line_that_does_not_come() needs { host.system.System, s
     let path = dir.path().clone()
     defer std.r#test.TempDir.close_quiet(move dir)
     let root = host.files.absolute(path)?
-    built_in(root)?
+    built_in(root, GAME_THAT_BUILDS_ONCE)?
     provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("GAME_STATES", "$root/states.toml")?.set("HOME", "/home/a")?) } {
         let all = seen(root, [visit("first", [.WaitForLine(COMPILING), .WaitForLine(READY), .Build(.LookAtFiles("after the build"))]), visit("second", [.WaitForLine(RENDERER)])])?
         assert [one.did_all_acts for one in all] == [true, true] && [one.ended_early.clone() for one in all] == [.None, .None]
@@ -159,6 +159,65 @@ test "on Linux, a second start goes on in the stage of the first, and a line tha
 @target(os: "macos")
 test "on macOS, a second start goes on in the stage of the first, and a line that does not come ends a visit" {
     provide { std.sys.Host, host.system.System.Native, host.macos.Api, host.windows.Api } { provide { NothingBeside } { two_starts_and_a_line_that_does_not_come()? } }
+}
+
+priv fn answer_as_a_bridge(listener: std.os.Fd) needs { std.sys.Net } {
+    loop {
+        let peer = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => return }
+        let request = std.bytes.Bytes.new()
+        let length = std.sys.Net.recv(peer, mut request) catch { std.sys.IoError { .. } => 0 }
+        if length > 0 { let _ = try std.sys.Net.send(peer, "{\"uptime_s\": 1.0}") }
+        std.sys.Net.close_quiet(move peer)
+    }
+}
+
+const BRIDGE_IS_LATE_BY_S: f64 = 0.3
+
+priv fn game_with_a_bridge(port: u16) -> str {
+    """
+    #!/bin/sh
+    sleep $BRIDGE_IS_LATE_BY_S
+    mkdir -p "$$HOME/.xbe-drive/sessions"
+    echo '{"game":"Game","pid":'$$$$',"port":$port,"token":"t"}' > "$$HOME/.xbe-drive/sessions/game.json"
+    exec sleep 20
+
+    """
+}
+
+priv fn first_answers(root: str, all: Vec<Vec<values.Act>>) -> Vec<Driven> needs { host.system.System, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.tasks.Tasks } fails { core.Problem, core.run.Interrupted, std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    built_in(root, game_with_a_bridge(std.sys.Net.local_port(listener)?))?
+    let driven = scope {
+        let server = fork { answer_as_a_bridge(listener) }
+        let driven: Result<Vec<Driven>, core.run.Broken> = try { .Ok([seen(root, [visit("first", acts)])?[0].clone() for acts in all]) } catch {
+            core.Problem { why } => .Err(.Problem(why)),
+            core.run.Interrupted { signal } => .Err(.Interrupted(signal)),
+        }
+        std.tasks.Task.cancel(move server)
+        driven
+    }
+    match driven { .Ok(done) => done.clone(), .Err(broken) => broken.raise()? }
+}
+
+@target(os: "linux", os: "macos")
+test "the first answer of the bridge is measured before the first act, whatever that act is" {
+    provide { std.sys.Host, std.tasks.PoolTasks, host.system.System.Native, host.macos.Api, host.windows.Api } { provide { NothingBeside } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = host.files.absolute(path)?
+        provide { std.sys.Env.Overlay(std.sys.EnvPatch.new().set("GAME_STATES", "$root/states.toml")?.set("HOME", root)?) } {
+            let never = values.LogLine { pattern: "never", within: .Some(values.Limit { value: 0.1, ..SOON }) }
+            let all = first_answers(root, [[.PauseCaptures(true)], [.WaitForLine(never), .PauseCaptures(true)]])?
+            assert std.text.join([(one.ended_early ?? "the visit is whole").clone() for one in all], ", ") == "the visit is whole, the log has no line `never` after a wait of 0.1 s"
+            for one in all {
+                let calls = one.start.calls ?? []
+                assert std.text.join([call.words[0].clone() for call in calls if call.is_answer], " ") == "status"
+                assert calls[calls.len() - 1].at >= BRIDGE_IS_LATE_BY_S
+            }
+        }
+    } }
 }
 
 test "a kept log names no private folder" {
