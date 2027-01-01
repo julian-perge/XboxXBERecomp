@@ -484,6 +484,7 @@ void Play(const fs::path program) {
 
 int main(int count, char** words) {
     if (count > 1 && std::string(words[1]) == "cover") Cover();
+    if (count > 1 && std::string(words[1]) == "stays") Sleep(INFINITE);
     if (const char* fault = std::getenv("STAND_IN_FAULT")) g_faults = fault;
     timeBeginPeriod(1);
     fs::create_directories("logs");

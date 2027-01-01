@@ -67,8 +67,15 @@ pub fn words_in(arguments: [u8]) -> Vec<str> {
     out
 }
 
-pub fn mapped_files(pids: Vec<u64>) -> Vec<Vec<str>> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
-    let words: Vec<str> = ["/usr/sbin/lsof", "-a", "-p", std.text.join(["$pid" for pid in pids], ","), "-d", "txt", "-Fn"]
+pub fn mapped_files(pids: Vec<u64>) -> Vec<Vec<str>> needs { std.sys.Env, std.sys.Process } fails { core.Problem } { open_files(pids, "txt")? }
+
+pub fn folder_of(pid: u64) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let listed = open_files([pid], "cwd")?
+    if listed.is_empty() { .None } else { .Some(listed[0][0].clone()) }
+}
+
+priv fn open_files(pids: Vec<u64>, kind: str) -> Vec<Vec<str>> needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let words: Vec<str> = ["/usr/sbin/lsof", "-a", "-p", std.text.join(["$pid" for pid in pids], ","), "-d", kind.clone(), "-Fn"]
     let .Ended(listed) = host.program.start(host.program.Call { words, env: [("LC_ALL", LOCALE_THAT_KEEPS_EVERY_LETTER)] })? else { fail core.Problem { why: "lsof has no exit code" } }
     files_in(listed.stdout)
 }

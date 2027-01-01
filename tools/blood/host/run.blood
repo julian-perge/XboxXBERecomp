@@ -9,9 +9,10 @@ pub struct Start {
     pub may_build_its_code: bool = false
     pub kind: host.turn.Kind = .Timed
     pub builds_the_code: bool = false
+    pub counted: host.turn.Counted = .EveryProgram
 }
 
-pub struct Ended { pub stopped: core.run.Stopped, pub disturbed: Option<Vec<core.record.Disturbance>>, pub covered: Vec<core.record.Covered> }
+pub struct Ended { pub stopped: core.run.Stopped, pub disturbed: Option<Vec<core.record.Disturbance>>, pub not_counted: Vec<core.record.Disturbance>, pub covered: Vec<core.record.Covered> }
 
 /// The window that must lie above all others, until `Running.may_be_covered`.
 priv struct InView { window: Option<u64>, next_ns: u64, covered: Vec<core.record.Covered> }
@@ -146,7 +147,7 @@ pub fn start(game: values.Game, stage: host.stage.Stage, start: Start) -> Runnin
             fail core.Problem { why: "${stage.program()} does not start" }
         }
     }
-    let r = Running { kind: start.kind, watch: host.turn.Watch.begin(game.program, start.builds_the_code), began: std.sys.Clock.now(), child, signals, stage: stage.clone(), run: run.clone(), ended: .None, ended_at: .None, signal: .None, in_view: InView { window: .None, next_ns: 0, covered: [] } }
+    let r = Running { kind: start.kind, watch: host.turn.Watch.begin(game.program, start.builds_the_code, start.counted), began: std.sys.Clock.now(), child, signals, stage: stage.clone(), run: run.clone(), ended: .None, ended_at: .None, signal: .None, in_view: InView { window: .None, next_ns: 0, covered: [] } }
     try {
         stage.note_pid(host.stage.Left { pid: r.pid(), program: stage.program() })?
         r.look_around()?
@@ -316,5 +317,5 @@ pub fn Running.stop(move r: Running) -> Ended needs { host.system.System, std.sy
     stage.forget_pid() ?? ()
     close(move signals)
     let seen = watch.end()
-    Ended { stopped, disturbed: if kind is .Timed { .Some(seen) } else { .None }, covered: in_view.covered }
+    Ended { stopped, disturbed: if kind is .Timed { .Some(seen.disturbed) } else { .None }, not_counted: seen.not_counted, covered: in_view.covered }
 }

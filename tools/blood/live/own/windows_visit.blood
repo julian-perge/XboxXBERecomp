@@ -97,6 +97,26 @@ priv fn the_household(place: live.place.Place, mut c: live.checks.Checks) needs 
     c.equal("the walks of the household", scene.walks("household")?, "new_family, saved_family")
 }
 
+priv fn a_program_of_another_folder(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let (scene, other) = (Scene.of(place, "beside-another-folder")?, place.new_folder("another-folder")?)
+    let (compiler, xbe) = ("$other/ninja.exe", "${scene.checkout}/assets/default.xbe")
+    host.files.copy(live.cxx.program(place, "host"), compiler)?
+    let beside = host.program.in_background(host.program.Call { words: [compiler.clone(), "stays"] }, "$other/ninja.log")?
+    let both = try {
+        host.files.write(xbe, "the XBE of a real game")?
+        let real = scene.check(place, mut c, WORDS_OF_A_SHORT_MEASUREMENT, "")?
+        host.files.write(xbe, core.made_up.XBE)?
+        let made_up = scene.check(place, mut c, WORDS_OF_A_SHORT_MEASUREMENT, "")?
+        (real, made_up)
+    }
+    beside.abort()
+    let (real, made_up) = both?
+    c.that(real.exit != 0 && real.stdout.contains("The visit ended early: the game did not start: a compiler or a game ran beside the measurement: $compiler"), "a game with another XBE starts beside a program of another folder: ${others(real)} ${real.stderr}")
+    c.that(made_up.exit == 0 && made_up.stdout.contains(" 0 failed, 0 could not be judged"), "a made-up game beside a program of another folder ended with ${made_up.exit}: ${others(made_up)} ${made_up.stderr}")
+    let is_named = for start in scene.record("perf")?.starts { if live.own.visit.names(start.not_counted ?? [], compiler) { break true } } else { false }
+    c.that(is_named, "the record of a made-up game does not name $compiler as a program that is not counted")
+}
+
 priv fn a_household_with_faults(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let scene = Scene.of(place, "faults")?
     let ended = scene.check(place, mut c, ["household"], "hides-its-panel keeps-its-cursor has-no-big-icon")?
@@ -296,6 +316,7 @@ pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.C
     for name in ["no intro", "a wrong frame", "a hang", "an early end"] { if c.starts("a first start with $name") { a_first_start_that_fails(place, mut c, name)? } }
     if c.starts("a build that ends early") { a_build_that_ends_early(place, mut c)? }
     if c.starts("the same scene twice") { the_same_scene_twice(place, mut c)? }
+    if c.starts(live.own.visit.ANOTHER_FOLDER) { a_program_of_another_folder(place, mut c)? }
     if c.starts("a covered game") { a_covered_game(place, mut c)? }
     if c.starts("a stop before the start") { a_stop_before_the_start(place, mut c)? }
     if c.starts("a stop beside a game") { a_stop_beside_a_game(place, mut c, "beside a game", "household")? }
