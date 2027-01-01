@@ -1,0 +1,28 @@
+namespace live.place
+
+const PLACE: Place = Place { sdk: "/sdk", out: "/sdk/out/visit" }
+
+priv fn start_that_writes(record: str) needs { std.sys.Fs } fails { core.Problem } {
+    let folder = PLACE.new_folder_of_a_case("cold", "a cold start")?
+    assert host.files.names(folder)? == [CASE]
+    host.files.write("$folder/record.json", record)?
+}
+
+priv fn kept() -> str needs { std.sys.Fs } fails { core.Problem } {
+    let record = "${PLACE.out}/cold-failed/record.json"
+    if host.files.is_there(record)? { host.files.read_text(record)? } else { "nothing" }
+}
+
+test "what a failed case left stays until it fails again" {
+    provide { std.sys.MemFs } {
+        start_that_writes("first failure")?
+        start_that_writes("a pass")?
+        assert kept()? == "first failure"
+        PLACE.passed(["a cold start"])?
+        start_that_writes("second failure")?
+        assert kept()? == "first failure"
+        PLACE.passed(["another case"])?
+        start_that_writes("a pass")?
+        assert kept()? == "second failure"
+    }
+}
