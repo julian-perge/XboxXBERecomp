@@ -10,7 +10,7 @@ Name tests to run only those, such as `blood run recomp.main -- test memory file
 A game can have checks that no other game needs. Each is a program in the package `own` of the game, in the folder `own` beside the folder of its values, and the field `own` of the values names it. `recomp test` in the game starts `own.<name>.main` for each of them, and `recomp test own.<name>` starts one alone. Such a program ends with `host.report.ended`, so that `recomp test` can read its record. A program in that folder that the values do not name fails.
 `--part K/N` runs share K of N. The N shares together run each test once, and the verdict line names the share. On GitHub each share has a job, and the list `test-parts` of `build.yml` sets their number for each system.
 
-A row of the table is a C++ program with its sources, a Blood test in `tools/blood/live/own`, or a `run.py` that has no Blood port yet. A folder here without a row fails the run, and so does a row without its files. A test that needs another system is `not run`, and nothing else is: a missing program is a failure.
+A row of the table is a C++ program with its sources, or a Blood test in `tools/blood/live/own`. A folder here without a row fails the run, and so does a row without its files. A test that needs another system is `not run`, and nothing else is: a missing program is a failure.
 The tests run side by side. One with time limits that a busy computer breaks has `turn: .Alone` in its row, and runs after the others.
 The exit code is 0 for a pass, 1 for a failure, 2 for a name that no test has, and 4 when nothing ran.
 
@@ -148,8 +148,7 @@ A game has only `rules.kept`, `rules.callers`, `rules.fixtures`, `rules.named`, 
 - `rules.calls`: a message box, `std::_Exit` or a wait on an atomic in `runtime`, outside the one file that may have it.
 - `rules.fixes`: a commit that fixes an issue needs a new line in a test of its branch, or a line `Untested: ...`. A test is a file in `tests`, a file in `tools/blood/live/own` or a `*_tests.blood`. A line that only moved to another test does not count.
 - `rules.scripts`: no commit adds a `.py`, `.sh`, `.bat` or `.ps1` file under `tools` or `tests`.
-- `rules.kept`: the script files of the repository are the ones on the list in `tools/blood/core/rules.blood`. In the SDK `.github/docs_only.sh` stays, with `build.sh` and `build.bat` in the root and in the template. In a game only its `build.sh` and `build.bat` stay. A file that starts with `#!` is a script too, whatever its name is. The list also names the files that wait for #259.
-- `rules.faults`: each C++ program and each Blood test of the table has a planted fault.
+- `rules.kept`: the script files of the repository are the ones on the list in `tools/blood/core/rules.blood`. In the SDK `.github/docs_only.sh` stays, with `build.sh` and `build.bat` in the root and in the template. In a game only its `build.sh` and `build.bat` stay. A file that starts with `#!` is a script too, whatever its name is.- `rules.faults`: each C++ program and each Blood test of the table has a planted fault.
 - `rules.callers`: `build.sh` and `build.bat` of a game are the ones of `sdk/templates/game`, except for the values of `GAME_EXE`, `GAME_TITLE` and `CONFIG_RULE`. Only a game has this rule.
 - `rules.fixtures`: a file in `tests/compare` that is no record, and a file that starts like an XBE or an Xbox disc image, needs an entry in `tests/compare/FIXTURES.toml` with the command that made it:
 
@@ -337,7 +336,7 @@ The dumps are game data. They are not in the repo. The default folder is `~/.loc
 To make them:
 
 1. In a worktree of the game repo, apply the capture patch to the SDK and build: `git -C sdk apply <this checkout>/tests/shader_oracle/capture_state.patch`, then `build.bat`. Do not commit the patch there. It makes `CaptureShaders` write a `.state` file beside each shader of a captured frame.
-2. Run the walk of the game with frame captures, with the sound off: `<game>/tools/check_windows.sh household vulkan` in bustinout-recomp, `<game>/tools/check_windows.sh city vulkan` in urbz-recomp.
+2. Run the walk of the game with frame captures: `blood run recomp.main -- check household` in bustinout-recomp, `blood run recomp.main -- check city --renderer vulkan` in urbz-recomp. The check turns the sound off.
 3. Collect: `blood run recomp.main -- oracle shaders --collect <game worktree>/out/check --game bustinout` (or `--game urbz`). The walk of The Urbz keeps only the newest 12 captured frames, so run this command each few seconds while that walk runs. The walk of Bustin' Out keeps all its frames, so run the command once after it. The command copies each new state once, named by its hash.
 
 On 2026-12-05 the two walks gave 609 states of Bustin' Out and 1841 of The Urbz: 2361 vertex programs and 89 pixel states, all 89 programmable.
@@ -478,13 +477,6 @@ blood run recomp.main -- test round
 It runs `recomp round` over two made-up checkouts, with stand-ins for `blood`, `build.bat` and `ninja`: a round that passes, a step whose second start decided, once well and once too slow, a failed build, an old build that must be cleaned, a round with a mode that a game does not have, and Ctrl+C in a step that has muted the stand-in for the output device. The stand-in for `blood` ends at once on Ctrl+C, as `blood run` does.
 Run it before you merge a change in `recomp round`. It runs on Windows only and starts no game.
 
-```
-uv run tests/windows_round/run.py
-```
-
-It checks that `tools/windows_round.py` stops before its first build when it calls a mode that `<game>/tools/check_windows.sh` of a game does not have, or when an `--only` matches no step.
-Run it before you merge a change in `tools/windows_round.py`. It needs `uv`, starts no game and takes less than a second.
-
 ## Parts of the renderers
 
 ```
@@ -500,7 +492,7 @@ What it checks:
 - The list comes back from its file in the same order. A file with one changed byte, a shorter file and no file give an empty list.
 - The pipelines of the last run come first, and a full list drops the ones that were not needed for the longest time.
 
-It does not make a pipeline or a texture. How long a frame takes with them shows only in a game: `<game>/tools/check_windows.sh household` of bustinout-recomp counts the late frames in Direct3D 12.
+It does not make a pipeline or a texture. How long a frame takes with them shows only in a game: `recomp check household` of bustinout-recomp counts the late frames in Direct3D 12.
 
 ## Guest memory
 

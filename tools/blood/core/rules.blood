@@ -222,13 +222,6 @@ pub const BUILD_SCRIPTS: Vec<str> = ["build.sh", "build.bat"]
 pub enum Repository { Sdk, Game }
 
 const SCRIPTS_THAT_STAY_IN_THE_SDK: Vec<str> = [".github/docs_only.sh", "build.sh", "build.bat", "templates/game/build.sh", "templates/game/build.bat"]
-const IN_THE_SDK_UNTIL_PULL_REQUEST_259_MOVES_THE_WINDOWS_CHECKS: Vec<str> = [
-    "tests/windows_round/run.py", "tools/check_first_start_windows.py", "tools/macos/build_compiler.py", "tools/macos/package_app.py", "tools/windows_round.py", "tools/xbe-drive.py",
-]
-const IN_A_GAME_UNTIL_PULL_REQUEST_259_MOVES_THE_WINDOWS_CHECKS: Vec<str> = [
-    "tools/camera_check.py", "tools/check_python.sh", "tools/check_windows.sh", "tools/household_walk.py", "tools/scene_walk.py", "tools/test_captures.py", "tools/test_household_walk.py",
-    "tools/windows_drive.py",
-]
 
 priv fn is_script(path: str) -> bool { [std.text.ascii_lower_str(path).ends_with(suffix) for suffix in SCRIPTS].contains(true) }
 
@@ -236,14 +229,9 @@ pub fn starts_as_a_script(file: [u8]) -> bool { std.bytes.starts_with(file, "#!"
 
 /// `programs` are the files that start with a shebang, whatever their names are.
 pub fn kept(tracked: Vec<str>, programs: Vec<str>, repository: Repository) -> Found {
-    let (stay, wait) = match repository {
-        .Sdk => (SCRIPTS_THAT_STAY_IN_THE_SDK, IN_THE_SDK_UNTIL_PULL_REQUEST_259_MOVES_THE_WINDOWS_CHECKS),
-        .Game => (BUILD_SCRIPTS, IN_A_GAME_UNTIL_PULL_REQUEST_259_MOVES_THE_WINDOWS_CHECKS),
-    }
-    let known = stay.clone()
-    known.append_cloned(wait)
+    let stay = match repository { .Sdk => SCRIPTS_THAT_STAY_IN_THE_SDK, .Game => BUILD_SCRIPTS }
     let scripts = [path.clone() for path in tracked if is_script(path) || programs.contains(path)]
-    let wrong = [ "$path is a script, and only ${std.text.join(stay, ", ")} stay: write it in Blood, in tools/blood" for path in scripts if !known.contains(path) ]
+    let wrong = [ "$path is a script, and only ${std.text.join(stay, ", ")} stay: write it in Blood, in tools/blood" for path in scripts if !stay.contains(path) ]
     for path in stay { if !scripts.contains(path) { wrong.push("$path is not there, and it is one of the scripts that stay") } }
     Found { wrong, count: scripts.len() }
 }

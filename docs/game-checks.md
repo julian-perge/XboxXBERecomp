@@ -62,4 +62,6 @@ blood run recomp.main -- check build
 
 `--list` prints the modes of your system. A mode that passed on a commit does not start the game again on that computer, unless you give `--again "<reason>"`. Commit before you run a mode, because only a pass of a commit without changes counts.
 
+A start that only was slow because it compiled shaders gets a second start by itself, and that one decides the slow rows. A stop while the shaders compile in the first start is accepted, so do not work on it. A stop in a warm start fails. The section "Tools" of the README of the SDK has the details.
+
 `--replay <folder>` judges the kept record of an earlier run again and starts no game. Use it while you write a criterion.
