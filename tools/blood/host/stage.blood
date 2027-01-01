@@ -207,15 +207,29 @@ priv fn Stage.fill_with_app(mut s: Stage, app: str, contents: Contents) needs { 
     host.whole.copy(app, std.path.join(s.folder, host.files.name(app)))?
 }
 
+priv fn time_of(file: str) -> i64 needs { std.sys.Fs } fails { core.Problem } { host.files.stat(file)?.modified.ns }
+
+/// The times in the stage would hide a library that nobody built again. A program from the future says nothing: a zip has no time zone.
+priv fn Stage.refuse_a_forgotten_build(s: Stage, program: str, built: str) needs { std.sys.Fs } fails { core.Problem } {
+    let now = time_of(std.path.join(s.folder, UNFINISHED))?
+    let is_judged_by_its_stamp = host.files.is_file(std.path.join(host.files.parent(built), host.files.name(s.stamp())))?
+    if !is_judged_by_its_stamp && time_of(program)? <= now && time_of(built)? < time_of(program)? {
+        fail core.Problem { why: "$built is older than $program, so the game code was not built again: build the game first" }
+    }
+}
+
 priv fn Stage.add_library_that_is_newer_than_the_program(s: Stage, program: str) needs { host.system.System, std.sys.Fs } fails { core.Problem } {
     let built = library_beside(program)
     if !host.files.is_file(built)? { fail core.Problem { why: "no game code library at $built: build the game first" } }
-    if !(std.os.target() is .Windows) { host.whole.copy(built, s.library)?; return }
-    let beside = host.files.parent(program)
-    for name in host.files.names(beside)? {
-        if name.ends_with(".dll") && name != host.files.name(built) { host.whole.copy(std.path.join(beside, name), std.path.join(s.folder, name))? }
+    s.refuse_a_forgotten_build(program, built)?
+    if std.os.target() is .Windows {
+        let beside = host.files.parent(program)
+        for name in host.files.names(beside)? {
+            if name.ends_with(".dll") && name != host.files.name(built) { host.whole.copy(std.path.join(beside, name), std.path.join(s.folder, name))? }
+        }
     }
-    host.files.copy(built, s.library)?
+    host.whole.copy(built, s.library)?
+    host.files.set_modified(s.program, NOON_OF_2020_01_01)?
     std.sys.Fs.set_times(s.library, .Now, .Now) catch { e => fail host.files.problem(e) }
 }
 
