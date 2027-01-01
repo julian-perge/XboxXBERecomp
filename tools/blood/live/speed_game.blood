@@ -16,13 +16,13 @@ const BUILD_FILES: str = """
 pub struct Scene { pub folder: str, pub checkout: str, pub checker: str }
 
 @derive(Copy)
-pub enum Values { Urbz, Bustinout }
+pub enum Values { Urbz, Bustinout, Holds }
 
 @derive(Copy)
 pub enum FrameLimits { All, Few }
 
 pub fn tools(game: Values, limits: FrameLimits) -> live.blood_program.Program {
-    let name = match game { .Urbz => "urbz", .Bustinout => "bustinout" }
+    let name = match game { .Urbz => "urbz", .Bustinout => "bustinout", .Holds => "holds" }
     let of_the_limits = match limits { .All => "all_frame_limits", .Few => "few_frame_limits" }
     live.blood_program.of_a_game("speed-$name-$of_the_limits", [
         ("tests/speed/$name.blood", "tools/game/values.blood"),
@@ -32,7 +32,8 @@ pub fn tools(game: Values, limits: FrameLimits) -> live.blood_program.Program {
 }
 
 pub fn build(mut place: live.place.Place, game: Values, case: Option<str>, case_with_all_limits: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    live.cxx.compile(mut place, "host", ["-pthread"], ["tests/speed/host.cpp", "runtime/bridge/bridge.cpp"])?
+    let flags: Vec<str> = if std.os.target() is .Windows { ["-static", "-D_CRT_SECURE_NO_WARNINGS", "-lws2_32"] } else { ["-pthread"] }
+    live.cxx.compile(mut place, "host", flags, ["tests/speed/host.cpp", "runtime/bridge/bridge.cpp"])?
     let limits: Vec<FrameLimits> = if case is .Some(only) { [if only == case_with_all_limits { .All } else { .Few }] } else { [.All, .Few] }
     for one in limits { tools(game, one).build(place.sdk)? }
 }
@@ -80,22 +81,23 @@ pub fn Scene.of(place: live.place.Place, name: str, tools: live.blood_program.Pr
     let sdk = commit_of("$checkout/sdk")?
     let commit = commit_of(checkout)?
     let built = host.ledger.build_folder(checkout)
-    host.files.copy(live.cxx.program(place, "host"), "$built/Game")?
-    let library = if std.os.target() is .MacOs { "Game.dylib" } else { "Game.so" }
+    let program = live.cxx.file_name("Game")
+    host.files.copy(live.cxx.program(place, "host"), "$built/$program")?
+    let library = match std.os.target() { .MacOs => "Game.dylib", .Windows => "Game.dll", _ => "Game.so" }
     host.files.write("$built/$library", "a library")?
     host.files.write("$built/build.ninja", BUILD_FILES)?
     let files: Vec<str> = []
-    for file in ["Game", library] { files.push("built ${host.files.sha256("$built/$file")?} $file\n") }
+    for file in [program, library] { files.push("built ${host.files.sha256("$built/$file")?} $file\n") }
     host.files.write("$built/${core.ledger.NOTE}", "a compiler\nbuilt from commit $commit with sdk $sdk\nbuilt from a checkout without changes\n${std.text.join(files, "")}")?
     Scene { folder, checkout, checker: tools.path(place.sdk) }
 }
 
-pub fn Scene.program(s: Scene) -> str { "${host.ledger.build_folder(s.checkout)}/Game" }
+pub fn Scene.program(s: Scene) -> str { "${host.ledger.build_folder(s.checkout)}/${live.cxx.file_name("Game")}" }
 
 pub fn Scene.call(s: Scene, words: Vec<str>, more: Vec<(str, str)>) -> host.program.Call {
     let all: Vec<str> = [s.checker.clone(), "check"]
     all.append_cloned(words)
-    let env: Vec<(str, str)> = [("HOME", s.folder.clone()), ("XDG_STATE_HOME", "${s.folder}/state"), (host.turn.OWNER, "")]
+    let env: Vec<(str, str)> = [("HOME", s.folder.clone()), ("LOCALAPPDATA", live.place.native(s.folder)), ("XDG_STATE_HOME", "${s.folder}/state"), (host.turn.OWNER, "")]
     env.append_cloned(more)
     host.program.Call { words: all, folder: s.checkout.clone(), env, limit_s: 180 }
 }
@@ -116,7 +118,7 @@ pub linear struct Game { priv child: std.sys.IoChild, pub pid: u64 }
 pub fn Scene.start_game(s: Scene, name: str, env: Vec<(str, str)>) -> Game needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let folder = "${s.folder}/$name"
     host.files.make_folder(folder)?
-    let all: Vec<(str, str)> = [("HOME", s.folder.clone()), ("XBE_BRIDGE", "1"), ("XBE_VIRTUAL_PAD", "pad.txt"), ("STAND_IN_PLAYS", "1")]
+    let all: Vec<(str, str)> = [("HOME", s.folder.clone()), ("LOCALAPPDATA", live.place.native(s.folder)), ("XBE_BRIDGE", "1"), ("XBE_VIRTUAL_PAD", "pad.txt"), ("STAND_IN_PLAYS", "1")]
     all.append_cloned(env)
     let child = host.program.in_background(host.program.Call { words: [s.program()], folder: folder.clone(), env: all }, "$folder/run.log")?
     let until = std.sys.Clock.now() + WAIT_S * SECOND
