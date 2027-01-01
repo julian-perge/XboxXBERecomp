@@ -27,7 +27,7 @@ powershell -ExecutionPolicy Bypass -File $HOME\install-blood.ps1 -Version 0.0.28
 | --- | --- |
 | Windows | Visual Studio 2022 with **Desktop development with C++**, **C++ Clang tools for Windows** and **C++ CMake tools for Windows**, and Git for Windows |
 | macOS on Apple Silicon | Apple's Command Line Tools (`xcode-select --install`), and `brew install cmake ninja vulkan-loader vulkan-headers molten-vk` |
-| Linux | `git`, `clang`, `lld`, `cmake` 3.25 or newer, `ninja`, `zstd`, `file`, and the development packages of glslang, SPIRV-Tools, zlib, Vulkan, X11, Wayland and the sound system. [action.yml](../.github/actions/build-game/action.yml) lists the packages for Ubuntu 24.04 |
+| Linux | `git`, `clang`, `lld`, `cmake` 3.25 or newer, `ninja`, `zstd`, `file`, `binutils`, and the development packages of glslang, SPIRV-Tools, zlib, Vulkan, X11, Wayland and the sound system. [action.yml](../.github/actions/build-game/action.yml) lists the packages for Ubuntu 24.04 |
 
 On Windows, run the commands of this guide in Git Bash, and `build.bat` in a command prompt.
 
@@ -162,9 +162,9 @@ A release build logs only errors and reports. When that is too little, build wit
 
 ## 9. Put it on GitHub
 
-Push `master`. The workflow of the template builds each pull request on Windows and Linux with a stand-in, so GitHub needs no file of your game. There, `facts.xbe` is `not run` from step 5 on, because GitHub has only the stand-in.
-
 `blood run recomp.main -- docs` checks the links of your documents. `blood run recomp.main -- rules` checks the commits of your branch, and needs a branch `master` or `main` on the remote `origin`. Before the first push there is none, so name your first commit: `blood run recomp.main -- rules --base <first commit>`.
+
+Then push `master`. The workflow of the template builds each pull request on Windows and Linux with a stand-in, so GitHub needs no file of your game. There, `facts.xbe` is `not run` from step 5 on, because GitHub has only the stand-in.
 
 ## What comes next
 
