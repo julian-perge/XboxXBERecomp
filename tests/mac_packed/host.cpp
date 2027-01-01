@@ -43,6 +43,13 @@ fs::path FileOfTheAppOrItsCopyOutside(const fs::path& contents, const fs::path& 
     return copy;
 }
 
+int CompileUntilTheCheckHasLooked() {
+    const std::string looks = Variable("STAND_IN_LOOKS");
+    std::ofstream(looks + ".compiler") << getpid();
+    for (int i = 0; i < 1000 && !fs::exists(looks + ".looked"); i++) usleep(10000);
+    return 0;
+}
+
 void RunCompiler(const std::string& clang) {
     char name[] = "clang";
     char* const words[] = {name, nullptr};
@@ -79,7 +86,7 @@ void RunScript(const std::string& file) {
 
 int main(int count, char** words) {
     const bool is_the_compiler_of_the_app = std::string(words[0]) == "clang";
-    if (is_the_compiler_of_the_app) return usleep(600000);
+    if (is_the_compiler_of_the_app) return CompileUntilTheCheckHasLooked();
     for (int number : {SIGTERM, SIGINT}) std::signal(number, [](int) { _exit(0); });
     g_fault = Variable("STAND_IN_FAULT");
     const fs::path data = Variable("RECOMPLAUNCHER_DATA");

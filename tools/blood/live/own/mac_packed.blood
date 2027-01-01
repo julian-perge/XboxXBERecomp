@@ -45,6 +45,14 @@ priv fn list_of_the_package(compiler: str) -> str needs { std.sys.Fs } fails { c
     std.text.join(["$name\n" for name in out], "")
 }
 
+const TELLS_WHEN_A_LOOK_IS_OVER: str = r#"#!/bin/sh
+if [ -f "$STAND_IN_LOOKS.seen" ]; then : > "$STAND_IN_LOOKS.looked"; fi
+all=$(/bin/ps "$@") || exit $?
+compiler=$(cat "$STAND_IN_LOOKS.compiler" 2>/dev/null)
+if [ -n "$compiler" ] && printf '%s\n' "$all" | grep -q "^ *$compiler "; then : > "$STAND_IN_LOOKS.seen"; fi
+printf '%s\n' "$all"
+"#
+
 priv fn put_the_build(place: live.place.Place, folder: str, fault: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let (made, checkout) = ("$folder/made", "$folder/checkout")
     let build = host.ledger.build_folder(checkout)
@@ -77,7 +85,9 @@ priv fn checked(place: live.place.Place, mode: str, fault: str) -> Scene needs {
     host.program.must(["git", "init", "--quiet", "."], checkout, [])?
     host.program.must(["git", "add", "--all", "."], checkout, [])?
     host.program.must(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "--message", "a game"], checkout, [])?
-    let env: Vec<(str, str)> = [("HOME", folder.clone()), ("XDG_STATE_HOME", "$folder/state"), ("XDG_CACHE_HOME", "$folder/cache"), ("RECOMP_TURN", ""), ("STAND_IN_FAULT", fault.clone()), ("PATH", "$folder/made/bin:${std.sys.Env.var("PATH") ?? ""}")]
+    host.files.write("$folder/made/bin/ps", TELLS_WHEN_A_LOOK_IS_OVER)?
+    host.files.set_mode("$folder/made/bin/ps", 0o755)?
+    let env: Vec<(str, str)> = [("STAND_IN_LOOKS", "$folder/looks"), ("HOME", folder.clone()), ("XDG_STATE_HOME", "$folder/state"), ("XDG_CACHE_HOME", "$folder/cache"), ("RECOMP_TURN", ""), ("STAND_IN_FAULT", fault.clone()), ("PATH", "$folder/made/bin:${std.sys.Env.var("PATH") ?? ""}")]
     let words: Vec<str> = [tools().path(place.sdk), "check", mode.clone(), "--evidence", "$folder/evidence"]
     Scene { folder, checkout: checkout.clone(), ended: place.ended(host.program.Call { words, folder: checkout, env, limit_s: 120 })? }
 }
