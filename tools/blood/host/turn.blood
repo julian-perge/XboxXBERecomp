@@ -140,15 +140,26 @@ pub fn counted(game: values.Game, checkout: str) -> Counted needs { std.sys.Fs }
     .ProgramsInside(host.files.parent(host.files.absolute(checkout)?))
 }
 
-priv fn is_inside(path: str, folder: str) -> bool { path == folder || path.starts_with("$folder/") }
+priv fn as_compared(path: str, system: values.System) -> str { match system { .Macos | .Windows => std.text.lower(path), .Linux => path.clone() } }
+
+priv fn is_inside(path: str, folder: str, system: values.System) -> bool {
+    let (one, all) = (as_compared(path, system), as_compared(folder, system))
+    one == all || one.starts_with("$all/")
+}
 
 priv fn is_a_full_path(program: str) -> bool { program.starts_with("/") || program.len() > 2 && program[1..3] == ":/" }
 
+priv fn leads_into(path: str, folder: str) -> bool needs { host.system.System } {
+    if !is_a_full_path(path) { return false }
+    if is_inside(path, folder, .here()) { return true }
+    host.system.System.real_path(path) is .Some(real) && is_inside(real, folder, .here())
+}
+
 priv fn Counted.has(c: Counted, process: host.system.Process) -> bool needs { host.system.System } fails { core.Problem } {
     let .ProgramsInside(folder) = c else { return true }
-    if is_a_full_path(process.program) { return is_inside(process.program, folder) }
-    if host.system.System.folder_of(process.pid)? is .Some(own) && is_inside(own, folder) { return true }
-    for word in host.system.System.words_of(process.pid)? { for part in word.split("=") { if is_inside(part, folder) { return true } } }
+    if is_a_full_path(process.program) { return leads_into(process.program, folder) }
+    if host.system.System.folder_of(process.pid)? is .Some(own) && leads_into(own, folder) { return true }
+    for word in host.system.System.words_of(process.pid)? { for part in word.split("=") { if leads_into(part, folder) { return true } } }
     false
 }
 
@@ -213,13 +224,13 @@ priv fn line_of(process: host.system.Process, all: Vec<host.system.Process>) -> 
 }
 
 /// A check that itself runs in `blood test` has that program above it, and it is no other build.
-priv fn blood_builds(own: Vec<u64>, all: Vec<host.system.Process>) -> Vec<host.system.Process> needs { host.system.System } fails { core.Problem } {
+priv fn blood_builds(own: Vec<u64>, all: Vec<host.system.Process>) -> Vec<(host.system.Process, str)> needs { host.system.System } fails { core.Problem } {
     let above: Vec<u64> = []
     for process in all { if own.contains(process.pid) { for one in line_of(process, all) { above.push(one.pid) } } }
-    let out: Vec<host.system.Process> = []
+    let out: Vec<(host.system.Process, str)> = []
     for process in all {
         if without_exe(process.program) != BLOOD || above.contains(process.pid) { continue }
-        if compiles_blood(host.system.System.words_of(process.pid)?) is .Some(command) { out.push(host.system.Process { program: "${process.program} $command", ..process.clone() }) }
+        if compiles_blood(host.system.System.words_of(process.pid)?) is .Some(command) { out.push((process.clone(), "${process.program} $command")) }
     }
     out
 }
@@ -243,7 +254,7 @@ priv fn all_beside(own: Vec<u64>, all: Vec<host.system.Process>, w: Watch) -> Ve
         let is_its_own = own.contains(process.pid) || w.builds_the_code && is_started_by(process, own, all)
         if disturbs(process.program, w.game) && !is_its_own { out.push((process.clone(), named(process, w.game, all))) }
     }
-    for build in blood_builds(own, all)? { out.push((build.clone(), build.program.clone())) }
+    out.append_move(blood_builds(own, all)?)
     out
 }
 

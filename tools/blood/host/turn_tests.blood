@@ -20,6 +20,7 @@ layer Computer(beside: str): host.system.System needs { std.sys.Clock } {
     fn command_lines() -> Vec<str> fails { core.Problem } { fail not_here() }
     fn words_of(pid: u64) -> Vec<str> fails { core.Problem } { if pid == 9 { ["blood", "--db", "../store", "--frozen", "test", "-k", "run"] } else { [] } }
     fn folder_of(pid: u64) -> Option<str> fails { core.Problem } { fail not_here() }
+    fn real_path(path: str) -> Option<str> { .None }
     fn exit_code(mut child: std.sys.IoChild) -> Option<u64> fails { core.Problem } { fail not_here() }
     fn windows(pid: u64) -> host.system.Windows fails { core.Problem } { fail not_here() }
     fn keep_on_top(window: u64, on: bool) fails { core.Problem } { fail not_here() }
@@ -150,12 +151,15 @@ test "a compiler below the game disturbs a mode that measures play, and not one 
 const FOLDER_OF_THE_TEST: str = "/sdk/out/visit/household"
 const INSIDE_THE_TEST: Counted = .ProgramsInside { folder: FOLDER_OF_THE_TEST }
 
-struct Started { program: str, folder: Option<str> = .None, words: Vec<str> = [] }
+const A_LINK: str = "/elsewhere/link"
+
+struct Started { program: str, folder: Option<str> = .None, words: Vec<str> = [], link_leads_to: str = FOLDER_OF_THE_TEST }
 
 layer Beside(move one: Started): host.system.System needs { host.system.System } {
     fn processes() -> Vec<host.system.Process> fails { core.Problem } { [host.system.Process { pid: 1, program: "/sbin/launchd" }, host.system.Process { pid: 9, program: one.program.clone(), parent: 1 }] }
     fn folder_of(pid: u64) -> Option<str> fails { core.Problem } { one.folder.clone() }
     fn words_of(pid: u64) -> Vec<str> fails { core.Problem } { one.words.clone() }
+    fn real_path(path: str) -> Option<str> { if path.starts_with("$A_LINK/") { .Some(path.replace(A_LINK, one.link_leads_to)) } else { .None } }
     ..
 }
 
@@ -213,6 +217,28 @@ test "a Blood build of another folder is named as not counted beside a made-up g
             let seen = seen_beside(INSIDE_THE_TEST, Started { program: "/a/blood", words: ["blood", "build", "recomp.main"] })?
             assert seen.disturbed.is_empty() && [one.programs.clone() for one in seen.not_counted] == [["/a/blood build"]]
         }
+    }
+}
+
+test "a program that was started through a link to the folder of the test counts, and one behind another link does not" {
+    provide { std.sys.Clock.Test } {
+        provide { Computer("") } {
+            assert counts_in_the_test(Started { program: "$A_LINK/ninja" })?
+            assert counts_in_the_test(Started { program: "$A_LINK/blood", words: ["blood", "build"] })?
+            assert counts_in_the_test(Started { program: "ninja", folder: .Some("$A_LINK/checkout") })?
+            assert counts_in_the_test(Started { program: "ninja", words: ["ninja", "--out=$A_LINK/build"] })?
+            for folder in ["/sdk/out/visit", "${FOLDER_OF_THE_TEST}-2"] { assert !counts_in_the_test(Started { program: "$A_LINK/ninja", link_leads_to: folder.clone() })? }
+        }
+    }
+}
+
+test "another letter case is the same folder on macOS and on Windows, and another one on Linux" {
+    let same: Vec<(str, str)> = [("/Sdk/OUT/Visit/household/ninja", FOLDER_OF_THE_TEST), ("d:/SDK/TEST/ninja.exe", "D:/sdk/Test"), ("D:/SDK/TEST", "D:/sdk/Test")]
+    for (program, folder) in same { assert is_inside(program, folder, .Macos) && is_inside(program, folder, .Windows) && !is_inside(program, folder, .Linux) }
+    let others: Vec<(str, str)> = [("/Sdk/OUT/Visit/household-2/ninja", FOLDER_OF_THE_TEST), ("d:/SDK/TEST2/ninja.exe", "D:/sdk/Test"), ("D:/SDK", "D:/sdk/Test")]
+    for (program, folder) in others { for system in [values.System.Macos, values.System.Windows, values.System.Linux] { assert !is_inside(program, folder, system) } }
+    provide { std.sys.Clock.Test } {
+        provide { Computer("") } { assert counts_in_the_test(Started { program: "/SDK/out/visit/household/ninja" })? != (values.System.here() == .Linux) }
     }
 }
 
