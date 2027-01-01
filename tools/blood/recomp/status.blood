@@ -15,7 +15,6 @@ pub enum Command {
 const OWNER: str = "julian-perge"
 const REPOSITORY: str = "XboxXBERecomp"
 const CONTEXT: str = "recomp-build/macos"
-const LAST_LINES: u64 = 30
 
 pub fn run(command: Command) -> core.Report needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     match command { .Macos { games, no_status } => macos(games, no_status)? }
@@ -27,23 +26,23 @@ priv fn macos(games: Option<str>, no_status: bool) -> core.Report needs { std.sy
     if !no_status && !is_clean(sdk)? { fail core.Problem { why: "The checkout has changes. Commit and push them, or pass --no-status." } }
     let sha = git(sdk, ["rev-parse", "HEAD"])?
     if !no_status { refuse_without_login()? }
-    let tested = Tested { sdk: sdk.clone(), sha: sha.clone() }
+    let list = list_of_private_names()?
+    let tested = Tested { sdk: sdk.clone(), sha: sha.clone(), names: recomp.rules.names_of(list.file)? }
     let library = games ?? folder_of_primary_checkout(sdk)?
 
     let run = core.status.Run.new()
     for game in core.status.GAMES {
         if !run.goes_on() { break }
         let folder = prepare_game(tested, game, library)?
-        step(mut run, sdk, game, game, ["./build.sh"], folder)?
-        if run.goes_on() { tools_of(mut run, sdk, game, folder)? }
+        step(mut run, tested, game, game, ["./build.sh"], folder)?
+        if run.goes_on() { tools_of(mut run, tested, game, folder)? }
     }
-    if run.goes_on() { tools_of(mut run, sdk, core.status.TEMPLATE, prepare_template(tested)?)? }
+    if run.goes_on() { tools_of(mut run, tested, core.status.TEMPLATE, prepare_template(tested)?)? }
     let own: Vec<core.status.Step> = [core.status.fetch()]
     own.append_cloned(core.status.in_sdk())
-    let list = list_of_private_names()?
     for one in own {
         if !run.goes_on() { break }
-        if one.name == core.status.RULES { rules_step(mut run, sdk, one, list)? } else { step(mut run, sdk, one.name, one.name, one.words, sdk)? }
+        if one.name == core.status.RULES { rules_step(mut run, tested, one, list)? } else { step(mut run, tested, one.name, one.name, one.words, sdk)? }
     }
 
     if git(sdk, ["rev-parse", "HEAD"])? != sha || !(no_status || is_clean(sdk)?) {
@@ -53,7 +52,7 @@ priv fn macos(games: Option<str>, no_status: bool) -> core.Report needs { std.sy
     run.report(game.GAME.program)
 }
 
-priv struct Tested { sdk: str, sha: str }
+priv struct Tested { sdk: str, sha: str, names: Vec<core.private.Name> }
 
 priv fn git(folder: str, words: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
     let line: Vec<str> = ["git", "-C", folder.clone()]
@@ -128,16 +127,21 @@ priv fn prepare_template(tested: Tested) -> str needs { std.sys.Env, std.sys.Fs,
 
 const OWN_LIST: str = "recomp/private-names.txt"
 
-pub fn list_of_private_names() -> Option<str> needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
-    if std.sys.Env.var_non_empty(core.private.LIST) is .Some(named) { return .Some(named) }
-    let folder = if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(config) { config } else if std.sys.Env.var_non_empty("HOME") is .Some(home) { std.path.join(home, ".config") } else { return .None }
-    let list = std.path.join(folder, OWN_LIST)
-    if host.files.is_file(list)? { .Some(list) } else { .None }
+pub fn list_of_private_names() -> core.status.ListOfNames needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    if std.sys.Env.var_non_empty(core.private.LIST) is .Some(named) { return core.status.ListOfNames { file: .Some(named) } }
+    let places: Vec<str> = []
+    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(config) { places.push(std.path.join(config, OWN_LIST)) }
+    if std.sys.Env.var_non_empty("HOME") is .Some(home) {
+        let in_the_home = std.path.join(std.path.join(home, ".config"), OWN_LIST)
+        if !places.contains(in_the_home) { places.push(in_the_home) }
+    }
+    for place in places { if host.files.is_file(place)? { return core.status.ListOfNames { file: .Some(place.clone()), places: places.clone() } } }
+    core.status.ListOfNames { places }
 }
 
-priv fn rules_step(mut run: core.status.Run, sdk: str, one: core.status.Step, list: Option<str>) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
-    let env: Vec<(str, str)> = if list is .Some(file) { [(core.private.LIST, file.clone())] } else { [] }
-    step(mut run, sdk, one.name, one.name, one.words, sdk, env, if list.is_some() { core.status.WITH_THE_LIST } else { core.status.WITHOUT_A_LIST })?
+priv fn rules_step(mut run: core.status.Run, tested: Tested, one: core.status.Step, list: core.status.ListOfNames) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let env: Vec<(str, str)> = if list.file is .Some(file) { [(core.private.LIST, file.clone())] } else { [] }
+    step(mut run, tested, one.name, one.name, one.words, tested.sdk, env, list.said(std.sys.Env.var_non_empty("HOME")))?
 }
 
 priv fn start(words: Vec<str>, folder: str, stdout: std.sys.Stream, stderr: std.sys.Stream, env: Vec<(str, str)> = []) -> std.sys.Exit needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
@@ -148,31 +152,28 @@ priv fn start(words: Vec<str>, folder: str, stdout: std.sys.Stream, stderr: std.
     done.status
 }
 
-priv fn step(mut run: core.status.Run, sdk: str, part: str, name: str, words: Vec<str>, folder: str, env: Vec<(str, str)> = [], saw: str = "") needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+priv fn step(mut run: core.status.Run, tested: Tested, part: str, name: str, words: Vec<str>, folder: str, env: Vec<(str, str)> = [], saw: str = "") needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     recomp.say("== $name")?
-    let log = std.path.join(sdk, "out/$name.log")
+    let log = std.path.join(tested.sdk, "out/$name.log")
     let exit = start(words, folder, .File { path: log.clone() }, .MergeStdout, env)?
     let why = match exit { .Code(code) => "it ended with $code", .Signal { .. } | .Unknown => "a signal stopped it" }
     let passed = exit == .Code(0)
-    if !passed {
-        let lines = std.text.from_utf8_lossy(host.files.read(log)?).lines()
-        let first = if lines.len() > LAST_LINES { lines.len() - LAST_LINES } else { 0 }
-        recomp.say(std.text.join(lines.slice(first, lines.len()), "\n"))?
-    }
+    if !passed { recomp.say(core.status.last_lines(std.text.from_utf8_lossy(host.files.read(log)?), tested.names))? }
     recomp.say("${if passed { "PASS" } else { "FAIL" }} $name, the log is $log")?
-    run.add(part, name, if passed { core.Verdict.passed(1).saw(saw) } else { core.Verdict.Fail { why: "$why, the log is $log" } })
+    let and_saw = if saw.is_empty() { "" } else { ", $saw" }
+    run.add(part, name, if passed { core.Verdict.passed(1).saw(saw) } else { core.Verdict.Fail { why: "$why, the log is $log$and_saw" } })
 }
 
-priv fn tools_of(mut run: core.status.Run, sdk: str, name: str, folder: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+priv fn tools_of(mut run: core.status.Run, tested: Tested, name: str, folder: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let words: Vec<str> = ["blood", "--frozen", "run", "recomp.main", "--", "pins", "--copy", folder.clone()]
     let copy = core.status.copy_of(name)
-    match start(words, sdk, .Inherit, .Inherit)? {
+    match start(words, tested.sdk, .Inherit, .Inherit)? {
         .Code(0) => run.add(name, copy, core.Verdict.passed(1)),
         .Code(code) => run.add(name, copy, .Fail("it ended with $code")),
         .Signal { .. } | .Unknown => run.add(name, copy, .Fail("a signal stopped it")),
     }
     for tool in core.status.in_game() {
-        if run.goes_on() { step(mut run, sdk, name, core.status.tool_of(name, tool), tool.words, folder)? }
+        if run.goes_on() { step(mut run, tested, name, core.status.tool_of(name, tool), tool.words, folder)? }
     }
 }
 

@@ -1,8 +1,23 @@
 namespace recomp.status
 
-priv fn taken_with(vars: Vec<(str, str)>) -> Option<str> needs { std.sys.Fs } fails { core.Problem } {
+priv fn list_with(vars: Vec<(str, str)>) -> core.status.ListOfNames needs { std.sys.Fs } fails { core.Problem } {
     let env = std.sys.EnvMap.from(vars) catch { std.Malformed { .. } => fail core.Problem { why: "no variable" } }
     provide { std.sys.Env.Fixed(env) } { list_of_private_names()? }
+}
+
+priv fn taken_with(vars: Vec<(str, str)>) -> Option<str> needs { std.sys.Fs } fails { core.Problem } { list_with(vars)?.file }
+
+test "the macOS status takes the list in the home folder when the folder of the settings has none, and says which one it took or where none was" {
+    provide { std.sys.MemFs } {
+        let both: Vec<(str, str)> = [("HOME", "/home/a"), ("XDG_CONFIG_HOME", "/settings")]
+        let missing = "without a list of private names, so rules.private did not run: "
+        assert list_with(both)?.said(.Some("/home/a")) == "${missing}none is at /settings/recomp/private-names.txt or ~/.config/recomp/private-names.txt"
+        assert list_with([])?.said(.None) == "${missing}no variable names a folder for it"
+        assert list_with([("HOME", "/home/a"), ("XDG_CONFIG_HOME", "/home/a/.config")])?.places.len() == 1
+        host.files.write("/home/a/.config/recomp/private-names.txt", "a name\n")?
+        assert taken_with(both)? == .Some("/home/a/.config/recomp/private-names.txt")
+        assert list_with(both)?.said(.Some("/home/a")) == "with the list of private names ~/.config/recomp/private-names.txt"
+    }
 }
 
 test "the macOS status takes the list that the variable names, and else the one of the user, and none when no list is there" {

@@ -2,10 +2,11 @@ namespace core.media
 
 pub const LIST: str = "tools/media.toml"
 pub const MOST_BYTES: u64 = 1000000
+pub const START_BYTES: u64 = 16
 const LEAST_LETTERS_OF_A_REASON: u64 = 20
 
 const PICTURES: Vec<str> = [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tga", ".dds", ".webp", ".ico", ".icns", ".tif", ".tiff", ".psd", ".heic", ".avif", ".svg", ".xpr", ".xbx"]
-const SOUNDS: Vec<str> = [".wav", ".ogg", ".mp3", ".flac", ".aac", ".m4a", ".wma", ".opus", ".aif", ".aiff", ".xwb", ".xsb", ".adx"]
+const SOUNDS: Vec<str> = [".wav", ".ogg", ".mp3", ".flac", ".aac", ".m4a", ".wma", ".opus", ".aif", ".aiff", ".aifc", ".xwb", ".xsb", ".adx"]
 const FILMS: Vec<str> = [".mp4", ".m4v", ".mov", ".avi", ".mkv", ".webm", ".wmv", ".mpg", ".mpeg", ".bik", ".xmv", ".sfd"]
 
 @derive(Eq, Show, Copy)
@@ -21,12 +22,15 @@ pub fn kind_of_name(path: str) -> Option<Kind> {
 
 priv fn has_at(file: [u8], at: u64, mark: str) -> bool { file.len() >= at + mark.len() && std.bytes.starts_with(file[at..], mark) }
 
-priv fn is_bitmap(file: [u8]) -> bool { file.len() >= 6 && has_at(file, 0, "BM") && std.bytes.load_u32_le(file, 2).to_u64() == file.len() }
+priv fn is_bitmap(start: [u8], size: u64) -> bool { start.len() >= 6 && has_at(start, 0, "BM") && std.bytes.load_u32_le(start, 2).to_u64() == size }
 
-pub fn kind_of_bytes(file: [u8]) -> Option<Kind> {
+priv fn is_aiff(start: [u8]) -> bool { has_at(start, 0, "FORM") && (has_at(start, 8, "AIFF") || has_at(start, 8, "AIFC")) }
+
+pub fn kind_of_bytes(file: [u8], size: u64) -> Option<Kind> {
     for mark in ["GIF87a", "GIF89a", "DDS ", "8BPS", "XPR0", "XPR2"] { if has_at(file, 0, mark) { return .Some(.Picture) } }
-    if std.bytes.starts_with(file, b"\x89PNG\r\n\x1A\n") || std.bytes.starts_with(file, b"\xFF\xD8\xFF") || is_bitmap(file) { return .Some(.Picture) }
+    if std.bytes.starts_with(file, b"\x89PNG\r\n\x1A\n") || std.bytes.starts_with(file, b"\xFF\xD8\xFF") || is_bitmap(file, size) { return .Some(.Picture) }
     for mark in ["OggS", "fLaC", "ID3", "WBND", "SDBK"] { if has_at(file, 0, mark) { return .Some(.Sound) } }
+    if is_aiff(file) { return .Some(.Sound) }
     if has_at(file, 0, "RIFF") { return .Some(if has_at(file, 8, "WEBP") { .Picture } else if has_at(file, 8, "WAVE") { .Sound } else { .Film }) }
     if has_at(file, 4, "ftyp") || has_at(file, 0, "BIKi") || has_at(file, 12, "xobX") || std.bytes.starts_with(file, b"\x1A\x45\xDF\xA3") { return .Some(.Film) }
     .None
@@ -39,22 +43,33 @@ pub fn allowed_in(text: str) -> Vec<Allowed> fails { core.Problem } {
     [Allowed { file: entry.get_str("file") ?? "", why: entry.get_str("why") ?? "" } for entry in table.get_array("file") ?? []]
 }
 
-pub struct Tracked { pub path: str, pub size: u64, pub kind: Option<Kind> }
+@derive(Eq)
+pub struct File { pub path: str, pub size: u64, pub kind: Option<Kind> }
+
+pub fn File.of(path: str, start: [u8], size: u64) -> File {
+    let named = kind_of_name(path)
+    File { path: path.clone(), size, kind: if named.is_some() { named } else { kind_of_bytes(start, size) } }
+}
+
+pub struct InCommit { pub commit: str, pub file: File }
+
+priv fn File.fault(f: File) -> Option<str> {
+    if f.kind is .Some(kind) { .Some("is ${kind.name()}") } else if f.size > MOST_BYTES { .Some("has ${f.size} bytes, and a file has at most $MOST_BYTES") } else { .None }
+}
 
 priv fn use_instead() -> str { "A repository holds nothing of a game. Take it out of the commit too, or name it in $LIST with a reason when it is none of a game" }
 
-pub fn find(tracked: Vec<Tracked>, added: Vec<(str, str)>, allowed: Vec<Allowed>) -> core.rules.Found {
+pub fn find(tracked: Vec<File>, in_commits: Vec<InCommit>, allowed: Vec<Allowed>) -> core.rules.Found {
     let wrong: Vec<str> = []
     let named = [one.file.clone() for one in allowed]
     let there = [one.path.clone() for one in tracked]
     for one in tracked {
         if named.contains(one.path) { continue }
-        if one.kind is .Some(kind) { wrong.push("${one.path} is ${kind.name()}. ${use_instead()}") }
-        else if one.size > MOST_BYTES { wrong.push("${one.path} has ${one.size} bytes, and a file has at most $MOST_BYTES. ${use_instead()}") }
+        if one.fault() is .Some(fault) { wrong.push("${one.path} $fault. ${use_instead()}") }
     }
-    for (commit, path) in added {
-        if named.contains(path) || there.contains(path) { continue }
-        if kind_of_name(path) is .Some(kind) { wrong.push("$commit adds $path, ${kind.name()}, which stays in the history although it is gone now. ${use_instead()}") }
+    for one in in_commits {
+        if named.contains(one.file.path) || tracked.contains(one.file) { continue }
+        if one.file.fault() is .Some(fault) { wrong.push("${one.file.path} $fault in ${one.commit}, and the history keeps it although it is gone now. ${use_instead()}") }
     }
     for one in allowed {
         if one.why.trim().len() < LEAST_LETTERS_OF_A_REASON { wrong.push("$LIST gives no reason for `${one.file}`") }

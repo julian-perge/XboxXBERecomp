@@ -38,18 +38,21 @@ priv fn fixtures(root: str) -> core.rules.Found needs { std.sys.Fs } fails { cor
 }
 
 priv fn media(root: str, branch: core.rules.Branch) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
-    let all: Vec<core.media.Tracked> = []
+    let all: Vec<core.media.File> = []
     for path in host.history.tracked(root)? {
         let at = std.path.join(root, path)
         if !host.files.is_taken(at)? || !(host.files.stat(at)?.kind is .File) { continue }
         let bytes = host.files.read(at)?
-        let named = core.media.kind_of_name(path)
-        all.push(core.media.Tracked { path: path.clone(), size: bytes.len(), kind: if named.is_some() { named } else { core.media.kind_of_bytes(bytes) } })
+        all.push(core.media.File.of(path, bytes, bytes.len()))
     }
-    let added: Vec<(str, str)> = []
-    for commit in branch.commits_without_merges { for change in commit.changes { if change.old.is_none() { added.push((commit.short_sha.clone(), change.path.clone())) } } }
+    let in_commits: Vec<core.media.InCommit> = []
+    for commit in branch.commits() {
+        for change in commit.changes {
+            if change.new.is_some() { in_commits.push(core.media.InCommit { commit: commit.short_sha.clone(), file: core.media.File.of(change.path, change.new_start, change.new_size) }) }
+        }
+    }
     let list = std.path.join(root, core.media.LIST)
-    core.media.find(all, added, if host.files.is_file(list)? { core.media.allowed_in(host.files.read_text(list)?)? } else { [] })
+    core.media.find(all, in_commits, if host.files.is_file(list)? { core.media.allowed_in(host.files.read_text(list)?)? } else { [] })
 }
 
 priv fn limits(root: str, branch: core.rules.Branch) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
@@ -93,10 +96,14 @@ priv fn kept(root: str) -> Option<core.rules.Found> needs { std.sys.Fs } fails {
     .Some(core.rules.kept(tracked, programs, repository))
 }
 
-priv fn private_names(root: str, branch: core.rules.Branch, list: Option<str>, public_before: Vec<core.private.PublicBefore> = core.private.PUBLIC_BEFORE) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
-    let .Some(file) = list else { return core.rules.Found { wrong: [], count: 0 } }
+pub fn names_of(list: Option<str>) -> Vec<core.private.Name> needs { std.sys.Fs } fails { core.Problem } {
+    let .Some(file) = list else { return [] }
     let text = host.files.read_text(file) catch { core.Problem { .. } => fail core.Problem { why: "the file that ${core.private.LIST} names cannot be read as text" } }
-    let names = core.private.names_in(text)?
+    core.private.names_in(text)?
+}
+
+priv fn private_names(root: str, branch: core.rules.Branch, names: Vec<core.private.Name>, public_before: Vec<core.private.PublicBefore> = core.private.PUBLIC_BEFORE) -> core.rules.Found needs { std.sys.Fs } fails { core.Problem } {
+    if names.is_empty() { return core.rules.Found { wrong: [], count: 0 } }
     let sources: Vec<core.rules.Source> = []
     for path in host.history.tracked(root)? {
         let at = std.path.join(root, path)
@@ -114,6 +121,11 @@ priv fn say_what_was_public_before(branch: core.rules.Branch) needs { std.sys.St
 }
 
 pub fn run(options: Options) -> core.Report needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    let names = names_of(std.sys.Env.var_non_empty(core.private.LIST))?
+    try { judged(options, names)? } catch { core.Problem { why } => fail core.Problem { why: core.private.masked(why, names) } }
+}
+
+priv fn judged(options: Options, names: Vec<core.private.Name>) -> core.Report needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
     let root = host.files.absolute(options.root ?? ".")?
     let branch = host.history.branch(root, options.base)?
     let sources = sources(root)?
@@ -128,8 +140,7 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Env, std.sys.Fs, std
     let nothing = core.rules.Found { wrong: [], count: 0 }
     let named = recomp.named.find(root)?
     let documents = [path.clone() for path in host.history.tracked(root)? if path.ends_with(".md")].len()
-    let list_of_private_names = std.sys.Env.var_non_empty(core.private.LIST)
-    if list_of_private_names.is_some() { say_what_was_public_before(branch)? }
+    if !names.is_empty() { say_what_was_public_before(branch)? }
     let rules: Vec<(str, Option<str>, core.rules.Found)> = [
         ("calls", no_runtime, core.rules.calls(sources)?),
         ("fixes", no_commits.clone(), if is_game { nothing.clone() } else { core.rules.fixes(branch)? }),
@@ -141,15 +152,16 @@ pub fn run(options: Options) -> core.Report needs { std.sys.Env, std.sys.Fs, std
         ("media", .None, media(root, branch)?),
         ("named", if named.count == 0 { .Some(NO_CODE) } else { .None }, named.clone()),
         ("history", if documents == 0 { .Some(NO_DOCUMENT) } else if branch.base_to_head.is_empty() { .Some(NO_COMMITS) } else { .None }, core.rules.history(branch.base_to_head, documents)),
-        ("private", if list_of_private_names.is_none() { .Some(NO_LIST) } else { .None }, private_names(root, branch, list_of_private_names)?),
+        ("private", if names.is_empty() { .Some(NO_LIST) } else { .None }, private_names(root, branch, names)?),
         ("limits", if limits.count == 0 { .Some(NO_LIMITS) } else { .None }, limits.clone()),
     ]
     let criteria: Vec<core.Criterion> = []
     let lines: Vec<core.Line> = []
     for (rule, no_input, found) in rules {
         let id = "rules.$rule"
-        for what in found.wrong { recomp.say(what)? }
-        let verdict = if no_input is .Some(why) && found.wrong.is_empty() { core.Verdict.NotRun { why: why.clone() } } else { found.verdict() }
+        let shown = core.rules.Found { wrong: [core.private.masked(what, names) for what in found.wrong], count: found.count }
+        for what in shown.wrong { recomp.say(what)? }
+        let verdict = if no_input is .Some(why) && shown.wrong.is_empty() { core.Verdict.NotRun { why: why.clone() } } else { shown.verdict() }
         criteria.push(core.Criterion { id: id.clone(), may_skip: no_input.clone() })
         lines.push(core.Line { criterion: id.clone(), verdict })
     }
