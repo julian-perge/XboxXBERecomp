@@ -1,0 +1,48 @@
+/// How long `recomp check` holds a button of the pause menu, by the log of a made-up game.
+namespace live.own.holds
+
+const HOLDS: u64 = 5
+const ALL_HOLDS: u64 = 50
+const WANTED_S: f64 = 1.0
+const LONGEST_S: f64 = 1.05
+const PRESSED: str = "buttons=dpdown"
+const LET_GO: str = "buttons="
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } { live.speed_game.build(mut place, .Holds, .Some("holds"), "")? }
+
+priv fn times_of(log: str) -> Vec<f64> {
+    let pressed: Option<f64> = .None
+    let out: Vec<f64> = []
+    for line in core.log.lines(log) {
+        if !line.text.starts_with("input: virtual pad seq=") { continue }
+        let words = line.text.split(" ")
+        if words.contains(PRESSED) { pressed = line.at } else if words.contains(LET_GO) && pressed is .Some(from) && line.at is .Some(to) {
+            out.push(to - from)
+            pressed = .None
+        }
+    }
+    out
+}
+
+priv fn in_ms(seconds: f64) -> str { std.text.fmt_f64_fixed(seconds * 1000.0, 0) }
+
+priv fn the_holds(place: live.place.Place, mut c: live.checks.Checks, name: str, count: u64) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let scene = live.speed_game.Scene.of(place, name, live.speed_game.tools(.Holds, .Few))?
+    let game = scene.start_game("game", [("URBZ_PANEL", "panel.txt"), ("STAND_IN_CAP", "240")])?
+    let last = ""
+    let measured = try {
+        for _ in 0..count { last = live.speed_game.shown(place.ended(scene.call(["camera", "--pid", "${game.pid}"], []))?) }
+    }
+    game.end()
+    measured?
+    let times = times_of(host.files.read_text("${scene.folder}/game/run.log")?)
+    c.that(times.len() == count, "the game saw ${times.len()} holds, not $count: $last")
+    let all = std.text.join([in_ms(one) for one in times], ", ")
+    let wrong = [in_ms(one) for one in times if one < WANTED_S - (LONGEST_S - WANTED_S) || one > LONGEST_S]
+    c.equal("the holds that are not a second long, of $all ms", std.text.join(wrong, ", "), "")
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    if c.starts("some holds") { the_holds(place, mut c, "some", HOLDS)? }
+    if c.starts_only_by_its_name("all holds") { the_holds(place, mut c, "all", ALL_HOLDS)? }
+}

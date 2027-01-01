@@ -10,6 +10,25 @@ test "a number that names no single program may get no signal" {
     for pid in [2u64, 77, 2147483647] { assert one_program(pid)?.pid == pid }
 }
 
+const WAITS: u64 = 21
+const MIDDLE_WAIT_NS: u64 = 6000000
+
+@target(os: "windows")
+test "on Windows, a wait of a millisecond for a signal takes no tick of the system clock" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Signals.Live } {
+        let signals = std.sys.Signals.open([.Int])?
+        let took: Vec<u64> = []
+        for _ in 0..WAITS {
+            let from = std.sys.Clock.now()
+            let _ = next_within(signals, 1000000) ?? .None
+            took.push(std.sys.Clock.now() - from)
+        }
+        std.sys.Signals.close(move signals)?
+        took.sort()
+        assert took[WAITS / 2] < MIDDLE_WAIT_NS
+    }
+}
+
 test "the words for a group name its leader" {
     let leader = one_program(77)?
     assert words_for_a_group(leader, "TERM", .Linux) == ["kill", "-TERM", "--", "-77"] && words_for_a_group(leader, "KILL", .MacOs) == ["kill", "-KILL", "--", "-77"]
