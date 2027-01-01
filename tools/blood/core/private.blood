@@ -6,24 +6,55 @@ const HIDDEN: str = "***"
 
 pub struct Name { pub line: u64, pub text: str }
 
-/// The words of a text with one space between two of them, and the line of each byte. A name can stand on two lines, and an empty line ends it.
-priv struct Words { text: str, lines: Vec<u64> }
+pub struct PublicBefore { pub sha: str, pub why: str }
+
+pub const PUBLIC_BEFORE: Vec<PublicBefore> = [
+    PublicBefore { sha: "b9b239f70f394d36cc9a0b0d0c856d8bb84675a3", why: "a line of README.md that it adds has a name of the list, and a later commit took the line out" },
+    PublicBefore { sha: "5c6ad4b821ce86fc012611fbfed9d6d70dcf4114", why: "its author has the mail address that over 700 older commits on main have" },
+]
+
+pub fn why_public_before(commit: core.rules.Commit, all: Vec<PublicBefore>) -> Option<str> {
+    for one in all { if one.sha == commit.sha { return .Some(one.why.clone()) } }
+    .None
+}
+
+/// The words of a text with one space between two of them, and the bytes of the text that each byte stands for. A name can stand on two lines, and an empty line ends it.
+priv struct Words { text: str, from: Vec<u64>, to: Vec<u64> }
+
+priv fn Words.put(mut w: Words, text: str, from: u64, to: u64, is_exact: bool) {
+    w.text.push(text)
+    for i in 0..text.len() {
+        w.from.push(if is_exact { from + i } else { from })
+        w.to.push(if is_exact { from + i + 1 } else { to })
+    }
+}
 
 priv fn Words.of(text: str) -> Words {
-    let out = Words { text: "", lines: [] }
-    let lines = std.text.lower(text).lines()
-    for i in 0..lines.len() {
-        if lines[i].trim().is_empty() && !out.text.is_empty() { out.text.push("\n"); out.lines.push(i + 1) }
-        for word in lines[i].replace("\t", " ").split(" ") {
-            let bare = word.trim()
-            if bare.is_empty() { continue }
-            if !out.text.is_empty() { out.text.push(" "); out.lines.push(i + 1) }
-            out.text.push(bare)
-            for _ in 0..bare.len() { out.lines.push(i + 1) }
+    let out = Words { text: "", from: [], to: [] }
+    let is_empty_line = true
+    let at: u64 = 0
+    while at < text.len() {
+        let byte = text.byte(at)
+        if std.text.is_ascii_space(byte) {
+            if byte == '\n' {
+                if is_empty_line && !out.text.is_empty() { out.put("\n", at, at, false) }
+                is_empty_line = true
+            }
+            at += 1
+            continue
         }
+        let end = at
+        while end < text.len() && !std.text.is_ascii_space(text.byte(end)) { end += 1 }
+        if !out.text.is_empty() { out.put(" ", at, at, false) }
+        let word = text[at..end]
+        out.put(std.text.lower(word), at, end, std.text.is_ascii(word))
+        is_empty_line = false
+        at = end
     }
     out
 }
+
+priv fn line_at(text: str, at: u64) -> u64 { std.text.count(text[..at], "\n") + 1 }
 
 pub fn names_in(list: str) -> Vec<Name> fails { core.Problem } {
     let lines = (std.text.strip_prefix(list, BYTE_ORDER_MARK) ?? list).lines()
@@ -49,16 +80,21 @@ priv fn places(text: str, name: str) -> Vec<u64> {
     }
 }
 
-priv fn without_names(path: str, names: Vec<Name>) -> str {
-    let out = Words.of(path).text
-    for name in names {
-        let found = places(out, name.text)
-        for i in 0..found.len() {
-            let at = found[found.len() - 1 - i]
-            out = "${out[..at]}$HIDDEN${out[at + name.text.len()..]}"
-        }
+/// Each name of the list as `***`, so that the text can go into a public log.
+pub fn masked(text: str, names: Vec<Name>) -> str {
+    let words = Words.of(text)
+    let hidden: Vec<(u64, u64)> = []
+    for name in names { for at in places(words.text, name.text) { hidden.push((words.from[at], words.to[at + name.text.len() - 1])) } }
+    hidden.sort()
+    let out = ""
+    let shown: u64 = 0
+    for (from, to) in hidden {
+        if to <= shown { continue }
+        if from >= shown { out.push(text[shown..from]); out.push(HIDDEN) }
+        shown = to
     }
-    if out == Words.of(path).text { path.clone() } else { out }
+    out.push(text[shown..])
+    out
 }
 
 /// The lines that a commit adds, each at its place. A line that stood in the file before is empty here.
@@ -84,14 +120,15 @@ pub fn find(names: Vec<Name>, sources: Vec<core.rules.Source>) -> core.rules.Fou
     let wrong: Vec<str> = []
     for source in sources {
         let (path, words) = (Words.of(source.path), Words.of(source.text))
-        let shown = without_names(source.path, names)
+        let shown = masked(source.path, names)
         for name in names {
             let line = "holds the private name in line ${name.line} of the list"
             if !places(path.text, name.text).is_empty() { wrong.push("the name of $shown $line") }
             let last: u64 = 0
             for at in places(words.text, name.text) {
-                if words.lines[at] == last { continue }
-                last = words.lines[at]
+                let line_of_the_name = line_at(source.text, words.from[at])
+                if line_of_the_name == last { continue }
+                last = line_of_the_name
                 wrong.push("$shown:$last $line")
             }
         }

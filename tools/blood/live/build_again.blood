@@ -125,7 +125,7 @@ priv fn keeps_the_files_of_the_player(mut c: live.checks.Checks, run: live.build
 }
 
 priv fn git(folder: str, words: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
-    let all: Vec<str> = ["git", "-C", folder.clone(), "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "advice.addEmbeddedRepo=false"]
+    let all: Vec<str> = ["git", "-C", folder.clone(), "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false", "-c", "advice.addEmbeddedRepo=false"]
     all.append_cloned(words)
     host.program.must(all, ".", [])?.trim()
 }
@@ -138,17 +138,36 @@ priv fn commit_all(folder: str) needs { std.sys.Env, std.sys.Process } fails { c
 @derive(Copy)
 priv enum Noted { Source { has_changes: bool }, NoSource }
 
-priv struct Change { name: str, files: Vec<(str, str)> = [], is_committed: bool = false, changed_by_the_compiler: str = "", builds_nothing: bool = true, fails: bool = false, noted: Noted }
+priv struct Change { name: str, files: Vec<(str, str)> = [], is_committed: bool = false, changed_by_the_compiler: str = "", builds_nothing: bool = true, fails: bool = false, says: str = "", noted: Noted }
 
-priv fn changes() -> Vec<Change> {
+const FOREIGN_CERTUTIL: str = "a commit, with the certutil of NSS first on the PATH"
+const UNREADABLE_PROGRAM: str = "a commit, with a program that nobody can read"
+
+/// MSYS2 has the certutil of NSS, which has no -hashfile (https://manpages.debian.org/bookworm/libnss3-tools/certutil.1.en.html).
+priv fn changes_of_windows() -> Vec<Change> {
     [
-        Change { name: "a commit", noted: .Source(false) },
+        Change { name: FOREIGN_CERTUTIL, noted: .Source(false) },
+        Change { name: UNREADABLE_PROGRAM, fails: true, says: "certutil gives no SHA-256 of Game.exe", noted: .NoSource },
+    ]
+}
+
+priv fn changes(script: Script) -> Vec<Change> {
+    let all = [Change { name: "a commit", noted: .Source(false) }]
+    if script.name == "build.bat" { all.append_move(changes_of_windows()) }
+    all.append_move([
         Change { name: "a commit with other code", files: [("last.cpp", "int FromLast() { return 6; }\n")], is_committed: true, builds_nothing: false, noted: .Source(false) },
         Change { name: "a file that no commit holds", files: [("new.txt", "new")], noted: .Source(true) },
         Change { name: "a file of the SDK that no commit holds", files: [("sdk/new.txt", "new")], noted: .Source(true) },
         Change { name: "a file that changes while the build runs", files: [("last.cpp", "int FromLast() { return 2 + 3; }\n")], is_committed: true, changed_by_the_compiler: "new.txt", builds_nothing: false, noted: .NoSource },
         Change { name: "a build that fails", files: [("last.cpp", "no C++\n")], is_committed: true, fails: true, noted: .NoSource },
-    ]
+    ])
+    all
+}
+
+priv fn may_everybody_read(file: str, may: bool) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let path = live.place.native(file)
+    let words: Vec<str> = if may { ["icacls", path, "/remove:d", "*S-1-1-0"] } else { ["icacls", path, "/deny", "*S-1-1-0:(RD)"] }
+    let _ = host.program.must(words, ".", [])?
 }
 
 priv fn name_of_library() -> str { match std.os.target() { .MacOs => "Game.dylib", .Windows => "Game.dll", _ => "Game.so" } }
@@ -157,7 +176,7 @@ priv fn notes_its_commit(mut c: live.checks.Checks, run: live.build_scripts.Run,
     let game = "${run.folder}/game"
     let build = build_folder(run, script)
     let has_a_commit = false
-    for change in changes() {
+    for change in changes(script) {
         if !c.starts(change.name) { continue }
         if !has_a_commit {
             build_first(mut c, run, script, mut built, .Some(Compiler { folder: OTHER_FOLDER, version: "1.0.3" }))?
@@ -173,11 +192,18 @@ priv fn notes_its_commit(mut c: live.checks.Checks, run: live.build_scripts.Run,
         let start = "${run.folder}/start-of-a-change.txt"
         note_the_time(start)?
         let env = script.env.clone()
-        env.push(("PATH", live.build_scripts.path_with("${run.folder}/$OTHER_FOLDER")))
+        let path = live.build_scripts.path_with("${run.folder}/$OTHER_FOLDER")
+        if change.name == FOREIGN_CERTUTIL {
+            live.build_scripts.put_missing_stand_ins(run, "foreign", ["certutil"])?
+            path = "${live.place.native("${run.folder}/foreign")};$path"
+        }
+        env.push(("PATH", path))
         if !change.changed_by_the_compiler.is_empty() { env.push(("STAND_IN_CHANGES", live.place.native("$game/${change.changed_by_the_compiler}"))) }
+        if change.name == UNREADABLE_PROGRAM { may_everybody_read("$build/Game.exe", false)? }
         let got = live.build_scripts.start(run, live.build_scripts.Case { name: "" }, script.words, env)?
+        if change.name == UNREADABLE_PROGRAM { may_everybody_read("$build/Game.exe", true)? }
         let name = "${script.name}: ${change.name}"
-        c.that((got.exit != 0) == change.fails, "$name: it ends with ${got.exit}: ${std.text.fmt_quoted("${got.stdout}${got.stderr}")}")
+        c.that((got.exit != 0) == change.fails && got.stdout.contains(change.says), "$name: it ends with ${got.exit}: ${std.text.fmt_quoted("${got.stdout}${got.stderr}")}")
         let (all, older) = ages(build, start)?
         c.that(all > 0 && (all == older) == change.builds_nothing, "$name: $older of $all objects are older than its start")
         let note = core.ledger.Note.parse(host.files.read_text("$build/${core.ledger.NOTE}")?)

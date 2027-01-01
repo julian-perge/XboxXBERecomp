@@ -75,7 +75,7 @@ blood run recomp.main -- bridge read 0x00010000 64
 blood run recomp.main -- bridge wait --until "u32@0x00321CA4!=0" --frames 600
 ```
 
-- `status` gives the frames, the renderer, the time since the start and the path of the log.
+- `status` gives the pid of the game, the frames, the renderer, the time since the start and the path of the log.
 - `frame` writes the next picture. It has no bars and no window around it.
 - `press` holds a button for a number of frames of the game, and `--until` ends the press at the first frame at which a condition holds.
 - `wait` waits for a condition and holds no button.

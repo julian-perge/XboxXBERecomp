@@ -27,7 +27,7 @@ powershell -ExecutionPolicy Bypass -File $HOME\install-blood.ps1 -Version 0.0.28
 | --- | --- |
 | Windows | Visual Studio 2022 with **Desktop development with C++**, **C++ Clang tools for Windows** and **C++ CMake tools for Windows**, and Git for Windows |
 | macOS on Apple Silicon | Apple's Command Line Tools (`xcode-select --install`), and `brew install cmake ninja vulkan-loader vulkan-headers molten-vk` |
-| Linux | `clang`, `lld`, `cmake` 3.25 or newer, `ninja`, `zstd`, and the development packages of glslang, SPIRV-Tools, zlib, Vulkan, X11, Wayland and the sound system. [action.yml](../.github/actions/build-game/action.yml) lists the packages for Ubuntu 24.04 |
+| Linux | `git`, `clang`, `lld`, `cmake` 3.25 or newer, `ninja`, `zstd`, `file`, `binutils`, and the development packages of glslang, SPIRV-Tools, zlib, Vulkan, X11, Wayland and the sound system. [action.yml](../.github/actions/build-game/action.yml) lists the packages for Ubuntu 24.04 |
 
 On Windows, run the commands of this guide in Git Bash, and `build.bat` in a command prompt.
 
@@ -119,9 +119,9 @@ Run `./build.sh`, or `build.bat` on Windows. Two things happen that the stand-in
 1. `xbe_symbols` finds the functions of the XDK in your XBE and writes `config/game.toml`. It lists each name that it did not find. Such a name has the address 0: the game then runs its own copy of the function, and the runtime stops when it needs the function itself.
 2. `xbe_recomp` translates the whole XBE, and the compiler builds it. This takes from some minutes to more than an hour, depending on the computer.
 
-Commit `config/game.toml`. Then set `CONFIG_RULE="keep"` in `build.sh`, so that no build writes the file again. You correct it by hand from now on.
+You correct `config/game.toml` by hand from now on. So that no build writes it again, set `CONFIG_RULE="keep"` in `build.sh`. `build.bat` has no such value, because it leaves a config with the table `[symbols]` alone.
 
-`blood run recomp.main -- check build` must end with `VERDICT pass`.
+Commit both files, and on Windows run `build.bat` again. Then `blood run recomp.main -- check build` must end with `VERDICT pass`. The ledger keeps this pass only when everything was committed before.
 
 ## 7. Take the first picture
 
@@ -162,9 +162,9 @@ A release build logs only errors and reports. When that is too little, build wit
 
 ## 9. Put it on GitHub
 
-Push `master`. The workflow of the template builds each pull request on Windows and Linux with a stand-in, so GitHub needs no file of your game. There, `facts.xbe` is `not run` from step 5 on, because GitHub has only the stand-in.
+`blood run recomp.main -- docs` checks the links of your documents. `blood run recomp.main -- rules` checks the commits of your branch, and needs a branch `master` or `main` on the remote `origin`. Before the first push there is none, so name your first commit: `blood run recomp.main -- rules --base <first commit>`.
 
-`blood run recomp.main -- docs` checks the links of your documents. `blood run recomp.main -- rules` checks the commits of your branch, and needs a branch `master` or `main` on the remote `origin`.
+Then push `master`. The workflow of the template builds each pull request on Windows and Linux with a stand-in, so GitHub needs no file of your game. There, `facts.xbe` is `not run` from step 5 on, because GitHub has only the stand-in.
 
 ## What comes next
 

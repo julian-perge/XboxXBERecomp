@@ -11,6 +11,14 @@ test "a private name is found in any case, in a text and in the name of a file, 
     ]
 }
 
+test "a masked text keeps all but the names, in any case and over the end of a line" {
+    let names = names_in("my-tool\nmy vault\nvault of\n\u{e9}t\u{e9}\n")?
+    assert masked("Run  MY-TOOL,\n\tthen my-tool2\n", names) == "Run  ***,\n\tthen my-tool2\n"
+    assert masked("see my\n  Vault of mine", names) == "see *** mine"
+    assert masked("in l'\u{c9}T\u{c9} 1", names) == "in *** 1"
+    assert masked("nothing\r\nhere", names) == "nothing\r\nhere" && masked("my-tool", []) == "my-tool" && masked("", names) == ""
+}
+
 test "a name with a space is found over two spaces and over the end of a line, and not over an empty line" {
     for same in ["my vault", "my  vault", "my\tvault", "a my\nvault"] { assert found("my vault", "a.md", same)? == ["a.md:1 holds the private name in line 1 of the list"] }
     assert found("my   vault", "a.md", "my vault")?.len() == 1
@@ -22,6 +30,16 @@ test "a commit answers for the lines that it adds, and not for the ones that sto
     assert added(change) == .Some("\nnew\nmy-tool there")
     assert found("my-tool", "a.md", added(change) ?? "")? == ["a.md:3 holds the private name in line 1 of the list"]
     assert added(core.rules.Change { path: "a.md", old: .None, new: .Some("my-tool\n") }) == .Some("my-tool") && added(core.rules.Change { path: "a.md", old: .Some("a"), new: .None }).is_none()
+}
+
+test "each commit that was public before has its whole hash and a reason, and only that hash is left out" {
+    for one in PUBLIC_BEFORE {
+        assert one.sha.len() == 40 && std.enc.is_lower_hex(one.sha) && one.why.len() > 20
+        let commit = core.rules.Commit { short_sha: one.sha[..7].clone(), message: "a", changes: [], sha: one.sha.clone() }
+        assert why_public_before(commit, PUBLIC_BEFORE) == .Some(one.why.clone())
+        assert why_public_before(core.rules.Commit { sha: "${one.sha[..39]}x", ..commit }, PUBLIC_BEFORE).is_none()
+    }
+    assert why_public_before(core.rules.Commit { short_sha: "", message: "a", changes: [] }, PUBLIC_BEFORE).is_none()
 }
 
 test "a name inside a longer word is another word" {

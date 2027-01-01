@@ -4,16 +4,52 @@ priv fn problem(root: str, what: str) -> core.Problem { core.Problem { why: "$ro
 
 priv fn short_sha(oid: git.Oid) -> str { oid.to_hex()[..7].clone() }
 
-priv fn text(mut store: git.object.Store, oid: Option<git.Oid>, mode: u32) -> Option<str> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+priv fn blob(mut store: git.object.Store, oid: Option<git.Oid>, mode: u32) -> Option<Vec<u8>> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
     let .Some(id) = oid else { return .None }
-    if mode == 0o160000 { return .Some("Subproject commit ${id.to_hex()}\n") }
-    .Some(std.text.from_utf8_lossy(store.read_blob(id)?))
+    if mode == 0o160000 { return .Some(std.bytes.of_str("Subproject commit ${id.to_hex()}\n")) }
+    .Some(store.read_blob(id)?)
 }
 
 priv fn changes(mut store: git.object.Store, old: Option<git.Oid>, new: git.Oid) -> Vec<core.rules.Change> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
     let out: Vec<core.rules.Change> = []
     for f in git.diff.diff_trees(mut store, old, .Some(new), git.diff.TreeDiffOptions.default())? {
-        out.push(core.rules.Change { path: f.path.clone(), old: text(mut store, f.old_oid, f.old_mode)?, new: text(mut store, f.new_oid, f.new_mode)? })
+        out.push(change(f.path, blob(mut store, f.old_oid, f.old_mode)?, blob(mut store, f.new_oid, f.new_mode)?))
+    }
+    out
+}
+
+priv fn change(path: str, old: Option<Vec<u8>>, new: Option<Vec<u8>>) -> core.rules.Change {
+    let bytes = new.clone() ?? []
+    core.rules.Change {
+        path: path.clone(), old: if old is .Some(text) { .Some(std.text.from_utf8_lossy(text)) } else { .None }, new: if new is .Some(text) { .Some(std.text.from_utf8_lossy(text)) } else { .None },
+        new_size: bytes.len(), new_start: bytes.slice(0, std.num.min(bytes.len(), core.media.START_BYTES)),
+    }
+}
+
+priv fn changes_of_a_merge(mut store: git.object.Store, parents: Vec<git.Oid>, new: git.Oid) -> Vec<core.rules.Change> needs { std.sys.Fs } fails { git.Error, std.sys.IoError } {
+    let of_each_path: Map<str, Vec<git.diff.FileDiff>> = Map.new()
+    for parent in parents {
+        let tree = store.read_commit(parent)?.tree
+        for f in git.diff.diff_trees(mut store, .Some(tree), .Some(new), git.diff.TreeDiffOptions.default())? {
+            let all = of_each_path.lookup(f.path) ?? []
+            all.push(f.clone())
+            of_each_path.insert(f.path.clone(), all)
+        }
+    }
+    let out: Vec<core.rules.Change> = []
+    for path in of_each_path.keys_view() {
+        let diffs = of_each_path.lookup(path) ?? []
+        if diffs.len() < parents.len() { continue }
+        let before: Option<Vec<u8>> = .None
+        for f in diffs {
+            if blob(mut store, f.old_oid, f.old_mode)? is .Some(text) {
+                let all = before ?? []
+                all.append_cloned(text)
+                all.push('\n')
+                before = .Some(all)
+            }
+        }
+        out.push(change(path, before, blob(mut store, diffs[0].new_oid, diffs[0].new_mode)?))
     }
     out
 }
@@ -73,8 +109,8 @@ pub fn branch(root: str, base: Option<str>) -> core.rules.Branch needs { std.sys
         for entry in walk.walk(mut store)? {
             if store.is_shallow(entry.oid) { fail core.Problem { why: "$root: the clone is shallow and ends at ${entry.oid.to_hex()}, inside the branch. Fetch the history" } }
             let parents = entry.commit.parents
-            let commit = core.rules.Commit { short_sha: short_sha(entry.oid), message: entry.commit.message.clone(), changes: [], people: "${person(entry.commit.author)}\n${person(entry.commit.committer)}" }
-            if parents.len() > 1 { merges.push(commit); continue }
+            let commit = core.rules.Commit { short_sha: short_sha(entry.oid), message: entry.commit.message.clone(), changes: [], people: "${person(entry.commit.author)}\n${person(entry.commit.committer)}", sha: entry.oid.to_hex() }
+            if parents.len() > 1 { merges.push(core.rules.Commit { changes: changes_of_a_merge(mut store, parents, entry.commit.tree)?, ..commit }); continue }
             let old: Option<git.Oid> = if parents.is_empty() { .None } else { .Some(store.read_commit(parents[0])?.tree) }
             commits.push(core.rules.Commit { changes: changes(mut store, old, entry.commit.tree)?, ..commit })
         }

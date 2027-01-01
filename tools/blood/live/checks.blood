@@ -1,6 +1,6 @@
 namespace live.checks
 
-priv struct Case { name: str, runs: bool, compared: u64 = 0 }
+priv struct Case { name: str, runs: bool, compared: u64 = 0, wrong: u64 = 0 }
 
 pub struct Checks { priv count: u64 = 0, priv wrong: Vec<str> = [], priv only: Option<str> = .None, priv cases: Vec<Case> = [], priv is_in_a_case: bool = false }
 
@@ -39,13 +39,25 @@ priv fn Checks.wrong_cases(c: Checks) -> Vec<str> {
     out
 }
 
-priv fn Checks.count_more(mut c: Checks, more: u64) {
+/// The cases that ran and compared something, without a wrong check.
+pub fn Checks.passed_cases(c: Checks) -> Vec<str> { [case.name.clone() for case in c.cases if case.runs && case.compared > 0 && case.wrong == 0] }
+
+/// The case that runs now, or the last one that ran.
+pub fn Checks.case_now(c: Checks) -> str {
+    let ran = [case.name.clone() for case in c.cases if case.runs]
+    if ran.is_empty() { "" } else { ran[ran.len() - 1].clone() }
+}
+
+priv fn Checks.count_more(mut c: Checks, more: u64, wrong: u64) {
     c.count += more
-    if c.is_in_a_case { c.cases[c.cases.len() - 1].compared += more }
+    if !c.is_in_a_case { return }
+    let last = c.cases.len() - 1
+    c.cases[last].compared += more
+    c.cases[last].wrong += wrong
 }
 
 pub fn Checks.that(mut c: Checks, ok: bool, what: str) {
-    c.count_more(1)
+    c.count_more(1, if ok { 0 } else { 1 })
     if !ok { c.wrong.push(what.clone()) }
 }
 
@@ -54,14 +66,18 @@ pub fn Checks.equal(mut c: Checks, name: str, got: str, want: str) {
 }
 
 pub fn Checks.add(mut c: Checks, part: Checks) {
-    c.count_more(part.count)
+    c.count_more(part.count, part.wrong.len())
     c.wrong.append_cloned(part.wrong)
 }
 
 pub fn Checks.add_to(mut c: Checks, case: str, part: Checks) {
     c.count += part.count
     c.wrong.append_cloned(part.wrong)
-    for i in 0..c.cases.len() { if c.cases[i].name == case { c.cases[i].compared += part.count } }
+    for i in 0..c.cases.len() {
+        if c.cases[i].name != case { continue }
+        c.cases[i].compared += part.count
+        c.cases[i].wrong += part.wrong.len()
+    }
 }
 
 pub fn Checks.verdict(c: Checks, mut place: live.place.Place) -> core.Verdict {

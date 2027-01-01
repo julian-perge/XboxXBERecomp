@@ -120,10 +120,15 @@ priv fn refused_now() -> Vec<core.compare.Difference> {
 const MODES_FROM_THE_LEDGER: str = "the old build on Linux ran no check of the game, and none on a Mac but `tools/check_macos.sh all`"
 const NOTHING_BUILT_HERE: str = "the old build did not say that no check of the game stands behind the packages that it was given"
 
-priv fn ReleaseOf.modes(r: ReleaseOf, from_ledger: str, to_run: str) -> core.compare.Difference {
+const COPY_OF_A_LEDGER: str = "given/passes.jsonl"
+const LINUX_AND_WINDOWS: Vec<str> = ["Linux", "Windows"]
+
+priv fn speed_passed(systems: Vec<str>) -> str { "speed passed on this version: ${std.text.join(["$system on 2026-01-01T00:00:00Z ($COPY_OF_A_LEDGER)" for system in systems], ", ")}" }
+
+priv fn ReleaseOf.modes(r: ReleaseOf, from_ledger: str, to_run: str, systems: Vec<str> = LINUX_AND_WINDOWS) -> core.compare.Difference {
     before(
         "== Linux build and package (this machine)",
-        "== the modes of recomp check on Linux\npassed on this commit, from the ledger: $from_ledger\nto run now: $to_run\nNOT CHECKED: package, firststart, which ${r.exe()} does not have on Linux\nrecomp check runs $to_run",
+        "${speed_passed(systems)}\n== the modes of recomp check on Linux\npassed on this commit, from the ledger: $from_ledger\nto run now: $to_run\nNOT CHECKED: package, firststart, which ${r.exe()} does not have on Linux\nrecomp check runs $to_run",
         MODES_FROM_THE_LEDGER,
     )
 }
@@ -160,8 +165,8 @@ priv fn ReleaseOf.upload(r: ReleaseOf) -> str {
     "gh release create $RELEASE_TAG --repo julian-perge/${r.name()}-recomp --draft --target ${r.commit_of_the_scene()} --notes-file {game}/docs/release-notes.md --title $RELEASE_TAG ${std.text.join(files, " ")}"
 }
 
-priv fn ReleaseOf.built_without_a_note(r: ReleaseOf) -> Vec<core.compare.Difference> {
-    let out: Vec<core.compare.Difference> = [r.modes("none", ALL_THE_MODES)]
+priv fn ReleaseOf.built_without_a_note(r: ReleaseOf, systems: Vec<str> = LINUX_AND_WINDOWS) -> Vec<core.compare.Difference> {
+    let out: Vec<core.compare.Difference> = [r.modes("none", ALL_THE_MODES, systems)]
     out.append_move(r.accepted(.Linux))
     out.append_move(r.accepted(.Windows))
     out
@@ -184,13 +189,19 @@ priv fn ReleaseOf.built_and_checked_again(r: ReleaseOf, before_the_command: str 
 priv fn ReleaseOf.build(r: ReleaseOf, name: str, scene: Vec<str>, words: Vec<str>, wanted: Vec<core.compare.Difference>) -> core.compare.Case {
     let all: Vec<str> = [RELEASE_TAG.clone()]
     all.append_cloned(words)
-    r.python("build_$name", scene, "package", "build", all, wanted)
+    with_the_passes(r.python("build_$name", scene, "package", "build", all, wanted))
+}
+
+priv fn with_the_passes(case: core.compare.Case) -> core.compare.Case {
+    let new = case.new.clone()
+    new.append_move(["--passes", COPY_OF_A_LEDGER])
+    core.compare.Case { new, ..case.clone() }
 }
 
 priv fn ReleaseOf.publish(r: ReleaseOf, name: str, scene: Vec<str>, words: Vec<str>, wanted: Vec<core.compare.Difference>) -> core.compare.Case {
     let all: Vec<str> = [RELEASE_TAG.clone(), "--no-macos"]
     all.append_cloned(words)
-    r.python("publish_$name", scene, "publish", "publish", all, wanted)
+    with_the_passes(r.python("publish_$name", scene, "publish", "publish", all, wanted))
 }
 
 const PACKED_OUTSIDE: str = "the tarball is written by the host, because the container has no Blood. release.sh wrote it in the container. The container has a name, so that a build that is stopped can end it"
@@ -333,25 +344,26 @@ const OLD_BUILD_REFUSAL: str = "refused: the Linux build failed, see out/release
 
 priv fn builds(r: ReleaseOf) -> Vec<core.compare.Case> {
     let (tar, zip, app) = (core.release.System.Linux.package(r.exe(), RELEASE_TAG), core.release.System.Windows.package(r.exe(), RELEASE_TAG), core.release.System.Macos.package(r.exe(), RELEASE_TAG))
-    let with_macos = r.built_without_a_note()
+    let with_macos = r.built_without_a_note(["macOS", "Linux", "Windows"])
     with_macos.append_move(r.accepted(.Macos))
     with_macos.push(at_the_end_of_the_build("SimsBustinOut-linux-x64.tar.zst", [r.given(.Macos), r.built_for_windows()]))
     with_macos.push(r.origins([r.given_line(.Macos), r.built_line(.Linux), r.built_line(.Windows)]))
-    let linux_alone: Vec<core.compare.Difference> = [r.modes("none", ALL_THE_MODES)]
+    let linux_alone: Vec<core.compare.Difference> = [r.modes("none", ALL_THE_MODES, ["Linux"])]
     linux_alone.append_move(r.accepted(.Linux))
     let with_changes = linux_alone.clone()
     with_changes.push(r.origins([r.built_line(.Linux)], " with changes"))
     linux_alone.push(r.origins([r.built_line(.Linux)]))
-    let given_both: Vec<core.compare.Difference> = [before("== $tar (linux)", "NOT CHECKED: the modes of recomp check, because this run does not build the linux package", NOTHING_BUILT_HERE)]
+    let given_both: Vec<core.compare.Difference> = [before("== $tar (linux)", "${speed_passed(LINUX_AND_WINDOWS)}\nNOT CHECKED: the modes of recomp check, because this run does not build the linux package", NOTHING_BUILT_HERE)]
     given_both.append_move(r.accepted(.Linux))
     given_both.append_move(r.accepted(.Windows))
     given_both.push(at_the_end_of_the_build("out/dist/$RELEASE_TAG/$tar", [r.given(.Linux), r.given(.Windows)]))
     given_both.push(r.origins([r.given_line(.Linux), r.given_line(.Windows)]))
-    let windows_alone: Vec<core.compare.Difference> = [before("== Windows build and package (windows-cross preset)", "NOT CHECKED: the modes of recomp check, because this run does not build the linux package", NOTHING_BUILT_HERE)]
+    let windows_alone: Vec<core.compare.Difference> = [before("== Windows build and package (windows-cross preset)", "${speed_passed(["Windows"])}\nNOT CHECKED: the modes of recomp check, because this run does not build the linux package", NOTHING_BUILT_HERE)]
     windows_alone.append_move(r.accepted(.Windows))
     windows_alone.push(r.origins([r.built_line(.Windows)]))
     windows_alone.push(at_the_end_of_the_build("SimsBustinOut.zip", [r.built_for_windows()]))
-    let from_the_ledger: Vec<core.compare.Difference> = [r.modes("build, speed", "tools")]
+    let of_a_copy = r.modes("build, speed", "tools", ["Linux"])
+    let from_the_ledger: Vec<core.compare.Difference> = [core.compare.Difference { new: of_a_copy.new.replace(COPY_OF_A_LEDGER, host.ledger.OF_THIS_COMPUTER), ..of_a_copy }]
     from_the_ledger.append_move(r.accepted(.Linux))
     from_the_ledger.push(r.origins([r.built_line(.Linux)]))
     let the_same: Vec<core.compare.Difference> = [r.modes("none", ALL_THE_MODES)]
@@ -368,13 +380,13 @@ priv fn builds(r: ReleaseOf) -> Vec<core.compare.Case> {
         r.build("after_a_mode_that_fails", ["--fault", "build-fails", "--fault", "speed-fails"], ["--no-macos"], [
             differs(
                 .Stdout, OLD_BUILD_THAT_FAILS,
-                "== the modes of recomp check on Linux\npassed on this commit, from the ledger: none\nto run now: $ALL_THE_MODES\nNOT CHECKED: package, firststart, which SimsBustinOut does not have on Linux\nrecomp check runs $ALL_THE_MODES\n",
+                "${speed_passed(LINUX_AND_WINDOWS)}\n== the modes of recomp check on Linux\npassed on this commit, from the ledger: none\nto run now: $ALL_THE_MODES\nNOT CHECKED: package, firststart, which SimsBustinOut does not have on Linux\nrecomp check runs $ALL_THE_MODES\n",
                 MODES_FROM_THE_LEDGER,
             ),
             differs(.Stderr, OLD_BUILD_REFUSAL, "refused: a mode of recomp check did not pass, so nothing is packed\n", MODES_FROM_THE_LEDGER),
         ]),
         r.build("with_modes_that_are_not_ported", ["--fault", "build-fails", "--fault", "not-ported"], ["--no-macos"], [
-            differs(.Stdout, OLD_BUILD_THAT_FAILS, "", MODES_FROM_THE_LEDGER),
+            differs(.Stdout, OLD_BUILD_THAT_FAILS, "${speed_passed(LINUX_AND_WINDOWS)}\n", MODES_FROM_THE_LEDGER),
             differs(.Stderr, OLD_BUILD_REFUSAL, "refused: the modes of Linux are not in Blood yet: 1 of their criteria have no judge (speed 1)\n", MODES_FROM_THE_LEDGER),
         ]),
         r.python("build_wrong_tag", [], "package", "build", ["v9banana", "--no-macos"], []),

@@ -58,7 +58,8 @@ std::atomic<bool> g_builds(false), g_stops(false);
 const int kDrawsOfTheScenes[] = {3, 20, 60};
 const char kXbe[] = "a made-up XBE";
 const int kObjects = 8;
-const auto kCompile = std::chrono::milliseconds(250), kCompileThatStays = std::chrono::milliseconds(2000);
+const auto kCompile = std::chrono::milliseconds(250);
+const int kLooksForTheEndOfTheCheck = 6000;
 
 struct View {
     int width = int(kWidth), height = int(kHeight);
@@ -424,17 +425,25 @@ struct Code {
     bool IsCurrent() const { return fs::exists(Library()) && (!fs::exists(Stamp()) || TextOf(Stamp()) == Key()); }
 };
 
+void WaitForTheEndOfTheGame() {
+    for (char one; read(0, &one, 1) > 0;) {}
+}
+
+int StayUntilTheCheckHasEnded() {
+    const char* ended = std::getenv("STAND_IN_CHECK_HAS_ENDED");
+    for (int i = 0; i < kLooksForTheEndOfTheCheck && !(ended && fs::exists(ended)); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return 0;
+}
+
 // The words of the compiler name the folder of its object, and it ends when the game that started it is gone.
 int Compile(const std::string& object, const std::string& text) {
-    const bool stays = g_fault == "leaves-its-compilers";
-    if (!stays)
-        std::thread([] {
-            for (char one; read(0, &one, 1) > 0;) {}
-            _exit(1);
-        }).detach();
     const std::string half = object + "." + std::to_string(getpid()) + ".tmp";
     std::ofstream(half) << "half";
-    std::this_thread::sleep_for(stays ? kCompileThatStays : kCompile);
+    std::thread([] {
+        WaitForTheEndOfTheGame();
+        _exit(1);
+    }).detach();
+    std::this_thread::sleep_for(kCompile);
     std::ofstream(half) << TextOf(text);
     fs::rename(half, object);
     return 0;
@@ -460,7 +469,8 @@ void BuildTheMissingCode(const std::string& program) {
         const fs::path object = fs::absolute(code.work / jobs[done]), text = fs::absolute(code.work / "source.txt");
         fs::remove(object);
         std::ofstream(text) << code.wanted.at(jobs[done]);
-        FILE* compiler = popen(("exec '" + program + "' compile '" + object.string() + "' '" + text.string() + "'").c_str(), "w");
+        const bool stays = done > 0 && g_fault == "leaves-its-compilers";
+        FILE* compiler = popen(("exec '" + program + (stays ? "' stays '" : "' compile '") + object.string() + "' '" + text.string() + "'").c_str(), "w");
         while (!fs::exists(object) && !g_stops) std::this_thread::sleep_for(std::chrono::milliseconds(5));
         if (g_stops && g_fault == "leaves-its-compilers") Leave(0);
         pclose(compiler);
@@ -519,13 +529,18 @@ int BuildTheCode(const std::string& program, const std::string& game) {
 int main(int count, char** words) {
     if (count == 4 && std::string(words[1]) == "until") return RunUntilTheLogSays(words[2], words[3]);
     if (count >= 2 && std::string(words[1]) == "sleeps") {
-        std::this_thread::sleep_for(std::chrono::seconds(3));
+        std::this_thread::sleep_for(std::chrono::seconds(60));
+        return 0;
+    }
+    if (count >= 2 && std::string(words[1]) == "runs-with-its-game") {
+        WaitForTheEndOfTheGame();
         return 0;
     }
     if (const char* fault = std::getenv("STAND_IN_FAULT")) g_fault = fault;
     const std::string kGame = "--game=";
     if (count == 3 && std::string(words[1]) == "--prepare" && std::string(words[2]).rfind(kGame, 0) == 0) return BuildTheCode(words[0], words[2] + kGame.size());
     if (count == 4 && std::string(words[1]) == "compile") return Compile(words[2], words[3]);
+    if (count == 4 && std::string(words[1]) == "stays") return StayUntilTheCheckHasEnded();
     for (int number : {SIGTERM, SIGINT})
         std::signal(number, [](int) {
             if (g_builds) g_stops = true;
@@ -548,7 +563,7 @@ int main(int count, char** words) {
         fs::remove(std::string(words[0]) + kLibrary);
     }
     Log("Vulkan device: made-up, Vulkan 1.3");
-    if (g_fault == "compiles-in-play") popen(("exec '" + std::string(words[0]) + "' sleeps").c_str(), "w");
+    if (g_fault == "compiles-in-play") popen(("exec '" + std::string(words[0]) + "' runs-with-its-game").c_str(), "w");
     std::string panel;
     for (const char* name : {"SIMSBO_PANEL", "URBZ_PANEL"})
         if (const char* file = std::getenv(name)) panel = file;

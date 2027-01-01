@@ -64,7 +64,7 @@ blood run recomp.main -- test build_sh build_bat build_again build_again_bat
 `build_sh` and `build_bat` run `build.sh` and `build.bat` of the SDK with the callers of both games and of the template, beside the scripts that each of them had before. A stand-in (`tests/build_sh/stand_in.cpp`) takes the place of `cmake`, `ninja` and `clang` and logs each call, so nothing is built. The old and the new script must end with the same exit code, print the same, make the same calls and write the same `config/game.toml`. The wanted differences are the `WantedChange` values of each test: the old script with that change must do what the new one does.
 The old scripts come from the last commits that had them, which the tests fetch from GitHub into `out/compare`. `build_bat` runs on Windows only. On Linux and macOS, `build_sh` shows Linux, macOS and MSYS2 with a stand-in for `uname`. On Windows it shows only MSYS2, and leaves out the cases in which a program is missing. The Urbz runs only the cases for its config, because its old scripts were the ones of Bustin' Out with other names, which the tests check.
 
-`build_again` and `build_again_bat` show that a build folder never keeps an object of another compiler. They build a tiny game with a downloaded library (`tests/build_again`) with the real `cmake`, `ninja` and `clang`. The stand-in only answers `--version` and passes each other call on. Between the builds the test changes the version or the path of the compiler, removes the note, or cuts a build off. After each build it counts the objects that are older than its start. Then it makes the tiny game a Git repository, and checks the commit in the note after a commit, a change that no commit holds, a change during the build, and a build that fails. `build_again` runs `build.sh` on every system, and `build_again_bat` runs `build.bat` on Windows.
+`build_again` and `build_again_bat` show that a build folder never keeps an object of another compiler. They build a tiny game with a downloaded library (`tests/build_again`) with the real `cmake`, `ninja` and `clang`. The stand-in only answers `--version` and passes each other call on. Between the builds the test changes the version or the path of the compiler, removes the note, or cuts a build off. After each build it counts the objects that are older than its start. Then it makes the tiny game a Git repository, and checks the commit in the note after a commit, a change that no commit holds, a change during the build, and a build that fails. `build_again` runs `build.sh` on every system, and `build_again_bat` runs `build.bat` on Windows. There it also builds with another `certutil` first on the PATH, as MSYS2 has one, and with a program that nobody can read: that build must fail with a message, because its note cannot name the program.
 
 Run all four before you merge a change in one of the four scripts.
 
@@ -117,7 +117,9 @@ These run in the folder of a game. `release` in `tools/game/values.blood` holds 
 - `build` first runs the modes of `recomp check` that have no pass in the ledger for this commit, and always `tools`, `package` and `firststart`. It says which modes come from the ledger, and it ends at the first one that fails. It refuses while Blood does not judge each criterion of the modes of this system, and on a Linux with a newer glibc than the oldest system of the package. A signal ends the container and each program of the build, and one that ignores SIGTERM gets SIGKILL after 10 seconds. `out/dist/<tag>/commit.txt` is written last. It names the commit, and for each package its SHA-256 and whether it was built there or given. A folder without that file is emptied by the next `build`.
 - `publish` needs a HEAD that is `origin/master` without changes, and looks again directly before the upload. It does not see a new file that Git does not track. It builds nothing when `out/dist/<tag>` holds the packages of HEAD, and each package must have its SHA-256 of `commit.txt`. A package that was given must be named again with the same bytes. A line `NOT CHECKED` at the end of `build` and directly before the upload names each package that was given or built for another system, because no mode ran on it. `--dry-run` prints the commands of `gh` instead of the upload, and `--draft` leaves the release a draft.
 
-`test release` runs `build`, `check` and `publish --dry-run` in made-up checkouts of `stand_ins release-scene`: with a package that was given, a package for another system, packages of an older commit, a finished folder that was changed, a commit during `publish`, a signal during the build, a program that ignores it, a half-finished folder, a compiler that is a link to itself, and a newer glibc. It runs on Linux only, and `--emulated` gives it the way through `podman`.
+- `build` and `publish` refuse a version without a pass of `speed`, one for each system whose package is in the release. They do not start `speed`. The pass is in the ledger of this computer, or in a copy of `passes.jsonl` of another one, which `--passes <FILE>` names. The option can stand more than once. A pass counts for its game, its commit and its SDK, and for a later commit that changes only documents. Over all these ledgers the newest run of `speed` decides, and of two runs in the same second the one that did not pass. The refusal names the system, the command and the place of the file there. `build --record` makes no release, so it does not ask.
+
+`test release` runs `build`, `check` and `publish --dry-run` in made-up checkouts of `stand_ins release-scene`: without a pass of `speed`, with a package that was given, a package for another system, packages of an older commit, a finished folder that was changed, a commit during `publish`, a signal during the build, a program that ignores it, a half-finished folder, a compiler that is a link to itself, and a newer glibc. It runs on Linux only, and `--emulated` gives it the way through `podman`.
 
 Each signal that the tools send goes through `tools/blood/host/signal.blood`. It refuses 0, 1 and each number that is no pid, because `kill -- -1` ends every program of the user. A unit test fails when another file sends one.
 
@@ -132,6 +134,7 @@ It builds both games at their default branch with this commit, runs the tools in
 - It needs the files of the games in `DIR/bustinout-recomp/assets` and `DIR/urbz-recomp/assets`. `DIR` is by default the folder that holds the primary checkout of this repository.
 - The commit must be on GitHub, the checkout must have no changes, and `gh` must be logged in. With `--no-status` it needs none of the three and posts nothing.
 - It clones the games into `out/games`, where a second run is incremental. The log of a step is `out/<step>.log`.
+- It runs `recomp rules` with the list of private names that `RECOMP_PRIVATE_NAMES` names. Without the variable it takes the first list that is there: `recomp/private-names.txt` in the folder that `XDG_CONFIG_HOME` names, then `~/.config/recomp/private-names.txt`. The row `status.rules` of the report names the list that it read, or the places where none was. The last lines of a log that it prints show `***` for a name of the list.
 - It posts nothing when the checkout changed during the run, and when a game folder cannot be prepared.
 - The steps are in `tools/blood/core/status.blood`. A step that only the workflow or only that file has fails `blood test`, and so does a condition, a key or a shell that lets a workflow of GitHub pass over a check.
 
@@ -144,11 +147,11 @@ blood run recomp.main -- rules
 It searches the source and the commits of the branch for what `AGENTS.md` forbids, and each finding names what to use instead. It needs the history of the branch, so it fails in a shallow clone.
 `--root <checkout>` checks another checkout, and `--base <commit>` names the commit that the branch started from (default: the merge base with `origin/main` or `origin/master`).
 
-A game has only `rules.kept`, `rules.callers`, `rules.fixtures`, `rules.named`, `rules.private` and `rules.limits`, because the others are for the source of the SDK.
+A game has only `rules.kept`, `rules.callers`, `rules.fixtures`, `rules.media`, `rules.named`, `rules.history`, `rules.private` and `rules.limits`, because the others are for the source of the SDK.
 
 - `rules.calls`: a message box, `std::_Exit` or a wait on an atomic in `runtime`, outside the one file that may have it.
 - `rules.fixes`: a commit that fixes an issue needs a new line in a test of its branch, or a line `Untested: ...`. A test is a file in `tests`, a file in `tools/blood/live/own` or a `*_tests.blood`. A line that only moved to another test does not count.
-- `rules.scripts`: no commit adds a `.py`, `.sh`, `.bat` or `.ps1` file under `tools` or `tests`.
+- `rules.scripts`: no commit adds a script under `tools` or `tests`. A script ends with `.py`, `.sh`, `.bat`, `.ps1`, `.ts`, `.mts`, `.cts`, `.js`, `.mjs`, `.cjs` or `.fish`, in any letter case.
 - `rules.kept`: the script files of the repository are the ones on the list in `tools/blood/core/rules.blood`. In the SDK `.github/docs_only.sh` stays, with `build.sh` and `build.bat` in the root and in the template. In a game only its `build.sh` and `build.bat` stay. A file that starts with `#!` is a script too, whatever its name is.- `rules.faults`: each C++ program and each Blood test of the table has a planted fault.
 - `rules.callers`: `build.sh` and `build.bat` of a game are the ones of `sdk/templates/game`, except for the values of `GAME_EXE`, `GAME_TITLE` and `CONFIG_RULE`. Only a game has this rule.
 - `rules.fixtures`: a file in `tests/compare` that is no record, and a file that starts like an XBE or an Xbox disc image, needs an entry in `tests/compare/FIXTURES.toml` with the command that made it:
@@ -159,6 +162,14 @@ file = "tests/compare/<tool>/<name>"
 command = "<the command that made the file>"
 ```
 
+- `rules.media`: no tracked file is a picture, a sound or a film, by its name or by its first bytes, and none has more than 1,000,000 bytes. The same holds for each file that a commit of the branch adds or changes, also when a later commit takes it out, because the history keeps it. The rule does not see media inside an archive, a format whose first bytes it does not know, or a file that Git does not track. A file that is none of a game can stand in `tools/media.toml` of its repository, with a reason of at least 20 letters:
+
+```toml
+[[file]]
+file = "<path of the file>"
+why = "<what it shows and where it is used>"
+```
+
 - `rules.named`: each Markdown file outside `third_party` names only what is there. The rule reads the text between backticks, the lines of code blocks and blocks of HTML with code. In them it looks for three things:
   - Each command of `recomp` in the line, with its options. A placeholder such as `<mode>` stands for every command there, and one of them must take the options behind it. In a game, a mode behind `recomp check` must be one of that game.
   - Switches that start with `XBE_`, `RECOMP_`, `RECOMPLAUNCHER_` or the prefix of the game. A source must read them, and a test, a stand-in or `tools/game` does not count.
@@ -167,7 +178,8 @@ command = "<the command that made the file>"
   Two things are left out:
   - `<game>/tools/a.sh`, or any other path that starts with a placeholder.
   - The text below a quote that starts with `> **History.**`, up to the next heading of the same level. Below the title of a document, that is the whole document.
-- `rules.private`: no tracked file, no file name and no target of a symbolic link holds a name of the list that `RECOMP_PRIVATE_NAMES` names. Neither does a commit of the branch, with its message, its author, its committer and the lines that it adds. A merge counts too. The list has one name for each line, in any case of letters, and stays outside the repository. It is a text in UTF-8. A name can stand over the end of a line. A finding gives the place and the line of the list, and `***` for a name, so that its output can be shown. A list that cannot be read ends the command with 1, and without the variable the rule is `not run`.
+- `rules.history`: a branch has no more `> **History.**` markers in its Markdown files than its base. A marker can move to another document. Git keeps old text, so take it out instead of marking it.
+- `rules.private`: no tracked file, no file name and no target of a symbolic link holds a name of the list that `RECOMP_PRIVATE_NAMES` names. Neither does a commit of the branch, with its message, its author, its committer and the lines that it adds. A merge counts too, with the lines that none of its parents has. The list has one name for each line, in any case of letters, and stays outside the repository. It is a text in UTF-8. A name can stand over the end of a line. A finding gives the place and the line of the list. With the list, every line of `recomp rules` shows `***` for a name, so that its output can be shown. A list that cannot be read ends the command with 1, and without the variable the rule is `not run`. The commits in `PUBLIC_BEFORE` of `tools/blood/core/private.blood` were public before, so the rule leaves them out and says so. Such an exception has the whole hash and a reason without the name.
 - `rules.limits`: a commit that changes or removes a `values.Limit` in `tools/game` needs a new quote in the record, and a line `Accepted: <place>, <date>` in its message that names the quote. A limit is a `pub const` of its own with its acceptance in it. Code that takes a `values.Limit` compares with no bare number but 0 and 1.
 
 ## The values of a game
@@ -458,6 +470,7 @@ blood run recomp.main -- test windows_visit
 ```
 
 It runs `check household`, `perf`, `ab` and `firststart` against a made-up game with a real window, and checks that a game with faults fails in the right rows. It also checks that a mode takes no walk after a start that failed, that Ctrl+C before, beside, between and after the games puts the sound back and takes no further walk, that a game comes above a window that stays where it is, that no walk is taken under a window that comes later, that a game under another window is not judged and gives no picture of the screen, and that each mode leaves the mouse and the sound as they were. A file takes the place of the output device. It runs on Windows only.
+Each start of a case writes its evidence to a folder of its own, `out/windows_visit/<case>/evidence-<mode>-<number>`. When a case fails, the next run of the test moves its folder to `out/windows_visit/<case>-failed`, where it stays until the case fails again.
 Run it before you merge a change in what a check of Windows does with a game. The window lies above all others for some seconds, and the mouse moves to it and back, so do not use the computer during the test. The steps for a display in HDR run only on a computer that has one.
 
 ## Sound of the computer

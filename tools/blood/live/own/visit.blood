@@ -48,7 +48,7 @@ priv fn Scene.of(place: live.place.Place, name: str) -> Scene needs { std.sys.En
     for (name, text) in [("xbe_recomp", "a translator"), ("Game_host.cpp", "int host;\n"), ("include/cpu/x86_ops.h", "int header;\n")] { host.files.write("$built/compiler/$name", text)? }
     host.program.must(["git", "init", "--quiet", "."], checkout, [])?
     host.program.must(["git", "add", "--all", "."], checkout, [])?
-    host.program.must(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "--quiet", "--message", "a game"], checkout, [])?
+    host.program.must(["git", "-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "--message", "a game"], checkout, [])?
     Scene { folder, checkout, checker: tools().path(place.sdk) }
 }
 
@@ -206,7 +206,9 @@ const FAULTY: Vec<Faulty> = [
 
 pub fn a_faulty_game(place: live.place.Place, mut c: live.checks.Checks, faulty: Faulty) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     let scene = Scene.of(place, faulty.fault)?
-    let ended = place.ended(scene.call(faulty.mode, [("STAND_IN_FAULT", faulty.fault.clone())]))?
+    let has_ended = "${scene.folder}/check-has-ended"
+    let ended = place.ended(scene.call(faulty.mode, [("STAND_IN_FAULT", faulty.fault.clone()), ("STAND_IN_CHECK_HAS_ENDED", has_ended.clone())]))?
+    host.files.write(has_ended, "")?
     if !faulty.never.is_empty() { c.that(!host.files.read_text("${scene.evidence()}/run.log")?.contains(faulty.never), "${faulty.name}: the check went on, and the log has `${faulty.never}`") }
     c.that(ended.exit == faulty.exit, "${faulty.name}: the check ended with ${ended.exit}, not ${faulty.exit}: ${shown(ended)}")
     for (start, has) in faulty.lines { c.that(has_line(ended, start, has), "${faulty.name}: no line `$start` with `$has`: ${shown(ended)}") }
@@ -351,6 +353,7 @@ pub fn a_cold_start_that_only_was_slow(place: live.place.Place, mut c: live.chec
     c.that(cold.exit == 0 && has_line(cold, "VERDICT pass: ", " (cold start 66 shaders compiled, longest frame 2303.0 ms; the warm start decided household.frames_play)"), "a cold start that only was slow ended with ${cold.exit}: ${shown(cold)}")
     c.that(has_line(cold, "FAIL Game household.frames_play: ", " 2303.0 ms ") && has_line(cold, "PASS Game household.frames_play: the second start: ", " ms (below 66.7 ms)"), "the two verdicts on the late frame are not told: ${shown(cold)}")
     c.equal("the walks of a cold start and of the warm one after it", host.files.read_text("${scene.evidence()}/${host.walker.WALKS_FILE}")?, WALKS_OF_TWO_STARTS)
+    for number in ["1", "2"] { c.that(has_line(cold, "The walk new_family is number $number of Game on this computer today (", ")"), "the check does not say that walk $number of the day was taken: ${shown(cold)}") }
     let kept = scene.kept_cold_failures()?
     c.that(kept.len() == 1 && kept[0].longest_ms == .Some(2303.0) && kept[0].shaders == 66, "the longest frame of the cold start is not kept")
     let replayed = place.ended(host.program.Call { words: [scene.checker.clone(), "check", "household", "--replay", scene.evidence()], ..scene.call("household", []) })?

@@ -95,6 +95,28 @@ pub fn read() -> Vec<core.ledger.Entry> needs { std.sys.Env, std.sys.Fs } fails 
     if host.files.is_there(file)? { core.ledger.read(host.files.read_text(file)?, file)? } else { [] }
 }
 
+pub const OF_THIS_COMPUTER: str = "the ledger of this computer"
+
+pub fn place_on(system: values.System) -> str {
+    match system { .Macos => "~/Library/Application Support/recomp/$FILE", .Windows => "%LOCALAPPDATA%\\recomp\\$FILE", .Linux => "~/.local/state/recomp/$FILE" }
+}
+
+pub fn books(copies: Vec<str>) -> Vec<core.ledger.Book> needs { std.sys.Env, std.sys.Fs } fails { core.Problem } {
+    let out: Vec<core.ledger.Book> = [core.ledger.Book { file: OF_THIS_COMPUTER, entries: read()? }]
+    for file in copies {
+        if !host.files.is_file(file)? { fail core.Problem { why: "$file is not a file" } }
+        out.push(core.ledger.Book { file: file.clone(), entries: core.ledger.read(host.files.read_text(file)?, file)? })
+    }
+    out
+}
+
+pub fn version(checkout: str, game: str, books: Vec<core.ledger.Book>) -> core.ledger.Version needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let at = checkout_at(checkout)?
+    let commits: Vec<str> = []
+    for book in books { commits.append_move(core.ledger.commits_of(book.entries, game)) }
+    core.ledger.Version { game: game.clone(), commit: at.commit.clone(), sdk: at.sdk.clone(), same_but_for_documents: same_but_for_documents(checkout, at.commit, commits)? }
+}
+
 pub fn add(entry: core.ledger.Entry) needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.Problem } {
     let file = file()?
     host.files.make_folder(host.files.parent(file))?

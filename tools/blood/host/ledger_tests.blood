@@ -7,7 +7,7 @@ const SKIPPED: str = "it was skipped"
 priv struct Scene { game: str }
 
 priv fn git_in(folder: str, words: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
-    let all: Vec<str> = ["-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "advice.addEmbeddedRepo=false", "-c", "core.autocrlf=false"]
+    let all: Vec<str> = ["-c", "user.name=a", "-c", "user.email=a@example.com", "-c", "commit.gpgsign=false", "-c", "advice.addEmbeddedRepo=false", "-c", "core.autocrlf=false"]
     all.append_cloned(words)
     git(folder, all)?.trim()
 }
@@ -409,6 +409,35 @@ test "a cut ledger is refused by its path, skips nothing and gets no line" {
             assert (try s.speed()) == .Err(refused.clone())
             assert (try add(core.ledger.read(text, "")?[0])) == .Err(refused)
             assert host.files.read_text(file()?)? == "$text$cut"
+        }
+    }
+}
+
+priv fn speed_stands(s: Scene, copies: Vec<str>) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let all = books(copies)?
+    version(s.game, "Game", all)?.standing(all, .Speed, .here()) is .Stands { .. }
+}
+
+test "a copy of the ledger of another computer gives its pass of speed to this commit, and to one that changes only documents" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("recomp-ledger")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { std.sys.Env.Overlay(home_in(temp.path())?) } {
+            let s = Scene.of(host.files.absolute(temp.path())?)?
+            s.build()?
+            assert !speed_stands(s, [])? && s.speed()? == RAN && speed_stands(s, [])?
+            let copy = "${s.game}/out/copy.jsonl"
+            host.files.write(copy, host.files.read_text(file()?)?)?
+            host.files.remove_file(file()?)?
+            let copies: Vec<str> = [copy.clone()]
+            assert !speed_stands(s, [])? && speed_stands(s, copies)?
+            let _ = s.commit("docs/a.txt", "a text")?
+            assert speed_stands(s, copies)?
+            let _ = s.commit("game.cpp", "another game")?
+            assert !speed_stands(s, copies)?
+            assert (try books(["${s.game}/none"])).is_err()
+            host.files.append(copy, "{")?
+            assert (try books(copies)) is .Err(core.Problem { why }) && why.starts_with("$copy:2 is cut or damaged")
         }
     }
 }

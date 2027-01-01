@@ -64,6 +64,31 @@ test "a script that only the whole branch adds is found, because a merge commit 
     assert scripts(branch).wrong == ["the branch adds tests/odd/run.py: write a new tool or test in Blood, in tools/blood"]
 }
 
+const MARKED: str = "# A\n\n> **History.** Old.\n\na\n"
+const WITHOUT_A_MARK: str = "# A\n\nThe mark is `> **History.**`.\n\n```\n> **History.** Old.\n```\n"
+
+test "the number of History markers may go down or move to another document, and not up" {
+    let all_fine: Vec<Vec<Change>> = [
+        [change("a.md", .Some(MARKED), .Some(WITHOUT_A_MARK))], [change("a.md", .Some(MARKED), .None)], [change("a.md", .Some(MARKED), .Some("$MARKED more\n"))],
+        [change("a.md", .Some(MARKED), .None), change("docs/b.md", .None, .Some(MARKED))], [change("a.md", .None, .Some(WITHOUT_A_MARK))], [change("a.txt", .None, .Some(MARKED))],
+    ]
+    for fine in all_fine { assert history(fine, 3) == Found { wrong: [], count: 3 } }
+    let one_more = history([change("a.md", .None, .Some(MARKED)), change("b.md", .Some(MARKED), .Some("$MARKED\n## B\n\n$MARKED".replace("\n", "\r\n"))), change("c.md", .Some(MARKED), .None)], 3)
+    assert one_more.wrong.len() == 1 && one_more.wrong[0].starts_with("the branch has 1 more `> **History.**` markers than its base, and their number may only go down: a.md (from 0 to 1), b.md (from 1 to 2). ")
+    assert history([], 0).verdict() == .Fail("it compared nothing")
+}
+
+const ENDINGS_OF_SCRIPTS: Vec<str> = ["py", "sh", "bat", "ps1", "ts", "mts", "cts", "js", "mjs", "cjs", "fish", "PY", "Ts", "JS", "Fish"]
+
+test "a script of each language is found in any letter case, also one that a commit adds, and a file with a longer ending is none" {
+    for ending in ENDINGS_OF_SCRIPTS {
+        let added = Branch { commits_without_merges: [], base_to_head: [change("tools/a.$ending", .None, .Some("a\n"))] }
+        assert scripts(added).wrong == ["the branch adds tools/a.$ending: write a new tool or test in Blood, in tools/blood"]
+        assert kept(["build.sh", "build.bat", "docs/a.$ending"], [], .Game).wrong.len() == 1
+    }
+    for other in ["a.json", "a.tsv", "a.jsonl", "ts", "a.shx", "fish"] { assert kept(["build.sh", "build.bat", other.clone()], [], .Game).wrong.is_empty() }
+}
+
 test "a script that is not on the kept list is found in every folder, and so is a kept one that is gone" {
     let sdk: Vec<str> = [".github/docs_only.sh", "build.sh", "build.bat", "templates/game/build.sh", "templates/game/build.bat", "README.md"]
     assert kept(sdk, ["build.sh"], .Sdk) == Found { wrong: [], count: 5 }

@@ -1,0 +1,26 @@
+namespace host.walk_day
+
+pub const FILE: str = "walks-by-day.txt"
+
+pub struct Book { priv file: str, priv game: str }
+
+pub fn Book.of(game: str) -> Book needs { std.sys.Env } fails { core.Problem } { Book { file: std.path.join(host.turn.state_folder()?, FILE), game: game.clone() } }
+
+priv fn today() -> str needs { std.sys.Clock } fails { core.Problem } {
+    let now = std.time.local(std.sys.Clock.wall()) catch { std.sys.IoError { .. } => fail core.Problem { why: "this system does not tell its local time" } }
+    std.time.format_civil(now, "%Y-%m-%d")
+}
+
+priv fn Book.number(b: Book, day: str, walk: str) -> u64 needs { std.sys.Fs } fails { core.Problem } {
+    host.files.make_folder(host.files.parent(b.file))?
+    host.files.append(b.file, "$day ${b.game}: $walk\n")?
+    [line.clone() for line in host.files.read_text(b.file)?.lines() if line.starts_with("$day ${b.game}: ")].len()
+}
+
+/// A walk goes on when nobody can count it, so this names the reason and does not fail.
+pub fn Book.add(b: Book, walk: str) -> str needs { std.sys.Clock, std.sys.Fs } {
+    try {
+        let day = today()?
+        "The walk $walk is number ${b.number(day, walk)?} of ${b.game} on this computer today ($day)"
+    } catch { core.Problem { why } => "The walk $walk is not in the count of today: $why" }
+}

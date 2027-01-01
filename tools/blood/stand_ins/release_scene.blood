@@ -33,7 +33,7 @@ const FAULTS_OF_A_PACKAGE: Vec<str> = [
 ]
 const FAULTS_OF_THE_CHECKOUT: Vec<str> = [
     "changes", "other-head", "tag-there", "tag-pushed", "no-notes", "gh-has-the-release", "gh-is-broken", "gh-fails", "build-fails", "no-image", "not-the-game", "not-ported", "speed-fails", "compiler-fails",
-    "head-moves", "file-changes", "stopped", "ignores-the-stop", "newer-glibc",
+    "head-moves", "file-changes", "stopped", "ignores-the-stop", "newer-glibc", "no-speed-on-windows",
 ]
 
 const TAG: str = "v1.2.3-jp.4"
@@ -274,13 +274,24 @@ priv fn Scene.passed(s: Scene, modes: Vec<str>) needs { std.sys.Clock, std.sys.E
     let note = ["clang", "clang version 1", "clang++", "clang version 1", "built from commit $commit with sdk $commit", "built from a checkout without changes"].to_vec()
     for file in [program.clone(), "$program.so"] { note.push("built ${host.files.sha256(file)?} ${host.files.name(file)}") }
     host.files.write("${host.files.parent(program)}/${core.ledger.NOTE}", "${std.text.join(note, "\n")}\n")?
-    let made = host.ledger.made(checkout, program)?
+    let made = core.record.Made { date: TIME, ..host.ledger.made(checkout, program)? }
     for name in modes {
         let mode = values.Mode.named(name) ?? fail problem("$name is no mode")
         let record = core.record.Record { version: core.record.VERSION, writer: .Driver, mode, system: .here(), game: s.game.program.clone(), options: [], made: .None, build: .None, starts: [] }
         let report = core.Report.of(s.game.program, [core.Criterion { id: "a" }], [core.Line { criterion: "a", verdict: .passed(1) }])
         if host.ledger.note(made, record, "out/evidence", report, .None)? is .Some(why) { fail problem("the pass of $name does not count: $why") }
     }
+}
+
+priv fn Scene.speed_of_other_computers(s: Scene) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let commit = host.program.must(["git", "rev-parse", "HEAD"], ".", [])?.trim()
+    let out = ""
+    for system in [values.System.Macos, .Linux, .Windows] {
+        if system is .Windows && s.has("no-speed-on-windows") { continue }
+        let key = core.ledger.Key { game: s.game.program.clone(), mode: .Speed, options: [], system, computer: "another computer", commit: commit.clone(), sdk: "", compiler: "clang" }
+        out.push("${core.ledger.Entry.Passed(core.ledger.Pass { key, date: TIME, record: "out/evidence", verdict: "VERDICT pass", again: .None }).line()}\n")
+    }
+    host.files.write("$GIVEN/${host.ledger.FILE}", out)?
 }
 
 priv fn packages() -> Vec<str> needs { std.sys.Fs } fails { core.Problem } {
@@ -357,6 +368,8 @@ pub fn run(options: Options) -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.F
         let items = scene.items(system, TAG[1..].clone())?
         host.files.write("$GIVEN/$name", if system is .Linux { host.archive.to_tar(items, std.time.Timestamp { ns: 0 })? } else { host.archive.to_zip(items, std.time.Timestamp { ns: 1767225600000000000 })? })?
     }
+
+    scene.speed_of_other_computers()?
 
     let here = host.files.absolute(".")?
     let made: Vec<str> = ["chmod", "755"]

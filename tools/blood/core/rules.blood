@@ -4,6 +4,8 @@ pub struct Change {
     pub path: str
     pub old: Option<str>
     pub new: Option<str>
+    pub new_size: u64 = 0
+    pub new_start: Vec<u8> = []
 }
 
 pub struct Commit {
@@ -12,13 +14,20 @@ pub struct Commit {
     pub changes: Vec<Change>
     /// The author and the committer, each with the mail address.
     pub people: str = ""
+    pub sha: str = ""
 }
 
 pub struct Branch {
     pub commits_without_merges: Vec<Commit>
-    /// Their changes are those of the commits that they join.
+    /// Their changes are those that none of the joined commits has, as `git show --cc` shows them.
     pub merges: Vec<Commit> = []
     pub base_to_head: Vec<Change>
+}
+
+pub fn Branch.commits(b: Branch) -> Vec<Commit> {
+    let out = b.commits_without_merges.clone()
+    out.append_cloned(b.merges)
+    out
 }
 
 pub struct Source { pub path: str, pub text: str }
@@ -155,6 +164,22 @@ pub fn faults(rows: Vec<str>, mutations: Vec<core.mutations.Mutation>) -> Found 
     Found { wrong, count: rows.len() }
 }
 
+priv fn history_markers(change: Change, text: Option<str>) -> u64 { if text is .Some(content) { core.docs.Doc.parse(change.path, content.replace("\r\n", "\n")).history_markers } else { 0 } }
+
+pub fn history(base_to_head: Vec<Change>, documents: u64) -> Found {
+    let (before, after): (u64, u64) = (0, 0)
+    let more: Vec<str> = []
+    for change in base_to_head {
+        if !change.path.ends_with(".md") { continue }
+        let (old, new) = (history_markers(change, change.old), history_markers(change, change.new))
+        before += old
+        after += new
+        if new > old { more.push("${change.path} (from $old to $new)") }
+    }
+    let wrong: Vec<str> = if after > before { ["the branch has ${after - before} more `> ${core.docs.HISTORY}` markers than its base, and their number may only go down: ${std.text.join(more, ", ")}. Take the old text out, because Git keeps it, or bring it up to date"] } else { [] }
+    Found { wrong, count: documents }
+}
+
 const COMPARE: str = "tests/compare/"
 pub const FIXTURES: str = "tests/compare/FIXTURES.toml"
 
@@ -190,15 +215,12 @@ pub fn fixtures(tracked: Vec<str>, of_a_game: Vec<str>, named: Vec<Fixture>) -> 
     Found { wrong, count: tracked.len() }
 }
 
-const SCRIPTS: Vec<str> = [".py", ".sh", ".bat", ".ps1"]
+const SCRIPTS: Vec<str> = [".py", ".sh", ".bat", ".ps1", ".ts", ".mts", ".cts", ".js", ".mjs", ".cjs", ".fish"]
+
+priv fn is_script(path: str) -> bool { [std.text.ascii_lower_str(path).ends_with(suffix) for suffix in SCRIPTS].contains(true) }
 
 priv fn new_scripts(changes: Vec<Change>) -> Vec<str> {
-    let out: Vec<str> = []
-    for change in changes {
-        if change.old.is_some() || !change.path.starts_with("tools/") && !change.path.starts_with("tests/") { continue }
-        for suffix in SCRIPTS { if change.path.ends_with(suffix) { out.push(change.path.clone()) } }
-    }
-    out
+    [change.path.clone() for change in changes if change.old.is_none() && (change.path.starts_with("tools/") || change.path.starts_with("tests/")) && is_script(change.path)]
 }
 
 pub fn scripts(branch: Branch) -> Found {
@@ -222,8 +244,6 @@ pub const BUILD_SCRIPTS: Vec<str> = ["build.sh", "build.bat"]
 pub enum Repository { Sdk, Game }
 
 const SCRIPTS_THAT_STAY_IN_THE_SDK: Vec<str> = [".github/docs_only.sh", "build.sh", "build.bat", "templates/game/build.sh", "templates/game/build.bat"]
-
-priv fn is_script(path: str) -> bool { [std.text.ascii_lower_str(path).ends_with(suffix) for suffix in SCRIPTS].contains(true) }
 
 pub fn starts_as_a_script(file: [u8]) -> bool { std.bytes.starts_with(file, "#!") }
 

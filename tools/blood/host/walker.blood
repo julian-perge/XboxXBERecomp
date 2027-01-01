@@ -4,7 +4,7 @@ pub struct Hands { pub session: host.bridge.Session, pub states: str, pub step_f
 
 /// The walks of a round, one line of the file for each. The second start after a cold one marks its lines, and the limit
 /// does not count them.
-pub struct Round { priv limit: Option<values.Limit>, priv file: str, priv is_after_a_cold_start: bool = false }
+pub struct Round { priv limit: Option<values.Limit>, priv file: str, priv is_after_a_cold_start: bool = false, priv book: Option<host.walk_day.Book> = .None }
 
 const AFTER_A_COLD_START: str = " (second start after a cold one)"
 
@@ -19,6 +19,15 @@ const THE_END_IS_SEEN_WITHIN: values.Seconds = values.Seconds { count: 1.0 }
 const TRIES_TO_WRITE_A_STEP: u64 = 20
 
 pub fn Round.of(limit: Option<values.Limit>, file: str) -> Round { Round { limit: if limit is .Some(l) { .Some(l.clone()) } else { .None }, file: file.clone() } }
+
+pub fn Round.counted_by_day(r: Round, book: host.walk_day.Book) -> Round { Round { book: .Some(book.clone()), ..r.clone() } }
+
+priv fn Round.note_today(r: Round, walk: str, mut start: core.record.Start) needs { std.sys.Clock, std.sys.Fs } {
+    let .Some(book) = r.book else { return }
+    let all = start.walks_today.clone() ?? []
+    all.push(book.add(walk))
+    start.walks_today = .Some(all)
+}
 
 pub fn Round.after_a_cold_start(r: Round) -> Round { Round { is_after_a_cold_start: true, ..r.clone() } }
 
@@ -209,6 +218,7 @@ pub fn take(walk: values.Walk, run: values.Run, mut game: host.run.Running, hand
             fail core.Problem { why: "the walk ${walk.name} was not taken: $why" }
         }
         round.add(walk.name)?
+        round.note_today(walk.name, mut start)
     }
     let walker = core.walk.Walker.of(walk, run)
     let eyes = Eyes {}

@@ -13,7 +13,7 @@ priv fn commit(root: str, person: str, message: str) needs { std.sys.Env, std.sy
 
 priv fn found_with(root: str, list: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     host.files.write("$root/../list.txt", list)?
-    private_names(root, host.history.branch(root, .Some("start"))?, .Some("$root/../list.txt"))?.wrong
+    private_names(root, host.history.branch(root, .Some("start"))?, names_of(.Some("$root/../list.txt"))?)?.wrong
 }
 
 priv fn is_said(wrong: Vec<str>, start: str) -> bool { wrong.len() == 1 && wrong[0].starts_with(start) && wrong[0].ends_with(" holds the private name in line 1 of the list") }
@@ -45,9 +45,125 @@ test "each part of a branch that goes public is searched for the private names" 
         let of_the_change = found_with(root, "of-the-change\n")?
         assert of_the_change.len() == 1 && of_the_change[0].contains(":b.md:1 ")
 
-        let missing = try private_names(root, host.history.branch(root, .Some("start"))?, .Some("$root/../no-list.txt"))
+        let branch = host.history.branch(root, .Some("start"))?
+        let of_the_message = [commit.sha.clone() for commit in branch.commits_without_merges if commit.message.contains("of-the-message")]
+        host.files.write("$root/../list.txt", "of-the-message\nof-the-change\n")?
+        let left = private_names(root, branch, names_of(.Some("$root/../list.txt"))?, [core.private.PublicBefore { sha: of_the_message[0].clone(), why: "it was public" }])?.wrong
+        assert of_the_message.len() == 1 && left.len() == 1 && left[0].contains(":b.md:1 ")
+
+        let missing = try names_of(.Some("$root/../no-list.txt"))
         let .Err(core.Problem { why }) = missing else { assert false; return }
         assert why == "the file that RECOMP_PRIVATE_NAMES names cannot be read as text"
+    }
+}
+
+test "a name that only a merge adds is found, also when the next commit takes it out, and what a merge brings from a parent counts once" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = "${host.files.absolute(path)?}/checkout"
+        host.files.write("$root/a.md", "start\n")?
+        git(root, "nobody", ["init", "--quiet", "--initial-branch", "start", "."])?
+        commit(root, "nobody", "start")?
+        git(root, "nobody", ["switch", "--quiet", "--create", "side"])?
+        host.files.write("$root/b.md", "of-the-side\n")?
+        commit(root, "nobody", "b")?
+        git(root, "nobody", ["switch", "--quiet", "--create", "branch", "start"])?
+        host.files.write("$root/a.md", "of-the-branch\n")?
+        commit(root, "nobody", "a")?
+        git(root, "nobody", ["merge", "--quiet", "--no-ff", "--no-commit", "side"])?
+        host.files.write("$root/a.md", "of-the-branch\nof-the-resolution\n")?
+        host.files.write("$root/new.txt", "FORM1234AIFFCOMM")?
+        commit(root, "nobody", "join")?
+        host.files.write("$root/a.md", "of-the-branch\n")?
+        host.files.remove_file("$root/new.txt")?
+        commit(root, "nobody", "clean")?
+
+        let of_the_merge = found_with(root, "of-the-resolution\n")?
+        assert of_the_merge.len() == 1 && of_the_merge[0].contains(":a.md:2 ")
+        assert found_with(root, "of-the-side\n")?.len() == 2
+        let branch = host.history.branch(root, .Some("start"))?
+        assert branch.merges.len() == 1 && [change.path.clone() for change in branch.merges[0].changes] == ["a.md", "new.txt"]
+        let wrong = media(root, branch)?.wrong
+        assert wrong.len() == 1 && wrong[0].starts_with("new.txt is a sound in ")
+    }
+}
+
+test "no line of the rules shows a private name, whichever rule finds the file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let folder = host.files.absolute(path)?
+        let root = "$folder/checkout"
+        host.files.write("$root/a.md", "start\n")?
+        git(root, "nobody", ["init", "--quiet", "--initial-branch", "start", "."])?
+        commit(root, "nobody", "start")?
+        git(root, "nobody", ["switch", "--quiet", "--create", "branch"])?
+        host.files.write("$root/shots/of-the-owner.png", "a picture")?
+        commit(root, "nobody", "a picture")?
+        host.files.write("$folder/list.txt", "of-the-owner\n")?
+        let patch = std.sys.EnvPatch.new().set(core.private.LIST, "$folder/list.txt")?
+        provide { std.sys.Env.Overlay(patch), std.sys.Stdio.Capture } {
+            let report = run(Options { root: .Some(root.clone()), base: .Some("start") })?
+            let said = std.sys.Stdio.Capture.stdout_text()?
+            let verdicts = report.text()
+            assert said.contains("shots/***.png is a picture. ") && verdicts.contains("shots/***.png is a picture. ")
+            assert !said.contains("of-the-owner") && !verdicts.contains("of-the-owner")
+            let failed = try run(Options { root: .Some(root.clone()), base: .Some("of-the-owner") })
+            let .Err(core.Problem { why }) = failed else { assert false; return }
+            assert why.contains("no commit ***")
+        }
+    }
+}
+
+test "media and large files of a checkout are found by what they hold, and media that is gone again by its commit" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = "${host.files.absolute(path)?}/checkout"
+        host.files.write("$root/a.cpp", "int a;\n")?
+        git(root, "nobody", ["init", "--quiet", "--initial-branch", "start", "."])?
+        commit(root, "nobody", "start")?
+        assert media(root, host.history.branch(root, .Some("start"))?)?.wrong.is_empty()
+        git(root, "nobody", ["switch", "--quiet", "--create", "side"])?
+        host.files.write("$root/shot.png", "gone")?
+        commit(root, "nobody", "a picture")?
+        host.files.remove_file("$root/shot.png")?
+        host.files.write("$root/picture.txt", "GIF89a")?
+        let large: Vec<u8> = Vec.filled(core.media.MOST_BYTES + 1, 'a')
+        host.files.write("$root/large.txt", large)?
+        commit(root, "nobody", "two more")?
+        let wrong = media(root, host.history.branch(root, .Some("start"))?)?.wrong
+        assert wrong.len() == 3 && wrong[0].starts_with("large.txt has ") && wrong[1].starts_with("picture.txt is a picture. ") && wrong[2].starts_with("shot.png is a picture in ")
+        host.files.write("$root/${core.media.LIST}", "[[file]]\nfile = \"picture.txt\"\nwhy = \"a made-up picture of a test\"\n")?
+        assert media(root, host.history.branch(root, .Some("start"))?)?.wrong.len() == 2
+    }
+}
+
+test "media under the name of a text and a large file are found in the history, also when a commit only changes a file to one and the next one takes it back" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.new()?
+        let path = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = "${host.files.absolute(path)?}/checkout"
+        host.files.write("$root/a.txt", "a text\n")?
+        git(root, "nobody", ["init", "--quiet", "--initial-branch", "start", "."])?
+        commit(root, "nobody", "start")?
+        git(root, "nobody", ["switch", "--quiet", "--create", "side"])?
+        host.files.write("$root/a.txt", "FORM1234AIFFCOMM")?
+        host.files.write("$root/gone.txt", "GIF89a")?
+        let large: Vec<u8> = Vec.filled(core.media.MOST_BYTES + 1, 'a')
+        host.files.write("$root/large.txt", large)?
+        commit(root, "nobody", "three")?
+        host.files.write("$root/a.txt", "a text\n")?
+        host.files.remove_file("$root/gone.txt")?
+        host.files.remove_file("$root/large.txt")?
+        commit(root, "nobody", "none")?
+        let wrong = media(root, host.history.branch(root, .Some("start"))?)?.wrong
+        assert wrong.len() == 3 && wrong[0].starts_with("a.txt is a sound in ") && wrong[1].starts_with("gone.txt is a picture in ") && wrong[2].starts_with("large.txt has 1000001 bytes, ")
     }
 }
 
