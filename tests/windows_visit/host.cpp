@@ -32,6 +32,7 @@ using Pixels = std::vector<unsigned char>;
 const uint32_t kPresses = 0x12000;
 const int kWidth = 160, kHeight = 120, kDraws = 585, kDrawsOfTheIntro = 20;
 const auto kCapture = std::chrono::milliseconds(60);
+const auto kUntilTheLiftIsOver = std::chrono::milliseconds(500), kUntilTheCheckLooksAgain = std::chrono::milliseconds(1300);
 const auto kUntilThePresent = std::chrono::milliseconds(20), kCompile = std::chrono::milliseconds(150), kTranslate = std::chrono::milliseconds(600);
 const char g_made_from[] = "made from 509866399ae1623d7f363994627acf47ea60affc";
 const char kHeader[] = "compiler/include/cpu/x86_ops.h";
@@ -255,18 +256,21 @@ LRESULT CALLBACK OnMessage(HWND window, UINT message, WPARAM wide, LPARAM low) {
 }
 
 /// Another program that also wants to be above all others, over the window of the game.
-[[noreturn]] void Cover() {
+[[noreturn]] void Cover(bool insists) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     WNDCLASSW kind{};
     kind.lpfnWndProc = DefWindowProcW;
     kind.hInstance = GetModuleHandleW(nullptr);
     kind.lpszClassName = L"made-up cover";
     RegisterClassW(&kind);
-    const HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOPMOST, kind.lpszClassName, L"made-up cover", WS_POPUP, 60, 90, 60, 40, nullptr, nullptr, kind.hInstance, nullptr);
+    const HWND game = FindWindowW(L"made-up game of the visit", nullptr);
+    RECT at{};
+    GetWindowRect(game, &at);
+    const HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOPMOST, kind.lpszClassName, L"made-up cover", WS_POPUP, at.left + 20, at.top + 50, 60, 40, nullptr, nullptr, kind.hInstance, nullptr);
     ShowWindow(window, SW_SHOWNOACTIVATE);
     for (;; Sleep(5)) {
         for (MSG message; PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE);) DispatchMessageW(&message);
-        SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE);
+        if (insists && GetWindowRect(game, &at)) SetWindowPos(window, HWND_TOPMOST, at.left + 20, at.top + 50, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE);
     }
 }
 
@@ -274,13 +278,21 @@ void StartTheCover() {
     wchar_t own[MAX_PATH];
     GetModuleFileNameW(nullptr, own, MAX_PATH);
     if (!CopyFileW(own, L"cover.exe", FALSE)) Leave(1);
-    std::wstring line = L"cover.exe cover";
+    std::wstring line = Has("is-covered-by-a-still-window") ? L"cover.exe still-cover" : L"cover.exe cover";
     STARTUPINFOW how{};
     how.cb = sizeof how;
     PROCESS_INFORMATION cover{};
     if (!CreateProcessW(nullptr, line.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &how, &cover)) Leave(1);
     CloseHandle(cover.hThread);
     CloseHandle(cover.hProcess);
+}
+
+void LetACoverComeAfterTheLift() {
+    while (!(GetWindowLongPtrW(g_window, GWL_EXSTYLE) & WS_EX_TOPMOST)) Sleep(5);
+    std::this_thread::sleep_for(kUntilTheLiftIsOver);
+    StartTheCover();
+    while (!IsWindowVisible(FindWindowW(L"made-up cover", nullptr))) Sleep(5);
+    std::this_thread::sleep_for(kUntilTheCheckLooksAgain);
 }
 
 void OpenTheWindow() {
@@ -301,6 +313,7 @@ void OpenTheWindow() {
 void Captures() {
     const char* folder = std::getenv("XBE_CAPTURE_DIR");
     if (!folder) return;
+    if (Has("is-covered-after-the-lift")) LetACoverComeAfterTheLift();
     for (int number = 1;; number++) {
         std::this_thread::sleep_for(kCapture);
         if (fs::exists(fs::path(folder) / "pause")) continue;
@@ -483,7 +496,8 @@ void Play(const fs::path program) {
 }  // namespace
 
 int main(int count, char** words) {
-    if (count > 1 && std::string(words[1]) == "cover") Cover();
+    if (count > 1 && std::string(words[1]) == "cover") Cover(true);
+    if (count > 1 && std::string(words[1]) == "still-cover") Cover(false);
     if (const char* fault = std::getenv("STAND_IN_FAULT")) g_faults = fault;
     timeBeginPeriod(1);
     fs::create_directories("logs");
@@ -494,7 +508,7 @@ int main(int count, char** words) {
     LoadSettings();
     Log("icon: title image 128x128");
     OpenTheWindow();
-    if (Has("is-covered") || (Has("is-covered-in-direct3d") && IsDirect3D())) StartTheCover();
+    if (Has("is-covered") || Has("is-covered-by-a-still-window") || (Has("is-covered-in-direct3d") && IsDirect3D())) StartTheCover();
     std::thread(Play, fs::absolute(words[0])).detach();
     MSG message;
     while (GetMessageW(&message, nullptr, 0, 0) > 0) DispatchMessageW(&message);

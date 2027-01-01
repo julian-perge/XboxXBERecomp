@@ -19,6 +19,7 @@ pub shareable extern service Api {
     fn post(window: u64, message: u32, wide: u64, long: i64) -> i32 = "PostMessageW"
     fn count_real_pixels(context: i64) -> i32 = "SetProcessDpiAwarenessContext"
     fn place(window: u64, above: i64, x: i32, y: i32, width: i32, height: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn long_of(window: u64, index: i32) -> i32 = "GetWindowLongW"
     fn inner_box(window: u64, @ptr mut edges: [i32]) -> i32 = "GetClientRect"
     fn to_screen(window: u64, @ptr mut point: [i32]) -> i32 = "ClientToScreen"
     fn ask(window: u64, message: u32, wide: u64, long: i64, flags: u32, milliseconds: u32, mut answer: u64) -> u64 = "SendMessageTimeoutW"
@@ -109,12 +110,12 @@ priv fn put(window: u64, above: i64) needs { Api } fails { core.Problem } {
     if Api.place(window, above, 0, 0, 0, 0, KEEP_SIZE | KEEP_PLACE | DO_NOT_ACTIVATE) == 0 { fail refused("change the place of the window of the game above the others") }
 }
 
-/// The first call only makes the window one of those above all others, below the ones that are there. The second one lifts it over them.
-pub fn keep_on_top(window: u64, on: bool) needs { Api } fails { core.Problem } {
-    if !on { put(window, NOT_ABOVE_ALL)?; return }
-    put(window, ABOVE_ALL)?
-    put(window, ABOVE_ALL)?
-}
+pub fn keep_on_top(window: u64, on: bool) needs { Api } fails { core.Problem } { put(window, if on { ABOVE_ALL } else { NOT_ABOVE_ALL })? }
+
+const EXTENDED_STYLE: i32 = -20
+const IS_ABOVE_ALL: i32 = 8
+
+pub fn is_kept_on_top(window: u64) -> bool needs { Api } { Api.long_of(window, EXTENDED_STYLE) & IS_ABOVE_ALL != 0 }
 
 /// The two questions of https://learn.microsoft.com/windows/win32/api/dwmapi/ne-dwmapi-dwmwindowattribute
 const SHOWN_FRAME: u32 = 9
