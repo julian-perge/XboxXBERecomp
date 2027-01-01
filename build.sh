@@ -102,6 +102,7 @@ built_files() {
 }
 
 echo "[2/3] XDK symbols"
+echo "      CMake configures first, which takes minutes on the first build ..."
 BUILT_WITH="${OUT}/built_with.txt"
 BUILT_FROM="$(built_from)"
 START_OF_BUILT_FROM=$'\nbuilt from '

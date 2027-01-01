@@ -13,7 +13,7 @@ Start with three questions:
 The process lives, uses little of the processor, and draws no frame. A thread of the game waits for something that never comes.
 
 1. Ask twice for `blood run recomp.main -- bridge status`. The count of the frames stands still.
-2. Print the stack of each thread. On macOS: `lldb -p <pid> --batch -o "bt all"`. On Linux: `gdb -p <pid> -batch -ex "thread apply all bt"`. The functions of the game have their address as name, such as `sub_00012345`.
+2. Print the stack of each thread, with the `pid` that `bridge status` prints. On macOS: `lldb -p <pid> --batch -o "bt all"`. On Linux: `gdb -p <pid> -batch -ex "thread apply all bt"`. Install `gdb` first when it is missing. The functions of the game have their address as name, such as `sub_00012345`.
 3. Find the thread that draws, and read in the XBE what it waits for.
 
 In The Urbz, the name `D3DDevice_InsertCallback` was missing in `config/game.toml`. The game gives Direct3D a function that must be called later. Nobody called it, and the thread waited for ever.
