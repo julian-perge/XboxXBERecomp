@@ -1,0 +1,32 @@
+namespace host.walk_day
+
+const HOUR_S: i64 = 3600
+
+layer ClockAt(hours: i64, offset_hours: i64): std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: hours * HOUR_S * 1000000000 } }
+    fn sleep(d: std.time.Duration) {}
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { offset_hours * HOUR_S }
+}
+
+priv fn book(game: str) -> Book { Book { file: "/state/recomp/$FILE", game: game.clone() } }
+
+test "each walk of a game gets the next number of its local day, and another game and another day have their own" {
+    provide { std.sys.MemFs } {
+        provide { ClockAt(20, 0) } {
+            assert book("Game").add("room") == "The walk room is number 1 of Game on this computer today (1970-01-01)"
+            assert book("Game").add("city") == "The walk city is number 2 of Game on this computer today (1970-01-01)"
+            assert book("Game-2").add("room").contains(" is number 1 of Game-2 ")
+            assert book("Game").add("room").contains(" is number 3 of Game ")
+        }
+        provide { ClockAt(20, 5) } { assert book("Game").add("room") == "The walk room is number 1 of Game on this computer today (1970-01-02)" }
+        provide { ClockAt(26, -5) } { assert book("Game").add("room").contains(" is number 4 of Game ") }
+    }
+}
+
+test "a walk that nobody can count says why, and does not fail" {
+    provide { std.sys.MemFs } {
+        host.files.write("/state/recomp", "no folder")?
+        provide { ClockAt(20, 0) } { assert book("Game").add("room").starts_with("The walk room is not in the count of today: ") }
+    }
+}
