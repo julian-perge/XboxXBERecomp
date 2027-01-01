@@ -33,15 +33,17 @@ test "an --only that names no step stops the round, also beside one that names s
 priv fn ended(key: str, exit: u64, verdict: str) -> Ran { Ran { key: key.clone(), seconds: 12.0, end: .Ended { exit, verdict: verdict.clone() } } }
 
 const GOOD: str = "VERDICT pass: 3 passed, 0 failed, 0 could not be judged, 0 not run"
-const COLD_FAILURE: str = "VERDICT fail: 60 passed, 2 failed, 0 could not be judged, 0 not run (d3d12: 77 shaders compiled; the second start, after this cold failure: VERDICT pass: 62 passed, 0 failed, 0 could not be judged, 0 not run, no shader compiled)"
+const DECIDED: str = "(cold start d3d12: 77 shaders compiled, longest frame 1096.7 ms; the warm start decided household.frames_play)"
 
-test "a cold failure stays a failure, although its second start passed" {
+test "a step has the verdict of its second start, and the round names it" {
     let steps = plan(false, ["build", "bustinout household"])
-    let report = judge(steps, [ended("build", 0, ""), ended("bustinout household", 1, COLD_FAILURE)])
-    assert report.exit_code() == 1 && report.verdict_line() == "VERDICT fail: 1 passed, 1 failed, 0 could not be judged, 0 not run (cold failure: bustinout household)"
-    assert report.text().contains("FAIL round round.bustinout_household: cold failure, it ended with 1 after 12 s: VERDICT fail: 60 passed")
-    let other = judge(steps, [ended("build", 0, ""), ended("bustinout household", 1, "VERDICT fail: 1 passed, 1 failed, 0 could not be judged, 0 not run (no shader compiled)")])
-    assert other.exit_code() == 1 && !other.text().contains("cold failure")
+    let passed = judge(steps, [ended("build", 0, ""), ended("bustinout household", 0, "$GOOD $DECIDED")])
+    assert passed.exit_code() == 0 && passed.verdict_line() == "VERDICT pass: 2 passed, 0 failed, 0 could not be judged, 0 not run (a second start decided bustinout household)"
+    assert passed.text().contains("PASS round round.bustinout_household: 12 s, $GOOD $DECIDED")
+    let slow = judge(steps, [ended("build", 0, ""), ended("bustinout household", 1, "VERDICT fail: 61 passed, 1 failed, 0 could not be judged, 0 not run $DECIDED")])
+    assert slow.exit_code() == 1 && slow.verdict_line().ends_with(" (a second start decided bustinout household)")
+    let other = judge(steps, [ended("build", 0, ""), ended("bustinout household", 1, "VERDICT fail: 1 passed, 1 failed, 0 could not be judged, 0 not run (77 shaders compiled)")])
+    assert other.exit_code() == 1 && !other.text().contains("second start")
 }
 
 test "a step passes only with a verdict that passes, and a step without a line fails the round" {
@@ -67,15 +69,11 @@ const OLD: Vec<(str, str)> = [
     ("round.md", "# Windows round\n"),
 ]
 
-test "an old round with a retry is told as a cold failure" {
+test "a step that an old round ran again is a failure, because its output names no row that failed" {
     let (steps, ran) = of_an_old_round(OLD)
     let report = judge(steps, ran)
-    assert report.verdict_line() == "VERDICT fail: 2 passed, 1 failed, 0 could not be judged, 0 not run (cold failure: bustinout household)"
-    assert report.text().contains("FAIL round round.bustinout_household: cold failure, it ended with 1 after 0 s: FAIL: household in d3d12, 77 shaders compiled; the second start, after this cold failure: PASS: household")
-    let warm = [(name.clone(), text.replace("77 shaders", "0 shaders")) for (name, text) in OLD]
-    let (same_steps, warm_ran) = of_an_old_round(warm)
-    let told = judge(same_steps, warm_ran)
-    assert told.exit_code() == 1 && !told.text().contains("cold failure") && told.text().contains("0 shaders compiled; the round ran it again: PASS: household")
+    assert report.verdict_line() == "VERDICT fail: 2 passed, 1 failed, 0 could not be judged, 0 not run"
+    assert report.text().contains("FAIL round round.bustinout_household: it ended with 1 after 0 s: FAIL: household in d3d12, 77 shaders compiled; the round ran it again: PASS: household")
 }
 
 test "the summary has each step, and the medians beside the ones at f6f205a" {

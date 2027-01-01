@@ -12,8 +12,16 @@ priv fn files_behind_the_links(place: live.place.Place, mut c: live.checks.Check
             c.equal("$round: $link/$file through the stage", host.files.read_text("$stage/$link/$file") ?? "no file", text)
         }
         c.equal("$round: the XBE of the owner", host.files.read_text("${scene.checkout}/assets/default.xbe") ?? "no file", "a made-up XBE")
-        c.equal("$round: the shader cache of the build", host.files.read_text("${host.files.parent(scene.program)}/shadercache/of-an-earlier-run") ?? "no file", "a shader")
+        for (whose, folder) in [("the build", "${host.files.parent(scene.program)}/shadercache"), ("the game", scene.shader_cache())] {
+            c.equal("$round: the shader cache of $whose", host.files.read_text("$folder/of-an-earlier-run") ?? "no file", "a shader")
+        }
     }
+    let clean = "${host.files.parent(scene.checkout)}/clean-build"
+    for file in host.files.names(host.files.parent(scene.program))? { if file != "shadercache" { host.files.copy("${host.files.parent(scene.program)}/$file", "$clean/$file")? } }
+    let new_checkout = live.made_up_game.Scene { checkout: "${host.files.parent(scene.checkout)}/new-checkout", program: "$clean/${host.files.name(scene.program)}", ..scene.clone() }
+    host.files.write("${new_checkout.checkout}/assets/default.xbe", "a made-up XBE")?
+    live.made_up_game.says(mut c, "a new checkout", new_checkout.drive(place, [], ["ends", "0"])?, ["waited Waited.Ended { code: 0 }"])
+    c.equal("a new checkout with a clean build: the shaders of the game", host.files.read_text("${new_checkout.stage()}/shadercache/of-an-earlier-run") ?? "no file", "a shader")
     host.files.write("$stage/cap/old-picture", "a picture of the start before")?
     let _ = scene.drive(place, [], ["ends", "0"])?
     c.that(!host.files.is_there("$stage/cap/old-picture")?, "a file of an earlier start is still in the stage")

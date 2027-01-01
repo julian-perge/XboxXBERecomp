@@ -3,7 +3,8 @@ namespace live.own.round
 
 const BUILDS: str = "@echo off\r\necho built>>built.txt\r\nexit /b 0\r\n"
 const BUILD_FAILS: str = "@echo off\r\necho built>>built.txt\r\nexit /b 7\r\n"
-const COLD: str = "1\nFAIL Game household.frames_play: late\nVERDICT fail: 1 passed, 1 failed, 0 could not be judged, 0 not run (77 shaders compiled; the second start, after this cold failure: VERDICT pass: 2 passed, 0 failed, 0 could not be judged, 0 not run, no shader compiled)\n"
+const COLD: str = "0\nPASS Game household.frames_play: the second start: the longest 10.0 ms\nVERDICT pass: 2 passed, 0 failed, 0 could not be judged, 0 not run (cold start 77 shaders compiled, longest frame 1096.7 ms; the warm start decided household.frames_play)\n"
+const COLD_AND_SLOW: str = "1\nFAIL Game household.frames_play: the second start: late\nVERDICT fail: 1 passed, 1 failed, 0 could not be judged, 0 not run (cold start 77 shaders compiled, longest frame 1096.7 ms; the warm start decided household.frames_play)\n"
 
 priv struct Scene { folder: str, bustinout: str, urbz: str }
 
@@ -45,11 +46,15 @@ priv fn a_whole_round(place: live.place.Place, mut c: live.checks.Checks) needs 
     c.that(text("${s.folder}/out/round.md").contains("| urbz ab d3d12 | state 1.00 -> 0.50 ms | state 0.60 -> 0.39 ms, draw 1.57 -> 1.53 ms |"), "round.md has no medians: ${text("${s.folder}/out/round.md")}")
 }
 
-priv fn a_cold_failure(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
-    let s = Scene.of(place, "cold")?
-    host.files.write("${s.bustinout}/household.txt", COLD)?
+priv fn a_cold_start(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let warm = Scene.of(place, "cold")?
+    host.files.write("${warm.bustinout}/household.txt", COLD)?
+    let passed = warm.round(place, [])?
+    c.that(passed.exit == 0 && passed.stdout.contains("VERDICT pass: 13 passed, 0 failed, 0 could not be judged, 0 not run (a second start decided bustinout household)"), "a round with a cold start ended with ${passed.exit}: ${shown(passed)}")
+    let s = Scene.of(place, "cold-and-slow")?
+    host.files.write("${s.bustinout}/household.txt", COLD_AND_SLOW)?
     let ended = s.round(place, [])?
-    c.that(ended.exit == 1 && ended.stdout.contains("VERDICT fail: 8 passed, 1 failed, 4 could not be judged, 0 not run (cold failure: bustinout household)"), "a round with a cold failure ended with ${ended.exit}: ${shown(ended)}")
+    c.that(ended.exit == 1 && ended.stdout.contains("VERDICT fail: 8 passed, 1 failed, 4 could not be judged, 0 not run (a second start decided bustinout household)"), "a round whose second start is slow too ended with ${ended.exit}: ${shown(ended)}")
     c.that(text("${s.bustinout}/calls.txt").lines().len() == 3, "the measurements of Bustin' Out ran without their saved game: ${text("${s.bustinout}/calls.txt")}")
 }
 
@@ -121,7 +126,7 @@ pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.C
     if c.starts("a folder that is used again") { a_folder_that_is_used_again(place, mut c)? }
     if c.starts("a stop") { a_stop(place, mut c)? }
     if c.starts("a whole round") { a_whole_round(place, mut c)? }
-    if c.starts("a cold failure") { a_cold_failure(place, mut c)? }
+    if c.starts("a cold start") { a_cold_start(place, mut c)? }
     if c.starts("a failed build") { a_failed_build(place, mut c)? }
     if c.starts("a clean build") { a_clean_build(place, mut c)? }
     if c.starts("a round that cannot run") { a_round_that_cannot_run(place, mut c)? }
