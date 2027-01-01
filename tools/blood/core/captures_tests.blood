@@ -1,0 +1,40 @@
+namespace core.captures
+
+const TIME: values.Seconds = values.Seconds { count: 1.0 }
+const TURNS: values.Turns = values.Turns { switches: [], seconds: 1, windows: 1 }
+const RUNNING: values.Act = .PauseCaptures(false)
+const PAUSED: values.Act = .PauseCaptures(true)
+
+priv fn told(acts: Vec<values.Act>) -> Vec<str> { waits_for_nothing(values.Visit { start: "vulkan", settings: "", switches: [], acts: acts.clone() }) }
+
+priv fn walk(steps: Vec<values.Step>) -> values.Walk { values.Walk { name: "pages", steps: steps.clone() } }
+
+priv fn rows() -> values.Act { .DisplayRows(values.Display { at_start: [], opens_with: [], panel_picture: "panel", changes: [], saved_as: "display" }) }
+
+test "the display rows behind a capture are refused, and the message names both acts and what is missing" {
+    let before: Vec<values.Act> = [RUNNING, .Capture("household-scene"), rows()]
+    assert told(before) == ["the start vulkan: `DisplayRows` needs a new picture, and the captures are paused since `Capture` of `household-scene`: `PauseCaptures(false)` is missing between them"]
+    assert told([RUNNING, .Capture("household-scene"), RUNNING, rows()]).is_empty()
+}
+
+test "each act that needs a new picture is refused behind a pause, and goes through without one" {
+    let pixels = values.Limit { value: 2.0, direction: .AtMost, accepted: .NotAccepted, limits: "pixels" }
+    let choice = values.Choice { control: values.Control { name: "ok", box: values.Box { x: 0, y: 0, width: 1, height: 1 } }, button: .Down, presses: 1 }
+    let speed = core.rates.bustin_out()
+    if speed.trip is .Some(trip) { speed.trip = .Some(values.Trip { destination: walk([.Choose(choice.clone())]), ..trip.clone() }) }
+    let waiting: Vec<values.Act> = [
+        rows(), .WaitForBox { picture: "00-intro", limits: [], rule: values.BoxRule { offset: pixels.clone(), smaller: pixels } }, .Measure(speed), .WaitForDraws { picture: "room", limits: [] }, .PanelPicture("panel"), .NewestCapture("city"), .OpenPauseMenu { first: "pause 1", then: "pause 2" },
+        .Pad(.PressUntilDraws { picture: "title", button: "start", on: .ScriptedPad, limits: [], none_of: [] }), .Walk(walk([.Delay(TIME), .Choose(choice)])),
+    ]
+    for act in waiting {
+        assert told([act.clone()]).is_empty() && told([PAUSED, act.clone()]).len() == 1 && told([PAUSED, RUNNING, act.clone()]).is_empty()
+    }
+    let others: Vec<values.Act> = [.Frame("a"), .Capture("a"), .Turns(TURNS), .Cursor, .Quit, .Stay(TIME), .Measure(core.rates.bustin_out()), .Pad(.Press { button: "a", time: TIME }), .Walk(walk([.Delay(TIME), .Wait { until: "title", limit: TIME }]))]
+    for act in others { assert told([PAUSED, act.clone()]).is_empty() }
+}
+
+test "each act that pauses the captures is found, also one that does so only with an option" {
+    for act in [PAUSED, .Capture("a"), .Turns(TURNS), .UncappedTurns(TURNS), .MeasureSeconds { stretch: values.Stretch { settle: 1, seconds: 1 }, picture: "end" }] {
+        assert told([act.clone(), .NewestCapture("b")]).len() == 1 && told([act.clone(), .Frame("b")]).is_empty()
+    }
+}

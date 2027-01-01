@@ -51,6 +51,7 @@ value = 0
 - Give each criterion one fact and one line. The report prints the measured value beside the limit.
 - Judge the picture by its lit part, its brightness and its number of colours. That refuses a black and an empty picture. It does not say that the right thing is on it, so a person or a comparison with a picture of the console judges that once.
 - A limit is a number that the owner of the game accepted. Write `.NotAccepted` until then. `recomp rules` fails when a commit changes a limit without a new quote.
+- An act that needs a new picture cannot come after an act that leaves the captures paused, such as `Capture` or `Turns`, until a `PauseCaptures(false)`. `recomp rules` names the mode, the start and the act.
 - See each criterion fail once. Take the program away, mask the picture, or stop the walk early.
 
 ## Run it
