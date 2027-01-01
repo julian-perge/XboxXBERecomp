@@ -55,14 +55,21 @@ priv fn Started.may_have_its_pipelines_back(s: Started, first: Started) -> bool 
     first.shaders == .Some(0) && s.shaders == .Some(0) && first.lost_pipelines.is_some() && s.lost_pipelines.is_none()
 }
 
-/// Why the second run of a mode cannot decide the rows that waited for it. Each start of the first run must be in it, each
-/// of its own must end well, and the ones that were cold must be warmer.
+/// Why the second run of a mode cannot decide the rows that waited for it. Each of its own starts must end with code 0,
+/// each start of the first run must be in it, and the ones that were cold must be warmer.
 pub fn why_it_does_not_count(first: Vec<Started>, second: Vec<Started>) -> Option<core.Verdict> {
-    for one in second { if one.fault() is .Some(why) { return .Some(.Fail("in the second start, ${one.start}: $why")) } }
     let open: Option<core.Verdict> = .None
+    for one in second {
+        match one.end {
+            .None => open = .Some(.CouldNotJudge("the record of the second start does not say how ${one.start} ended")),
+            .Some(.Closed(0)) => {}
+            .Some(.Closed(code)) => return .Some(.Fail("in the second start, ${one.start}: the game ended with exit code $code")),
+            .Some(end) => return .Some(.Fail("in the second start, ${one.start}: ${end.fault() ?? "$end"}")),
+        }
+    }
     for one in first {
         let mine = same(second, [one.clone()])
-        if mine.is_empty() || mine[0].end.is_none() { open = .Some(.CouldNotJudge("the second start has no whole start ${one.start}")); continue }
+        if mine.is_empty() { open = .Some(.CouldNotJudge("the second start has no start ${one.start}")); continue }
         let again = mine[0].clone()
         if !one.is_cold() || again.has_read_pipelines && again.may_have_its_pipelines_back(one) { continue }
         let .Some(shaders) = again.shaders else { open = .Some(.CouldNotJudge("the log of the second start ${one.start} does not count its shaders")); continue }
