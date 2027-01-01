@@ -15,6 +15,7 @@ pub struct Given {
     pub macos_zip: Option<str>
     pub no_macos: bool
     pub only: Option<str>
+    pub passes: Vec<str> = []
 }
 
 pub struct Wanted { system: core.release.System, name: str, given: Option<str> }
@@ -126,7 +127,33 @@ priv fn Release.modes_to_run(r: Release) -> Vec<values.Mode> needs { std.sys.Clo
     run
 }
 
-const LOGGED: str = "set -o pipefail; \"$$@\" 2>&1 | tee \"$$0\""
+priv fn system_that_runs(package: core.release.System) -> values.System { match package { .Macos => .Macos, .Linux => .Linux, .Windows | .Mingw => .Windows } }
+
+pub fn why_no_speed(system: values.System, here: values.System, commit: str) -> str {
+    let run = "`blood run recomp.main -- check speed`"
+    let of_a_copy = "copy ${host.ledger.place_on(system)} of that computer to this one and name the copy with --passes <FILE>"
+    if system == here { return "no pass of speed on ${system.name()} for the commit $commit. Run $run here. When another computer with ${system.name()} has the pass, $of_a_copy" }
+    "no pass of speed on ${system.name()} for the commit $commit. Run $run on a computer with ${system.name()}, then $of_a_copy"
+}
+
+priv fn Release.must_have_speed(r: Release) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { core.Problem } {
+    if !core.ledger.changes_only_documents(r.git(["diff", "--name-only", "HEAD"])?.lines()) { fail refusal("the checkout has changes that no pass of speed covers: commit them and run speed again") }
+    let books = host.ledger.books(r.given.passes)?
+    let version = host.ledger.version(r.root, r.game.program, books)?
+    let (stand, missing): (Vec<str>, Vec<str>) = ([], [])
+    for one in r.wanted() {
+        let system = system_that_runs(one.system)
+        match version.standing(books, .Speed, system) {
+            .Stands { pass, file } => stand.push("${system.name()} on ${pass.date} ($file)"),
+            .Withdrawn { why, file } => missing.push("the last run of speed on ${system.name()} did not pass ($file): $why"),
+            .Nowhere => missing.push(why_no_speed(system, .here(), version.commit)),
+        }
+    }
+    if !missing.is_empty() { fail refusal(std.text.join(missing, "\n")) }
+    host.release_check.say("speed passed on this version: ${std.text.join(stand, ", ")}")?
+}
+
+const LOGGED: str ="set -o pipefail; \"$$@\" 2>&1 | tee \"$$0\""
 
 priv fn Release.run_logged(r: Release, words: Vec<str>, log: str, what: str, on_a_stop: Vec<str> = []) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted } {
     host.files.make_folder(r.at("out"))?
@@ -233,6 +260,7 @@ pub fn Release.build_alone<E>(r: Release, record: bool, check_modes: |Vec<values
 
 priv fn Release.make<E>(r: Release, record: bool, check_modes: |Vec<values.Mode>| -> bool from { check_modes } fails E) needs { host.mac_app.Maker, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { core.Problem, core.run.Interrupted, E } {
     r.refuse_before_a_build()?
+    if !record { r.must_have_speed()? }
     let folder = r.at(r.folder())
     if !host.files.is_file("$folder/$MADE_FROM")? { host.files.remove(folder)? }
     let commit = r.checkout()?
@@ -299,7 +327,10 @@ pub fn Release.publish<E>(r: Release, ending: Ending, check_modes: |Vec<values.M
         .Ended(ended) if !ended.stderr.contains("not found") => fail refusal("gh release view ${r.tag} failed: ${ended.stderr.trim()}"),
         _ => {}
     }
-    if r.is_the_release_of(head)? { host.release_check.say("== ${r.folder()}/ holds the packages of HEAD, so nothing is built")? } else { r.make<E>(false) { modes => check_modes(modes)? }? }
+    if r.is_the_release_of(head)? {
+        host.release_check.say("== ${r.folder()}/ holds the packages of HEAD, so nothing is built")?
+        r.must_have_speed()?
+    } else { r.make<E>(false) { modes => check_modes(modes)? }? }
     let files = r.packages()
     files.push(r.at("${r.folder()}/${core.release.SUMS}"))
     for file in files { if !host.files.is_file(file)? { fail refusal("no ${file.replace("${r.root}/", "")}: run build ${r.tag} again") } }

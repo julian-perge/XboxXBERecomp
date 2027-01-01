@@ -199,6 +199,37 @@ pub fn changes_only_documents(paths: Vec<str>) -> bool { ![is_document(path) for
 
 pub fn is_document(path: str) -> bool { path.ends_with(".md") || path.starts_with("docs/") }
 
+pub struct Book { pub file: str, pub entries: Vec<Entry> }
+
+pub struct Version { pub game: str, pub commit: str, pub sdk: str, pub same_but_for_documents: Vec<str> }
+
+@derive(Eq, Show)
+pub enum Standing { Stands { pass: Pass, file: str }, Withdrawn { why: str, file: str }, Nowhere }
+
+pub fn commits_of(entries: Vec<Entry>, game: str) -> Vec<str> { [entry.key().commit.clone() for entry in entries if entry.key().game == game] }
+
+priv fn Version.newest(v: Version, entries: Vec<Entry>, mode: values.Mode, system: values.System) -> Option<Entry> {
+    let out: Option<Entry> = .None
+    for entry in entries {
+        let key = entry.key()
+        let is_of_the_version = key.game == v.game && key.sdk == v.sdk && (key.commit == v.commit || v.same_but_for_documents.contains(key.commit))
+        if is_of_the_version && key.mode == mode && key.system == system && key.options.is_empty() { out = .Some(entry.clone()) }
+    }
+    out
+}
+
+pub fn Version.standing(v: Version, books: Vec<Book>, mode: values.Mode, system: values.System) -> Standing {
+    let out: Standing = .Nowhere
+    for book in books {
+        match v.newest(book.entries, mode, system) {
+            .None => {}
+            .Some(.Withdrawn(withdrawal)) => return .Withdrawn { why: withdrawal.why.clone(), file: book.file.clone() },
+            .Some(.Passed(pass)) => if out is .Nowhere { out = .Stands { pass: pass.clone(), file: book.file.clone() } },
+        }
+    }
+    out
+}
+
 const JUDGE_THE_PACKAGE: [values.Mode; 3] = [.Tools, .Package, .FirstStart]
 
 pub fn of_a_release(modes: Vec<values.Mode>, entries: Vec<Entry>, now: Now) -> Vec<values.Mode> {

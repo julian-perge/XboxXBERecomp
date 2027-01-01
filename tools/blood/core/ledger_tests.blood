@@ -214,6 +214,32 @@ test "a document is what the build on GitHub takes for one" {
     assert !changes_only_documents(["README.md", "src/main.cpp"])
 }
 
+priv fn version_at(commit: str) -> Version { Version { game: "Game", commit: commit.clone(), sdk: SDK, same_but_for_documents: [] } }
+
+priv fn book(file: str, entries: Vec<Entry>) -> Book { Book { file: file.clone(), entries: entries.clone() } }
+
+priv fn with_key(key: Key) -> Entry { .Passed(Pass { key: key.clone(), ..pass_of(.Speed, made_at(A)) }) }
+
+test "a pass of speed stands for its version and its system, from any computer, and its withdrawal ends it" {
+    let pass = pass_of(.Speed, core.record.Made { computer: "another one", compiler: "cl", ..made_at(A) })
+    let all: Vec<Book> = [book("here", []), book("copy.jsonl", [.Passed(pass.clone())])]
+    assert version_at(A).standing(all, .Speed, .Linux) == .Stands { pass: pass.clone(), file: "copy.jsonl" }
+    for (version, mode, system) in [(version_at(A), values.Mode.Speed, values.System.Windows), (version_at(A), values.Mode.Household, values.System.Linux), (version_at(B), values.Mode.Speed, values.System.Linux)] {
+        assert version.standing(all, mode, system) == .Nowhere
+    }
+    let key = pass.key.clone()
+    for other in [Key { game: "Game-2", ..key.clone() }, Key { sdk: B, ..key.clone() }, Key { options: ["--uncapped"], ..key.clone() }] {
+        assert version_at(A).standing([book("here", [with_key(other)])], .Speed, .Linux) == .Nowhere
+    }
+    assert Version { same_but_for_documents: [A], ..version_at(B) }.standing(all, .Speed, .Linux) is .Stands { .. }
+    let failed_later = book("here", withdrawn([passed(.Speed, made_at(A))], now_at(A)))
+    let both_orders: Vec<Vec<Book>> = [[failed_later.clone(), all[1].clone()], [all[1].clone(), failed_later.clone()]]
+    for books in both_orders {
+        assert version_at(A).standing(books, .Speed, .Linux) == .Withdrawn { why: "VERDICT fail", file: "here" }
+    }
+    assert version_at(A).standing([], .Speed, .Linux) == .Nowhere
+}
+
 test "a release starts what has no pass, and always the modes that judge the package" {
     let modes: Vec<values.Mode> = [.Build, .Household, .Speed, .Tools, .Package, .FirstStart]
     let entries = [passed(mode, made_at(A)) for mode in modes]
