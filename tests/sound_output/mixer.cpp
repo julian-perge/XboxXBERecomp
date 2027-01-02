@@ -697,6 +697,24 @@ void DopplerReference() {
     v.p[2] = 2;
     CallStream(GUEST(IDirectSoundBuffer_SetFrequency), {kObject, 144000});
     Require(DopplerCursor(v, 32) == 256, "Doppler-adjusted rate must stay within four times the mix rate");
+    CallStream(GUEST(IDirectSoundBuffer_SetVelocity), {kObject, 0, 0, 0, 0});
+    CallStream(GUEST(IDirectSoundBuffer_SetFrequency), {kObject, 180000});
+    Require(DopplerCursor(v, 32) == 240, "stationary spatial rate below the pitch limit must stay unchanged");
+    CallStream(GUEST(IDirectSoundBuffer_SetFrequency), {kObject, 300000});
+    Require(DopplerCursor(v, 32) == 256, "stationary spatial rate must stay capped at factor one");
+    for (float speed : {-0.01f, 0.01f}) {
+        CallStream(GUEST(IDirectSoundBuffer_SetVelocity), {kObject, 0, 0, Bits(speed), 0});
+        Require(DopplerCursor(v, 32) == 256, "small radial motion must not change the capped rate");
+    }
+    v.p[2] = 0;
+    Require(DopplerCursor(v, 32) == 256, "crossing the listener must not lift the pitch limit");
+    v.p[2] = 2;
+    v.mode = 2;
+    Require(DopplerCursor(v, 32) == 400, "disabled 3D must retain the high base rate");
+    v.mode = 0;
+    v.use_data = true;
+    Require(DopplerCursor(v, 32) == 400, "title-supplied voice data must retain the high base rate");
+    v.use_data = false;
     CallStream(GUEST(IDirectSoundBuffer_SetFrequency), {kObject, 48000});
     CallStream(GUEST(IDirectSoundBuffer_SetVelocity), {kObject, 0, 0, Bits(171), 0});
     Require(DopplerCursor(v, 32) == 32, "receding voice must advance 16 frames in 32");
@@ -726,12 +744,14 @@ void DopplerReference() {
     Require(DopplerCursor(v, 32) == 64, "title voice data pitch must stay separate");
     v.use_data = false;
 
+    CallStream(GUEST(IDirectSoundBuffer_SetVelocity), {kObject, 0, 0, 0, 0});
     BufferParameters(2, 2, 1);
     W32(kSpatial + 0x18, Bits(-171));
     W32(kSpatial + 0x48, Bits(0.25f));
     CallStream(GUEST(IDirectSoundBuffer_SetAllParameters), {kObject, kSpatial, 0});
     Require(DopplerCursor(v, 32) == 96, "buffer parameters must set velocity and Doppler factor");
     CallStream(GUEST(IDirectSoundBuffer_SetVelocity), {kObject, 0, 0, 0, 0});
+    CallStream(GUEST(IDirectSound_SetVelocity), {0, 0, 0, 0, 0});
     std::fill_n(guest + kSpatial, 0x40, 0);
     W32(kSpatial, 0x40);
     W32(kSpatial + 0x18, Bits(171));

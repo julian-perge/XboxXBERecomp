@@ -463,7 +463,7 @@ struct Place {
     uint32_t direct_filter = 0, room_filter = 0;
     float azimuth = 0;  // degrees, plus to the right
     float elevation = 0;
-    float doppler = 1;
+    std::optional<float> doppler;
 };
 
 float Dot(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
@@ -830,7 +830,7 @@ void MixVoice(Voice& v, float* bins, uint32_t frames, uint32_t offset, uint32_t 
     }
     double rate = double(v.freq ? v.freq : v.rate) / audio::kRate;
     constexpr double kMaxDopplerRate = 4;
-    if (at.doppler != 1) rate = std::min(rate * at.doppler, kMaxDopplerRate);
+    if (at.doppler) rate = std::min(rate * *at.doppler, kMaxDopplerRate);
     v.block[v.last ^ 1] = -1;  // the title may have rewritten that block's memory since the last mix
     for (uint32_t i = 0; i < frames; i++) {
         std::optional<Cursor> cursor = v.stream ? StreamFrame(v) : BufferFrame(v);
