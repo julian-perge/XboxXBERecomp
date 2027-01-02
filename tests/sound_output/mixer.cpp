@@ -342,9 +342,11 @@ void LowPassReference() {
             Require(whole[0] == kLeftImpulse[0] && whole[1] == kRightImpulse[0],
                     "stereo impulse must start with distinct upstream channel levels");
         }
+        float frame[audio::kChannels]{};
+        CallVoice<hle_args_IDirectSoundBuffer_SetCurrentPosition>(buf_SetCurrentPosition, v, {kVoice, 0});
+        Render(frame, 1);
         CallVoice<hle_args_IDirectSoundBuffer_Stop>(buf_Stop, v, {kVoice});
         CallVoice<hle_args_IDirectSoundBuffer_PlayEx>(buf_PlayEx, v, {kVoice, 0, 0, 2});
-        float frame[audio::kChannels]{};
         Render(frame, 1);
         Require(frame[0] == kLeftImpulse[0] && frame[1] == kRightImpulse[0], "PlayEx must clear the previous filter history");
         FilterDescriptor(0);
