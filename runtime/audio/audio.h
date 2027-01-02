@@ -5,6 +5,7 @@
 namespace audio {
 
 constexpr uint32_t kRate = 48000;
+constexpr uint32_t kMixerFrames = 32;
 // the console's speaker bins: front left, front right, centre, sub, back left, back right
 constexpr uint32_t kChannels = 6;
 

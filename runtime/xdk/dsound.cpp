@@ -746,18 +746,21 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
 }
 
 void Render(float* out, uint32_t frames) {
-    static std::vector<float> bins;  // the output thread alone renders
-    bins.assign(size_t(frames) * kBins, 0.0f);
+    float bins[audio::kMixerFrames * kBins];
     std::lock_guard<std::recursive_mutex> lock(g_lock);
-    for (auto& [obj, v] : g_voices) {
-        if (v.paused || v.sync || (!v.stream && !v.playing)) continue;
-        MixVoice(v, bins.data(), frames);
-    }
-    if (dsp::Loaded()) dsp::Run(bins.data(), frames);
-    // the speaker bins in their order, the output folds them for the device
     static_assert(kFrontLeft == 0 && kBackRight + 1 == audio::kChannels);
-    for (uint32_t i = 0; i < frames; i++) {
-        std::copy_n(&bins[size_t(i) * kBins], audio::kChannels, out + size_t(i) * audio::kChannels);
+    while (frames) {
+        uint32_t count = std::min(frames, audio::kMixerFrames);
+        std::fill_n(bins, count * kBins, 0.0f);
+        for (auto& [obj, v] : g_voices) {
+            if (v.paused || v.sync || (!v.stream && !v.playing)) continue;
+            MixVoice(v, bins, count);
+        }
+        if (dsp::Loaded()) dsp::Run(bins, count);
+        for (uint32_t i = 0; i < count; i++, out += audio::kChannels) {
+            std::copy_n(bins + i * kBins, audio::kChannels, out);
+        }
+        frames -= count;
     }
 }
 
