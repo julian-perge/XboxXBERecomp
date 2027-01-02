@@ -736,6 +736,53 @@ void DistanceReference() {
     Require(Locate(plain).att == 1, "distance flags must leave ordinary voices alone");
 }
 
+void ConeReference() {
+    Voice& v = RoutedVoice(false, true, 1, 0);
+    BufferParameters(1, 1, 1);
+    W32(kSpatial + 0x1C, 90);
+    W32(kSpatial + 0x20, 270);
+    W32(kSpatial + 0x30, uint32_t(-2000));
+    CallStream(GUEST(IDirectSoundBuffer_SetAllParameters), {kObject, kSpatial, 0});
+    Require(std::abs(Locate(v).att - 0.1f) < 1e-6f, "a cone facing away must use its outside level");
+    W32(kSpatial + 0x2C, Bits(-1));
+    CallStream(GUEST(IDirectSoundBuffer_SetAllParameters), {kObject, kSpatial, 0});
+    Require(Locate(v).att == 1, "a cone facing the listener must keep full level");
+    W32(kSpatial + 0x2C, 0);
+    W32(kSpatial + 0x24, Bits(1));
+    CallStream(GUEST(IDirectSoundBuffer_SetAllParameters), {kObject, kSpatial, 0});
+    Require(std::abs(Locate(v).att - 0.31622777f) < 1e-6f, "a sideways cone interpolates in millibels");
+    W32(kSpatial + 0x20, 90);
+    CallStream(GUEST(IDirectSoundBuffer_SetAllParameters), {kObject, kSpatial, 0});
+    Require(Locate(v).att == 0, "equal cone angles use a one degree transition");
+    W32(kSpatial + 0x30, INT32_MAX);
+    CallStream(GUEST(IDirectSoundBuffer_SetAllParameters), {kObject, kSpatial, 0});
+    Require(Locate(v).att == 1, "an invalid outside level must not amplify the buffer");
+    Voice& s = RoutedVoice(true, true, 1, 0);
+    CallStream(GUEST(CDirectSoundStream_SetPosition), {kObject, 0, 0, Bits(2), 0});
+    CallStream(GUEST(CDirectSoundStream_SetConeAngles), {kObject, 90, 270, 0});
+    CallStream(GUEST(CDirectSoundStream_SetConeOrientation), {kObject, Bits(1), 0, 0, 0});
+    CallStream(GUEST(CDirectSoundStream_SetConeOutsideVolume), {kObject, uint32_t(-2000), 0});
+    StartMono(true, 256);
+    float out[32 * audio::kChannels]{};
+    Render(out, 32);
+    Require(std::abs(out[kFrontLeft] - 0.07905694f) < 1e-6f && s.pos == 32,
+            "a stream must combine cone and distance without changing speed");
+    CallStream(GUEST(CDirectSoundStream_SetMode), {kObject, 2, 0});
+    Require(Locate(s).att == 1, "disabled 3D must bypass the stream cone");
+    CallStream(GUEST(IDirectSound_SetPosition), {0, 0, 0, Bits(3), 0});
+    CallStream(GUEST(CDirectSoundStream_SetMode), {kObject, 0, 0});
+    CallStream(GUEST(CDirectSoundStream_SetConeOrientation), {kObject, 0, 0, Bits(1), 0});
+    Require(Locate(s).att == 1, "a cone must follow the listener position");
+    CallStream(GUEST(CDirectSoundStream_SetMode), {kObject, 1, 0});
+    Require(std::abs(Locate(s).att - 0.05f) < 1e-6f, "a head relative cone must ignore listener translation");
+    CallStream(GUEST(CDirectSoundStream_SetConeOutsideVolume), {kObject, INT32_MAX, 0});
+    Require(Locate(s).att == 0.5f, "an invalid outside level must not amplify the stream");
+    CallStream(GUEST(CDirectSoundStream_SetConeOutsideVolume), {kObject, uint32_t(-2000), 0});
+    CallStream(GUEST(CDirectSoundStream_SetConeAngles), {kObject, 360, 360, 0});
+    Require(Locate(s).att == 0.5f, "an open cone must leave only distance");
+    CallStream(GUEST(IDirectSound_SetPosition), {0, 0, 0, 0, 0});
+}
+
 void I3dl2SourceReference() {
     constexpr uint32_t kDescriptor = 768;
     for (uint32_t i = 0; i < 12; ++i) W32(kDescriptor + i * 4, 0);
@@ -905,5 +952,6 @@ int main() {
     EarHistoryReference();
     DefaultRouteControls();
     DistanceReference();
+    ConeReference();
     std::puts("synthetic PCM and packet reference passed");
 }
