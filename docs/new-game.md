@@ -6,27 +6,27 @@ No file of a game goes into a repository: no disc image, no `default.xbe`, nothi
 
 ## 1. Install the tools
 
-You need [Blood](https://github.com/anomalyco/blood) 0.0.29 on every system, because `workspace.blood` pins that version. On macOS and Linux, install it with its own installer:
+You need [Blood](https://github.com/anomalyco/blood) 0.0.30 on every system, because `workspace.blood` pins that version. On macOS and Linux, install it with its own installer:
 
 ```
-curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.29/tools/install/install.sh -o ~/install-blood.sh
-sh ~/install-blood.sh --version 0.0.29
+curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.30/tools/install/install.sh -o ~/install-blood.sh
+sh ~/install-blood.sh --version 0.0.30
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
 Put the last line into the start file of your shell too. On Windows, run this in PowerShell, and open a new terminal after it:
 
 ```
-Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.29/tools/install/install.ps1 -OutFile $HOME\install-blood.ps1
-powershell -ExecutionPolicy Bypass -File $HOME\install-blood.ps1 -Version 0.0.29
+Invoke-WebRequest https://raw.githubusercontent.com/anomalyco/blood/v0.0.30/tools/install/install.ps1 -OutFile $HOME\install-blood.ps1
+powershell -ExecutionPolicy Bypass -File $HOME\install-blood.ps1 -Version 0.0.30
 ```
 
-`blood --version` must print `blood 0.0.29`. The other tools depend on the system:
+`blood --version` must print `blood 0.0.30`. The other tools depend on the system:
 
 | System | Tools |
 | --- | --- |
 | Windows | Visual Studio 2022 with **Desktop development with C++**, **C++ Clang tools for Windows** and **C++ CMake tools for Windows**, and Git for Windows |
-| macOS on Apple Silicon | Apple's Command Line Tools (`xcode-select --install`), and `brew install cmake ninja vulkan-loader vulkan-headers molten-vk` |
+| macOS on Apple Silicon | Apple's Command Line Tools (`xcode-select --install`) with Apple Clang 17 or newer, and `brew install cmake ninja vulkan-loader vulkan-headers molten-vk` |
 | Linux | `git`, `clang`, `lld`, `cmake` 3.25 or newer, `ninja`, `zstd`, `file`, `binutils`, and the development packages of glslang, SPIRV-Tools, zlib, Vulkan, X11, Wayland and the sound system. [action.yml](../.github/actions/build-game/action.yml) lists the packages for Ubuntu 24.04 |
 
 On Windows, run the commands of this guide in Git Bash, and `build.bat` in a command prompt.
