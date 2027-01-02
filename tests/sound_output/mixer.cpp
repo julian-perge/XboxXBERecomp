@@ -1,7 +1,9 @@
 #include "../../runtime/xdk/dsound.cpp"
+#include "../../runtime/xdk/hrtf.h"
 
 #include <array>
 #include <cstdio>
+#include <string_view>
 
 namespace {
 
@@ -1108,7 +1110,187 @@ void dsp::SetListener(const float* listener) {
 }
 void dsp::Load(const std::vector<uint8_t>&, size_t, const std::vector<uint32_t>&, int) { std::abort(); }
 
-int main() {
+void HrtfTableReference() {
+    using dsound::HrtfTables;
+    std::vector<uint8_t> full(HrtfTables::kFullBytes);
+    std::vector<uint8_t> light(HrtfTables::kLightBytes);
+    auto index = [&](int azimuth, int elevation, uint16_t row) {
+        size_t offset = HrtfTables::kRowsBytes + 2 * (azimuth / 3 * 31 + (elevation + 90) / 6);
+        full[offset] = uint8_t(row);
+        full[offset + 1] = uint8_t(row >> 8);
+    };
+    index(36, 36, 257);
+    index(36, -36, 30);
+    index(108, 36, 31);
+    index(72, 36, 32);
+    index(0, 90, 40);
+    index(0, 0, 20);
+    index(12, 72, 56);
+    index(6, 72, 57);
+    index(3, 0, 2221);
+    const HrtfTables tables(full, light);
+    Require(tables.Pair(35, 35, false, false) == full.data() + 257 * HrtfTables::kRowBytes &&
+            tables.Pair(35, -35, false, false) == full.data() + 30 * HrtfTables::kRowBytes,
+            "HRTF full lookup must use signed elevation and a little-endian row index");
+    Require(tables.Pair(110, 35, false, false) == full.data() + 31 * HrtfTables::kRowBytes &&
+            tables.Pair(110, 35, false, true) == full.data() + 32 * HrtfTables::kRowBytes,
+            "HRTF surround lookup must fold rear azimuth to the front");
+    Require(tables.Pair(141, 89, false, false) == full.data() + 40 * HrtfTables::kRowBytes,
+            "HRTF lookup at a pole must ignore azimuth");
+    Require(tables.Pair(6, 72, false, false) == full.data() + 56 * HrtfTables::kRowBytes,
+            "HRTF high elevation must quantize azimuth in twelve-degree steps");
+    Require(tables.Pair(NAN, 0, false, false) == full.data() + 20 * HrtfTables::kRowBytes &&
+            tables.Pair(-1, 0, false, false) == full.data() + 20 * HrtfTables::kRowBytes,
+            "HRTF invalid angles must use the straight-ahead pair");
+    Require(tables.Pair(-90, 0, false, false) == full.data() + 20 * HrtfTables::kRowBytes,
+            "HRTF negative side must use the straight-ahead pair before indexing");
+    Require(tables.Pair(3, 0, false, false) == nullptr, "HRTF full lookup must reject a truncated ear pair");
+    Require(tables.Pair(121, 80, true, true) == full.data() + HrtfTables::kLightOffset + 40 * HrtfTables::kPairBytes,
+            "HRTF light mode must select the embedded light pair");
+    const HrtfTables light_only({}, light);
+    Require(light_only.Pair(121, 80, false, false) == light.data() + 20 * HrtfTables::kPairBytes,
+            "HRTF full mode must fall back to the light-only table");
+    Require(HrtfTables(std::span(full).first(full.size() - 1)).Pair(0, 0, false, false) == nullptr &&
+            HrtfTables::Find(light).Pair(0, 0, false, false) == nullptr,
+            "HRTF lookup must reject truncated and unrecognized data");
+}
+
+void HrtfEarReference() {
+    using dsound::EarFilter;
+    std::array<uint8_t, dsound::HrtfTables::kRowBytes> row{};
+    std::array<float, EarFilter::kReach> samples{};
+    float* latest = &samples.back();
+    *latest = 0.5f;
+    Require(EarFilter(nullptr).Run(latest) == 0.5f, "HRTF null row must pass the newest sample");
+    row[0] = 0x70;
+    row[1] = 0x90;
+    row[30] = 0x0F;
+    row[31] = 255;
+    EarFilter filter(row.data());
+    latest[-32] = 1;
+    Require(filter.Run(latest) == 0.5f, "HRTF delay must clamp at 32 samples");
+    latest[-32] = 0;
+    latest[-33] = 1;
+    Require(filter.Run(latest) == -0.0078125f, "HRTF tap must decode sign and exponent");
+    latest[-33] = 0;
+    latest[-62] = 1;
+    Require(filter.Run(latest) == 0.00732421875f, "HRTF oldest tap must decode the exponent-zero mantissa");
+
+    row.fill(0x70);
+    row[31] = 0;
+    samples.fill(0);
+    samples[36] = 33554432;
+    samples[37] = 2;
+    samples[40] = -33554432;
+    Require(EarFilter(row.data()).Run(latest) == 1, "HRTF accumulation must preserve x86 four-lane order");
+    for (int k = 0; k < 31; k++) row[k] = uint8_t((37 * k + 11) % 256);
+    row[31] = 5;
+    for (int n = 0; n < int(samples.size()); n++) samples[n] = float((n * 7919) % 2003 - 1001) / 1000.0f;
+    Require(std::bit_cast<uint32_t>(EarFilter(row.data()).Run(latest)) == 0x3D15DD40,
+            "HRTF multiply and add must retain the x86 rounding");
+}
+
+void HrtfMixerReference() {
+    using dsound::HrtfTables;
+    std::vector<uint8_t> full(HrtfTables::kFullBytes);
+    uint8_t* embedded_light = full.data() + HrtfTables::kLightOffset;
+    uint8_t* side_pair = embedded_light + 30 * HrtfTables::kPairBytes;
+    side_pair[0] = 0x70;
+    side_pair[HrtfTables::kRowBytes] = 0x60;
+    uint8_t* front_pair = embedded_light + 60 * HrtfTables::kPairBytes;
+    front_pair[0] = front_pair[HrtfTables::kRowBytes] = 0x70;
+    full[HrtfTables::kRowsBytes + 2 * (30 * 31 + 15)] = 4;
+    full[4 * HrtfTables::kRowBytes] = 0x50;
+    full[5 * HrtfTables::kRowBytes] = 0x70;
+    full[HrtfTables::kRowsBytes + 2 * (20 * 31 + 21)] = 6;
+    full[HrtfTables::kRowsBytes + 2 * (40 * 31 + 21)] = 8;
+    full[HrtfTables::kRowsBytes + 2 * (20 * 31 + 15)] = 10;
+    full[6 * HrtfTables::kRowBytes] = 0x60;
+    full[7 * HrtfTables::kRowBytes] = 0x70;
+    full[8 * HrtfTables::kRowBytes] = 0x40;
+    full[9 * HrtfTables::kRowBytes] = 0x50;
+    full[10 * HrtfTables::kRowBytes] = 0x70;
+    full[11 * HrtfTables::kRowBytes] = 0x60;
+    auto saved_tables = g_hrtf;
+    bool saved_light = g_light_hrtf;
+    g_hrtf = HrtfTables(full);
+    g_light_hrtf = true;
+
+    Voice& moving = RoutedVoice(false, true, 1, 0);
+    moving.p[0] = 1;
+    StartMono(false, 1024);
+    std::array<float, audio::kChannels> frame{};
+    Render(frame.data(), 1);
+    Require(frame[kFrontLeft] == 0.25f && frame[kFrontRight] == 0.125f,
+            "HRTF right-side source must route far and near ears once each");
+    moving.p[0] = -1;
+    std::array<float, 480 * audio::kChannels> ramp{};
+    Render(ramp.data(), 480);
+    for (uint32_t i = 0; i < 480; i++) {
+        float part = float(i) / 480;
+        Require(std::abs(ramp[i * audio::kChannels + kFrontLeft] - (0.25f - 0.125f * part)) < 0.000001f &&
+                std::abs(ramp[i * audio::kChannels + kFrontRight] - (0.125f + 0.125f * part)) < 0.000001f,
+                "HRTF ear fade must follow the full block offset across slices");
+    }
+    Render(frame.data(), 1);
+    Require(frame[kFrontLeft] == 0.125f && frame[kFrontRight] == 0.25f,
+            "HRTF left-side source must swap the near and far rows");
+    moving.mode = 2;
+    Render(ramp.data(), 480);
+    Render(frame.data(), 1);
+    Require(frame[kFrontLeft] == 0.25f && frame[kFrontRight] == 0.25f,
+            "HRTF disabled 3D must use the straight-ahead pair");
+
+    CallStream(GUEST(DirectSoundUseFullHRTF), {});
+    Voice& voice_data = RoutedVoice(false, true, 1, 0);
+    voice_data.p[0] = -1;
+    voice_data.use_data = true;
+    voice_data.voice_data[kDataAzimuth] = Bits(90);
+    StartMono(false, 128);
+    Render(frame.data(), 1);
+    Require(frame[kFrontLeft] == 0.0625f && frame[kFrontRight] == 0.25f,
+            "HRTF full mode must use the title-supplied direction");
+
+    surround = true;
+    Voice& elevated = RoutedVoice(false, true, 1, 0);
+    elevated.use_data = true;
+    elevated.voice_data[kDataAzimuth] = Bits(120);
+    elevated.voice_data[kDataElevation] = Bits(36);
+    StartMono(false, 128);
+    Render(frame.data(), 1);
+    Require(frame[kFrontLeft] == 0.125f && frame[kFrontRight] == 0.25f,
+            "HRTF mixed rear source must use both elevation and surround folding");
+    surround = false;
+
+    g_light_hrtf = true;
+    front_pair[31] = front_pair[HrtfTables::kRowBytes + 31] = 1;
+    Voice& restart = RoutedVoice(false, true, 1, 0);
+    restart.p[2] = 1;
+    StartMono(false, 128, 0);
+    W16(kSample + 63 * 2, 16384);
+    Render(ramp.data(), 64);
+    CallStream(GUEST(IDirectSoundBuffer_SetCurrentPosition), {kObject, 0});
+    Render(frame.data(), 1);
+    Require(frame[kFrontLeft] == 0.25f && frame[kFrontRight] == 0.25f,
+            "HRTF delayed impulse must survive a full history ring");
+    Render(ramp.data(), 63);
+    CallStream(GUEST(IDirectSoundBuffer_Stop), {kObject});
+    CallStream(GUEST(IDirectSoundBuffer_SetCurrentPosition), {kObject, 0});
+    CallStream(GUEST(IDirectSoundBuffer_Play), {kObject, 0, 0, 0});
+    Render(frame.data(), 1);
+    Require(frame[kFrontLeft] == 0 && frame[kFrontRight] == 0, "HRTF restart must clear prior ear samples");
+    g_hrtf = saved_tables;
+    g_light_hrtf = saved_light;
+}
+
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "hrtf") {
+        HrtfTableReference();
+        HrtfEarReference();
+        HrtfMixerReference();
+        return 0;
+    }
+    Require(argc == 1, "unknown mixer case");
     for (uint32_t i = 0; i < 128; ++i) W16(kSample + i * 2, uint16_t((i + 1) * 256));
     BufferReference();
     PacketCapacityReference();
@@ -1122,11 +1304,14 @@ int main() {
     I3dl2SourceReference();
     I3dl2StreamRestartReference();
     DopplerReference();
+    HrtfTableReference();
+    HrtfEarReference();
     DefaultBinsReference();
     DefaultSpeakerReference();
     ChangeToSpeakers();
     EarHistoryReference();
     DefaultRouteControls();
+    HrtfMixerReference();
     DistanceReference();
     ConeReference();
     std::puts("synthetic PCM and packet reference passed");
