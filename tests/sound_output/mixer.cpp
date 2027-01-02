@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cstdio>
+#include <string_view>
 
 namespace {
 
@@ -1282,7 +1283,14 @@ void HrtfMixerReference() {
     g_light_hrtf = saved_light;
 }
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "hrtf") {
+        HrtfTableReference();
+        HrtfEarReference();
+        HrtfMixerReference();
+        return 0;
+    }
+    Require(argc == 1, "unknown mixer case");
     for (uint32_t i = 0; i < 128; ++i) W16(kSample + i * 2, uint16_t((i + 1) * 256));
     BufferReference();
     PacketCapacityReference();
