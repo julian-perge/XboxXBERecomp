@@ -210,24 +210,24 @@ void RenderUnheard(const std::function<void(float*, uint32_t)>& render, uint32_t
     }
 }
 
-enum class PumpExit { NoSubmission, Submitted, RejectedBlock };
+constexpr uint32_t kMinQueued = 3;
+constexpr uint32_t kMaxQueued = 10;
+constexpr uint32_t kSlots = kMaxQueued + 1;
+constexpr uint32_t kSamples = kFrames * kChannels;
 
-PumpExit Pump(auto& voice, auto update_matrix, const std::function<void(float*, uint32_t)>& render) {
-    constexpr uint32_t kMinQueued = 3;
-    constexpr uint32_t kMaxQueued = 10;
-    // one slot more than can be queued, so the one rendered is never one XAudio2 still reads
-    constexpr uint32_t kSlots = kMaxQueued + 1;
-    std::vector<float> bufs(kSlots * kFrames * kChannels);
+bool Pump(auto& voice, auto update_matrix, std::vector<float>& bufs, std::vector<float>& pending,
+          const std::function<void(float*, uint32_t)>& render) {
     uint32_t depth = kMinQueued;
     bool full = false;
     bool stopped = true;
-    for (uint32_t n = 0;;) {
-        if (g_device.lost) return n ? PumpExit::Submitted : PumpExit::NoSubmission;
+    bool progressed = false;
+    for (uint32_t slot = 0;;) {
+        if (g_device.lost) return progressed;
         if (g_mode_changed.exchange(false)) update_matrix();
         bool paused = g_paused;
         if (paused != stopped) {
             HRESULT result = paused ? voice.Stop() : voice.Start();
-            if (FAILED(result)) return n ? PumpExit::Submitted : PumpExit::NoSubmission;
+            if (FAILED(result)) return progressed;
             stopped = paused;
         }
         if (stopped) {
@@ -246,31 +246,39 @@ PumpExit Pump(auto& voice, auto update_matrix, const std::function<void(float*, 
             Sleep(2);
             continue;
         }
-        float* b = &bufs[(n % kSlots) * kFrames * kChannels];
+        float* b = &bufs[slot * kSamples];
         g_queue_ms = st.BuffersQueued * kFrames * 1000 / kRate;
-        render(b, kFrames);
         XAUDIO2_BUFFER xb{};
-        xb.AudioBytes = kFrames * kChannels * sizeof(float);
+        xb.AudioBytes = kSamples * sizeof(float);
+        if (pending.empty()) render(b, kFrames);
+        else std::memcpy(b, pending.data(), xb.AudioBytes);
         xb.pAudioData = reinterpret_cast<const BYTE*>(b);
-        if (FAILED(voice.SubmitSourceBuffer(&xb))) return PumpExit::RejectedBlock;
-        ++n;
+        if (FAILED(voice.SubmitSourceBuffer(&xb))) {
+            if (pending.empty()) pending.assign(b, b + kSamples);
+            return progressed;
+        }
+        pending.clear();
+        progressed = true;
+        slot = (slot + 1) % kSlots;
     }
 }
 
-void RunOutputCycle(auto* voice, auto update_matrix, auto close,
+void RunOutputCycle(auto* voice, auto update_matrix, auto close, std::vector<float>& pending,
                     const std::function<void(float*, uint32_t)>& render) {
-    PumpExit result = PumpExit::NoSubmission;
     if (voice) {
-        result = Pump(*voice, update_matrix, render);
+        std::vector<float> bufs(kSlots * kSamples);
+        bool progressed = Pump(*voice, update_matrix, bufs, pending, render);
         close();
+        g_queue_ms = 0;
+        if (progressed) {
+            LOGR("audio: output stopped, reopening");
+            return;
+        }
+        LOGR("audio: output stopped, retrying after silent playback");
     }
-    g_queue_ms = 0;
-    if (result == PumpExit::Submitted) {
-        LOGR("audio: output stopped, reopening");
-        return;
-    }
-    if (voice) LOGR("audio: output stopped, retrying after silent playback");
-    RenderUnheard(render, result == PumpExit::RejectedBlock ? 1u : 0u);
+    uint32_t rendered = pending.empty() ? 0u : 1u;
+    pending.clear();
+    RenderUnheard(render, rendered);
 }
 
 }  // namespace
@@ -293,8 +301,9 @@ void StartOutput(std::function<void(float*, uint32_t)> render) {
         std::optional<Output> out = Open();
         opened.set_value();
         if (!out) LOGE("audio: XAudio2 unavailable, no sound");
+        std::vector<float> pending;
         for (;;) {
-            RunOutputCycle(out ? out->voice : nullptr, [&] { ApplyMatrix(*out); }, [&] { Close(*out); }, render);
+            RunOutputCycle(out ? out->voice : nullptr, [&] { ApplyMatrix(*out); }, [&] { Close(*out); }, pending, render);
             out = Open();
         }
     }).detach();
