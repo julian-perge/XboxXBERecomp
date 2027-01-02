@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.25)
 project(sound_output LANGUAGES CXX)
 
 option(TEST_SDL_OUTPUT "Test the SDL dummy device and unavailable-device fallback" OFF)
-set(SOUND_MIXER_SYMBOLS "" CACHE PATH "Directory containing image_symbols.h emitted from a full XDK sound layout, with DSound_StreamVtable and DSound_StreamVtable2")
+set(SOUND_MIXER_SYMBOLS "" CACHE PATH "Directory containing image_symbols.h for a full XDK sound layout with distinct nonzero DSound_StreamVtable and DSound_StreamVtable2 addresses")
 if(TEST_SDL_OUTPUT)
     find_package(SDL3 3.4.16 EXACT CONFIG QUIET)
     if(NOT TARGET SDL3::SDL3)

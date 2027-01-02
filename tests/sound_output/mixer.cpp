@@ -12,6 +12,9 @@ constexpr uint32_t kPacket = 544;
 constexpr uint32_t kCompleted = 576;
 constexpr uint32_t kStatus = 580;
 constexpr uint32_t kVoice = 1;
+constexpr uint32_t kObject = 256;
+constexpr uint32_t kFormat = 736;
+constexpr uint32_t kPairs = 800;
 constexpr uint32_t kEventHandle = 9;
 constexpr uint32_t kCallback = 35;
 constexpr uint32_t kCells = 640;
@@ -421,6 +424,229 @@ void LowPassReference() {
     Require(frame[0] == kLeftImpulse[1], "another voice must not share the selected voice's filter history");
 }
 
+void Format(uint16_t channels) {
+    W16(kFormat, 1);
+    W16(kFormat + 2, channels);
+    W32(kFormat + 4, audio::kRate);
+    W16(kFormat + 12, channels * 2);
+    W16(kFormat + 14, 16);
+}
+
+Voice& RoutedVoice(bool stream, bool spatial, uint16_t channels, uint32_t bins) {
+    constexpr uint32_t kDesc = 704;
+    g_voices.clear();
+    Format(channels);
+    std::fill_n(guest + kDesc, 24, 0);
+    W32(kDesc + (stream ? 0 : 4), spatial ? 0x10 : 0);
+    W32(kDesc + (stream ? 8 : 12), kFormat);
+    W32(kDesc + (stream ? 20 : 16), bins);
+    g_started = true;
+    Require((stream ? NewStream(kDesc, kOutput) : NewBuffer(kDesc, kOutput)) == 0 && R32(kOutput) == kObject,
+            "voice creation must return the allocated object");
+    if (stream) {
+        Require(kStreamVtable != 0 && kStreamVtable2 != 0 && kStreamVtable != kStreamVtable2 &&
+                R32(kObject + XDK_CDirectSoundStream_Vtable) == kStreamVtable &&
+                R32(kObject + XDK_CDirectSoundStream_Vtable2) == kStreamVtable2,
+                "stream creation must install both voice tables");
+    }
+    g_started = false;
+    return g_voices.at(kObject);
+}
+
+void ExpectBins(const Voice& v, std::initializer_list<uint32_t> bins) {
+    constexpr uint32_t kProps = 896;
+    WriteVoiceProps(v, kProps);
+    Require(R32(kProps) == bins.size(), "unexpected number of default mix bins");
+    uint32_t p = kProps + 4;
+    for (uint32_t bin : bins) {
+        Require(R32(p) == bin && R32(p + 4) == 0, "unexpected mix bin order or volume");
+        p += 8;
+    }
+}
+
+void DefaultBinsReference() {
+    for (bool stream : {false, true}) {
+        Voice& v = RoutedVoice(stream, true, 1, 0);
+        ExpectBins(v, {6, 8, 7, 9, 10});
+        auto format = stream ? GUEST(CDirectSoundStream_SetFormat) : GUEST(IDirectSoundBuffer_SetFormat);
+        auto route = stream ? GUEST(CDirectSoundStream_SetMixBins) : GUEST(IDirectSoundBuffer_SetMixBins);
+        Format(2);
+        Require(CallStream(format, {kObject, kFormat}) == 0, "stereo format failed");
+        ExpectBins(v, {0, 1});
+        Format(1);
+        Require(CallStream(format, {kObject, kFormat}) == 0, "mono format failed");
+        ExpectBins(v, {6, 8, 7, 9, 10});
+
+        W32(kPairs, 0);
+        Require(CallStream(route, {kObject, kPairs}) == 0, "empty mix bin list failed");
+        ExpectBins(v, {0, 1});
+        W32(kPairs, 1);
+        W32(kPairs + 4, kPairs + 8);
+        W32(kPairs + 8, kCentre);
+        W32(kPairs + 12, 0);
+        Require(CallStream(route, {kObject, kPairs}) == 0, "explicit centre route failed");
+        Format(2);
+        CallStream(format, {kObject, kFormat});
+        Format(1);
+        CallStream(format, {kObject, kFormat});
+        ExpectBins(v, {kCentre});
+        W32(kPairs + 8, kCrosstalkFrontLeft);
+        W32(kPairs + 12, uint32_t(-600));
+        SetBinVolumes(v, kPairs);
+        Require(CallStream(route, {kObject, 0}) == 0, "restoring default bins failed");
+        ExpectBins(v, {6, 8, 7, 9, 10});
+        ExpectBins(RoutedVoice(stream, true, 2, 0), {0, 1});
+        ExpectBins(RoutedVoice(stream, false, 1, 0), {0, 1});
+    }
+}
+
+void StartMono(bool stream, uint32_t frames, uint16_t sample = 16384) {
+    for (uint32_t i = 0; i < frames; ++i) W16(kSample + i * 2, sample);
+    if (stream) {
+        Require(SubmitPacket(kObject, 0, frames, 0) == 0, "mono packet failed");
+    } else {
+        CallStream(GUEST(IDirectSoundBuffer_SetBufferData), {kObject, kSample, frames * 2});
+        CallStream(GUEST(IDirectSoundBuffer_Play), {kObject, 0, 0, 0});
+    }
+}
+
+void DefaultSpeakerReference() {
+    for (bool stream : {false, true}) {
+        Voice& v = RoutedVoice(stream, true, 1, 0);
+        v.p[2] = 1;
+        StartMono(stream, 1024);
+        float out[480 * audio::kChannels];
+        Render(out, 1);
+        for (uint32_t mode : {2u, 0u}) {
+            if (stream) v.mode = mode;
+            else CallStream(GUEST(IDirectSoundBuffer_SetMode), {kObject, mode, 0});
+            Render(out, 480);
+            for (uint32_t i = 0; i < 480; ++i) {
+                const float* frame = out + i * audio::kChannels;
+                Require(frame[kFrontLeft] == 0.5f && frame[kFrontRight] == 0.5f,
+                        "switching 3D must keep the front pair playing");
+                Require(frame[kBackLeft] == 0 && frame[kBackRight] == 0,
+                        "switching 3D must not duplicate the front pair");
+            }
+        }
+        W16(kSample + 2, 8192);
+        Format(2);
+        if (stream) {
+            CallStream(GUEST(CDirectSoundStream_SetFormat), {kObject, kFormat});
+            Require(SubmitPacket(kObject, 0, 4, 0) == 0, "stereo packet failed");
+        } else {
+            CallStream(GUEST(IDirectSoundBuffer_SetFormat), {kObject, kFormat});
+            CallStream(GUEST(IDirectSoundBuffer_SetCurrentPosition), {kObject, 0});
+        }
+        Render(out, 2);
+        Require(out[kFrontLeft] == 0.5f && out[kFrontRight] == 0.25f,
+                "a stereo format must play both channels from its first frame");
+        if (stream) DoWork();
+    }
+}
+
+void ChangeToSpeakers() {
+    W32(kPairs, 2);
+    W32(kPairs + 4, kPairs + 8);
+    W32(kPairs + 8, kFrontLeft);
+    W32(kPairs + 12, uint32_t(-600));
+    W32(kPairs + 16, kFrontRight);
+    W32(kPairs + 20, uint32_t(-900));
+    for (bool stream : {false, true}) {
+        Voice& v = RoutedVoice(stream, true, 1, 0);
+        v.mode = 2;
+        StartMono(stream, 481);
+        float out[480 * audio::kChannels];
+        Render(out, 1);
+        Require(out[kFrontLeft] == 0.5f && out[kFrontRight] == 0.5f, "mono voice must start at full level");
+        auto route = stream ? GUEST(CDirectSoundStream_SetMixBins) : GUEST(IDirectSoundBuffer_SetMixBins);
+        Require(CallStream(route, {kObject, kPairs}) == 0, "explicit speaker route failed");
+        Render(out, 480);
+        for (uint32_t i = 0; i < 480; ++i) {
+            const float* frame = out + i * audio::kChannels;
+            float t = float(i + 1) / 480;
+            Require(std::abs(frame[kFrontLeft] - std::lerp(0.5f, 0.25059362f, t)) < 0.00001f &&
+                    std::abs(frame[kFrontRight] - std::lerp(0.5f, 0.1774067f, t)) < 0.00001f,
+                    "switching to explicit speakers must preserve the whole ramp");
+        }
+        if (stream) DoWork();
+    }
+}
+
+void EarHistoryReference() {
+    for (bool stream : {false, true}) {
+        RoutedVoice(stream, true, 1, 0).p[0] = 1;
+        StartMono(stream, 64, 0);
+        std::array<float, 64 * audio::kChannels> fresh;
+        Render(fresh.data(), 64);
+        if (stream) DoWork();
+        for (bool reformat : {false, true}) {
+            Voice& v = RoutedVoice(stream, true, 1, 0);
+            v.p[0] = 1;
+            StartMono(stream, 128);
+            std::array<float, 64 * audio::kChannels> out;
+            Render(out.data(), 64);
+            Require(out[kFrontLeft] == 0 && out[kFrontRight] == 0.5f &&
+                    out[63 * audio::kChannels + kFrontLeft] == 0.5f, "the far ear must contain delayed sound");
+            FilterDescriptor(0);
+            auto filter = stream ? GUEST(CDirectSoundStream_SetFilter) : GUEST(IDirectSoundBuffer_SetFilter);
+            CallStream(filter, {kObject, kFilter});
+            Render(out.data(), 1);
+            Require(out[kFrontLeft] == 0.5f, "a low pass change must preserve the playing delay");
+            if (reformat) {
+                auto format = stream ? GUEST(CDirectSoundStream_SetFormat) : GUEST(IDirectSoundBuffer_SetFormat);
+                Format(2);
+                CallStream(format, {kObject, kFormat});
+                Format(1);
+                CallStream(format, {kObject, kFormat});
+            } else if (stream) {
+                CallStream(GUEST(CDirectSoundStream_Flush), {kObject});
+            } else {
+                CallStream(GUEST(IDirectSoundBuffer_Stop), {kObject});
+            }
+            if (stream || !reformat) {
+                StartMono(stream, 64, 0);
+            } else {
+                std::fill_n(guest + kSample, 256, 0);
+                CallStream(GUEST(IDirectSoundBuffer_SetCurrentPosition), {kObject, 0});
+            }
+            Render(out.data(), 64);
+            Require(out == fresh, "a new sound must not replay the previous ear delay");
+            if (stream) DoWork();
+        }
+    }
+}
+
+void DefaultRouteControls() {
+    W32(kPairs, 5);
+    W32(kPairs + 4, kPairs + 8);
+    uint32_t p = kPairs + 8;
+    for (uint32_t bin : {6, 8, 7, 9, 10}) {
+        W32(p, bin);
+        W32(p + 4, 0);
+        p += 8;
+    }
+    for (bool stream : {false, true}) {
+        Voice& v = RoutedVoice(stream, true, 1, kPairs);
+        v.mode = 2;
+        Gains explicit_levels = Levels(v, Locate(v));
+        Require(explicit_levels.bin[kLeftEar][kFrontLeft] == 1 && explicit_levels.bin[kRightEar][kBackRight] == 1 &&
+                explicit_levels.bin[kRightEar][kFrontRight] == 1 && explicit_levels.bin[kLeftEar][kBackLeft] == 1,
+                "explicit crosstalk bins must keep their disabled route");
+        SetBins(v, 0);
+        effects_image_present = true;
+        Gains image = Levels(v, Locate(v));
+        Require(image.bin[kLeftEar][kCrosstalkFrontLeft] > 0 && image.bin[kRightEar][kCrosstalkBackRight] > 0 &&
+                image.bin[0][kI3dl2] > 0, "the image must receive both ear pairs and the room send");
+        effects_image_present = false;
+        v.use_data = true;
+        v.voice_data[kDataDirect] = uint32_t(-2000);
+        Gains supplied = Levels(v, Locate(v));
+        Require(std::abs(supplied.bin[kLeftEar][kFrontLeft] - 0.1f) < 0.000001f,
+                "title levels take precedence over the default route");
+    }
+}
+
 void I3dl2SourceReference() {
     constexpr uint32_t kDescriptor = 768;
     for (uint32_t i = 0; i < 12; ++i) W32(kDescriptor + i * 4, 0);
@@ -596,7 +822,10 @@ uint32_t kernel::CallGuest(X86Context&, uint32_t address, const uint32_t* args, 
 std::string kernel::ReadCString(uint32_t, size_t) { std::abort(); }
 bool kernel::ReadGameFile(const std::string&, std::vector<uint8_t>&) { std::abort(); }
 X86Func* dispatch::Find(uint32_t) { std::abort(); }
-uint32_t mem::AllocSystem(uint32_t, uint32_t) { std::abort(); }
+uint32_t mem::AllocSystem(uint32_t size, uint32_t) {
+    Require(g_started && g_voices.empty() && (size == 0x40 || size == 0x80), "unexpected voice allocation");
+    return kObject;
+}
 void mem::FreeSystem(uint32_t object) {
     Require(object == kVoice, "unexpected released voice");
     ++released;
@@ -630,5 +859,10 @@ int main() {
     LowPassReference();
     I3dl2SourceReference();
     I3dl2StreamRestartReference();
+    DefaultBinsReference();
+    DefaultSpeakerReference();
+    ChangeToSpeakers();
+    EarHistoryReference();
+    DefaultRouteControls();
     std::puts("synthetic PCM and packet reference passed");
 }

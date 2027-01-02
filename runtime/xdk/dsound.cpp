@@ -237,6 +237,7 @@ struct Voice {
     // DS3DVOICEDATA from the title's own 3D pass (XACT), used instead of the voice's 3D parameters when on
     bool use_data = false;
     uint32_t voice_data[14] = {};
+    bool implicit_bins = false;
     uint8_t nbins = 0, bin[8] = {};
     int32_t bin_mb[32] = {};  // by mix bin
     int32_t direct_mb = 0;
@@ -552,7 +553,12 @@ Place Locate(const Voice& v) {
     static const float kUp[3] = {0, 1, 0};
     if (v.use_data) return DataPlace(v);
     Place at;
-    if (!v.is3d || v.mode == 2) return at;
+    if (!v.is3d) return at;
+    if (v.mode == 2) {
+        at.on = v.channels == 1;
+        if (!v.implicit_bins || dsp::Loaded()) at.back = 1;
+        return at;
+    }
     at.on = true;
     bool relative = v.mode == 1;  // the position is already in listener space
     float d[3] = {v.p[0], v.p[1], v.p[2]};
@@ -665,8 +671,18 @@ void Deactivate(Voice& v) {
     if (v.active) v.active = v.paused = v.ending = false;
 }
 
-void ClearFilters(Voice& v) {
+void ClearEars(Voice& v) {
+    std::fill_n(v.ear, kEarLength, 0.0f);
+    v.ear_pos = 0;
+}
+
+void ClearLowPass(Voice& v) {
     for (auto& filter : v.filter) filter.Clear();
+}
+
+void ClearFilters(Voice& v) {
+    ClearEars(v);
+    ClearLowPass(v);
     v.direct_filter = v.room_filter = {};
 }
 
@@ -859,10 +875,18 @@ void ReadFormat(Voice& v, uint32_t wfx) {
     if (v.tag != 1 && v.tag != 0x69) LOG_FIRST(8, "dsound: format tag %X not supported", v.tag);
 }
 
-// DSMIXBINS: the voice's bins and their volumes
 void SetBins(Voice& v, uint32_t mixbins) {
-    v.nbins = 0;  // none listed: front left and right
-    if (!mixbins) return;
+    v.implicit_bins = !mixbins;
+    v.nbins = 0;
+    if (!mixbins) {
+        if (!v.is3d || v.channels != 1) return;
+        static constexpr uint8_t k3dBins[] = {6, 8, 7, 9, 10};
+        for (uint8_t bin : k3dBins) {
+            v.bin[v.nbins++] = bin;
+            v.bin_mb[bin] = 0;
+        }
+        return;
+    }
     uint32_t n = std::min<uint32_t>(R32(mixbins), 8), pairs = R32(mixbins + 4);
     for (uint32_t i = 0; i < n; i++) {
         v.bin[i] = R32(pairs + i * 8) & 31;
@@ -870,6 +894,19 @@ void SetBins(Voice& v, uint32_t mixbins) {
     }
     v.nbins = uint8_t(n);
 }
+
+void ChangeFormat(Voice& v, uint32_t wfx) {
+    bool mono = v.channels == 1;
+    ReadFormat(v, wfx);
+    if (v.implicit_bins && v.is3d && mono != (v.channels == 1)) {
+        ClearEars(v);
+        SetBins(v, 0);
+        v.has_gain = false;
+    }
+    v.freq = 0;
+    ForgetBlocks(v);
+}
+
 // volumes only, the bins stay
 void SetBinVolumes(Voice& v, uint32_t mixbins) {
     if (!mixbins) return;
@@ -928,8 +965,8 @@ uint32_t NewBuffer(uint32_t desc, uint32_t out) {
     v.obj = obj;
     uint32_t flags = R32(desc + 4), bytes = R32(desc + 8);  // DSBUFFERDESC: size, flags, bytes, format, mix bins
     ReadFormat(v, R32(desc + 12));
+    v.is3d = flags & 0x10;
     SetBins(v, R32(desc + 16));
-    v.is3d = flags & 0x10;  // DSBCAPS_CTRL3D
     v.headroom = DefaultHeadroom(flags);
     if (bytes) {
         v.data = v.owned = mem::AllocContiguous(bytes, 0, 0xFFFFFFFF, 4);
@@ -1287,7 +1324,7 @@ static uint32_t SetLowPass(Voice& v, uint32_t desc) {
         uint32_t channel = desc + 8 + (c & 1) * 8;
         v.filter[c].Set(R32(channel), R32(channel + 4));
     }
-    if (!v.filtered) ClearFilters(v);
+    if (!v.filtered) ClearLowPass(v);
     return 0;
 }
 
@@ -1466,9 +1503,7 @@ BUFFER(SetPitch, 2) {
 }
 BUFFER(SetLFO, 2) { return 0; }  // modulation is not played, as with SetEG
 BUFFER(SetFormat, 2) {
-    ReadFormat(v, a[1]);
-    v.freq = 0;
-    ForgetBlocks(v);
+    ChangeFormat(v, a[1]);
     return 0;
 }
 
@@ -1491,8 +1526,8 @@ static uint32_t NewStream(uint32_t desc, uint32_t out) {
     ReadFormat(v, R32(desc + 8));
     v.callback = R32(desc + 12);
     v.context = R32(desc + 16);
+    v.is3d = flags & 0x10;
     SetBins(v, R32(desc + 20));
-    v.is3d = flags & 0x10;  // DSBCAPS_CTRL3D
     v.headroom = DefaultHeadroom(flags);
     W32(out, obj);
     return 0;
@@ -1537,9 +1572,7 @@ static void FlushStream(Voice& v) {
 STREAM(AddRef, 1) { return uint32_t(++v.refs); }
 STREAM(SetFormat, 2) {
     FlushStream(v);
-    ReadFormat(v, a[1]);
-    v.freq = 0;  // the XDK sets the pitch back to the new format's own rate
-    ForgetBlocks(v);
+    ChangeFormat(v, a[1]);
     return 0;
 }
 STREAM(Release, 1) {
