@@ -10,6 +10,7 @@ uint8_t* g_base = memory;
 }  // namespace kernel
 namespace mem {
 uint32_t VirtualFromPhysical(uint32_t pa) { return pa; }
+bool IsCommitted(uint32_t va) { return va < sizeof(kernel::memory); }
 }  // namespace mem
 namespace logx {
 void Write(Level lv, const char* fmt, ...) {
