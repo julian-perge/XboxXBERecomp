@@ -1229,6 +1229,157 @@ void HrtfMixerReference() {
     g_light_hrtf = saved_light;
 }
 
+constexpr uint32_t kEnvelope = 800;
+
+void SetBufferEnvelope(uint32_t mode, uint32_t release = 1, uint32_t type = 1) {
+    const std::array<uint32_t, 8> config{type, mode, 1, 1, 1, 1, release, 128};
+    for (uint32_t i = 0; i < config.size(); i++) W32(kEnvelope + 4 * i, config[i]);
+    CallStream(GUEST(IDirectSoundBuffer_SetEG), {kObject, kEnvelope});
+}
+
+void BufferEnvelopeReference() {
+    RoutedVoice(false, false, 1, 0).headroom = 1;
+    SetBufferEnvelope(1);
+    StartMono(false, 1200);
+    std::array<float, 1057 * audio::kChannels> samples{};
+    Render(samples.data(), 1057);
+    Require(samples[0] == 0 && samples[576 * audio::kChannels] == 0.03125f && samples[1056 * audio::kChannels] == 0.5f,
+            "buffer volume envelope must follow the measured delay and attack");
+
+    Voice& stereo = RoutedVoice(false, false, 2, 0);
+    stereo.headroom = 1;
+    SetBufferEnvelope(1);
+    for (uint32_t i = 0; i < 600; i++) {
+        W16(kSample + i * 4, 16384);
+        W16(kSample + i * 4 + 2, 8192);
+    }
+    CallStream(GUEST(IDirectSoundBuffer_SetBufferData), {kObject, kSample, 600 * 4});
+    CallStream(GUEST(IDirectSoundBuffer_Play), {kObject, 0, 0, 0});
+    CallStream(GUEST(IDirectSoundBuffer_SetFrequency), {kObject, 24000});
+    std::array<float, 1057 * audio::kChannels> split{};
+    Render(split.data(), 7);
+    Render(split.data() + 7 * audio::kChannels, 513);
+    Render(split.data() + 520 * audio::kChannels, 537);
+    for (uint32_t i = 0; i < 1057; i++) {
+        Require(split[i * audio::kChannels] == samples[i * audio::kChannels] &&
+                split[i * audio::kChannels + 1] == 0.5f * samples[i * audio::kChannels],
+                "buffer envelope must scale every lane per output frame across render slices");
+    }
+    Require(stereo.pos == 528.5, "buffer envelope must not change source-frame advancement");
+
+    for (auto play : {GUEST(IDirectSoundBuffer_Play), GUEST(IDirectSoundBuffer_PlayEx)}) {
+        Voice& v = RoutedVoice(false, false, 1, 0);
+        v.headroom = 1;
+        SetBufferEnvelope(1);
+        StartMono(false, 64);
+        Render(samples.data(), 65);
+        Require(!v.playing && v.pos == 0, "natural end must reset the buffer cursor during an envelope");
+        CallStream(play, {kObject, 0, 0, 5});
+        Render(samples.data(), 32);
+        Require(v.sync && v.pos == 0 && samples[0] == 0, "held buffer start must not advance its envelope or cursor");
+        CallStream(GUEST(IDirectSound_SynchPlayback), {0});
+        Render(samples.data(), 577);
+        Require(samples[576 * audio::kChannels] == 0.03125f,
+                play == GUEST(IDirectSoundBuffer_Play) ? "regular Play must start a new volume envelope"
+                                                      : "PlayEx must start a new volume envelope");
+    }
+
+    RoutedVoice(false, false, 1, 0).headroom = 1;
+    SetBufferEnvelope(1, 1, 0);
+    StartMono(false, 64);
+    Render(samples.data(), 1);
+    Require(samples[0] == 0.5f, "pitch and filter descriptor must not change buffer volume");
+
+    RoutedVoice(true, false, 1, 0).headroom = 1;
+    W32(kEnvelope, 1);
+    CallStream(GUEST(IDirectSoundStream_SetEG), {kObject, kEnvelope});
+    StartMono(true, 1);
+    Render(samples.data(), 1);
+    DoWork();
+    Require(samples[0] == 0.5f, "buffer envelopes must not change stream output");
+    PacketCells(0, 2, 0, "buffer envelopes must not change stream completion");
+}
+
+void BufferReleaseReference() {
+    auto sample_at = [](const auto& samples, uint32_t frame) { return samples[frame * audio::kChannels]; };
+    std::array<float, 481 * audio::kChannels> out{};
+    Voice& full = RoutedVoice(false, false, 1, 0);
+    full.headroom = 1;
+    SetBufferEnvelope(0);
+    StartMono(false, 1024);
+    CallStream(GUEST(IDirectSoundBuffer_Play), {kObject, 0, 0, 1});
+    Render(out.data(), 32);
+    CallStream(GUEST(IDirectSoundBuffer_StopEx), {kObject, 0, 0, 1});
+    Require(full.playing && full.looping, "StopEx release must keep the active buffer and loop");
+    Render(out.data(), 64);
+    CallStream(GUEST(IDirectSoundBuffer_Pause), {kObject, 1});
+    std::array<float, 37 * audio::kChannels> paused{};
+    Render(paused.data(), 37);
+    Require(full.pos == 96 && std::all_of(paused.begin(), paused.end(), [](float x) { return x == 0; }),
+            "paused release must preserve the buffer cursor and envelope clock");
+    CallStream(GUEST(IDirectSoundBuffer_Pause), {kObject, 0});
+    CallStream(GUEST(IDirectSoundBuffer_Play), {kObject, 0, 0, 1});
+    Render(out.data() + 64 * audio::kChannels, 32);
+    Require(std::abs(sample_at(out, 64) - 0.303265333f) < 1e-6f,
+            "regular Play on a fading buffer must not restart its envelope");
+    CallStream(GUEST(IDirectSoundBuffer_PlayEx), {kObject, 0, 0, 1});
+    Render(out.data() + 96 * audio::kChannels, 384);
+    Require(std::abs(sample_at(out, 96) - 0.183939725f) < 1e-6f,
+            "PlayEx on a fading buffer must not restart its envelope");
+    Require(sample_at(out, 32) == 0.5f && std::abs(sample_at(out, 384) - 0.00252673007f) < 1e-6f &&
+            full.playing && full.pos == 512, "buffer release must follow the measured curve through sample 479");
+    Render(out.data() + 480 * audio::kChannels, 1);
+    Require(sample_at(out, 480) == 0 && !full.playing && full.pos == 0, "buffer release must end at sample 480");
+
+    Voice& attack = RoutedVoice(false, false, 1, 0);
+    attack.headroom = 1;
+    SetBufferEnvelope(1);
+    StartMono(false, 1200);
+    std::array<float, 577 * audio::kChannels> before{};
+    Render(before.data(), 577);
+    CallStream(GUEST(IDirectSoundBuffer_StopEx), {kObject, 0, 0, 1});
+    Render(out.data(), 97);
+    Require(sample_at(out, 0) == 0.0322265625f && sample_at(out, 31) == 0.0625f &&
+            std::abs(sample_at(out, 96) - 0.0374420509f) < 1e-6f,
+            "release during attack must keep the measured level and frame phase");
+
+    Voice& repeated = RoutedVoice(false, false, 1, 0);
+    repeated.headroom = 1;
+    SetBufferEnvelope(0);
+    StartMono(false, 1024);
+    Render(out.data(), 32);
+    CallStream(GUEST(IDirectSoundBuffer_StopEx), {kObject, 0, 0, 1});
+    Render(out.data(), 128);
+    CallStream(GUEST(IDirectSoundBuffer_StopEx), {kObject, 0, 0, 1});
+    Render(out.data(), 481);
+    Require(std::abs(sample_at(out, 0) - 0.1115650835f) < 1e-6f && sample_at(out, 480) == 0 &&
+            !repeated.playing && repeated.pos == 0, "repeated release must restart from the fading level");
+
+    Voice& loop = RoutedVoice(false, false, 1, 0);
+    loop.headroom = 1;
+    SetBufferEnvelope(0);
+    StartMono(false, 128);
+    CallStream(GUEST(IDirectSoundBuffer_SetLoopRegion), {kObject, 0, 64});
+    CallStream(GUEST(IDirectSoundBuffer_Play), {kObject, 0, 0, 1});
+    Render(out.data(), 16);
+    CallStream(GUEST(IDirectSoundBuffer_StopEx), {kObject, 0, 0, 3});
+    Require(loop.playing && !loop.looping, "StopEx release-and-leave must leave the loop without stopping immediately");
+    Render(out.data(), 113);
+    Require(!loop.playing && loop.pos == 0, "leaving a loop may reach its natural end before the release");
+
+    for (uint32_t scenario = 0; scenario < 4; scenario++) {
+        Voice& immediate = RoutedVoice(false, false, 1, 0);
+        immediate.headroom = 1;
+        if (scenario != 0) SetBufferEnvelope(0, scenario == 1 ? 0 : 1);
+        StartMono(false, 64);
+        CallStream(GUEST(IDirectSoundBuffer_SetFrequency), {kObject, 24000});
+        Render(out.data(), 3);
+        if (scenario == 3) CallStream(GUEST(IDirectSoundBuffer_Stop), {kObject});
+        else CallStream(GUEST(IDirectSoundBuffer_StopEx), {kObject, 0, 0, scenario == 2 ? 0u : 1u});
+        Require(!immediate.playing && immediate.pos == 1, "immediate buffer stops must preserve the whole-sample cursor");
+    }
+}
+
 int main() {
     for (uint32_t i = 0; i < 128; ++i) W16(kSample + i * 2, uint16_t((i + 1) * 256));
     BufferReference();
@@ -1252,5 +1403,7 @@ int main() {
     HrtfMixerReference();
     DistanceReference();
     ConeReference();
+    BufferEnvelopeReference();
+    BufferReleaseReference();
     std::puts("synthetic PCM and packet reference passed");
 }

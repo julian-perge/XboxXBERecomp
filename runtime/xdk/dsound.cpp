@@ -15,6 +15,7 @@
 #include "xbe/xbe.h"
 #include "xdk/dsound.h"
 #include "xdk/hrtf.h"
+#include "xdk/voice_envelope.h"
 #include "xdk/voice_filter.h"
 #include "xdk/hle.h"
 #include "xdk/dsp_image.h"
@@ -278,6 +279,7 @@ struct Voice {
     int32_t cone_mb = 0;
     Gains gain = {};  // the last block's gains, the next block ramps from them
     bool has_gain = false;
+    dsound::Envelope envelope;
     // a mono 3D voice's interaural delay in samples and its recent samples
     float itd = 0;
     std::array<const uint8_t*, 2> ear_rows{};
@@ -792,6 +794,11 @@ std::optional<Cursor> StreamFrame(Voice& v) {
     return at;
 }
 
+void EndBuffer(Voice& v) {
+    v.playing = false;
+    v.pos = 0;
+}
+
 // the buffer's frame at its position, looping or stopping at the end of its region; none once stopped
 std::optional<Cursor> BufferFrame(Voice& v) {
     uint32_t f = uint32_t(v.pos);
@@ -799,8 +806,7 @@ std::optional<Cursor> BufferFrame(Voice& v) {
     uint32_t end = FramesOf(v, v.looping ? v.loop_start + v.loop_len : v.play_len);
     if (f >= end) {
         if (!v.looping || end <= start) {
-            v.playing = false;
-            v.pos = 0;
+            EndBuffer(v);
             return std::nullopt;
         }
         v.pos = start + std::fmod(v.pos - start, double(end - start));
@@ -871,6 +877,14 @@ void MixVoice(Voice& v, float* bins, uint32_t frames, uint32_t offset, uint32_t 
     for (uint32_t i = 0; i < frames; i++) {
         std::optional<Cursor> cursor = v.stream ? StreamFrame(v) : BufferFrame(v);
         if (!cursor) break;
+        float level = 1;
+        if (!v.stream) {
+            level = v.envelope.Next();
+            if (v.envelope.Ended()) {
+                EndBuffer(v);
+                break;
+            }
+        }
         float t = float(v.pos - cursor->f);
         float row[kRows] = {};
         for (uint32_t c = 0; c < channels; c++) {
@@ -895,7 +909,7 @@ void MixVoice(Voice& v, float* bins, uint32_t frames, uint32_t offset, uint32_t 
         float* frame = bins + size_t(i) * kBins;
         for (Lane& lane : lanes) {
             lane.gain += lane.step;
-            frame[lane.bin] += row[lane.row] * lane.gain;
+            frame[lane.bin] += row[lane.row] * lane.gain * level;
         }
         v.pos += rate;
     }
@@ -1463,7 +1477,10 @@ static uint32_t SetLowPass(Voice& v, uint32_t desc) {
 BUFFER(Play, 4) {
     if (!v.playing) ClearFilters(v);
     v.has_gain = false;  // a new sound does not ramp from the last one's levels
-    if (!v.playing) v.paused = false;
+    if (!v.playing) {
+        v.paused = false;
+        v.envelope.Start();
+    }
     v.playing = true;
     v.looping = a[3] & 1;
     if (a[3] & 2) v.pos = 0;
@@ -1476,7 +1493,10 @@ BUFFER(Play, 4) {
 BUFFER(PlayEx, 4) {
     if (!v.playing) ClearFilters(v);
     v.has_gain = false;  // a new sound does not ramp from the last one's levels
-    if (!v.playing) v.paused = false;
+    if (!v.playing) {
+        v.paused = false;
+        v.envelope.Start();
+    }
     v.playing = true;
     v.looping = a[3] & 1;
     if (a[3] & 2) v.pos = 0;
@@ -1491,9 +1511,13 @@ BUFFER(Stop, 1) {
     StopBuffer(v);
     return 0;
 }
-// (this, time low, time high, flags): stops now, the release envelope is not reproduced
 BUFFER(StopEx, 4) {
-    StopBuffer(v);
+    if (v.playing && (a[3] & 1) && v.envelope.CanRelease()) {
+        if (a[3] & 2) v.looping = false;
+        v.envelope.Release();
+    } else {
+        StopBuffer(v);
+    }
     return 0;
 }
 // (this, flags): 0 resumes, 1 pauses, 2 holds until IDirectSound_SynchPlayback
@@ -1503,8 +1527,13 @@ BUFFER(Pause, 2) {
     v.sync = a[1] == 2;
     return 0;
 }
-// envelopes are not played
-BUFFER(SetEG, 2) { return 0; }
+BUFFER(SetEG, 2) {
+    if (R32(a[1]) != 1) return 0;
+    std::array<uint32_t, 8> desc{};
+    for (uint32_t i = 1; i < desc.size(); i++) desc[i] = R32(a[1] + 4 * i);
+    v.envelope.Set(desc);
+    return 0;
+}
 // (this, start, length) in bytes, 0 length plays to the end. The loop becomes the whole region.
 BUFFER(SetPlayRegion, 3) {
     if (a[1] > v.bytes || a[2] > v.bytes - a[1]) return 0x88780032u;  // DSERR_INVALIDCALL
@@ -1648,7 +1677,7 @@ BUFFER(SetPitch, 2) {
     v.freq = PitchToFrequency(a[1]);
     return 0;
 }
-BUFFER(SetLFO, 2) { return 0; }  // modulation is not played, as with SetEG
+BUFFER(SetLFO, 2) { return 0; }
 BUFFER(SetFormat, 2) {
     ChangeFormat(v, a[1]);
     return 0;
