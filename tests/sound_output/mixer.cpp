@@ -22,6 +22,7 @@ uint32_t events = 0;
 std::vector<std::pair<uint32_t, uint32_t>> callbacks;
 bool reenter = false;
 bool reuse_flushed_cells = false;
+bool effects_image_present = false;
 uint32_t released = 0;
 
 void Require(bool condition, const char* why) {
@@ -420,6 +421,96 @@ void LowPassReference() {
     Require(frame[0] == kLeftImpulse[1], "another voice must not share the selected voice's filter history");
 }
 
+void I3dl2SourceReference() {
+    constexpr uint32_t kDescriptor = 768;
+    for (uint32_t i = 0; i < 12; ++i) W32(kDescriptor + i * 4, 0);
+    W32(kDescriptor + 4, uint32_t(-600));
+    W32(kDescriptor + 8, uint32_t(-1500));
+    W16(kSample, 16384);
+    W16(kSample + 2, 0);
+    Voice& v = NewVoice(false);
+    v.is3d = true;
+    v.p[2] = 1;
+    v.nbins = 2;
+    v.bin[0] = kCrosstalkFrontLeft;
+    v.bin[1] = kI3dl2;
+    effects_image_present = true;
+    g_bin_headroom[kCrosstalkFrontLeft] = 0;
+    g_bin_headroom[kI3dl2] = 0;
+    CallVoice<hle_args_IDirectSoundBuffer_SetI3DL2Source>(buf_SetI3DL2Source, v, {kVoice, kDescriptor, 0});
+    CallVoice<hle_args_IDirectSoundBuffer_Play>(buf_Play, v, {kVoice, 0, 0, 0});
+    std::array<float, 2 * kBins> bins{};
+    MixVoice(v, bins.data(), 1, 0, 2);
+    MixVoice(v, bins.data() + kBins, 1, 1, 2);
+    Require(std::abs(bins[kCrosstalkFrontLeft] - 0.154716492f) < 0.000001f &&
+            std::abs(bins[kBins + kCrosstalkFrontLeft] - 0.106842108f) < 0.000001f,
+            "I3DL2 direct impulse must filter the crosstalk bins across slices");
+    Require(std::abs(bins[kI3dl2] - 0.0548171997f * 0.177827941f) < 0.000001f &&
+            std::abs(bins[kBins + kI3dl2] - 0.0488073491f * 0.177827941f) < 0.000001f,
+            "I3DL2 room impulse must use its own filter and send level");
+
+    for (uint32_t i = 0; i < 12; ++i) W32(kDescriptor + i * 4, 0);
+    W32(kDescriptor + 44, std::bit_cast<uint32_t>(10000.0f));
+    CallStream(GUEST(IDirectSound_SetI3DL2Listener), {0, kDescriptor, 0});
+    CallVoice<hle_args_IDirectSoundBuffer_Stop>(buf_Stop, v, {kVoice});
+    CallVoice<hle_args_IDirectSoundBuffer_SetCurrentPosition>(buf_SetCurrentPosition, v, {kVoice, 0});
+    CallVoice<hle_args_IDirectSoundBuffer_Play>(buf_Play, v, {kVoice, 0, 0, 0});
+    bins.fill(0);
+    MixVoice(v, bins.data(), 1, 0, 1);
+    Require(std::abs(bins[kCrosstalkFrontLeft] - 0.249542236f) < 0.000001f &&
+            std::abs(bins[kI3dl2] - 0.0985717773f * 0.177827941f) < 0.000001f,
+            "I3DL2 replay must start both filters fresh at the new listener frequency");
+
+    v.use_data = true;
+    v.voice_data[kDataDirect] = uint32_t(-600);
+    v.voice_data[kDataRoom] = uint32_t(-1500);
+    v.voice_data[kDataDirectFilter] = 58351;
+    v.voice_data[kDataRoomFilter] = 45257;
+    CallVoice<hle_args_IDirectSoundBuffer_Stop>(buf_Stop, v, {kVoice});
+    CallVoice<hle_args_IDirectSoundBuffer_SetCurrentPosition>(buf_SetCurrentPosition, v, {kVoice, 0});
+    CallVoice<hle_args_IDirectSoundBuffer_Play>(buf_Play, v, {kVoice, 0, 0, 0});
+    bins.fill(0);
+    MixVoice(v, bins.data(), 1, 0, 1);
+    Require(std::abs(bins[kCrosstalkFrontLeft] - 0.0548171997f * 0.501187234f) < 0.000001f &&
+            std::abs(bins[kI3dl2] - 0.154716492f * 0.177827941f) < 0.000001f,
+            "title-supplied voice data must drive I3DL2 levels and coefficients");
+
+    v.use_data = false;
+    W32(kDescriptor + 2 * 4, std::bit_cast<uint32_t>(1.0f));
+    CallStream(GUEST(IDirectSound_SetI3DL2Listener), {0, kDescriptor, 0});
+    for (uint32_t i = 0; i < 12; ++i) W32(kDescriptor + i * 4, 0);
+    W32(kDescriptor + 4, uint32_t(-600));
+    W32(kDescriptor + 8, uint32_t(-1500));
+    W32(kDescriptor + 16, std::bit_cast<uint32_t>(1.0f));
+    W32(kDescriptor + 20, uint32_t(-600));
+    W32(kDescriptor + 24, std::bit_cast<uint32_t>(0.75f));
+    W32(kDescriptor + 28, uint32_t(-600));
+    W32(kDescriptor + 32, std::bit_cast<uint32_t>(0.25f));
+    CallVoice<hle_args_IDirectSoundBuffer_SetI3DL2Source>(buf_SetI3DL2Source, v, {kVoice, kDescriptor, 0});
+    v.p[2] = 2;
+    CallVoice<hle_args_IDirectSoundBuffer_Stop>(buf_Stop, v, {kVoice});
+    CallVoice<hle_args_IDirectSoundBuffer_SetCurrentPosition>(buf_SetCurrentPosition, v, {kVoice, 0});
+    CallVoice<hle_args_IDirectSoundBuffer_Play>(buf_Play, v, {kVoice, 0, 0, 0});
+    bins.fill(0);
+    MixVoice(v, bins.data(), 1, 0, 1);
+    Require(std::abs(bins[kCrosstalkFrontLeft] - 0.134986877f * 0.5f * 0.501187234f) < 0.000001f &&
+            std::abs(bins[kI3dl2] - 0.0607833862f * 0.5f * std::pow(10.0f, -1048.0f / 2000)) < 0.000001f,
+            "I3DL2 occlusion and obstruction must split loss and apply room rolloff");
+
+    v.is3d = false;
+    effects_image_present = false;
+    v.channels = 2;
+    v.align = 4;
+    v.bin[0] = kFrontLeft;
+    v.bin[1] = kFrontRight;
+    v.pos = 0;
+    v.has_gain = false;
+    bins.fill(0);
+    MixVoice(v, bins.data(), 1, 0, 1);
+    Require(bins[kFrontLeft] == 0.5f && bins[kFrontRight] == 0,
+            "I3DL2 parameters must leave nonspatial stereo dry");
+}
+
 }
 
 uint8_t* kernel::g_base = guest;
@@ -471,9 +562,11 @@ void logx::Flush() { std::abort(); }
 void audio::StartOutput(std::function<void(float*, uint32_t)>) { std::abort(); }
 bool audio::IsMono() { return false; }
 bool audio::IsSurround() { return false; }
-bool dsp::Loaded() { return false; }
+bool dsp::Loaded() { return effects_image_present; }
 void dsp::Run(float*, uint32_t) { std::abort(); }
-void dsp::SetListener(const float*) { std::abort(); }
+void dsp::SetListener(const float* listener) {
+    Require(effects_image_present && listener[11] == 10000.0f, "unexpected mixer listener update");
+}
 void dsp::Load(const std::vector<uint8_t>&, size_t, const std::vector<uint32_t>&, int) { std::abort(); }
 
 int main() {
@@ -487,5 +580,6 @@ int main() {
     StreamReference();
     GainRampReference();
     LowPassReference();
+    I3dl2SourceReference();
     std::puts("synthetic PCM and packet reference passed");
 }
