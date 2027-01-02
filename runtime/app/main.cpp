@@ -24,6 +24,7 @@
 #include "app/message.h"
 #include "app/title_image.h"
 #include "app/window_rect.h"
+#include "audio/audio.h"
 #include "core/input.h"
 #include "core/log.h"
 #include "gpu/backend.h"
@@ -134,6 +135,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_KEYDOWN:
             if (wp == VK_F3) DumpThreads();
+            if (wp == VK_F4) LOGR("audio: %u ms queued, %u output shortfalls", audio::g_queue_ms.load(), audio::g_starved.load());
             return 0;
         case WM_ACTIVATE:
             if (LOWORD(wp) == WA_INACTIVE) {

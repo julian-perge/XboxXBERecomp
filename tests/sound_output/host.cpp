@@ -37,6 +37,9 @@ int main() {
     audio::SetPaused(true);
     audio::StartOutput([](float* out, uint32_t count) {
         Require(count != 0, "output requested an empty block");
+#ifdef _WIN32
+        Require(audio::g_queue_ms < 100, "render exceeded the Windows queue ceiling");
+#endif
         std::fill_n(out, count * audio::kChannels, 0.0f);
         frames += count;
     });
@@ -47,8 +50,10 @@ int main() {
     audio::SetPaused(true);
     std::this_thread::sleep_for(200ms);
     auto stopped = frames.load();
+    auto shortfalls = audio::g_starved.load();
     std::this_thread::sleep_for(200ms);
     Require(frames == stopped, "output rendered during pause");
+    Require(audio::g_starved == shortfalls, "paused output reported shortfalls");
     audio::SetPaused(false);
     Require(Advances(frames), "output did not render after a second resume");
     std::puts("sound output pause and resume passed");

@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <functional>
 
@@ -25,5 +26,8 @@ constexpr uint32_t kOutputSurround = 2;
 constexpr uint32_t kOutputMono = 3;
 void SetOutputMode(uint32_t mode);
 void SetPaused(bool paused);  // any thread: the output stops and holds its queue
+
+inline std::atomic<uint32_t> g_queue_ms{0};
+inline std::atomic<uint32_t> g_starved{0};
 
 }  // namespace audio

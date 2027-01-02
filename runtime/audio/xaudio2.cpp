@@ -217,6 +217,7 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
     constexpr uint32_t kSlots = kMaxQueued + 1;
     std::vector<float> bufs(kSlots * kFrames * kChannels);
     uint32_t depth = kMinQueued;
+    bool full = false;
     bool stopped = true;
     for (uint32_t n = 0;;) {
         if (g_device.lost) return;
@@ -233,22 +234,24 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
         }
         XAUDIO2_VOICE_STATE st;
         out.voice->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-        // a starved voice crackles: queue one buffer more each time, up to kMaxQueued
-        if (n && !st.BuffersQueued && depth < kMaxQueued) {
-            depth++;
-            LOGI("audio: output starved, queueing %u ms", depth * 10);
+        if (full && !st.BuffersQueued) {
+            full = false;
+            ++g_starved;
+            if (depth < kMaxQueued) ++depth;
         }
         if (st.BuffersQueued >= depth) {
             Sleep(2);
             continue;
         }
         float* b = &bufs[(n % kSlots) * kFrames * kChannels];
+        g_queue_ms = st.BuffersQueued * kFrames * 1000 / kRate;
         render(b, kFrames);
         XAUDIO2_BUFFER xb{};
         xb.AudioBytes = kFrames * kChannels * sizeof(float);
         xb.pAudioData = reinterpret_cast<const BYTE*>(b);
-        out.voice->SubmitSourceBuffer(&xb);
-        n++;  // only a submitted buffer takes a slot, XAudio2 still reads the queued ones
+        if (FAILED(out.voice->SubmitSourceBuffer(&xb))) return;
+        if (st.BuffersQueued + 1 >= depth) full = true;
+        ++n;
     }
 }
 
@@ -276,6 +279,7 @@ void StartOutput(std::function<void(float*, uint32_t)> render) {
             if (out) {
                 Pump(*out, render);
                 Close(*out);
+                g_queue_ms = 0;
                 LOGR("audio: output device lost, reopening");
             } else {
                 RenderUnheard(render);

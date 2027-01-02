@@ -26,6 +26,7 @@
 #include "app/platform.h"
 #include "app/title_image.h"
 #include "app/window_rect.h"
+#include "audio/audio.h"
 #include "core/host.h"
 #include "core/input.h"
 #include "core/log.h"
@@ -169,6 +170,9 @@ bool OnEvent(const SDL_Event& e) {
             return e.window.windowID == SDL_GetWindowID(g_window);
         case SDL_EVENT_KEY_DOWN:
             if (e.key.scancode == SDL_SCANCODE_F3 && !e.key.repeat) DumpThreads();
+            if (e.key.scancode == SDL_SCANCODE_F4 && !e.key.repeat) {
+                LOGR("audio: %u ms queued, %u output shortfalls", audio::g_queue_ms.load(), audio::g_starved.load());
+            }
             break;
         case SDL_EVENT_WINDOW_SHOWN:
             if (e.window.windowID == SDL_GetWindowID(g_window) && EffectiveDisplayMode() == DisplayMode::Windowed)

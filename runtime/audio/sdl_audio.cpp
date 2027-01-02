@@ -55,16 +55,23 @@ void FoldToStereo(const float* mix, float* out, bool mono) {
     }
 }
 
-void SDLCALL Pull(void* userdata, SDL_AudioStream* stream, int additional, int) {
+void SDLCALL Pull(void* userdata, SDL_AudioStream* stream, int additional, int total) {
     auto* o = static_cast<Output*>(userdata);
     o->last_pull_ns = SDL_GetTicksNS();
     int blocks = std::min((additional + kBlockBytes - 1) / kBlockBytes, kMaxBlocks);
+    int queued = std::max(0, total - additional);
     for (int b = 0; b < blocks; b++) {
         if (g_paused) return;
+        g_queue_ms = uint64_t(queued) * 1000 / (kRate * kOutputs * sizeof(float));
         o->render(o->mix, kFrames);
         FoldToStereo(o->mix, o->out, IsMono());
-        if (!SDL_PutAudioStreamData(stream, o->out, kBlockBytes)) return;
+        if (!SDL_PutAudioStreamData(stream, o->out, kBlockBytes)) {
+            ++g_starved;
+            return;
+        }
+        queued += kBlockBytes;
     }
+    if (queued < total && !g_paused) ++g_starved;
 }
 
 bool Open(Output* o) {
@@ -92,6 +99,7 @@ void Close(Output* o) {
     SDL_SetAudioStreamGetCallback(o->stream, nullptr, nullptr);
     SDL_DestroyAudioStream(o->stream);
     o->stream = nullptr;
+    g_queue_ms = 0;
 }
 
 // with no device the mix still runs at its rate, so the title's sounds play out and end
