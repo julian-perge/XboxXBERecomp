@@ -12,6 +12,7 @@
 
 #include "audio/audio.h"
 #include "xbe/xbe.h"
+#include "xdk/dsound.h"
 #include "xdk/hle.h"
 #include "xdk/dsp_image.h"
 #include "xdk/layout.h"
@@ -225,6 +226,7 @@ struct Voice {
     bool playing = false, looping = false, paused = false;
     bool sync = false;  // held until IDirectSound_SynchPlayback
     bool active = false, ending = false;  // stream: took a packet since it went quiet, quiet again once they run out
+    bool stopped = false;
     double pos = 0;  // frames
     uint32_t freq = 0;
     // stream
@@ -606,13 +608,16 @@ struct Lane {
 };
 
 // the levels the block can hear; one zero at both ends of its ramp adds nothing to the mix
-std::vector<Lane> AudibleLanes(const Gains& from, const Gains& to, uint32_t frames) {
+std::vector<Lane> AudibleLanes(const Gains& from, const Gains& to, uint32_t offset, uint32_t frames) {
     std::vector<Lane> lanes;
     for (uint32_t r = 0; r < kRows; r++) {
         for (uint32_t b = 0; b < kBins; b++) {
             float a = from.bin[r][b];
             float z = to.bin[r][b];
-            if (a != 0 || z != 0) lanes.push_back({r, b, a, (z - a) / float(frames)});
+            if (a != 0 || z != 0) {
+                float step = (z - a) / float(frames);
+                lanes.push_back({r, b, a + step * float(offset), step});
+            }
         }
     }
     return lanes;
@@ -646,8 +651,7 @@ struct Cursor {
     uint32_t next_f;
 };
 
-// the stream's frame at its position, none once its packets ran out
-std::optional<Cursor> StreamFrame(Voice& v) {
+void CompletePlayedPackets(Voice& v) {
     uint32_t f = uint32_t(v.pos);
     while (!v.packets.empty() && f >= FramesOf(v, v.packets.front().size)) {
         Packet pk = v.packets.front();
@@ -660,8 +664,13 @@ std::optional<Cursor> StreamFrame(Voice& v) {
     if (v.packets.empty()) {
         v.pos = 0;
         if (v.ending) Deactivate(v);
-        return std::nullopt;
     }
+}
+
+std::optional<Cursor> StreamFrame(Voice& v) {
+    CompletePlayedPackets(v);
+    if (v.packets.empty()) return std::nullopt;
+    uint32_t f = uint32_t(v.pos);
     Packet& pk = v.packets.front();
     Cursor at = {pk.data, f, pk.data, f};
     if (f + 1 < FramesOf(v, pk.size)) {
@@ -699,7 +708,7 @@ std::optional<Cursor> BufferFrame(Voice& v) {
 }
 
 // adds the voice to the bins, frames of kBins interleaved, its levels ramped across the block
-void MixVoice(Voice& v, float* bins, uint32_t frames) {
+void MixVoice(Voice& v, float* bins, uint32_t frames, uint32_t offset, uint32_t total) {
     Place at = Locate(v);
     Gains target = Levels(v, at);
     float itd = Itd(at.azimuth);
@@ -708,9 +717,10 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
         v.itd = itd;
     }
     v.has_gain = true;
-    std::vector<Lane> lanes = AudibleLanes(v.gain, target, frames);
+    std::vector<Lane> lanes = AudibleLanes(v.gain, target, offset, total);
     bool ears = at.on && v.channels == 1;
-    float itd_step = (itd - v.itd) / float(frames);
+    float itd_step = (itd - v.itd) / float(total);
+    float itd_at = v.itd + itd_step * float(offset);
     uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
     uint32_t read = ears ? 1u : 0u;  // the channels a lane plays, a bit each
     for (const Lane& lane : lanes) {
@@ -729,10 +739,10 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
             row[c] = x + (Sample(v, cursor->next_data, cursor->next_f, int(c)) - x) * t;
         }
         if (ears) {
-            v.itd += itd_step;
+            itd_at += itd_step;
             PushEar(v, row[0]);
-            row[kLeftEar] = EarAt(v, v.itd);
-            row[kRightEar] = EarAt(v, -v.itd);
+            row[kLeftEar] = EarAt(v, itd_at);
+            row[kRightEar] = EarAt(v, -itd_at);
         }
         float* frame = bins + size_t(i) * kBins;
         for (Lane& lane : lanes) {
@@ -741,23 +751,29 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
         }
         v.pos += rate;
     }
-    v.gain = target;
-    v.itd = itd;
+    if (v.stream) CompletePlayedPackets(v);
+    if (offset + frames == total) {
+        v.gain = target;
+        v.itd = itd;
+    }
 }
 
 void Render(float* out, uint32_t frames) {
-    static std::vector<float> bins;  // the output thread alone renders
-    bins.assign(size_t(frames) * kBins, 0.0f);
+    float bins[audio::kMixerFrames * kBins];
     std::lock_guard<std::recursive_mutex> lock(g_lock);
-    for (auto& [obj, v] : g_voices) {
-        if (v.paused || v.sync || (!v.stream && !v.playing)) continue;
-        MixVoice(v, bins.data(), frames);
-    }
-    if (dsp::Loaded()) dsp::Run(bins.data(), frames);
-    // the speaker bins in their order, the output folds them for the device
     static_assert(kFrontLeft == 0 && kBackRight + 1 == audio::kChannels);
-    for (uint32_t i = 0; i < frames; i++) {
-        std::copy_n(&bins[size_t(i) * kBins], audio::kChannels, out + size_t(i) * audio::kChannels);
+    for (uint32_t offset = 0; offset < frames;) {
+        uint32_t count = std::min(frames - offset, audio::kMixerFrames);
+        std::fill_n(bins, count * kBins, 0.0f);
+        for (auto& [obj, v] : g_voices) {
+            if (v.paused || v.sync || v.stopped || (!v.stream && !v.playing)) continue;
+            MixVoice(v, bins, count, offset, frames);
+        }
+        if (dsp::Loaded()) dsp::Run(bins, count);
+        for (uint32_t i = 0; i < count; i++, out += audio::kChannels) {
+            std::copy_n(bins + i * kBins, audio::kChannels, out);
+        }
+        offset += count;
     }
 }
 
@@ -1211,6 +1227,7 @@ BUFFER(SetBufferData, 3) {
 }
 BUFFER(Play, 4) {
     v.has_gain = false;  // a new sound does not ramp from the last one's levels
+    if (!v.playing) v.paused = false;
     v.playing = true;
     v.looping = a[3] & 1;
     if (a[3] & 2) v.pos = 0;
@@ -1222,23 +1239,29 @@ BUFFER(Play, 4) {
 // not have, so the guest code faults when it runs.
 BUFFER(PlayEx, 4) {
     v.has_gain = false;  // a new sound does not ramp from the last one's levels
+    if (!v.playing) v.paused = false;
     v.playing = true;
     v.looping = a[3] & 1;
     if (a[3] & 2) v.pos = 0;
     v.sync = a[3] & 4;
     return 0;
 }
-BUFFER(Stop, 1) {
+static void StopBuffer(Voice& v) {
     v.playing = false;
+    v.pos = FramesOf(v, BytesOf(v, uint32_t(v.pos)));
+}
+BUFFER(Stop, 1) {
+    StopBuffer(v);
     return 0;
 }
 // (this, time low, time high, flags): stops now, the release envelope is not reproduced
 BUFFER(StopEx, 4) {
-    v.playing = false;
+    StopBuffer(v);
     return 0;
 }
 // (this, flags): 0 resumes, 1 pauses, 2 holds until IDirectSound_SynchPlayback
 BUFFER(Pause, 2) {
+    if (!v.playing) return a[1];
     v.paused = a[1] == 1;
     v.sync = a[1] == 2;
     return 0;
@@ -1262,13 +1285,22 @@ BUFFER(SetLoopRegion, 3) {
     return 0;
 }
 BUFFER(GetStatus, 2) {
-    W32(a[1], (v.playing ? 1u : 0u) | (v.playing && v.looping ? 4u : 0u));  // DSBSTATUS_PLAYING, DSBSTATUS_LOOPING
+    uint32_t state = v.paused || v.sync ? 2u : 1u;
+    W32(a[1], v.playing ? state | (v.looping ? 4u : 0u) : 0);
     return 0;
 }
+static uint32_t WriteCursor(const Voice& v) {
+    uint32_t play = BytesOf(v, uint32_t(v.pos));
+    if (!v.playing || !v.bytes) return play;
+    uint32_t ahead = v.tag == 0x69 ? 36u * v.channels : BytesOf(v, audio::kMixerFrames);
+    if (v.looping && v.loop_len && play >= v.loop_start && play - v.loop_start < v.loop_len) {
+        return v.loop_start + (uint64_t(play) + ahead) % v.loop_len;
+    }
+    return (uint64_t(play) + ahead) % v.bytes;
+}
 BUFFER(GetCurrentPosition, 3) {
-    uint32_t p = BytesOf(v, uint32_t(v.pos));
-    if (a[1]) W32(a[1], p);
-    if (a[2]) W32(a[2], v.play_len ? (p + BytesOf(v, 64 * 4)) % v.play_len : 0);
+    if (a[1]) W32(a[1], BytesOf(v, uint32_t(v.pos)));
+    if (a[2]) W32(a[2], WriteCursor(v));
     return 0;
 }
 BUFFER(SetCurrentPosition, 2) {
@@ -1276,8 +1308,9 @@ BUFFER(SetCurrentPosition, 2) {
     return 0;
 }
 BUFFER(Lock, 8) {
-    uint32_t off = a[1], n = a[2];
-    if (a[7] & 1) n = v.bytes;  // DSBLOCK_ENTIREBUFFER
+    enum Flags : uint32_t { kFromWriteCursor = 1, kEntireBuffer = 2 };
+    uint32_t off = a[7] & kFromWriteCursor ? WriteCursor(v) : a[1];
+    uint32_t n = a[7] & kEntireBuffer ? v.bytes : a[2];
     if (!v.bytes) return 0x80004005u;  // E_FAIL
     off %= v.bytes;
     uint32_t first = std::min(n, v.bytes - off);
@@ -1430,6 +1463,7 @@ static void FlushStream(Voice& v) {
         it = g_done.erase(it);
     }
     Deactivate(v);
+    v.stopped = false;
 }
 
 STREAM(AddRef, 1) { return uint32_t(++v.refs); }
@@ -1457,7 +1491,13 @@ STREAM(GetInfo, 2) {
     return 0;
 }
 STREAM(GetStatus, 2) {
-    W32(a[1], v.packets.size() < v.max_packets ? 1u : 0u);  // XMEDIASTATUS_ACCEPT_INPUT
+    enum Status : uint32_t { kTakesPacket = 1, kPlaying = 0x10000, kPaused = 0x20000, kStarved = 0x40000 };
+    uint32_t status = v.packets.size() < v.max_packets ? kTakesPacket : 0;
+    if (v.active) {
+        if (v.packets.empty()) status |= kPaused | kStarved;
+        else status |= v.paused || v.sync || v.stopped ? kPaused : kPlaying;
+    }
+    W32(a[1], status);
     return 0;
 }
 STREAM(Process, 3) {
@@ -1556,4 +1596,15 @@ STREAM(SetRolloffFactor, 3) { return 0; }
 STREAM(SetI3DL2Source, 3) {
     SetSource(v, a[1]);
     return 0;
+}
+
+bool dsound::StreamPlaying(uint32_t stream) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    const Voice* v = Find(stream);
+    return v && v->stream && v->active && !v->paused && !v->stopped;
+}
+
+void dsound::StopStream(uint32_t stream) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    if (Voice* v = Find(stream); v && v->stream) v->stopped = true;
 }

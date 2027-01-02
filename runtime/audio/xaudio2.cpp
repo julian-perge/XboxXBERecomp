@@ -39,6 +39,7 @@ std::atomic<bool> g_surround{false};
 std::atomic<bool> g_mono{false};
 std::atomic<uint32_t> g_mode{kOutputAuto};
 std::atomic<bool> g_mode_changed{false};
+std::atomic<bool> g_paused{false};
 
 // XAudio2 stops for good once its device goes (unplugged, an HDMI display changing mode)
 struct DeviceWatch : IXAudio2EngineCallback {
@@ -197,46 +198,87 @@ std::optional<Output> Open() {
 }
 
 // with no device the mix still runs at its rate, so the title's sounds play out and end
-void RenderUnheard(const std::function<void(float*, uint32_t)>& render) {
+void RenderUnheard(const std::function<void(float*, uint32_t)>& render, uint32_t rendered) {
     std::vector<float> buf(kFrames * kChannels);
     auto start = std::chrono::steady_clock::now();
     for (uint32_t done = 0; done < kRetryBlocks;) {
         auto due = std::chrono::steady_clock::now() - start;
-        for (; done < kRetryBlocks && done * std::chrono::milliseconds(10) < due; done++) render(buf.data(), kFrames);
+        for (; done < kRetryBlocks && done * std::chrono::milliseconds(10) < due; done++) {
+            if (done >= rendered && !g_paused) render(buf.data(), kFrames);
+        }
         Sleep(2);
     }
 }
 
-void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
-    out.voice->Start();
-    constexpr uint32_t kMinQueued = 3;
-    constexpr uint32_t kMaxQueued = 10;
-    // one slot more than can be queued, so the one rendered is never one XAudio2 still reads
-    constexpr uint32_t kSlots = kMaxQueued + 1;
-    std::vector<float> bufs(kSlots * kFrames * kChannels);
+constexpr uint32_t kMinQueued = 3;
+constexpr uint32_t kMaxQueued = 10;
+constexpr uint32_t kSlots = kMaxQueued + 1;
+constexpr uint32_t kSamples = kFrames * kChannels;
+
+bool Pump(auto& voice, auto update_matrix, std::vector<float>& bufs, std::vector<float>& pending,
+          const std::function<void(float*, uint32_t)>& render) {
     uint32_t depth = kMinQueued;
-    for (uint32_t n = 0;;) {
-        if (g_device.lost) return;
-        if (g_mode_changed.exchange(false)) ApplyMatrix(out);
+    bool full = false;
+    bool stopped = true;
+    bool progressed = false;
+    for (uint32_t slot = 0;;) {
+        if (g_device.lost) return progressed;
+        if (g_mode_changed.exchange(false)) update_matrix();
+        bool paused = g_paused;
+        if (paused != stopped) {
+            HRESULT result = paused ? voice.Stop() : voice.Start();
+            if (FAILED(result)) return progressed;
+            stopped = paused;
+        }
+        if (stopped) {
+            Sleep(10);
+            continue;
+        }
         XAUDIO2_VOICE_STATE st;
-        out.voice->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-        // a starved voice crackles: queue one buffer more each time, up to kMaxQueued
-        if (n && !st.BuffersQueued && depth < kMaxQueued) {
-            depth++;
-            LOGI("audio: output starved, queueing %u ms", depth * 10);
+        voice.GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+        if (st.BuffersQueued >= depth) full = true;
+        if (full && !st.BuffersQueued) {
+            full = false;
+            ++g_starved;
+            if (depth < kMaxQueued) ++depth;
         }
         if (st.BuffersQueued >= depth) {
             Sleep(2);
             continue;
         }
-        float* b = &bufs[(n % kSlots) * kFrames * kChannels];
-        render(b, kFrames);
+        float* b = &bufs[slot * kSamples];
+        g_queue_ms = st.BuffersQueued * kFrames * 1000 / kRate;
         XAUDIO2_BUFFER xb{};
-        xb.AudioBytes = kFrames * kChannels * sizeof(float);
+        xb.AudioBytes = kSamples * sizeof(float);
+        if (pending.empty()) render(b, kFrames);
+        else std::memcpy(b, pending.data(), xb.AudioBytes);
         xb.pAudioData = reinterpret_cast<const BYTE*>(b);
-        out.voice->SubmitSourceBuffer(&xb);
-        n++;  // only a submitted buffer takes a slot, XAudio2 still reads the queued ones
+        if (FAILED(voice.SubmitSourceBuffer(&xb))) {
+            if (pending.empty()) pending.assign(b, b + kSamples);
+            return progressed;
+        }
+        pending.clear();
+        progressed = true;
+        slot = (slot + 1) % kSlots;
     }
+}
+
+void RunOutputCycle(auto* voice, auto update_matrix, auto close, std::vector<float>& pending,
+                    const std::function<void(float*, uint32_t)>& render) {
+    if (voice) {
+        std::vector<float> bufs(kSlots * kSamples);
+        bool progressed = Pump(*voice, update_matrix, bufs, pending, render);
+        close();
+        g_queue_ms = 0;
+        if (progressed) {
+            LOGR("audio: output stopped, reopening");
+            return;
+        }
+        LOGR("audio: output stopped, retrying after silent playback");
+    }
+    uint32_t rendered = pending.empty() ? 0u : 1u;
+    pending.clear();
+    RenderUnheard(render, rendered);
 }
 
 }  // namespace
@@ -249,6 +291,8 @@ void SetOutputMode(uint32_t mode) {
     if (g_mode.exchange(mode) != mode) g_mode_changed = true;
 }
 
+void SetPaused(bool paused) { g_paused = paused; }
+
 void StartOutput(std::function<void(float*, uint32_t)> render) {
     std::promise<void> opened;
     std::future<void> known = opened.get_future();
@@ -257,14 +301,9 @@ void StartOutput(std::function<void(float*, uint32_t)> render) {
         std::optional<Output> out = Open();
         opened.set_value();
         if (!out) LOGE("audio: XAudio2 unavailable, no sound");
+        std::vector<float> pending;
         for (;;) {
-            if (out) {
-                Pump(*out, render);
-                Close(*out);
-                LOGR("audio: output device lost, reopening");
-            } else {
-                RenderUnheard(render);
-            }
+            RunOutputCycle(out ? out->voice : nullptr, [&] { ApplyMatrix(*out); }, [&] { Close(*out); }, pending, render);
             out = Open();
         }
     }).detach();

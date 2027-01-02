@@ -30,6 +30,7 @@ constexpr int kMaxBlocks = 20;
 constexpr uint32_t kRetryBlocks = 100;
 
 std::atomic<uint32_t> g_mode{kOutputAuto};
+std::atomic<bool> g_paused{false};
 
 struct Output {
     std::function<void(float*, uint32_t)> render;
@@ -37,6 +38,7 @@ struct Output {
     std::atomic<uint64_t> last_pull_ns{0};
     bool muted = false;
     bool open_failed = false;
+    bool paused = false;
     float mix[kFrames * kChannels];
     float out[kFrames * kOutputs];
 };
@@ -53,15 +55,23 @@ void FoldToStereo(const float* mix, float* out, bool mono) {
     }
 }
 
-void SDLCALL Pull(void* userdata, SDL_AudioStream* stream, int additional, int) {
+void SDLCALL Pull(void* userdata, SDL_AudioStream* stream, int additional, int total) {
     auto* o = static_cast<Output*>(userdata);
     o->last_pull_ns = SDL_GetTicksNS();
     int blocks = std::min((additional + kBlockBytes - 1) / kBlockBytes, kMaxBlocks);
+    int queued = std::max(0, total - additional);
     for (int b = 0; b < blocks; b++) {
+        if (g_paused) return;
+        g_queue_ms = uint64_t(queued) * 1000 / (kRate * kOutputs * sizeof(float));
         o->render(o->mix, kFrames);
         FoldToStereo(o->mix, o->out, IsMono());
-        if (!SDL_PutAudioStreamData(stream, o->out, kBlockBytes)) return;
+        if (!SDL_PutAudioStreamData(stream, o->out, kBlockBytes)) {
+            ++g_starved;
+            return;
+        }
+        queued += kBlockBytes;
     }
+    if (queued < total && !g_paused) ++g_starved;
 }
 
 bool Open(Output* o) {
@@ -71,7 +81,8 @@ bool Open(Output* o) {
     // XBE_MUTE keeps the mixer running at its rate, so a test run has the timing of a run with sound
     if (stream && o->muted) SDL_SetAudioStreamGain(stream, 0.0f);
     o->last_pull_ns = SDL_GetTicksNS();
-    if (!stream || !SDL_ResumeAudioStreamDevice(stream)) {
+    o->paused = g_paused;
+    if (!stream || (!o->paused && !SDL_ResumeAudioStreamDevice(stream))) {
         if (!o->open_failed) LOGE("audio: SDL opened no output device, no sound: %s", SDL_GetError());
         o->open_failed = true;
         if (stream) SDL_DestroyAudioStream(stream);
@@ -88,6 +99,7 @@ void Close(Output* o) {
     SDL_SetAudioStreamGetCallback(o->stream, nullptr, nullptr);
     SDL_DestroyAudioStream(o->stream);
     o->stream = nullptr;
+    g_queue_ms = 0;
 }
 
 // with no device the mix still runs at its rate, so the title's sounds play out and end
@@ -95,7 +107,9 @@ void RenderUnheard(Output* o) {
     auto start = std::chrono::steady_clock::now();
     for (uint32_t done = 0; done < kRetryBlocks;) {
         auto due = std::chrono::steady_clock::now() - start;
-        for (; done < kRetryBlocks && done * std::chrono::milliseconds(10) < due; done++) o->render(o->mix, kFrames);
+        for (; done < kRetryBlocks && done * std::chrono::milliseconds(10) < due; done++) {
+            if (!g_paused) o->render(o->mix, kFrames);
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
 }
@@ -108,6 +122,8 @@ bool IsSurround() { return false; }
 bool IsMono() { return g_mode == kOutputMono; }
 
 void SetOutputMode(uint32_t mode) { g_mode = mode; }
+
+void SetPaused(bool paused) { g_paused = paused; }
 
 void StartOutput(std::function<void(float*, uint32_t)> render) {
     auto* o = new Output;
@@ -127,7 +143,19 @@ void StartOutput(std::function<void(float*, uint32_t)> render) {
                 if (sdl) Open(o);
                 continue;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            bool paused = g_paused;
+            if (paused != o->paused) {
+                bool changed = paused ? SDL_PauseAudioStreamDevice(o->stream) : SDL_ResumeAudioStreamDevice(o->stream);
+                if (!changed) {
+                    Close(o);
+                    Open(o);
+                    continue;
+                }
+                o->paused = paused;
+                o->last_pull_ns = SDL_GetTicksNS();
+            }
+            if (paused) continue;
             // A device that went away with no other to move to stops pulling.
             // The pull is read before the clock, and a pull newer than the clock reading is no lost device.
             uint64_t last = o->last_pull_ns;

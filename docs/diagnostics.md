@@ -10,6 +10,8 @@ The data folder is the folder of the program, unless the option `--data` or the 
 
 A release build writes only errors and reports. A debug build (`./build.sh macos-debug`, `./build.sh linux-debug`) writes everything, and makes a new file `<log name>_<number>.log` for each run.
 
+F4 writes the audio queue depth in milliseconds and the output shortfall count to the local log. XAudio2 counts a queue that goes dry after filling. SDL counts a refill that falls short or fails. The report contains queue metadata.
+
 A game that does not start ends with one of these exit codes:
 
 | Exit code | Meaning |

@@ -1,10 +1,12 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <functional>
 
 namespace audio {
 
 constexpr uint32_t kRate = 48000;
+constexpr uint32_t kMixerFrames = 32;
 // the console's speaker bins: front left, front right, centre, sub, back left, back right
 constexpr uint32_t kChannels = 6;
 
@@ -23,5 +25,9 @@ constexpr uint32_t kOutputStereo = 1;
 constexpr uint32_t kOutputSurround = 2;
 constexpr uint32_t kOutputMono = 3;
 void SetOutputMode(uint32_t mode);
+void SetPaused(bool paused);  // any thread: the output stops and holds its queue
+
+inline std::atomic<uint32_t> g_queue_ms{0};
+inline std::atomic<uint32_t> g_starved{0};
 
 }  // namespace audio
