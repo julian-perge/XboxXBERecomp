@@ -172,6 +172,22 @@ X86Func* Find(uint32_t guest);
 #define SYM_IDirectSoundBuffer_PlayEx FFFFFF23
 #define HAS_IDirectSoundBuffer_PlayEx 0
 #endif
+#ifndef SYM_CDirectSoundStream_SetMode
+#define SYM_CDirectSoundStream_SetMode FFFFFF24
+#define HAS_CDirectSoundStream_SetMode 0
+#endif
+#ifndef SYM_CDirectSoundStream_SetConeAngles
+#define SYM_CDirectSoundStream_SetConeAngles FFFFFF25
+#define HAS_CDirectSoundStream_SetConeAngles 0
+#endif
+#ifndef SYM_CDirectSoundStream_SetConeOrientation
+#define SYM_CDirectSoundStream_SetConeOrientation FFFFFF26
+#define HAS_CDirectSoundStream_SetConeOrientation 0
+#endif
+#ifndef SYM_CDirectSoundStream_SetConeOutsideVolume
+#define SYM_CDirectSoundStream_SetConeOutsideVolume FFFFFF27
+#define HAS_CDirectSoundStream_SetConeOutsideVolume 0
+#endif
 
 namespace {
 
@@ -252,6 +268,11 @@ struct Voice {
     dsound::LowPass filter[kMaxChannels];
     uint32_t mode = 0;  // DS3DMODE: 1 head relative, 2 disabled
     float p[3] = {}, min_dist = 1, max_dist = 1e9f;
+    bool mute_past_max = false;
+    float distance_factor = 1, rolloff_factor = 1;
+    float cone[3] = {0, 0, 1};
+    uint32_t cone_inner = 360, cone_outer = 360;
+    int32_t cone_mb = 0;
     Gains gain = {};  // the last block's gains, the next block ramps from them
     bool has_gain = false;
     // a mono 3D voice's interaural delay in samples and its recent samples
@@ -273,6 +294,7 @@ struct Done {
 std::recursive_mutex g_lock;
 std::map<uint32_t, Voice> g_voices;
 float g_listener[3] = {}, g_front[3] = {0, 0, 1}, g_top[3] = {0, 1, 0};
+float g_distance_factor = 1, g_rolloff_factor = 1;
 float g_room_rolloff = 0, g_hf_reference = 5000;
 std::deque<Done> g_done;
 std::condition_variable_any g_done_cv;
@@ -506,16 +528,37 @@ float BackShare(float azimuth, float elevation, float dist) {
     return back;
 }
 
-// distance attenuation, 1.0 inside the min distance: min / distance, or the voice's rolloff curve
 float Attenuation(const Voice& v, float dist) {
+    if (!std::isfinite(dist)) return 0;
     if (dist <= v.min_dist) return 1;
-    if (v.curve.empty()) return v.min_dist / std::min(dist, v.max_dist);
+    if (v.mute_past_max && dist >= v.max_dist) return 0;
     if (v.max_dist <= v.min_dist) return 1;
+    if (v.curve.empty()) {
+        float past = (std::min(dist, v.max_dist) / v.min_dist - 1) * v.rolloff_factor * g_rolloff_factor;
+        return past > 0 ? 1 / (1 + past) : 1;
+    }
     // points spread evenly from min to max distance, 1.0 at min
     float at = (std::min(dist, v.max_dist) - v.min_dist) / (v.max_dist - v.min_dist) * v.curve.size();
+    if (!std::isfinite(at)) return 0;
     size_t i = std::min(size_t(at), v.curve.size() - 1);
     float from = i ? v.curve[i - 1] : 1.0f;
     return from + (v.curve[i] - from) * (at - i);
+}
+
+int32_t ConeLevel(const Voice& v, const float d[3], float dist) {
+    if (!v.cone_mb || v.cone_inner >= 360) return 0;
+    float apart[3], along[3];
+    for (int i = 0; i < 3; ++i) {
+        float unit = dist > 0 ? d[i] / dist : 0;
+        apart[i] = v.cone[i] - unit;
+        along[i] = v.cone[i] + unit;
+    }
+    float angle = 4 * OctantAngle(std::sqrt(Dot(apart, apart)), std::sqrt(Dot(along, along)));
+    if (!std::isfinite(angle) || angle <= v.cone_inner) return 0;
+    if (v.cone_inner < v.cone_outer && angle >= v.cone_outer) return v.cone_mb;
+    uint32_t width = std::max(v.cone_outer - v.cone_inner, 1u);
+    double level = (double(angle) - v.cone_inner) * v.cone_mb / width;
+    return int32_t(std::clamp(level, double(INT32_MIN), double(INT32_MAX)));
 }
 
 // DS3DVOICEDATA dwords: mB levels, pitch, I3DL2 levels and degrees
@@ -564,7 +607,7 @@ Place Locate(const Voice& v) {
     float d[3] = {v.p[0], v.p[1], v.p[2]};
     for (int i = 0; i < 3 && !relative; i++) d[i] -= g_listener[i];
     float dist = std::sqrt(Dot(d, d));
-    at.att = Attenuation(v, dist);
+    at.att = Attenuation(v, dist) * Db(ConeLevel(v, d, dist));
     at.direct = Db(v.direct_mb);
     float scaled = dist * v.room_rolloff * g_room_rolloff;
     at.room = Db(SourceLevel(v.room_mb, scaled > 1 && std::isfinite(scaled) ? 2000 * std::log10(scaled) : 0));
@@ -579,7 +622,7 @@ Place Locate(const Voice& v) {
     at.elevation = Elevation(d, front, side, top);
     // a surround console splits the crosstalk pairs, a stereo one plays the front alone
     if (audio::IsSurround()) {
-        float back = BackShare(at.azimuth, at.elevation, dist);
+        float back = BackShare(at.azimuth, at.elevation, dist * v.distance_factor * g_distance_factor);
         at.front = std::sqrt(1 - back);
         at.back = std::sqrt(back);
     }
@@ -966,6 +1009,7 @@ uint32_t NewBuffer(uint32_t desc, uint32_t out) {
     uint32_t flags = R32(desc + 4), bytes = R32(desc + 8);  // DSBUFFERDESC: size, flags, bytes, format, mix bins
     ReadFormat(v, R32(desc + 12));
     v.is3d = flags & 0x10;
+    v.mute_past_max = flags & 0x20000;
     SetBins(v, R32(desc + 16));
     v.headroom = DefaultHeadroom(flags);
     if (bytes) {
@@ -1025,6 +1069,8 @@ static void AuditExports() {
         SYM(CDirectSoundStream_SetMinDistance), SYM(CDirectSoundStream_SetPosition), SYM(CDirectSoundStream_SetVelocity),
         SYM(CDirectSoundStream_SetI3DL2Source), SYM(IDirectSoundStream_SetEG),
         SYM(IDirectSound_CreateSoundStream), SYM(CDirectSoundStream_PauseEx), SYM(CDirectSoundStream_SetRolloffFactor),
+        SYM(CDirectSoundStream_SetMode), SYM(CDirectSoundStream_SetConeAngles), SYM(CDirectSoundStream_SetConeOrientation),
+        SYM(CDirectSoundStream_SetConeOutsideVolume),
         SYM(IDirectSoundBuffer_AddRef), SYM(IDirectSoundBuffer_GetVoiceProperties),
         SYM(IDirectSoundBuffer_Set3DVoiceData), SYM(IDirectSoundBuffer_Use3DVoiceData),
         SYM(IDirectSoundBuffer_SetPitch), SYM(IDirectSoundBuffer_SetLFO),
@@ -1128,8 +1174,16 @@ HLE_STDCALL(IDirectSound_SetMixBinHeadroom, 3) {
 }
 HLE_STDCALL(IDirectSound_CommitDeferredSettings, 1) { return 0; }
 HLE_STDCALL(IDirectSound_SetDopplerFactor, 3) { return 0; }
-HLE_STDCALL(IDirectSound_SetRolloffFactor, 3) { return 0; }
-HLE_STDCALL(IDirectSound_SetDistanceFactor, 3) { return 0; }
+HLE_STDCALL(IDirectSound_SetRolloffFactor, 3) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    g_rolloff_factor = F32(a[1]);
+    return 0;
+}
+HLE_STDCALL(IDirectSound_SetDistanceFactor, 3) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    g_distance_factor = F32(a[1]);
+    return 0;
+}
 HLE_STDCALL(IDirectSound_SetVelocity, 5) { return 0; }
 // (this, DSI3DL2LISTENER, apply): room, room HF, reflections and reverb are integers
 HLE_STDCALL(IDirectSound_SetI3DL2Listener, 3) {
@@ -1150,7 +1204,6 @@ HLE_STDCALL(IDirectSound_SetPosition, 5) {
     for (int i = 0; i < 3; i++) g_listener[i] = F32(a[1 + i]);
     return 0;
 }
-// (this, DS3DLISTENER, apply): position at +4, front at +0x1C, top at +0x28
 HLE_STDCALL(IDirectSound_SetAllParameters, 3) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     for (int i = 0; i < 3; i++) {
@@ -1158,6 +1211,8 @@ HLE_STDCALL(IDirectSound_SetAllParameters, 3) {
         g_front[i] = F32(R32(a[1] + 0x1C + i * 4));
         g_top[i] = F32(R32(a[1] + 0x28 + i * 4));
     }
+    g_distance_factor = F32(R32(a[1] + 0x34));
+    g_rolloff_factor = F32(R32(a[1] + 0x38));
     return 0;
 }
 HLE_STDCALL(IDirectSound_SetOrientation, 8) {
@@ -1469,12 +1524,19 @@ BUFFER(SetMode, 3) {
     return 0;
 }
 BUFFER(SetDopplerFactor, 3) { return 0; }
-// (this, DS3DBUFFER, apply): position at +4, distances at +0x34 and +0x38, mode at +0x3C
 BUFFER(SetAllParameters, 3) {
-    for (int i = 0; i < 3; i++) v.p[i] = F32(R32(a[1] + 4 + i * 4));
+    for (int i = 0; i < 3; i++) {
+        v.p[i] = F32(R32(a[1] + 4 + i * 4));
+        v.cone[i] = F32(R32(a[1] + 0x24 + i * 4));
+    }
+    v.cone_inner = R32(a[1] + 0x1C);
+    v.cone_outer = R32(a[1] + 0x20);
+    v.cone_mb = std::min(int32_t(R32(a[1] + 0x30)), 0);
     v.min_dist = F32(R32(a[1] + 0x34));
     v.max_dist = F32(R32(a[1] + 0x38));
     v.mode = R32(a[1] + 0x3C);
+    v.distance_factor = F32(R32(a[1] + 0x40));
+    v.rolloff_factor = F32(R32(a[1] + 0x44));
     return 0;
 }
 // (this, points, count, apply)
@@ -1527,6 +1589,7 @@ static uint32_t NewStream(uint32_t desc, uint32_t out) {
     v.callback = R32(desc + 12);
     v.context = R32(desc + 16);
     v.is3d = flags & 0x10;
+    v.mute_past_max = flags & 0x20000;
     SetBins(v, R32(desc + 20));
     v.headroom = DefaultHeadroom(flags);
     W32(out, obj);
@@ -1696,8 +1759,27 @@ STREAM(SetPosition, 5) {
     return 0;
 }
 STREAM(SetVelocity, 5) { return 0; }
-// (this, factor, apply): attenuation keeps the default factor of 1, like the listener's
-STREAM(SetRolloffFactor, 3) { return 0; }
+STREAM(SetRolloffFactor, 3) {
+    v.rolloff_factor = F32(a[1]);
+    return 0;
+}
+STREAM(SetMode, 3) {
+    v.mode = a[1];
+    return 0;
+}
+STREAM(SetConeAngles, 4) {
+    v.cone_inner = a[1];
+    v.cone_outer = a[2];
+    return 0;
+}
+STREAM(SetConeOrientation, 5) {
+    for (int i = 0; i < 3; i++) v.cone[i] = F32(a[i + 1]);
+    return 0;
+}
+STREAM(SetConeOutsideVolume, 3) {
+    v.cone_mb = std::min(int32_t(a[1]), 0);
+    return 0;
+}
 STREAM(SetI3DL2Source, 3) {
     SetSource(v, a[1]);
     return 0;
