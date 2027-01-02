@@ -1,0 +1,32 @@
+namespace live.own.sound_mixer
+
+pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let tools = "${place.out}/host-tools"
+    live.cxx.host_tool(mut place, "xbe_symbols", tools)?
+    live.cxx.host_tool(mut place, "xbe_recomp", tools)?
+    let game = place.new_folder("game")?
+    host.files.write("$game/config/game.toml", host.files.read_text("${place.sdk}/templates/game/config/game.toml")?)?
+    place.must(host.program.Call { words: [live.place.recomp()?, "xbe", "stand-in", game.clone()], folder: place.sdk.clone() })?
+    let config = "$game/config/game.toml"
+    let xbe = "$game/assets/default.xbe"
+    let xdk = "${place.sdk}/xdk"
+    place.must(host.program.Call { words: ["$tools/${live.cxx.file_name("xbe_symbols")}", xbe.clone(), xdk.clone(), "--library", "Game.dll", "--out", config.clone()], folder: place.sdk.clone() })?
+    let generated = "$game/generated/game"
+    place.must(host.program.Call { words: ["$tools/${live.cxx.file_name("xbe_recomp")}", config, xbe, generated.clone(), "--xdk", xdk], folder: game })?
+    let folder = "${place.out}/fixtures"
+    let words: Vec<str> = ["cmake", "-S", "tests/sound_output", "-B", folder.clone(), "-G", "Ninja", "-DCMAKE_CXX_COMPILER=clang++", "-DTEST_SDL_OUTPUT=ON", "-DSOUND_MIXER_SYMBOLS=$generated"]
+    if std.sys.Env.var_non_empty(live.place.BUILT) is .Some(built) {
+        let sdl = "$built/out/sound_mixer/fixtures/_deps/sdl3-build"
+        if host.files.is_there("$sdl/SDL3Config.cmake")? { words.push("-DSDL3_DIR=$sdl") }
+    }
+    words.append_cloned(live.built.downloads(live.place.Place { out: folder.clone(), ..place.clone() })?)
+    place.must(host.program.Call { words, folder: place.sdk.clone() })?
+    place.must(host.program.Call { words: ["cmake", "--build", folder, "--target", "host", "mixer"], folder: place.sdk.clone() })?
+}
+
+pub fn run(place: live.place.Place, mut c: live.checks.Checks) needs { std.sys.Env, std.sys.Process } fails { core.Problem } {
+    let folder = "${place.out}/fixtures"
+    if c.starts("PCM and stream packets") { live.own.sound_output.fixture(place, mut c, folder, "mixer", [], [])? }
+    if c.starts("SDL dummy device") { live.own.sound_output.fixture(place, mut c, folder, "host", [], [("SDL_AUDIO_DRIVER", "dummy")])? }
+    if c.starts("SDL unavailable device") { live.own.sound_output.fixture(place, mut c, folder, "host", ["fallback"], [("SDL_AUDIO_DRIVER", "missing_unsupported")])? }
+}
