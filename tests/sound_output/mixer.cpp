@@ -1071,6 +1071,8 @@ void HrtfTableReference() {
     index(72, 36, 32);
     index(0, 90, 40);
     index(0, 0, 20);
+    index(12, 72, 56);
+    index(6, 72, 57);
     index(3, 0, 2221);
     const HrtfTables tables(full, light);
     Require(tables.Pair(35, 35, false, false) == full.data() + 257 * HrtfTables::kRowBytes &&
@@ -1081,9 +1083,13 @@ void HrtfTableReference() {
             "HRTF surround lookup must fold rear azimuth to the front");
     Require(tables.Pair(141, 89, false, false) == full.data() + 40 * HrtfTables::kRowBytes,
             "HRTF lookup at a pole must ignore azimuth");
+    Require(tables.Pair(6, 72, false, false) == full.data() + 56 * HrtfTables::kRowBytes,
+            "HRTF high elevation must quantize azimuth in twelve-degree steps");
     Require(tables.Pair(NAN, 0, false, false) == full.data() + 20 * HrtfTables::kRowBytes &&
             tables.Pair(-1, 0, false, false) == full.data() + 20 * HrtfTables::kRowBytes,
             "HRTF invalid angles must use the straight-ahead pair");
+    Require(tables.Pair(-90, 0, false, false) == full.data() + 20 * HrtfTables::kRowBytes,
+            "HRTF negative side must use the straight-ahead pair before indexing");
     Require(tables.Pair(3, 0, false, false) == nullptr, "HRTF full lookup must reject a truncated ear pair");
     Require(tables.Pair(121, 80, true, true) == full.data() + HrtfTables::kLightOffset + 40 * HrtfTables::kPairBytes,
             "HRTF light mode must select the embedded light pair");
@@ -1123,6 +1129,11 @@ void HrtfEarReference() {
     samples[37] = 2;
     samples[40] = -33554432;
     Require(EarFilter(row.data()).Run(latest) == 1, "HRTF accumulation must preserve x86 four-lane order");
+    for (int k = 0; k < 31; k++) row[k] = uint8_t((37 * k + 11) % 256);
+    row[31] = 5;
+    for (int n = 0; n < int(samples.size()); n++) samples[n] = float((n * 7919) % 2003 - 1001) / 1000.0f;
+    Require(std::bit_cast<uint32_t>(EarFilter(row.data()).Run(latest)) == 0x3D15DD40,
+            "HRTF multiply and add must retain the x86 rounding");
 }
 
 void HrtfMixerReference() {
@@ -1213,12 +1224,12 @@ int main() {
     DopplerReference();
     HrtfTableReference();
     HrtfEarReference();
-    HrtfMixerReference();
     DefaultBinsReference();
     DefaultSpeakerReference();
     ChangeToSpeakers();
     EarHistoryReference();
     DefaultRouteControls();
+    HrtfMixerReference();
     DistanceReference();
     ConeReference();
     std::puts("synthetic PCM and packet reference passed");
