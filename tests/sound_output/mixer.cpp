@@ -500,17 +500,21 @@ void DefaultBinsReference() {
     }
 }
 
+void StartMono(bool stream, uint32_t frames, uint16_t sample = 16384) {
+    for (uint32_t i = 0; i < frames; ++i) W16(kSample + i * 2, sample);
+    if (stream) {
+        Require(SubmitPacket(kObject, 0, frames, 0) == 0, "mono packet failed");
+    } else {
+        CallStream(GUEST(IDirectSoundBuffer_SetBufferData), {kObject, kSample, frames * 2});
+        CallStream(GUEST(IDirectSoundBuffer_Play), {kObject, 0, 0, 0});
+    }
+}
+
 void DefaultSpeakerReference() {
     for (bool stream : {false, true}) {
         Voice& v = RoutedVoice(stream, true, 1, 0);
         v.p[2] = 1;
-        for (uint32_t i = 0; i < 1024; ++i) W16(kSample + i * 2, 16384);
-        if (stream) {
-            Require(SubmitPacket(kObject, 0, 1024, 0) == 0, "mono packet failed");
-        } else {
-            CallStream(GUEST(IDirectSoundBuffer_SetBufferData), {kObject, kSample, 2048});
-            CallStream(GUEST(IDirectSoundBuffer_Play), {kObject, 0, 0, 0});
-        }
+        StartMono(stream, 1024);
         float out[480 * audio::kChannels];
         Render(out, 1);
         for (uint32_t mode : {2u, 0u}) {
@@ -541,6 +545,78 @@ void DefaultSpeakerReference() {
     }
 }
 
+void ChangeToSpeakers() {
+    W32(kPairs, 2);
+    W32(kPairs + 4, kPairs + 8);
+    W32(kPairs + 8, kFrontLeft);
+    W32(kPairs + 12, uint32_t(-600));
+    W32(kPairs + 16, kFrontRight);
+    W32(kPairs + 20, uint32_t(-900));
+    for (bool stream : {false, true}) {
+        Voice& v = RoutedVoice(stream, true, 1, 0);
+        v.mode = 2;
+        StartMono(stream, 481);
+        float out[480 * audio::kChannels];
+        Render(out, 1);
+        Require(out[kFrontLeft] == 0.5f && out[kFrontRight] == 0.5f, "mono voice must start at full level");
+        auto route = stream ? GUEST(CDirectSoundStream_SetMixBins) : GUEST(IDirectSoundBuffer_SetMixBins);
+        Require(CallStream(route, {kObject, kPairs}) == 0, "explicit speaker route failed");
+        Render(out, 480);
+        for (uint32_t i = 0; i < 480; ++i) {
+            const float* frame = out + i * audio::kChannels;
+            float t = float(i + 1) / 480;
+            Require(std::abs(frame[kFrontLeft] - std::lerp(0.5f, 0.25059362f, t)) < 0.00001f &&
+                    std::abs(frame[kFrontRight] - std::lerp(0.5f, 0.1774067f, t)) < 0.00001f,
+                    "switching to explicit speakers must preserve the whole ramp");
+        }
+        if (stream) DoWork();
+    }
+}
+
+void EarHistoryReference() {
+    for (bool stream : {false, true}) {
+        RoutedVoice(stream, true, 1, 0).p[0] = 1;
+        StartMono(stream, 64, 0);
+        std::array<float, 64 * audio::kChannels> fresh;
+        Render(fresh.data(), 64);
+        if (stream) DoWork();
+        for (bool reformat : {false, true}) {
+            Voice& v = RoutedVoice(stream, true, 1, 0);
+            v.p[0] = 1;
+            StartMono(stream, 128);
+            std::array<float, 64 * audio::kChannels> out;
+            Render(out.data(), 64);
+            Require(out[kFrontLeft] == 0 && out[kFrontRight] == 0.5f &&
+                    out[63 * audio::kChannels + kFrontLeft] == 0.5f, "the far ear must contain delayed sound");
+            FilterDescriptor(0);
+            auto filter = stream ? GUEST(CDirectSoundStream_SetFilter) : GUEST(IDirectSoundBuffer_SetFilter);
+            CallStream(filter, {kObject, kFilter});
+            Render(out.data(), 1);
+            Require(out[kFrontLeft] == 0.5f, "a low pass change must preserve the playing delay");
+            if (reformat) {
+                auto format = stream ? GUEST(CDirectSoundStream_SetFormat) : GUEST(IDirectSoundBuffer_SetFormat);
+                Format(2);
+                CallStream(format, {kObject, kFormat});
+                Format(1);
+                CallStream(format, {kObject, kFormat});
+            } else if (stream) {
+                CallStream(GUEST(CDirectSoundStream_Flush), {kObject});
+            } else {
+                CallStream(GUEST(IDirectSoundBuffer_Stop), {kObject});
+            }
+            if (stream || !reformat) {
+                StartMono(stream, 64, 0);
+            } else {
+                std::fill_n(guest + kSample, 256, 0);
+                CallStream(GUEST(IDirectSoundBuffer_SetCurrentPosition), {kObject, 0});
+            }
+            Render(out.data(), 64);
+            Require(out == fresh, "a new sound must not replay the previous ear delay");
+            if (stream) DoWork();
+        }
+    }
+}
+
 void DefaultRouteControls() {
     W32(kPairs, 5);
     W32(kPairs + 4, kPairs + 8);
@@ -554,7 +630,8 @@ void DefaultRouteControls() {
         Voice& v = RoutedVoice(stream, true, 1, kPairs);
         v.mode = 2;
         Gains explicit_levels = Levels(v, Locate(v));
-        Require(explicit_levels.bin[0][kFrontLeft] == 1 && explicit_levels.bin[0][kBackRight] == 1,
+        Require(explicit_levels.bin[kLeftEar][kFrontLeft] == 1 && explicit_levels.bin[kRightEar][kBackRight] == 1 &&
+                explicit_levels.bin[kRightEar][kFrontRight] == 1 && explicit_levels.bin[kLeftEar][kBackLeft] == 1,
                 "explicit crosstalk bins must keep their disabled route");
         SetBins(v, 0);
         effects_image_present = true;
@@ -735,6 +812,8 @@ int main() {
     I3dl2SourceReference();
     DefaultBinsReference();
     DefaultSpeakerReference();
+    ChangeToSpeakers();
+    EarHistoryReference();
     DefaultRouteControls();
     std::puts("synthetic PCM and packet reference passed");
 }

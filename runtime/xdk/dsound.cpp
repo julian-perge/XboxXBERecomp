@@ -555,8 +555,8 @@ Place Locate(const Voice& v) {
     Place at;
     if (!v.is3d) return at;
     if (v.mode == 2) {
-        at.on = v.implicit_bins && v.channels == 1;
-        if (at.on && dsp::Loaded()) at.back = 1;
+        at.on = v.channels == 1;
+        if (!v.implicit_bins || dsp::Loaded()) at.back = 1;
         return at;
     }
     at.on = true;
@@ -671,8 +671,18 @@ void Deactivate(Voice& v) {
     if (v.active) v.active = v.paused = v.ending = false;
 }
 
-void ClearFilters(Voice& v) {
+void ClearEars(Voice& v) {
+    std::fill_n(v.ear, kEarLength, 0.0f);
+    v.ear_pos = 0;
+}
+
+void ClearLowPass(Voice& v) {
     for (auto& filter : v.filter) filter.Clear();
+}
+
+void ClearFilters(Voice& v) {
+    ClearEars(v);
+    ClearLowPass(v);
     v.direct_filter = v.room_filter = {};
 }
 
@@ -889,6 +899,7 @@ void ChangeFormat(Voice& v, uint32_t wfx) {
     bool mono = v.channels == 1;
     ReadFormat(v, wfx);
     if (v.implicit_bins && v.is3d && mono != (v.channels == 1)) {
+        ClearEars(v);
         SetBins(v, 0);
         v.has_gain = false;
     }
@@ -1313,7 +1324,7 @@ static uint32_t SetLowPass(Voice& v, uint32_t desc) {
         uint32_t channel = desc + 8 + (c & 1) * 8;
         v.filter[c].Set(R32(channel), R32(channel + 4));
     }
-    if (!v.filtered) ClearFilters(v);
+    if (!v.filtered) ClearLowPass(v);
     return 0;
 }
 
