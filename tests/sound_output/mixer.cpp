@@ -21,6 +21,7 @@ kernel::ObjectRef event = std::make_shared<kernel::Object>(kernel::ObjType::Even
 uint32_t events = 0;
 std::vector<std::pair<uint32_t, uint32_t>> callbacks;
 bool reenter = false;
+bool reuse_flushed_cells = false;
 uint32_t released = 0;
 
 void Require(bool condition, const char* why) {
@@ -242,6 +243,41 @@ void CallbackReference() {
     Require(events == events_before, "callback delivery must not signal an event");
 }
 
+void FallbackReuseReference() {
+    NewVoice(true);
+    Require(SubmitPacket(kVoice, 0, 1, 0) == 0, "fallback fixture could not submit its first packet");
+    CheckPcm(1, 0, 1);
+    PacketCells(0, 0, kPacketPending, "fallback fixture did not leave a completion pending");
+    struct UnlockProbe {
+        std::unique_lock<std::recursive_mutex> inner{g_lock};
+        void unlock() {
+            inner.unlock();
+            PacketCells(0, 2, 0, "fallback freed a slot before publishing its old cells");
+            Require(SubmitPacket(kVoice, 0, 10, 0) == 0, "fallback did not free its completed packet slot");
+        }
+        void lock() { inner.lock(); }
+    } lock;
+    X86Context ctx{};
+    DrainDone(ctx, lock);
+    PacketCells(0, 0, kPacketPending, "fallback overwrote the reused cells");
+}
+
+void FlushReuseReference() {
+    Voice& voice = NewVoice(true);
+    voice.max_packets = 2;
+    voice.callback = kCallback;
+    Require(SubmitPacket(kVoice, 0, 1, 0) == 0 && SubmitPacket(kVoice, 1, 1, 1) == 0,
+            "multi-packet flush fixture could not submit both packets");
+    reuse_flushed_cells = true;
+    Require(CallStream(GUEST(CDirectSoundStream_Flush), {kVoice}) == 0, "multi-packet flush failed");
+    reuse_flushed_cells = false;
+    DoWork();
+    Require(callbacks == std::vector<std::pair<uint32_t, uint32_t>>{{0, kFlushed}, {1, kFlushed}},
+            "flush must notify both old callbacks once and preserve the new packet");
+    PacketCells(1, 0, kPacketPending, "flush overwrote the reused cells");
+    callbacks.clear();
+}
+
 void GainRampReference() {
     Voice& v = NewVoice(false);
     v.data = 2048;
@@ -280,8 +316,16 @@ uint32_t kernel::CallGuest(X86Context&, uint32_t address, const uint32_t* args, 
     Require(address == kCallback && count == 3, "unexpected callback");
     uint32_t slot = args[1], status = args[2];
     Require(slot < 4, "unexpected callback packet");
-    PacketCells(slot, slot == 3 ? 8 : 2, status, "callback must see the published packet first");
+    if (reuse_flushed_cells && slot == 1) {
+        PacketCells(1, 0, kPacketPending, "later flush callback clobbered a newly submitted packet");
+    } else {
+        PacketCells(slot, slot == 3 ? 8 : 2, status, "callback must see the published packet first");
+    }
     callbacks.emplace_back(slot, status);
+    if (reuse_flushed_cells && slot == 0) {
+        PacketCells(1, 2, kFlushed, "flush exposed a callback before publishing all withdrawn packets");
+        Require(SubmitPacket(kVoice, 1, 10, 1) == 0, "first flush callback could not reuse the second packet cells");
+    }
     if (reenter && slot == 0) {
         Require(CallStream(GUEST(CDirectSoundStream_Flush), {2}) == 0, "reentrant flush failed");
         Require(CallStream(GUEST(CDirectSoundStream_Release), {kVoice}) == 0, "reentrant release failed");
@@ -314,6 +358,8 @@ int main() {
     PacketCapacityReference();
     CallbackReference();
     callbacks.clear();
+    FallbackReuseReference();
+    FlushReuseReference();
     StreamReference();
     GainRampReference();
     std::puts("synthetic PCM and packet reference passed");

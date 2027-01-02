@@ -779,9 +779,12 @@ int64_t NowMs() {
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
-void Tell(X86Context& ctx, const Done& d) {
+void Publish(const Done& d) {
     if (d.packet.completed_ptr) W32(d.packet.completed_ptr, d.packet.size);
     if (d.packet.status_ptr) W32(d.packet.status_ptr, d.status);
+}
+
+void Tell(X86Context& ctx, const Done& d) {
     if (d.callback) {
         CallGuest(ctx, d.callback, {d.context, d.packet.context, d.status});
     } else if (d.packet.context) {
@@ -789,10 +792,11 @@ void Tell(X86Context& ctx, const Done& d) {
     }
 }
 
-void DrainDone(X86Context& ctx, std::unique_lock<std::recursive_mutex>& lock) {
+void DrainDone(X86Context& ctx, auto& lock) {
     for (size_t left = g_done.size(); left && !g_done.empty(); --left) {
         Done done = g_done.front();
         g_done.pop_front();
+        Publish(done);
         lock.unlock();
         Tell(ctx, done);
         lock.lock();
@@ -1444,6 +1448,7 @@ HLE_STDCALL(IDirectSound_CreateSoundStream, 4) { return NewStream(a[1], a[2]); }
             Voice* v = Find(a[0]);                              \
             r = v ? str_##name(*v, a) : 0x80004005u;            \
             flushed.swap(t_flushed);                            \
+            for (const Done& d : flushed) Publish(d);           \
         }                                                       \
         for (const Done& d : flushed) Tell(ctx, d);              \
         return r;                                               \
