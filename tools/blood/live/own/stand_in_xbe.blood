@@ -35,6 +35,17 @@ const SOURCE: str = """
     """
 const FUNCTIONS: [str; 8] = ["00020000", "00021000", "00022000", "00023000", "00024000", "00025000", "00026000", "00027000"]
 const TOOLS: str = "out/x86_oracle/host-tools"
+const BINDING_PROBE: str = """
+    #define X86_DEFINE_HOST_SERVICES
+    #include "cpu/x86_binding.h"
+
+    int main() {
+        X86Context ctx{};
+        x86_host.debug_service = [](X86Context& state) { state.eax = 42; };
+        x86_debug_service(ctx);
+        return ctx.eax == 42 ? 0 : 1;
+    }
+    """
 
 pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     live.cxx.host_tool(mut place, "xbe_recomp", std.path.join(place.sdk, TOOLS))?
@@ -58,6 +69,13 @@ pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.s
     }
     for text in ["Hook(ctx", "fmod(", "try {"] { c.that(code.contains(text), "no $text in the code") }
     c.that(!code.contains("unimplemented"), "xbe_recomp does not know an instruction of the sample")
+
+    let probe = "$game/binding_probe.cpp"
+    let program = "$game/${live.cxx.file_name("binding_probe")}"
+    host.files.write(probe, BINDING_PROBE)?
+    place.must(host.program.Call { words: ["clang++", "-std=c++20", "-I", "${place.sdk}/runtime", probe.clone(), "-o", program.clone()], folder: place.sdk.clone() })?
+    let binding = place.ended(host.program.Call { words: [program], folder: place.sdk.clone() })?
+    c.that(binding.exit == 0, "the game binding did not forward the debug service")
 
     let xbe = "$game/assets/default.xbe"
     let before = host.files.stat(xbe)?.modified

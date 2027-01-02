@@ -143,7 +143,8 @@ bool Load(const std::filesystem::path& library) {
              library.string().c_str(), binding->id, host.id);
         return false;
     }
-    *binding->services = {x86_icall, x86_resume, x86_kernel, x86_trap, x86_priv, x86_trace, x86_rdtsc, x86_cpuid};
+    *binding->services = {x86_icall, x86_resume, x86_kernel, x86_trap, x86_priv, x86_trace, x86_rdtsc, x86_cpuid,
+                          x86_debug_service};
     std::copy_n(host.overrides, host.override_count, binding->overrides);
     std::copy_n(host.hooks, host.hook_count, binding->hooks);
     std::copy_n(binding->imports, host.import_count, host.imports);

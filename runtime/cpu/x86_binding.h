@@ -17,6 +17,7 @@ struct X86HostServices {
     uint32_t (*trace)(X86Context& ctx, uint32_t va, uint32_t ret);
     uint64_t (*rdtsc)();
     void (*cpuid)(X86Context& ctx);
+    void (*debug_service)(X86Context& ctx);
 };
 
 // the library's end, exported as X86Binding
@@ -52,4 +53,5 @@ void x86_priv(X86Context& ctx, uint32_t va, const char* what) { x86_host.priv(ct
 uint32_t x86_trace(X86Context& ctx, uint32_t va, uint32_t ret) { return x86_host.trace(ctx, va, ret); }
 uint64_t x86_rdtsc() { return x86_host.rdtsc(); }
 void x86_cpuid(X86Context& ctx) { x86_host.cpuid(ctx); }
+void x86_debug_service(X86Context& ctx) { x86_host.debug_service(ctx); }
 #endif
