@@ -268,8 +268,9 @@ struct Voice {
     dsound::LowPass filter[kMaxChannels];
     uint32_t mode = 0;  // DS3DMODE: 1 head relative, 2 disabled
     float p[3] = {}, min_dist = 1, max_dist = 1e9f;
+    float velocity[3] = {};
     bool mute_past_max = false;
-    float distance_factor = 1, rolloff_factor = 1;
+    float distance_factor = 1, rolloff_factor = 1, doppler_factor = 1;
     float cone[3] = {0, 0, 1};
     uint32_t cone_inner = 360, cone_outer = 360;
     int32_t cone_mb = 0;
@@ -294,7 +295,8 @@ struct Done {
 std::recursive_mutex g_lock;
 std::map<uint32_t, Voice> g_voices;
 float g_listener[3] = {}, g_front[3] = {0, 0, 1}, g_top[3] = {0, 1, 0};
-float g_distance_factor = 1, g_rolloff_factor = 1;
+float g_velocity[3] = {};
+float g_distance_factor = 1, g_rolloff_factor = 1, g_doppler_factor = 1;
 float g_room_rolloff = 0, g_hf_reference = 5000;
 std::deque<Done> g_done;
 std::condition_variable_any g_done_cv;
@@ -461,6 +463,7 @@ struct Place {
     uint32_t direct_filter = 0, room_filter = 0;
     float azimuth = 0;  // degrees, plus to the right
     float elevation = 0;
+    float doppler = 1;
 };
 
 float Dot(const float a[3], const float b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
@@ -561,6 +564,19 @@ int32_t ConeLevel(const Voice& v, const float d[3], float dist) {
     return int32_t(std::clamp(level, double(INT32_MIN), double(INT32_MAX)));
 }
 
+float Doppler(const Voice& v, const float d[3], float dist) {
+    constexpr float kSpeedOfSound = 342;
+    constexpr float kMinPitch = 1 / 256.0f;
+    constexpr float kMaxPitch = 2;
+    float away = 0;
+    for (int i = 0; i < 3 && dist > 0; i++) {
+        float listener = v.mode == 1 ? 0 : g_velocity[i];
+        away += (v.velocity[i] - listener) * d[i] / dist;
+    }
+    away *= v.distance_factor * g_distance_factor * v.doppler_factor * g_doppler_factor;
+    return std::isfinite(away) ? std::clamp(1 - away / kSpeedOfSound, kMinPitch, kMaxPitch) : 1;
+}
+
 // DS3DVOICEDATA dwords: mB levels, pitch, I3DL2 levels and degrees
 constexpr uint32_t kDataDistance = 1;
 constexpr uint32_t kDataCone = 2;
@@ -608,6 +624,7 @@ Place Locate(const Voice& v) {
     for (int i = 0; i < 3 && !relative; i++) d[i] -= g_listener[i];
     float dist = std::sqrt(Dot(d, d));
     at.att = Attenuation(v, dist) * Db(ConeLevel(v, d, dist));
+    at.doppler = Doppler(v, d, dist);
     at.direct = Db(v.direct_mb);
     float scaled = dist * v.room_rolloff * g_room_rolloff;
     at.room = Db(SourceLevel(v.room_mb, scaled > 1 && std::isfinite(scaled) ? 2000 * std::log10(scaled) : 0));
@@ -812,6 +829,8 @@ void MixVoice(Voice& v, float* bins, uint32_t frames, uint32_t offset, uint32_t 
         if (lane.row < kMaxChannels) read |= 1u << lane.row;
     }
     double rate = double(v.freq ? v.freq : v.rate) / audio::kRate;
+    constexpr double kMaxDopplerRate = 4;
+    if (at.doppler != 1) rate = std::min(rate * at.doppler, kMaxDopplerRate);
     v.block[v.last ^ 1] = -1;  // the title may have rewritten that block's memory since the last mix
     for (uint32_t i = 0; i < frames; i++) {
         std::optional<Cursor> cursor = v.stream ? StreamFrame(v) : BufferFrame(v);
@@ -1173,7 +1192,11 @@ HLE_STDCALL(IDirectSound_SetMixBinHeadroom, 3) {
     return 0;
 }
 HLE_STDCALL(IDirectSound_CommitDeferredSettings, 1) { return 0; }
-HLE_STDCALL(IDirectSound_SetDopplerFactor, 3) { return 0; }
+HLE_STDCALL(IDirectSound_SetDopplerFactor, 3) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    g_doppler_factor = F32(a[1]);
+    return 0;
+}
 HLE_STDCALL(IDirectSound_SetRolloffFactor, 3) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     g_rolloff_factor = F32(a[1]);
@@ -1184,7 +1207,11 @@ HLE_STDCALL(IDirectSound_SetDistanceFactor, 3) {
     g_distance_factor = F32(a[1]);
     return 0;
 }
-HLE_STDCALL(IDirectSound_SetVelocity, 5) { return 0; }
+HLE_STDCALL(IDirectSound_SetVelocity, 5) {
+    std::lock_guard<std::recursive_mutex> lock(g_lock);
+    for (int i = 0; i < 3; i++) g_velocity[i] = F32(a[1 + i]);
+    return 0;
+}
 // (this, DSI3DL2LISTENER, apply): room, room HF, reflections and reverb are integers
 HLE_STDCALL(IDirectSound_SetI3DL2Listener, 3) {
     float p[12];
@@ -1208,11 +1235,13 @@ HLE_STDCALL(IDirectSound_SetAllParameters, 3) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     for (int i = 0; i < 3; i++) {
         g_listener[i] = F32(R32(a[1] + 4 + i * 4));
+        g_velocity[i] = F32(R32(a[1] + 0x10 + i * 4));
         g_front[i] = F32(R32(a[1] + 0x1C + i * 4));
         g_top[i] = F32(R32(a[1] + 0x28 + i * 4));
     }
     g_distance_factor = F32(R32(a[1] + 0x34));
     g_rolloff_factor = F32(R32(a[1] + 0x38));
+    g_doppler_factor = F32(R32(a[1] + 0x3C));
     return 0;
 }
 HLE_STDCALL(IDirectSound_SetOrientation, 8) {
@@ -1513,7 +1542,10 @@ BUFFER(SetPosition, 5) {
     for (int i = 0; i < 3; i++) v.p[i] = F32(a[1 + i]);
     return 0;
 }
-BUFFER(SetVelocity, 5) { return 0; }
+BUFFER(SetVelocity, 5) {
+    for (int i = 0; i < 3; i++) v.velocity[i] = F32(a[1 + i]);
+    return 0;
+}
 BUFFER(SetI3DL2Source, 3) {
     SetSource(v, a[1]);
     return 0;
@@ -1523,10 +1555,14 @@ BUFFER(SetMode, 3) {
     v.mode = a[1];
     return 0;
 }
-BUFFER(SetDopplerFactor, 3) { return 0; }
+BUFFER(SetDopplerFactor, 3) {
+    v.doppler_factor = F32(a[1]);
+    return 0;
+}
 BUFFER(SetAllParameters, 3) {
     for (int i = 0; i < 3; i++) {
         v.p[i] = F32(R32(a[1] + 4 + i * 4));
+        v.velocity[i] = F32(R32(a[1] + 0x10 + i * 4));
         v.cone[i] = F32(R32(a[1] + 0x24 + i * 4));
     }
     v.cone_inner = R32(a[1] + 0x1C);
@@ -1537,6 +1573,7 @@ BUFFER(SetAllParameters, 3) {
     v.mode = R32(a[1] + 0x3C);
     v.distance_factor = F32(R32(a[1] + 0x40));
     v.rolloff_factor = F32(R32(a[1] + 0x44));
+    v.doppler_factor = F32(R32(a[1] + 0x48));
     return 0;
 }
 // (this, points, count, apply)
@@ -1758,7 +1795,10 @@ STREAM(SetPosition, 5) {
     for (int i = 0; i < 3; i++) v.p[i] = F32(a[1 + i]);
     return 0;
 }
-STREAM(SetVelocity, 5) { return 0; }
+STREAM(SetVelocity, 5) {
+    for (int i = 0; i < 3; i++) v.velocity[i] = F32(a[1 + i]);
+    return 0;
+}
 STREAM(SetRolloffFactor, 3) {
     v.rolloff_factor = F32(a[1]);
     return 0;

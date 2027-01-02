@@ -666,6 +666,107 @@ void BufferParameters(float z, float distance, float rolloff) {
     CallStream(GUEST(IDirectSoundBuffer_SetAllParameters), {kObject, kSpatial, 0});
 }
 
+uint32_t DopplerCursor(Voice& voice, uint32_t frames) {
+    CallStream(GUEST(IDirectSoundBuffer_SetCurrentPosition), {kObject, 0});
+    std::array<float, 32 * audio::kChannels> samples{};
+    Require(frames <= 32, "Doppler cursor fixture frame span");
+    Render(samples.data(), frames);
+    CallVoice<hle_args_IDirectSoundBuffer_GetCurrentPosition>(buf_GetCurrentPosition, voice, {kObject, kOutput, 0});
+    return R32(kOutput);
+}
+
+void DopplerReference() {
+    Voice& plain = RoutedVoice(false, false, 1, 0);
+    StartMono(false, 256);
+    CallStream(GUEST(IDirectSoundBuffer_SetFrequency), {kObject, 288000});
+    Require(DopplerCursor(plain, 32) == 384, "nonspatial frequency must preserve the parent high rate");
+
+    Voice& v = RoutedVoice(false, true, 1, 0);
+    BufferParameters(2, 1, 1);
+    W32(kSpatial + 0x48, Bits(1));
+    CallStream(GUEST(IDirectSoundBuffer_SetAllParameters), {kObject, kSpatial, 0});
+    CallStream(GUEST(IDirectSound_SetDistanceFactor), {0, Bits(1), 0});
+    CallStream(GUEST(IDirectSound_SetDopplerFactor), {0, Bits(1), 0});
+    CallStream(GUEST(IDirectSound_SetVelocity), {0, 0, 0, 0, 0});
+    StartMono(false, 256);
+
+    CallStream(GUEST(IDirectSoundBuffer_SetVelocity), {kObject, 0, 0, Bits(-171), 0});
+    Require(DopplerCursor(v, 32) == 96, "approaching voice must advance 48 frames in 32");
+    v.p[2] = 4;
+    Require(DopplerCursor(v, 32) == 96, "radial velocity must normalize by distance");
+    v.p[2] = 2;
+    CallStream(GUEST(IDirectSoundBuffer_SetFrequency), {kObject, 144000});
+    Require(DopplerCursor(v, 32) == 256, "Doppler-adjusted rate must stay within four times the mix rate");
+    CallStream(GUEST(IDirectSoundBuffer_SetFrequency), {kObject, 48000});
+    CallStream(GUEST(IDirectSoundBuffer_SetVelocity), {kObject, 0, 0, Bits(171), 0});
+    Require(DopplerCursor(v, 32) == 32, "receding voice must advance 16 frames in 32");
+    CallStream(GUEST(IDirectSoundBuffer_SetVelocity), {kObject, 0, 0, Bits(-1000), 0});
+    Require(DopplerCursor(v, 32) == 128, "approaching pitch must clamp at twice the base rate");
+    CallStream(GUEST(IDirectSoundBuffer_SetVelocity), {kObject, 0, 0, Bits(1000), 0});
+    DopplerCursor(v, 32);
+    Require(v.pos == 0.125, "receding pitch must clamp at one part in 256");
+    CallStream(GUEST(IDirectSoundBuffer_SetVelocity), {kObject, 0, 0, Bits(NAN), 0});
+    Require(DopplerCursor(v, 32) == 64, "nonfinite radial motion must preserve base pitch");
+
+    CallStream(GUEST(IDirectSoundBuffer_SetVelocity), {kObject, 0, 0, 0, 0});
+    CallStream(GUEST(IDirectSound_SetVelocity), {0, 0, 0, Bits(171), 0});
+    Require(DopplerCursor(v, 32) == 96, "listener motion alone must change pitch");
+    v.p[2] = 0;
+    Require(DopplerCursor(v, 32) == 64, "coincident source and listener must preserve base pitch");
+    v.p[2] = 2;
+    v.mode = 1;
+    Require(DopplerCursor(v, 32) == 64, "head-relative source must ignore listener velocity");
+    CallStream(GUEST(IDirectSoundBuffer_SetVelocity), {kObject, 0, 0, Bits(-171), 0});
+    Require(DopplerCursor(v, 32) == 96, "head-relative source must retain its own motion");
+    v.mode = 2;
+    Require(DopplerCursor(v, 32) == 64, "disabled 3D must preserve base pitch");
+    v.mode = 0;
+    v.use_data = true;
+    v.voice_data[kDataPitch] = 4096;
+    Require(DopplerCursor(v, 32) == 64, "title voice data pitch must stay separate");
+    v.use_data = false;
+
+    BufferParameters(2, 2, 1);
+    W32(kSpatial + 0x18, Bits(-171));
+    W32(kSpatial + 0x48, Bits(0.25f));
+    CallStream(GUEST(IDirectSoundBuffer_SetAllParameters), {kObject, kSpatial, 0});
+    Require(DopplerCursor(v, 32) == 96, "buffer parameters must set velocity and Doppler factor");
+    CallStream(GUEST(IDirectSoundBuffer_SetVelocity), {kObject, 0, 0, 0, 0});
+    std::fill_n(guest + kSpatial, 0x40, 0);
+    W32(kSpatial, 0x40);
+    W32(kSpatial + 0x18, Bits(171));
+    W32(kSpatial + 0x24, Bits(1));
+    W32(kSpatial + 0x2C, Bits(1));
+    W32(kSpatial + 0x34, Bits(2));
+    W32(kSpatial + 0x38, Bits(1));
+    W32(kSpatial + 0x3C, Bits(0.5f));
+    CallStream(GUEST(IDirectSound_SetAllParameters), {0, kSpatial, 0});
+    Require(DopplerCursor(v, 32) == 80, "listener and voice distance and Doppler factors must combine");
+    CallVoice<hle_args_IDirectSoundBuffer_SetDopplerFactor>(buf_SetDopplerFactor, v, {kObject, Bits(0), 0});
+    Require(DopplerCursor(v, 32) == 64, "zero voice Doppler factor must preserve base pitch");
+    CallVoice<hle_args_IDirectSoundBuffer_SetDopplerFactor>(buf_SetDopplerFactor, v, {kObject, Bits(0.25f), 0});
+    CallStream(GUEST(IDirectSound_SetDopplerFactor), {0, Bits(NAN), 0});
+    Require(DopplerCursor(v, 32) == 64, "nonfinite Doppler factor must preserve base pitch");
+    CallStream(GUEST(IDirectSound_SetDopplerFactor), {0, 0, 0});
+    Require(DopplerCursor(v, 32) == 64, "zero Doppler factor must preserve base pitch");
+
+    Voice& stream = RoutedVoice(true, true, 1, 0);
+    CallStream(GUEST(IDirectSound_SetDistanceFactor), {0, Bits(1), 0});
+    CallStream(GUEST(IDirectSound_SetDopplerFactor), {0, Bits(1), 0});
+    CallStream(GUEST(IDirectSound_SetVelocity), {0, 0, 0, 0, 0});
+    CallStream(GUEST(CDirectSoundStream_SetPosition), {kObject, 0, 0, Bits(2), 0});
+    CallStream(GUEST(CDirectSoundStream_SetVelocity), {kObject, 0, 0, Bits(-171), 0});
+    StartMono(true, 48);
+    std::array<float, 32 * audio::kChannels> samples{};
+    Render(samples.data(), 31);
+    DoWork();
+    Require(stream.pos == 46.5, "stream Doppler must advance fractional source frames");
+    PacketCells(0, 0, kPacketPending, "Doppler packet must remain pending before its final source frame");
+    Render(samples.data(), 1);
+    DoWork();
+    PacketCells(0, 96, 0, "Doppler packet must complete on its measured frame");
+}
+
 void DistanceReference() {
     for (bool stream : {false, true}) {
         Voice& v = RoutedVoice(stream, true, 1, 0, 0x20000);
@@ -946,6 +1047,7 @@ int main() {
     GainRampReference();
     LowPassReference();
     I3dl2SourceReference();
+    DopplerReference();
     DefaultBinsReference();
     DefaultSpeakerReference();
     ChangeToSpeakers();
