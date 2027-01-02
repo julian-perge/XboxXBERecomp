@@ -608,13 +608,16 @@ struct Lane {
 };
 
 // the levels the block can hear; one zero at both ends of its ramp adds nothing to the mix
-std::vector<Lane> AudibleLanes(const Gains& from, const Gains& to, uint32_t frames) {
+std::vector<Lane> AudibleLanes(const Gains& from, const Gains& to, uint32_t offset, uint32_t frames) {
     std::vector<Lane> lanes;
     for (uint32_t r = 0; r < kRows; r++) {
         for (uint32_t b = 0; b < kBins; b++) {
             float a = from.bin[r][b];
             float z = to.bin[r][b];
-            if (a != 0 || z != 0) lanes.push_back({r, b, a, (z - a) / float(frames)});
+            if (a != 0 || z != 0) {
+                float step = (z - a) / float(frames);
+                lanes.push_back({r, b, a + step * float(offset), step});
+            }
         }
     }
     return lanes;
@@ -705,7 +708,7 @@ std::optional<Cursor> BufferFrame(Voice& v) {
 }
 
 // adds the voice to the bins, frames of kBins interleaved, its levels ramped across the block
-void MixVoice(Voice& v, float* bins, uint32_t frames) {
+void MixVoice(Voice& v, float* bins, uint32_t frames, uint32_t offset, uint32_t total) {
     Place at = Locate(v);
     Gains target = Levels(v, at);
     float itd = Itd(at.azimuth);
@@ -714,9 +717,10 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
         v.itd = itd;
     }
     v.has_gain = true;
-    std::vector<Lane> lanes = AudibleLanes(v.gain, target, frames);
+    std::vector<Lane> lanes = AudibleLanes(v.gain, target, offset, total);
     bool ears = at.on && v.channels == 1;
-    float itd_step = (itd - v.itd) / float(frames);
+    float itd_step = (itd - v.itd) / float(total);
+    float itd_at = v.itd + itd_step * float(offset);
     uint32_t channels = std::min<uint32_t>(v.channels, kMaxChannels);
     uint32_t read = ears ? 1u : 0u;  // the channels a lane plays, a bit each
     for (const Lane& lane : lanes) {
@@ -735,10 +739,10 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
             row[c] = x + (Sample(v, cursor->next_data, cursor->next_f, int(c)) - x) * t;
         }
         if (ears) {
-            v.itd += itd_step;
+            itd_at += itd_step;
             PushEar(v, row[0]);
-            row[kLeftEar] = EarAt(v, v.itd);
-            row[kRightEar] = EarAt(v, -v.itd);
+            row[kLeftEar] = EarAt(v, itd_at);
+            row[kRightEar] = EarAt(v, -itd_at);
         }
         float* frame = bins + size_t(i) * kBins;
         for (Lane& lane : lanes) {
@@ -748,26 +752,28 @@ void MixVoice(Voice& v, float* bins, uint32_t frames) {
         v.pos += rate;
     }
     if (v.stream) CompletePlayedPackets(v);
-    v.gain = target;
-    v.itd = itd;
+    if (offset + frames == total) {
+        v.gain = target;
+        v.itd = itd;
+    }
 }
 
 void Render(float* out, uint32_t frames) {
     float bins[audio::kMixerFrames * kBins];
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     static_assert(kFrontLeft == 0 && kBackRight + 1 == audio::kChannels);
-    while (frames) {
-        uint32_t count = std::min(frames, audio::kMixerFrames);
+    for (uint32_t offset = 0; offset < frames;) {
+        uint32_t count = std::min(frames - offset, audio::kMixerFrames);
         std::fill_n(bins, count * kBins, 0.0f);
         for (auto& [obj, v] : g_voices) {
             if (v.paused || v.sync || v.stopped || (!v.stream && !v.playing)) continue;
-            MixVoice(v, bins, count);
+            MixVoice(v, bins, count, offset, frames);
         }
         if (dsp::Loaded()) dsp::Run(bins, count);
         for (uint32_t i = 0; i < count; i++, out += audio::kChannels) {
             std::copy_n(bins + i * kBins, audio::kChannels, out);
         }
-        frames -= count;
+        offset += count;
     }
 }
 

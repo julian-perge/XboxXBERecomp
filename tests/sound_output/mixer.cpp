@@ -124,6 +124,26 @@ void StreamReference() {
     Require(R32(kStatus) == 0 && R32(kCompleted) == 66, "a stream must restart after stop and flush");
 }
 
+void GainRampReference() {
+    Voice& v = NewVoice(false);
+    v.data = 2048;
+    v.bytes = v.play_len = v.loop_len = 1200;
+    for (uint32_t i = 0; i < 600; ++i) W16(v.data + 2 * i, 16384);
+    v.playing = v.looping = true;
+    std::array<float, 480 * audio::kChannels> out{};
+    Render(out.data(), 480);
+    Require(out.front() == 0.5f, "constant input must begin at its full gain");
+    v.volume = 0;
+    Render(out.data(), 480);
+    for (uint32_t i = 0; i < 480; ++i) {
+        float expected = 0.5f * (479 - i) / 480.0f;
+        Require(std::abs(out[i * audio::kChannels] - expected) < 0.00001f,
+                "gain must ramp across all 480 frames, including mixer slice boundaries");
+    }
+    Render(out.data(), 1);
+    Require(out.front() == 0, "gain must stay at zero on the next render");
+}
+
 }
 
 uint8_t* kernel::g_base = guest;
@@ -153,5 +173,6 @@ int main() {
     for (uint32_t i = 0; i < 128; ++i) W16(kSample + i * 2, uint16_t((i + 1) * 256));
     BufferReference();
     StreamReference();
+    GainRampReference();
     std::puts("synthetic PCM and packet reference passed");
 }
