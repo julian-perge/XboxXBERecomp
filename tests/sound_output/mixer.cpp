@@ -712,6 +712,11 @@ void DistanceReference() {
     Require(std::abs(Locate(b).att - 0.1f) < 1e-6f, "without mute the level stops falling at the maximum");
     b.max_dist = 0.5f;
     Require(Locate(b).att == 1, "a maximum below the minimum must not amplify a voice");
+    b.curve = {0.25f};
+    Require(Locate(b).att == 1, "a reversed distance range must bypass the curve");
+    b.max_dist = b.min_dist;
+    Require(Locate(b).att == 1, "an empty distance range must bypass the curve");
+    b.curve.clear();
     BufferParameters(-0.15f, 2, 1);
     surround = true;
     Require(Locate(b).front > 0 && Locate(b).back < 1, "a near voice must reach both pairs");
