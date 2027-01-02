@@ -1148,6 +1148,15 @@ void HrtfMixerReference() {
     full[HrtfTables::kRowsBytes + 2 * (30 * 31 + 15)] = 4;
     full[4 * HrtfTables::kRowBytes] = 0x50;
     full[5 * HrtfTables::kRowBytes] = 0x70;
+    full[HrtfTables::kRowsBytes + 2 * (20 * 31 + 21)] = 6;
+    full[HrtfTables::kRowsBytes + 2 * (40 * 31 + 21)] = 8;
+    full[HrtfTables::kRowsBytes + 2 * (20 * 31 + 15)] = 10;
+    full[6 * HrtfTables::kRowBytes] = 0x60;
+    full[7 * HrtfTables::kRowBytes] = 0x70;
+    full[8 * HrtfTables::kRowBytes] = 0x40;
+    full[9 * HrtfTables::kRowBytes] = 0x50;
+    full[10 * HrtfTables::kRowBytes] = 0x70;
+    full[11 * HrtfTables::kRowBytes] = 0x60;
     auto saved_tables = g_hrtf;
     bool saved_light = g_light_hrtf;
     g_hrtf = HrtfTables(full);
@@ -1187,6 +1196,17 @@ void HrtfMixerReference() {
     Render(frame.data(), 1);
     Require(frame[kFrontLeft] == 0.0625f && frame[kFrontRight] == 0.25f,
             "HRTF full mode must use the title-supplied direction");
+
+    surround = true;
+    Voice& elevated = RoutedVoice(false, true, 1, 0);
+    elevated.use_data = true;
+    elevated.voice_data[kDataAzimuth] = Bits(120);
+    elevated.voice_data[kDataElevation] = Bits(36);
+    StartMono(false, 128);
+    Render(frame.data(), 1);
+    Require(frame[kFrontLeft] == 0.125f && frame[kFrontRight] == 0.25f,
+            "HRTF mixed rear source must use both elevation and surround folding");
+    surround = false;
 
     g_light_hrtf = true;
     front_pair[31] = front_pair[HrtfTables::kRowBytes + 31] = 1;
