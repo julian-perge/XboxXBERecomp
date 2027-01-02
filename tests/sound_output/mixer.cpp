@@ -12,6 +12,16 @@ constexpr uint32_t kPacket = 544;
 constexpr uint32_t kCompleted = 576;
 constexpr uint32_t kStatus = 580;
 constexpr uint32_t kVoice = 1;
+constexpr uint32_t kEventHandle = 9;
+constexpr uint32_t kCallback = 35;
+constexpr uint32_t kCells = 640;
+constexpr uint32_t kLengthSentinel = 0x12345678;
+constexpr uint32_t kStatusSentinel = 0x87654321;
+kernel::ObjectRef event = std::make_shared<kernel::Object>(kernel::ObjType::Event);
+uint32_t events = 0;
+std::vector<std::pair<uint32_t, uint32_t>> callbacks;
+bool reenter = false;
+uint32_t released = 0;
 
 void Require(bool condition, const char* why) {
     if (condition) return;
@@ -28,6 +38,38 @@ Voice& NewVoice(bool stream) {
     v.bytes = v.play_len = v.loop_len = 256;
     return v;
 }
+
+uint32_t CallStream(X86Func* call, std::initializer_list<uint32_t> words) {
+    X86Context ctx{};
+    ctx.esp = 64;
+    uint32_t i = 0;
+    for (uint32_t word : words) W32(ctx.esp + 4 + i++ * 4, word);
+    call(ctx, guest);
+    return ctx.eax;
+}
+
+uint32_t SubmitPacket(uint32_t voice, uint32_t slot, uint32_t frames, uint32_t context) {
+    uint32_t cells = kCells + slot * 8;
+    W32(cells, kLengthSentinel);
+    W32(cells + 4, kStatusSentinel);
+    W32(kPacket, kSample);
+    W32(kPacket + 4, frames * 2);
+    W32(kPacket + 8, cells);
+    W32(kPacket + 12, cells + 4);
+    W32(kPacket + 16, context);
+    return CallStream(GUEST(CDirectSoundStream_Process), {voice, kPacket, 0});
+}
+
+void PacketCells(uint32_t slot, uint32_t length, uint32_t status, const char* why) {
+    Require(R32(kCells + slot * 8) == length && R32(kCells + slot * 8 + 4) == status, why);
+}
+
+uint32_t StreamStatus(uint32_t voice) {
+    Require(CallStream(GUEST(CDirectSoundStream_GetStatus), {voice, kOutput}) == 0, "stream status failed");
+    return R32(kOutput);
+}
+
+void DoWork() { CallStream(GUEST(DirectSoundDoWork), {}); }
 
 template <class Args, class Function>
 uint32_t CallVoice(Function call, Voice& v, std::initializer_list<uint32_t> words) {
@@ -127,6 +169,8 @@ void StreamReference() {
     Require(R32(kOutput) == 0x20000, "a paused stream must report paused");
     CallVoice<hle_args_CDirectSoundStream_Pause>(str_Pause, v, {kVoice, 0});
     CheckPcm(1, 32, 1);
+    Require(R32(kStatus) == kPacketPending && R32(kCompleted) == 0, "exact end rendered before the packet was published");
+    DoWork();
     Require(R32(kStatus) == 0 && R32(kCompleted) == 66, "packet completion differs");
     CallVoice<hle_args_CDirectSoundStream_GetStatus>(str_GetStatus, v, {kVoice, kOutput});
     Require(R32(kOutput) == 0x60001, "a dry active stream must report paused, starved and accepting input");
@@ -136,11 +180,66 @@ void StreamReference() {
     CheckPcm(33, 0, 0);
     Require(!dsound::StreamPlaying(kVoice) && v.pos == 0 && R32(kStatus) == kPacketPending,
             "stop must hold a stream and retain its pending packet");
-    CallVoice<hle_args_CDirectSoundStream_Flush>(str_Flush, v, {kVoice});
+    CallStream(GUEST(CDirectSoundStream_Flush), {kVoice});
     Require(v.packets.empty() && R32(kStatus) == kFlushed, "flush must complete a stopped packet as aborted");
     CallVoice<hle_args_CDirectSoundStream_Process>(str_Process, v, {kVoice, kPacket, 0});
+    CallStream(GUEST(CDirectSoundStream_Discontinuity), {kVoice});
     CheckPcm(33, 0, 33);
+    Require(!dsound::StreamPlaying(kVoice) && R32(kStatus) == kPacketPending,
+            "discontinuity must end at the packet boundary without publishing it early");
+    DoWork();
     Require(R32(kStatus) == 0 && R32(kCompleted) == 66, "a stream must restart after stop and flush");
+}
+
+void PacketCapacityReference() {
+    for (uint32_t capacity : {1u, 2u}) {
+        Voice& voice = NewVoice(true);
+        voice.max_packets = capacity;
+        events = 0;
+        Require(SubmitPacket(kVoice, 0, 1, kEventHandle) == 0, "first packet was refused");
+        if (capacity == 2) Require(SubmitPacket(kVoice, 1, 2, kEventHandle) == 0, "second slot was refused");
+        Require(SubmitPacket(kVoice, 2, 1, kEventHandle) == kInvalidCall, "a full stream accepted another packet");
+        PacketCells(2, kLengthSentinel, kStatusSentinel, "refusal modified packet output cells");
+        CheckPcm(1, 0, 1);
+        PacketCells(0, 0, kPacketPending, "the last audio frame must leave completion for DoWork");
+        Require(events == 0 && (StreamStatus(kVoice) & 1) == 0, "an untold packet freed a slot or signaled early");
+        Require(SubmitPacket(kVoice, 2, 1, kEventHandle) == kInvalidCall, "an untold packet stopped counting toward capacity");
+        PacketCells(2, kLengthSentinel, kStatusSentinel, "refusal after rendering modified packet output cells");
+        DoWork();
+        PacketCells(0, 2, 0, "DoWork did not publish the consumed packet");
+        Require(events == 1 && (StreamStatus(kVoice) & 1), "event delivery must release one slot");
+        Require(SubmitPacket(kVoice, 2, 1, kEventHandle) == 0, "retry after DoWork was refused");
+        CallStream(GUEST(CDirectSoundStream_Flush), {kVoice});
+        PacketCells(2, 2, kFlushed, "flush did not publish the aborted packet length");
+        DoWork();
+        Require(events == capacity + 1 && callbacks.empty(), "events and callbacks must be distinct and delivered once");
+    }
+}
+
+void CallbackReference() {
+    Voice& first = NewVoice(true);
+    first.callback = kCallback;
+    first.max_packets = 2;
+    Voice& sibling = g_voices[2];
+    sibling.obj = 2;
+    sibling.stream = true;
+    sibling.callback = kCallback;
+    sibling.max_packets = 2;
+    Require(SubmitPacket(kVoice, 0, 1, 0) == 0 && SubmitPacket(kVoice, 1, 1, 1) == 0, "first stream did not queue two packets");
+    Require(SubmitPacket(2, 2, 1, 2) == 0 && SubmitPacket(2, 3, 4, 3) == 0, "sibling did not queue two packets");
+    float out[2 * audio::kChannels]{};
+    Render(out, 2);
+    uint32_t events_before = events;
+    reenter = true;
+    DoWork();
+    reenter = false;
+    Require(callbacks == std::vector<std::pair<uint32_t, uint32_t>>{{0, 0}, {2, 0}, {3, kFlushed}, {1, 0}},
+            "reentrant flush and release must drain their own packets in order");
+    Require(released == 1 && Find(kVoice) == nullptr, "reentrant release did not free the original voice");
+    PacketCells(3, 8, kFlushed, "reentrant flush did not publish the sibling packet");
+    DoWork();
+    Require(callbacks.size() == 4, "a later DoWork delivered a packet twice");
+    Require(events == events_before, "callback delivery must not signal an event");
 }
 
 void GainRampReference() {
@@ -167,15 +266,36 @@ void GainRampReference() {
 
 uint8_t* kernel::g_base = guest;
 const xbe::Image* kernel::g_image = nullptr;
-kernel::ObjectRef kernel::FromHandle(uint32_t) { std::abort(); }
-int32_t kernel::SetEvent(Object&) { std::abort(); }
+kernel::ObjectRef kernel::FromHandle(uint32_t handle) {
+    Require(handle == kEventHandle, "unexpected event handle");
+    return event;
+}
+int32_t kernel::SetEvent(Object& object) {
+    Require(&object == event.get(), "unexpected event object");
+    ++events;
+    return 0;
+}
 void kernel::StartHostThread(const char*, std::function<void(X86Context&)>) { std::abort(); }
-uint32_t kernel::CallGuest(X86Context&, uint32_t, const uint32_t*, size_t) { std::abort(); }
+uint32_t kernel::CallGuest(X86Context&, uint32_t address, const uint32_t* args, size_t count) {
+    Require(address == kCallback && count == 3, "unexpected callback");
+    uint32_t slot = args[1], status = args[2];
+    Require(slot < 4, "unexpected callback packet");
+    PacketCells(slot, slot == 3 ? 8 : 2, status, "callback must see the published packet first");
+    callbacks.emplace_back(slot, status);
+    if (reenter && slot == 0) {
+        Require(CallStream(GUEST(CDirectSoundStream_Flush), {2}) == 0, "reentrant flush failed");
+        Require(CallStream(GUEST(CDirectSoundStream_Release), {kVoice}) == 0, "reentrant release failed");
+    }
+    return 0;
+}
 std::string kernel::ReadCString(uint32_t, size_t) { std::abort(); }
 bool kernel::ReadGameFile(const std::string&, std::vector<uint8_t>&) { std::abort(); }
 X86Func* dispatch::Find(uint32_t) { std::abort(); }
 uint32_t mem::AllocSystem(uint32_t, uint32_t) { std::abort(); }
-void mem::FreeSystem(uint32_t) { std::abort(); }
+void mem::FreeSystem(uint32_t object) {
+    Require(object == kVoice, "unexpected released voice");
+    ++released;
+}
 uint32_t mem::AllocContiguous(uint32_t, uint32_t, uint32_t, uint32_t) { std::abort(); }
 void mem::FreeContiguous(uint32_t) { std::abort(); }
 void logx::Write(Level, const char*, ...) { std::abort(); }
@@ -191,6 +311,9 @@ void dsp::Load(const std::vector<uint8_t>&, size_t, const std::vector<uint32_t>&
 int main() {
     for (uint32_t i = 0; i < 128; ++i) W16(kSample + i * 2, uint16_t((i + 1) * 256));
     BufferReference();
+    PacketCapacityReference();
+    CallbackReference();
+    callbacks.clear();
     StreamReference();
     GainRampReference();
     std::puts("synthetic PCM and packet reference passed");

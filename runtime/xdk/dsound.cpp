@@ -180,7 +180,6 @@ constexpr uint32_t kPacketPending = 0x8000000A, kFlushed = 0x80004004;  // E_PEN
 
 struct Packet {
     uint32_t data, size, completed_ptr, status_ptr, context;
-    uint32_t used = 0;
 };
 
 // DSMIXBIN numbers the host mixes by name
@@ -260,14 +259,14 @@ struct Voice {
 };
 
 struct Done {
-    uint32_t voice, callback, context, packet_context, status;
+    uint32_t voice, callback, context;
+    Packet packet;
+    uint32_t status;
 };
 
 std::recursive_mutex g_lock;
 std::map<uint32_t, Voice> g_voices;
 float g_listener[3] = {}, g_front[3] = {0, 0, 1}, g_top[3] = {0, 1, 0};
-// Completed packets' callbacks, run as the XDK runs them: in DirectSoundDoWork on the title's thread, so they never
-// overlap the title's own stream code. A stream flushed or released runs its own at once, before it is gone.
 std::deque<Done> g_done;
 std::condition_variable_any g_done_cv;
 thread_local std::vector<Done> t_flushed;  // run by the STREAM call that flushed them, once g_lock is let go
@@ -355,15 +354,14 @@ float Sample(Voice& v, uint32_t data, uint32_t f, int c) {
     return s / 32768.0f;
 }
 
-void Complete(Voice& v, Packet& pk, uint32_t status) {
-    if (pk.completed_ptr) W32(pk.completed_ptr, status == 0 ? pk.size : pk.used);
-    if (pk.status_ptr) W32(pk.status_ptr, status);
-    if (v.callback) {
-        g_done.push_back({v.obj, v.callback, v.context, pk.context, status});
-        g_done_cv.notify_one();
-    } else if (pk.context) {
-        if (ObjectRef e = FromHandle(pk.context)) SetEvent(*e);
-    }
+void Complete(const Voice& v, const Packet& pk, uint32_t status) {
+    g_done.push_back({v.obj, v.callback, v.context, pk, status});
+    g_done_cv.notify_one();
+}
+
+bool TakesPacket(const Voice& v) {
+    auto untold = std::count_if(g_done.begin(), g_done.end(), [&](const Done& d) { return d.voice == v.obj; });
+    return v.packets.size() + size_t(untold) < v.max_packets;
 }
 
 // A voice with no speaker bin and no effects image plays its loudest bin on the front pair; with speaker bins the
@@ -656,7 +654,6 @@ void CompletePlayedPackets(Voice& v) {
     while (!v.packets.empty() && f >= FramesOf(v, v.packets.front().size)) {
         Packet pk = v.packets.front();
         v.packets.pop_front();
-        pk.used = pk.size;
         Complete(v, pk, 0);
         v.pos -= FramesOf(v, pk.size);
         f = uint32_t(v.pos);
@@ -782,27 +779,36 @@ int64_t NowMs() {
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
-void Run(X86Context& ctx, const std::vector<Done>& done) {
-    for (const Done& d : done) CallGuest(ctx, d.callback, {d.context, d.packet_context, d.status});
+void Tell(X86Context& ctx, const Done& d) {
+    if (d.packet.completed_ptr) W32(d.packet.completed_ptr, d.packet.size);
+    if (d.packet.status_ptr) W32(d.packet.status_ptr, d.status);
+    if (d.callback) {
+        CallGuest(ctx, d.callback, {d.context, d.packet.context, d.status});
+    } else if (d.packet.context) {
+        if (ObjectRef e = FromHandle(d.packet.context)) SetEvent(*e);
+    }
+}
+
+void DrainDone(X86Context& ctx, std::unique_lock<std::recursive_mutex>& lock) {
+    for (size_t left = g_done.size(); left && !g_done.empty(); --left) {
+        Done done = g_done.front();
+        g_done.pop_front();
+        lock.unlock();
+        Tell(ctx, done);
+        lock.lock();
+    }
 }
 
 void Start() {
     if (g_started) return;
     g_started = true;
     audio::StartOutput(Render);
-    // for a title that never calls DirectSoundDoWork: its callbacks come from here instead
     StartHostThread("dsound", [](X86Context& ctx) {
         constexpr int64_t kPumpMs = 250;
         for (;;) {
-            std::vector<Done> done;
-            {
-                std::unique_lock<std::recursive_mutex> lock(g_lock);
-                g_done_cv.wait_for(lock, std::chrono::milliseconds(50));
-                if (NowMs() - g_pumped < kPumpMs) continue;
-                done.assign(g_done.begin(), g_done.end());
-                g_done.clear();
-            }
-            Run(ctx, done);
+            std::unique_lock<std::recursive_mutex> lock(g_lock);
+            g_done_cv.wait_for(lock, std::chrono::milliseconds(50));
+            if (NowMs() - g_pumped >= kPumpMs) DrainDone(ctx, lock);
         }
     });
 }
@@ -1090,13 +1096,8 @@ HLE_STDCALL(IDirectSound_SetOrientation, 8) {
 }
 HLE_STDCALL(DirectSoundDoWork, 0) {
     g_pumped = NowMs();
-    std::vector<Done> done;
-    {
-        std::lock_guard<std::recursive_mutex> lock(g_lock);
-        done.assign(g_done.begin(), g_done.end());
-        g_done.clear();
-    }
-    Run(ctx, done);
+    std::unique_lock<std::recursive_mutex> lock(g_lock);
+    DrainDone(ctx, lock);
     return 0;
 }
 // starts together every voice played or unpaused with the synch playback flag
@@ -1444,14 +1445,13 @@ HLE_STDCALL(IDirectSound_CreateSoundStream, 4) { return NewStream(a[1], a[2]); }
             r = v ? str_##name(*v, a) : 0x80004005u;            \
             flushed.swap(t_flushed);                            \
         }                                                       \
-        Run(ctx, flushed);                                      \
+        for (const Done& d : flushed) Tell(ctx, d);              \
         return r;                                               \
     }                                                           \
     static uint32_t str_##name([[maybe_unused]] Voice& v, [[maybe_unused]] const Args& a)
 
-// the stream's callbacks still queued and those of its flushed packets, in order, go to the calling thread
 static void FlushStream(Voice& v) {
-    for (auto& pk : v.packets) Complete(v, pk, kFlushed);
+    for (const auto& pk : v.packets) Complete(v, pk, kFlushed);
     v.packets.clear();
     v.pos = 0;
     for (auto it = g_done.begin(); it != g_done.end();) {
@@ -1492,7 +1492,7 @@ STREAM(GetInfo, 2) {
 }
 STREAM(GetStatus, 2) {
     enum Status : uint32_t { kTakesPacket = 1, kPlaying = 0x10000, kPaused = 0x20000, kStarved = 0x40000 };
-    uint32_t status = v.packets.size() < v.max_packets ? kTakesPacket : 0;
+    uint32_t status = TakesPacket(v) ? kTakesPacket : 0;
     if (v.active) {
         if (v.packets.empty()) status |= kPaused | kStarved;
         else status |= v.paused || v.sync || v.stopped ? kPaused : kPlaying;
@@ -1503,6 +1503,7 @@ STREAM(GetStatus, 2) {
 STREAM(Process, 3) {
     uint32_t in = a[1];
     if (!in) return 0;
+    if (!TakesPacket(v)) return kInvalidCall;
     Packet pk{R32(in), R32(in + 4), R32(in + 8), R32(in + 12), R32(in + 16)};
     if (pk.completed_ptr) W32(pk.completed_ptr, 0);
     if (pk.status_ptr) W32(pk.status_ptr, kPacketPending);
