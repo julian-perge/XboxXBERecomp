@@ -1125,6 +1125,79 @@ void HrtfEarReference() {
     Require(EarFilter(row.data()).Run(latest) == 1, "HRTF accumulation must preserve x86 four-lane order");
 }
 
+void HrtfMixerReference() {
+    using dsound::HrtfTables;
+    std::vector<uint8_t> full(HrtfTables::kFullBytes);
+    uint8_t* embedded_light = full.data() + HrtfTables::kLightOffset;
+    uint8_t* side_pair = embedded_light + 30 * HrtfTables::kPairBytes;
+    side_pair[0] = 0x70;
+    side_pair[HrtfTables::kRowBytes] = 0x60;
+    uint8_t* front_pair = embedded_light + 60 * HrtfTables::kPairBytes;
+    front_pair[0] = front_pair[HrtfTables::kRowBytes] = 0x70;
+    full[HrtfTables::kRowsBytes + 2 * (30 * 31 + 15)] = 4;
+    full[4 * HrtfTables::kRowBytes] = 0x50;
+    full[5 * HrtfTables::kRowBytes] = 0x70;
+    auto saved_tables = g_hrtf;
+    bool saved_light = g_light_hrtf;
+    g_hrtf = HrtfTables(full);
+    g_light_hrtf = true;
+
+    Voice& moving = RoutedVoice(false, true, 1, 0);
+    moving.p[0] = 1;
+    StartMono(false, 1024);
+    std::array<float, audio::kChannels> frame{};
+    Render(frame.data(), 1);
+    Require(frame[kFrontLeft] == 0.25f && frame[kFrontRight] == 0.125f,
+            "HRTF right-side source must route far and near ears once each");
+    moving.p[0] = -1;
+    std::array<float, 480 * audio::kChannels> ramp{};
+    Render(ramp.data(), 480);
+    for (uint32_t i = 0; i < 480; i++) {
+        float part = float(i) / 480;
+        Require(std::abs(ramp[i * audio::kChannels + kFrontLeft] - (0.25f - 0.125f * part)) < 0.000001f &&
+                std::abs(ramp[i * audio::kChannels + kFrontRight] - (0.125f + 0.125f * part)) < 0.000001f,
+                "HRTF ear fade must follow the full block offset across slices");
+    }
+    Render(frame.data(), 1);
+    Require(frame[kFrontLeft] == 0.125f && frame[kFrontRight] == 0.25f,
+            "HRTF left-side source must swap the near and far rows");
+    moving.mode = 2;
+    Render(ramp.data(), 480);
+    Render(frame.data(), 1);
+    Require(frame[kFrontLeft] == 0.25f && frame[kFrontRight] == 0.25f,
+            "HRTF disabled 3D must use the straight-ahead pair");
+
+    CallStream(GUEST(DirectSoundUseFullHRTF), {});
+    Voice& voice_data = RoutedVoice(false, true, 1, 0);
+    voice_data.p[0] = -1;
+    voice_data.use_data = true;
+    voice_data.voice_data[kDataAzimuth] = Bits(90);
+    StartMono(false, 128);
+    Render(frame.data(), 1);
+    Require(frame[kFrontLeft] == 0.0625f && frame[kFrontRight] == 0.25f,
+            "HRTF full mode must use the title-supplied direction");
+
+    g_light_hrtf = true;
+    front_pair[31] = front_pair[HrtfTables::kRowBytes + 31] = 1;
+    Voice& restart = RoutedVoice(false, true, 1, 0);
+    restart.p[2] = 1;
+    StartMono(false, 128, 0);
+    W16(kSample + 63 * 2, 16384);
+    Render(ramp.data(), 64);
+    CallStream(GUEST(IDirectSoundBuffer_SetCurrentPosition), {kObject, 0});
+    Render(frame.data(), 1);
+    Require(frame[kFrontLeft] == 0.25f && frame[kFrontRight] == 0.25f,
+            "HRTF delayed impulse must survive a full history ring");
+    Render(ramp.data(), 63);
+    CallStream(GUEST(IDirectSoundBuffer_Stop), {kObject});
+    CallStream(GUEST(IDirectSoundBuffer_SetCurrentPosition), {kObject, 0});
+    CallStream(GUEST(IDirectSoundBuffer_Play), {kObject, 0, 0, 0});
+    Render(frame.data(), 1);
+    Require(frame[kFrontLeft] == 0 && frame[kFrontRight] == 0, "HRTF restart must clear prior ear samples");
+    g_hrtf = saved_tables;
+    g_light_hrtf = saved_light;
+}
+
 int main() {
     for (uint32_t i = 0; i < 128; ++i) W16(kSample + i * 2, uint16_t((i + 1) * 256));
     BufferReference();
@@ -1140,6 +1213,7 @@ int main() {
     DopplerReference();
     HrtfTableReference();
     HrtfEarReference();
+    HrtfMixerReference();
     DefaultBinsReference();
     DefaultSpeakerReference();
     ChangeToSpeakers();
