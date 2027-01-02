@@ -675,6 +675,19 @@ void I3dl2SourceReference() {
             std::abs(bins[kBins + kI3dl2] - 0.0488073491f * 0.177827941f) < 0.000001f,
             "I3DL2 room impulse must use its own filter and send level");
 
+    v.nbins = 5;
+    v.bin[2] = kCrosstalkFrontRight;
+    v.bin[3] = kCrosstalkBackLeft;
+    v.bin[4] = kCentre;
+    CallVoice<hle_args_IDirectSoundBuffer_Stop>(buf_Stop, v, {kVoice});
+    CallVoice<hle_args_IDirectSoundBuffer_SetCurrentPosition>(buf_SetCurrentPosition, v, {kVoice, 0});
+    CallVoice<hle_args_IDirectSoundBuffer_Play>(buf_Play, v, {kVoice, 0, 0, 0});
+    bins.fill(0);
+    MixVoice(v, bins.data(), 1, 0, 1);
+    Require(std::abs(bins[kI3dl2] - 0.154716492f * 0.177827941f) < 0.000001f,
+            "I3DL2 centre sharing must use the direct coefficient for the room send");
+    v.nbins = 2;
+
     for (uint32_t i = 0; i < 12; ++i) W32(kDescriptor + i * 4, 0);
     W32(kDescriptor + 44, std::bit_cast<uint32_t>(10000.0f));
     CallStream(GUEST(IDirectSound_SetI3DL2Listener), {0, kDescriptor, 0});
@@ -735,6 +748,41 @@ void I3dl2SourceReference() {
     MixVoice(v, bins.data(), 1, 0, 1);
     Require(bins[kFrontLeft] == 0.5f && bins[kFrontRight] == 0,
             "I3DL2 parameters must leave nonspatial stereo dry");
+}
+
+void I3dl2StreamRestartReference() {
+    effects_image_present = true;
+    Voice& v = NewVoice(true);
+    v.is3d = true;
+    v.use_data = true;
+    v.nbins = 2;
+    v.bin[0] = kCrosstalkFrontLeft;
+    v.bin[1] = kI3dl2;
+    v.voice_data[kDataDirectFilter] = 45257;
+    v.voice_data[kDataRoomFilter] = 58351;
+    W16(kSample, 16384);
+    FilterDescriptor(1);
+    CallStream(GUEST(CDirectSoundStream_SetFilter), {kVoice, kFilter});
+    Require(SubmitPacket(kVoice, 0, 1, 0) == 0, "could not queue the first I3DL2 stream packet");
+    CallStream(GUEST(CDirectSoundStream_Discontinuity), {kVoice});
+    std::array<float, kBins> first{};
+    MixVoice(v, first.data(), 1, 0, 1);
+    Require(std::abs(first[kCrosstalkFrontLeft] - 0.154716492f * 0.25f) < 0.000001f &&
+            std::abs(first[kI3dl2] - 0.0548171997f * 0.25f) < 0.000001f,
+            "I3DL2 stream must establish distinct histories after low-pass filtering");
+    Require(!v.active, "drained discontinuous I3DL2 stream must deactivate");
+    DoWork();
+    PacketCells(0, 2, 0, "first I3DL2 stream packet must complete");
+
+    Require(SubmitPacket(kVoice, 1, 1, 0) == 0, "could not reactivate the I3DL2 stream");
+    std::array<float, kBins> resumed{};
+    MixVoice(v, resumed.data(), 1, 0, 1);
+    Require(resumed[kCrosstalkFrontLeft] == first[kCrosstalkFrontLeft],
+            "I3DL2 stream reactivation must clear direct history");
+    Require(resumed[kI3dl2] == first[kI3dl2], "I3DL2 stream reactivation must clear room history");
+    DoWork();
+    PacketCells(1, 2, 0, "reactivated I3DL2 stream packet must complete");
+    effects_image_present = false;
 }
 
 }
@@ -810,6 +858,7 @@ int main() {
     GainRampReference();
     LowPassReference();
     I3dl2SourceReference();
+    I3dl2StreamRestartReference();
     DefaultBinsReference();
     DefaultSpeakerReference();
     ChangeToSpeakers();
