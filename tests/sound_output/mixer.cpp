@@ -1241,10 +1241,15 @@ void BufferEnvelopeReference() {
     RoutedVoice(false, false, 1, 0).headroom = 1;
     SetBufferEnvelope(1);
     StartMono(false, 1200);
-    std::array<float, 1057 * audio::kChannels> samples{};
-    Render(samples.data(), 1057);
+    CallStream(GUEST(IDirectSoundBuffer_Play), {kObject, 0, 0, 1});
+    std::array<float, 1665 * audio::kChannels> samples{};
+    Render(samples.data(), 1665);
     Require(samples[0] == 0 && samples[576 * audio::kChannels] == 0.03125f && samples[1056 * audio::kChannels] == 0.5f,
             "buffer volume envelope must follow the measured delay and attack");
+    Require(samples[1600 * audio::kChannels] == 0.5f &&
+            std::abs(samples[1632 * audio::kChannels] - 0.303265333f) < 1e-6f &&
+            std::abs(samples[1664 * audio::kChannels] - 0.250980392f) < 1e-6f,
+            "buffer volume envelope must cross from hold through decay to sustain");
 
     Voice& stereo = RoutedVoice(false, false, 2, 0);
     stereo.headroom = 1;
@@ -1266,6 +1271,24 @@ void BufferEnvelopeReference() {
                 "buffer envelope must scale every lane per output frame across render slices");
     }
     Require(stereo.pos == 528.5, "buffer envelope must not change source-frame advancement");
+
+    RoutedVoice(false, false, 1, 0).headroom = 1;
+    SetBufferEnvelope(2);
+    StartMono(false, 128);
+    Render(samples.data(), 40);
+    Require(samples[32 * audio::kChannels] == 0.03125f, "attack mode must start without delay");
+    CallStream(GUEST(IDirectSoundBuffer_Stop), {kObject});
+    CallStream(GUEST(IDirectSoundBuffer_Play), {kObject, 0, 0, 2});
+    Render(samples.data(), 33);
+    Require(samples[16 * audio::kChannels] == 0.015625f && samples[32 * audio::kChannels] == 0.03125f,
+            "starting a stopped buffer must reset its partial envelope frame");
+
+    RoutedVoice(false, false, 1, 0).headroom = 1;
+    SetBufferEnvelope(3);
+    StartMono(false, 600);
+    Render(samples.data(), 577);
+    Require(samples[0] == 0.5f && std::abs(samples[576 * audio::kChannels] - 0.303265333f) < 1e-6f,
+            "hold mode must start at full level and progress to decay");
 
     for (auto play : {GUEST(IDirectSoundBuffer_Play), GUEST(IDirectSoundBuffer_PlayEx)}) {
         Voice& v = RoutedVoice(false, false, 1, 0);
@@ -1352,8 +1375,21 @@ void BufferReleaseReference() {
     Render(out.data(), 128);
     CallStream(GUEST(IDirectSoundBuffer_StopEx), {kObject, 0, 0, 1});
     Render(out.data(), 481);
-    Require(std::abs(sample_at(out, 0) - 0.1115650835f) < 1e-6f && sample_at(out, 480) == 0 &&
+    Require(std::abs(sample_at(out, 0) - 0.1115650835f) < 1e-6f &&
+            std::abs(sample_at(out, 32) - 0.1115650835f) < 1e-6f && sample_at(out, 480) == 0 &&
             !repeated.playing && repeated.pos == 0, "repeated release must restart from the fading level");
+
+    Voice& live = RoutedVoice(false, false, 1, 0);
+    live.headroom = 1;
+    SetBufferEnvelope(0, 0);
+    StartMono(false, 128);
+    Render(out.data(), 32);
+    SetBufferEnvelope(0, 1);
+    CallStream(GUEST(IDirectSoundBuffer_StopEx), {kObject, 0, 0, 1});
+    Require(live.playing, "volume SetEG while playing must configure the next release");
+    Render(out.data(), 65);
+    Require(std::abs(sample_at(out, 64) - 0.303265333f) < 1e-6f,
+            "live volume SetEG must configure the release curve");
 
     Voice& loop = RoutedVoice(false, false, 1, 0);
     loop.headroom = 1;
