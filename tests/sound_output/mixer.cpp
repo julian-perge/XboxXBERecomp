@@ -1471,6 +1471,11 @@ void BufferReleaseReference() {
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "envelope") {
+        BufferEnvelopeReference();
+        BufferReleaseReference();
+        return 0;
+    }
     if (argc == 2 && std::string_view(argv[1]) == "hrtf") {
         HrtfTableReference();
         HrtfEarReference();
