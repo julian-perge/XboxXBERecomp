@@ -349,6 +349,11 @@ void LowPassReference() {
         CallVoice<hle_args_IDirectSoundBuffer_PlayEx>(buf_PlayEx, v, {kVoice, 0, 0, 2});
         Render(frame, 1);
         Require(frame[0] == kLeftImpulse[0] && frame[1] == kRightImpulse[0], "PlayEx must clear the previous filter history");
+        CallVoice<hle_args_IDirectSoundBuffer_Stop>(buf_Stop, v, {kVoice});
+        CallVoice<hle_args_IDirectSoundBuffer_SetCurrentPosition>(buf_SetCurrentPosition, v, {kVoice, 0});
+        CallVoice<hle_args_IDirectSoundBuffer_Play>(buf_Play, v, {kVoice, 0, 0, 0});
+        Render(frame, 1);
+        Require(frame[0] == kLeftImpulse[0] && frame[1] == kRightImpulse[0], "Play must clear the previous filter history");
         FilterDescriptor(0);
         CallVoice<hle_args_IDirectSoundBuffer_SetFilter>(buf_SetFilter, v, {kVoice, kFilter});
         CallVoice<hle_args_IDirectSoundBuffer_SetCurrentPosition>(buf_SetCurrentPosition, v, {kVoice, 0});
