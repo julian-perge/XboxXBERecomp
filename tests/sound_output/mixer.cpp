@@ -443,6 +443,12 @@ Voice& RoutedVoice(bool stream, bool spatial, uint16_t channels, uint32_t bins) 
     g_started = true;
     Require((stream ? NewStream(kDesc, kOutput) : NewBuffer(kDesc, kOutput)) == 0 && R32(kOutput) == kObject,
             "voice creation must return the allocated object");
+    if (stream) {
+        Require(kStreamVtable != 0 && kStreamVtable2 != 0 && kStreamVtable != kStreamVtable2 &&
+                R32(kObject + XDK_CDirectSoundStream_Vtable) == kStreamVtable &&
+                R32(kObject + XDK_CDirectSoundStream_Vtable2) == kStreamVtable2,
+                "stream creation must install both voice tables");
+    }
     g_started = false;
     return g_voices.at(kObject);
 }

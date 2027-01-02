@@ -11,6 +11,18 @@ pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.s
     let xbe = "$game/assets/default.xbe"
     let xdk = "${place.sdk}/xdk"
     place.must(host.program.Call { words: ["$tools/${live.cxx.file_name("xbe_symbols")}", xbe.clone(), xdk.clone(), "--library", "Game.dll", "--out", config.clone()], folder: place.sdk.clone() })?
+    let lines = host.files.read_text(config)?.lines()
+    for i in 0..lines.len() {
+        let entry: Option<std.text.Pair> = try lines[i].split_once("=")
+        let .Some(pair) = entry else { continue }
+        if pair.after.trim() != "0" { continue }
+        match pair.before.trim() {
+            "DSound_StreamVtable" => { lines[i] = "DSound_StreamVtable = 0x180" },
+            "DSound_StreamVtable2" => { lines[i] = "DSound_StreamVtable2 = 0x1C0" },
+            _ => {},
+        }
+    }
+    host.files.write(config, std.text.join(lines, "\n"))?
     let generated = "$game/generated/game"
     place.must(host.program.Call { words: ["$tools/${live.cxx.file_name("xbe_recomp")}", config, xbe, generated.clone(), "--xdk", xdk], folder: game })?
     let folder = "${place.out}/fixtures"
