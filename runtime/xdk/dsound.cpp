@@ -13,6 +13,7 @@
 #include "audio/audio.h"
 #include "xbe/xbe.h"
 #include "xdk/dsound.h"
+#include "xdk/voice_filter.h"
 #include "xdk/hle.h"
 #include "xdk/dsp_image.h"
 #include "xdk/layout.h"
@@ -244,6 +245,8 @@ struct Voice {
     float room_rolloff = 0;
     std::vector<float> curve;  // rolloff
     bool is3d = false;
+    bool filtered = false;
+    dsound::LowPass filter[kMaxChannels];
     uint32_t mode = 0;  // DS3DMODE: 1 head relative, 2 disabled
     float p[3] = {}, min_dist = 1, max_dist = 1e9f;
     Gains gain = {};  // the last block's gains, the next block ramps from them
@@ -641,6 +644,10 @@ void Deactivate(Voice& v) {
     if (v.active) v.active = v.paused = v.ending = false;
 }
 
+void ClearFilters(Voice& v) {
+    for (auto& filter : v.filter) filter.Clear();
+}
+
 // where a frame and the one after it are read from, for interpolation
 struct Cursor {
     uint32_t data;
@@ -734,6 +741,7 @@ void MixVoice(Voice& v, float* bins, uint32_t frames, uint32_t offset, uint32_t 
             if (!(read >> c & 1)) continue;
             float x = Sample(v, cursor->data, cursor->f, int(c));
             row[c] = x + (Sample(v, cursor->next_data, cursor->next_f, int(c)) - x) * t;
+            if (v.filtered) row[c] = v.filter[c].Run(row[c]);
         }
         if (ears) {
             itd_at += itd_step;
@@ -1230,7 +1238,23 @@ BUFFER(SetBufferData, 3) {
     ForgetBlocks(v);
     return 0;
 }
+static uint32_t SetLowPass(Voice& v, uint32_t desc) {
+    if (!desc) return 0;
+    enum Mode : uint32_t { kLowPass = 1, kEqualizer = 2, kBoth = 3 };
+    uint32_t mode = R32(desc) & 3;
+    bool both = mode == kBoth && !v.is3d && v.channels == 1;
+    if (mode == kEqualizer || both) LOG_FIRST(1, "dsound: SetFilter's equalizer is not played");
+    v.filtered = mode == kLowPass || both;
+    for (uint32_t c = 0; c < kMaxChannels; ++c) {
+        uint32_t channel = desc + 8 + (c & 1) * 8;
+        v.filter[c].Set(R32(channel), R32(channel + 4));
+    }
+    if (!v.filtered) ClearFilters(v);
+    return 0;
+}
+
 BUFFER(Play, 4) {
+    if (!v.playing) ClearFilters(v);
     v.has_gain = false;  // a new sound does not ramp from the last one's levels
     if (!v.playing) v.paused = false;
     v.playing = true;
@@ -1243,6 +1267,7 @@ BUFFER(Play, 4) {
 // reproduced: the buffer plays at once. The guest body forwards to the buffer's inner object, which a host buffer does
 // not have, so the guest code faults when it runs.
 BUFFER(PlayEx, 4) {
+    if (!v.playing) ClearFilters(v);
     v.has_gain = false;  // a new sound does not ramp from the last one's levels
     if (!v.playing) v.paused = false;
     v.playing = true;
@@ -1333,7 +1358,7 @@ BUFFER(SetFrequency, 2) {
     v.freq = a[1];
     return 0;
 }
-BUFFER(SetFilter, 2) { return 0; }
+BUFFER(SetFilter, 2) { return SetLowPass(v, a[1]); }
 BUFFER(SetHeadroom, 2) {
     v.headroom = Db(-int32_t(a[1]));
     return 0;
@@ -1513,7 +1538,10 @@ STREAM(Process, 3) {
     if (pk.completed_ptr) W32(pk.completed_ptr, 0);
     if (pk.status_ptr) W32(pk.status_ptr, kPacketPending);
     v.packets.push_back(pk);
-    if (!v.active) v.has_gain = false;  // after going quiet a stream starts its levels fresh
+    if (!v.active) {
+        v.has_gain = false;
+        ClearFilters(v);
+    }
     v.active = true;
     v.ending = false;
     return 0;
@@ -1551,7 +1579,7 @@ STREAM(SetFrequency, 2) {
     v.freq = a[1];
     return 0;
 }
-STREAM(SetFilter, 2) { return 0; }
+STREAM(SetFilter, 2) { return SetLowPass(v, a[1]); }
 STREAM(SetOutputBuffer, 2) { return 0; }  // the voice keeps its own mix bins
 STREAM(GetVoiceProperties, 2) {
     WriteVoiceProps(v, a[1]);

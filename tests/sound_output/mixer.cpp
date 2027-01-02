@@ -298,6 +298,121 @@ void GainRampReference() {
     Require(out.front() == 0, "gain must stay at zero on the next render");
 }
 
+constexpr uint32_t kFilter = 832;
+constexpr std::array<float, 12> kLeftImpulse{
+    0.125000000f, 0.156250000f, 0.132812500f, 0.087890625f, 0.043457031f, 0.010375977f,
+    -0.008758545f, -0.016136169f, -0.015790939f, -0.011670589f, -0.006692767f, -0.002530664f,
+};
+constexpr std::array<float, 12> kRightImpulse{
+    0.031250000f, 0.052734375f, 0.065551758f, 0.071067810f, 0.070763111f, 0.066111892f,
+    0.058491485f, 0.049120462f, 0.039022166f, 0.029009558f, 0.019687005f, 0.011464652f,
+};
+
+void FilterDescriptor(uint32_t mode) {
+    W32(kFilter, mode);
+    W32(kFilter + 4, 0);
+    W32(kFilter + 8, uint32_t(-4096));
+    W32(kFilter + 12, 32768);
+    W32(kFilter + 16, uint32_t(-8192));
+    W32(kFilter + 20, 32768);
+}
+
+void LowPassReference() {
+    for (uint32_t i = 0; i < 160; ++i) W16(kSample + i * 2, i < 2 ? 16384 : 0);
+    std::array<float, 70 * audio::kChannels> whole{};
+    std::array<float, 70 * audio::kChannels> sliced{};
+    for (bool split : {false, true}) {
+        Voice& v = NewVoice(false);
+        v.channels = 2;
+        v.align = 4;
+        v.bytes = v.play_len = v.loop_len = 320;
+        FilterDescriptor(1);
+        CallVoice<hle_args_IDirectSoundBuffer_SetFilter>(buf_SetFilter, v, {kVoice, kFilter});
+        CallVoice<hle_args_IDirectSoundBuffer_PlayEx>(buf_PlayEx, v, {kVoice, 0, 0, 0});
+        if (split) {
+            Render(sliced.data(), 7);
+            CallVoice<hle_args_IDirectSoundBuffer_SetFilter>(buf_SetFilter, v, {kVoice, 0});
+            Render(sliced.data() + 7 * audio::kChannels, 31);
+            CallVoice<hle_args_IDirectSoundBuffer_Pause>(buf_Pause, v, {kVoice, 1});
+            CheckPcm(9, 0, 0);
+            CallVoice<hle_args_IDirectSoundBuffer_Pause>(buf_Pause, v, {kVoice, 0});
+            Render(sliced.data() + 38 * audio::kChannels, 32);
+        } else {
+            Render(whole.data(), 70);
+            Require(whole[0] == kLeftImpulse[0] && whole[1] == kRightImpulse[0],
+                    "stereo impulse must start with distinct upstream channel levels");
+        }
+        CallVoice<hle_args_IDirectSoundBuffer_Stop>(buf_Stop, v, {kVoice});
+        CallVoice<hle_args_IDirectSoundBuffer_PlayEx>(buf_PlayEx, v, {kVoice, 0, 0, 2});
+        float frame[audio::kChannels]{};
+        Render(frame, 1);
+        Require(frame[0] == kLeftImpulse[0] && frame[1] == kRightImpulse[0], "PlayEx must clear the previous filter history");
+        FilterDescriptor(0);
+        CallVoice<hle_args_IDirectSoundBuffer_SetFilter>(buf_SetFilter, v, {kVoice, kFilter});
+        CallVoice<hle_args_IDirectSoundBuffer_SetCurrentPosition>(buf_SetCurrentPosition, v, {kVoice, 0});
+        Render(frame, 1);
+        Require(frame[0] == 0.5f && frame[1] == 0.5f, "disabled filter must pass the sample through");
+        FilterDescriptor(1);
+        CallVoice<hle_args_IDirectSoundBuffer_SetFilter>(buf_SetFilter, v, {kVoice, kFilter});
+        CallVoice<hle_args_IDirectSoundBuffer_SetCurrentPosition>(buf_SetCurrentPosition, v, {kVoice, 0});
+        Render(frame, 1);
+        Require(frame[0] == kLeftImpulse[0] && frame[1] == kRightImpulse[0], "disabling the filter must clear its history");
+    }
+    for (uint32_t i = 0; i < kLeftImpulse.size(); ++i) {
+        Require(std::abs(whole[i * audio::kChannels] - kLeftImpulse[i]) < 0.000001f &&
+                std::abs(whole[i * audio::kChannels + 1] - kRightImpulse[i]) < 0.000001f,
+                "stereo impulse must match both upstream low-pass channels");
+    }
+    Require(whole == sliced, "partial rendering and pause must retain the channel filter histories");
+
+    for (uint32_t i = 0; i < 64; ++i) W16(kSample + i * 2, 16384);
+    Voice& voice = NewVoice(true);
+    voice.max_packets = 2;
+    FilterDescriptor(1);
+    CallStream(GUEST(CDirectSoundStream_SetFilter), {kVoice, kFilter});
+    Require(SubmitPacket(kVoice, 0, 1, 0) == 0 && SubmitPacket(kVoice, 1, 31, 0) == 0,
+            "filter fixture could not queue its stream packets");
+    float frame[audio::kChannels]{};
+    Render(frame, 1);
+    Require(frame[0] == 0.125f, "stream impulse onset must use its own filter");
+    PacketCells(0, 0, kPacketPending, "filter must not change packet delivery timing");
+    Render(frame, 1);
+    Require(frame[0] == 0.28125f, "the second packet must continue the filter history");
+    CallStream(GUEST(CDirectSoundStream_Flush), {kVoice});
+    Require(SubmitPacket(kVoice, 0, 1, 0) == 0, "new stream packet after flush was refused");
+    Render(frame, 1);
+    Require(frame[0] == 0.125f, "the first packet after flush must reset its filter history");
+    DoWork();
+    PacketCells(0, 2, 0, "the filtered packet did not complete");
+
+    W16(kSample + 2, 0);
+    Voice& dry = NewVoice(false);
+    dry.is3d = true;
+    dry.mode = 2;
+    FilterDescriptor(3);
+    CallVoice<hle_args_IDirectSoundBuffer_SetFilter>(buf_SetFilter, dry, {kVoice, kFilter});
+    CallVoice<hle_args_IDirectSoundBuffer_Play>(buf_Play, dry, {kVoice, 0, 0, 0});
+    Render(frame, 1);
+    Require(frame[0] == 0.5f, "mode 3 on a 3D voice must leave its DLS2 low pass off");
+    dry.is3d = false;
+    FilterDescriptor(2);
+    CallVoice<hle_args_IDirectSoundBuffer_SetFilter>(buf_SetFilter, dry, {kVoice, kFilter});
+    CallVoice<hle_args_IDirectSoundBuffer_SetCurrentPosition>(buf_SetCurrentPosition, dry, {kVoice, 0});
+    Render(frame, 1);
+    Require(frame[0] == 0.5f, "equalizer-only mode must leave the low pass off");
+    FilterDescriptor(3);
+    CallVoice<hle_args_IDirectSoundBuffer_SetFilter>(buf_SetFilter, dry, {kVoice, kFilter});
+    CallVoice<hle_args_IDirectSoundBuffer_SetCurrentPosition>(buf_SetCurrentPosition, dry, {kVoice, 0});
+    Voice& other = g_voices[2];
+    other.data = kSample;
+    other.bytes = other.play_len = 4;
+    other.playing = true;
+    Render(frame, 1);
+    Require(frame[0] == 0.625f, "a mono combined mode must filter only the selected voice");
+    Render(frame, 1);
+    Require(frame[0] == kLeftImpulse[1], "another voice must not share the selected voice's filter history");
+}
+
 }
 
 uint8_t* kernel::g_base = guest;
@@ -342,7 +457,9 @@ void mem::FreeSystem(uint32_t object) {
 }
 uint32_t mem::AllocContiguous(uint32_t, uint32_t, uint32_t, uint32_t) { std::abort(); }
 void mem::FreeContiguous(uint32_t) { std::abort(); }
-void logx::Write(Level, const char*, ...) { std::abort(); }
+void logx::Write(Level, const char* format, ...) {
+    Require(std::strcmp(format, "dsound: SetFilter's equalizer is not played") == 0, "unexpected mixer diagnostic");
+}
 void logx::Flush() { std::abort(); }
 void audio::StartOutput(std::function<void(float*, uint32_t)>) { std::abort(); }
 bool audio::IsMono() { return false; }
@@ -362,5 +479,6 @@ int main() {
     FlushReuseReference();
     StreamReference();
     GainRampReference();
+    LowPassReference();
     std::puts("synthetic PCM and packet reference passed");
 }
