@@ -1,4 +1,5 @@
 #include <chrono>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -7,6 +8,7 @@
 #include <iterator>
 #include <map>
 #include <string>
+#include <thread>
 
 #include "core/log.h"
 #include "kernel/kernel.h"
@@ -69,10 +71,10 @@ void Check(bool ok, const char* test, const char* what) {
     std::printf("FAIL %s: %s\n", test, what);
 }
 
-uint32_t Call(const char* name, std::initializer_list<uint32_t> args) {
+uint32_t Call(const char* name, std::initializer_list<uint32_t> args, uint32_t stack = kStack) {
     X86Context context{};
-    context.esp = kStack;
-    uint32_t at = kStack + 4;
+    context.esp = stack;
+    uint32_t at = stack + 4;
     for (uint32_t arg : args) {
         kernel::W32(at, arg);
         at += 4;
@@ -104,6 +106,13 @@ uint32_t WriteFromBuffer(uint32_t file, uint32_t bytes) {
     return Call("NtWriteFile", {file, 0, 0, 0, kIoStatus, kBuffer, bytes, 0});
 }
 
+uint32_t RenameOpenFile(uint32_t source, const char* target) {
+    SetName(target);
+    kernel::W32(kName - 8, 0);
+    kernel::W32(kName - 4, 0);
+    return Call("NtSetInformationFile", {source, kIoStatus, kName - 8, 16, 10});
+}
+
 void ExtractedDiscIsReadOnly(const fs::path& game, const fs::path& data) {
     const char* test = "the extracted disc is read only";
     constexpr uint32_t kOpen = 1, kCreate = 2, kOpenIf = 3, kDeleteOnClose = 0x1000;
@@ -131,18 +140,12 @@ void ExtractedDiscIsReadOnly(const fs::path& game, const fs::path& data) {
     kernel::W64(kBuffer, 1);
     for (uint32_t cls : {19, 20, 13})
         Check(Call("NtSetInformationFile", {h, kIoStatus, kBuffer, 8, cls}) == kernel::kAccessDenied, test, "resize or delete");
-    auto rename = [](uint32_t source, const char* target) {
-        SetName(target);
-        kernel::W32(kName - 8, 0);
-        kernel::W32(kName - 4, 0);
-        return Call("NtSetInformationFile", {source, kIoStatus, kName - 8, 16, 10});
-    };
-    Check(rename(h, "D:\\moved") == kernel::kAccessDenied, test, "rename from disc");
+    Check(RenameOpenFile(h, "D:\\moved") == kernel::kAccessDenied, test, "rename from disc");
     Handles().erase(h);
 
     uint32_t cache = Create("cache.bin", '5');
     Check(WriteFromBuffer(cache, 8) == kernel::kSuccess, test, "write to Z");
-    Check(rename(cache, "D:\\incoming") == kernel::kAccessDenied, test, "rename into disc");
+    Check(RenameOpenFile(cache, "D:\\incoming") == kernel::kAccessDenied, test, "rename into disc");
     Handles().erase(cache);
     Check(fs::exists(data / "Z/cache.bin") && fs::file_size(data / "Z/cache.bin") == 8, test, "cache size");
 
@@ -184,7 +187,39 @@ void AnotherHandleSeesTheWholeWrite(const fs::path& partition) {
     size_t seen = other ? std::fread(read, 1, sizeof(read), other) : 0;
     if (other) std::fclose(other);
     Check(seen == kBytes, test, "bytes that the other handle reads");
+    constexpr char kRenamed[] = "\\Device\\Harddisk0\\Partition1\\renamed.bin";
+    std::atomic<bool> start{false};
+    bool queries_ok = true;
+    std::thread queries([&] {
+        constexpr uint32_t iosb = 0x3200, out = 0x3300, stack = 0x3000;
+        while (!start.load()) std::this_thread::yield();
+        for (int i = 0; i < 128; ++i) {
+            queries_ok &= Call("NtFlushBuffersFile", {file, iosb}, stack) == kernel::kSuccess;
+            queries_ok &= Call("NtQueryInformationFile", {file, iosb, out, 24, 5}, stack) == kernel::kSuccess;
+            queries_ok &= kernel::R64(out + 8) == kBytes;
+        }
+    });
+    start = true;
+    bool renamed = true;
+    for (int i = 0; i < 63; ++i)
+        renamed &= RenameOpenFile(file, i % 2 == 0 ? kRenamed : "\\Device\\Harddisk0\\Partition1\\save.bin") ==
+                   kernel::kSuccess;
+    queries.join();
+    Check(renamed, test, "rename while open");
+    Check(queries_ok, test, "concurrent flush and size query across renames");
+    Check(!fs::exists(partition / "save.bin") && fs::exists(partition / "renamed.bin"), test, "rename changed the path");
+    Check(WriteFromBuffer(file, 1) == kernel::kSuccess, test, "existing handle writes after rename");
     Handles().erase(file);
+
+    SetName(kRenamed);
+    constexpr uint32_t kGenericRead = 0x80000000, kEndOfFileInformation = 20;
+    Check(Call("NtOpenFile", {kHandleOut, kGenericRead, kAttributes, kIoStatus, 0, kSynchronous}) == kernel::kSuccess,
+          test, "open renamed file for read");
+    uint32_t reader = kernel::R32(kHandleOut);
+    kernel::W64(kBuffer, 1);
+    Check(Call("NtSetInformationFile", {reader, kIoStatus, kBuffer, 8, kEndOfFileInformation}) == kernel::kAccessDenied,
+          test, "read-only handle cannot truncate");
+    Handles().erase(reader);
 }
 
 void EachDriveWritesToItsFolder(const char* test, const fs::path& folder, const fs::path& data, const fs::path& cache) {

@@ -177,6 +177,10 @@ int main() {
     ReleaseWholeBlock();
     Decommit();
     ReadBesideAFree();
+    const auto before = mem::Query();
+    const auto failed = mem::AllocSystem(0x7ffffff0, 64);
+    mem::LeaveOut(failed, 0x1000);
+    Check(!failed && mem::Query().available_pages == before.available_pages, "failed ring allocation", "free-page count stays unchanged");
     std::printf("%s: %d checks, %d failed\n", g_failed ? "FAIL" : "PASS", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

@@ -143,7 +143,8 @@ bool Load(const std::filesystem::path& library) {
              library.string().c_str(), binding->id, host.id);
         return false;
     }
-    *binding->services = {x86_icall, x86_resume, x86_kernel, x86_trap, x86_priv, x86_trace, x86_rdtsc, x86_cpuid};
+    *binding->services = {x86_icall, x86_resume, x86_kernel, x86_trap, x86_priv, x86_trace, x86_rdtsc, x86_cpuid,
+                          x86_debug_service};
     std::copy_n(host.overrides, host.override_count, binding->overrides);
     std::copy_n(host.hooks, host.hook_count, binding->hooks);
     std::copy_n(binding->imports, host.import_count, host.imports);
@@ -419,6 +420,17 @@ void x86_priv(X86Context& ctx, uint32_t va, const char* what) {
     std::lock_guard<std::mutex> lock(m);
     if (seen.insert(va).second) LOGW("privileged instruction %s at %08X ignored", what, va);
     (void)ctx;
+}
+
+// debug titles print through OutputDebugString; the other services (prompt, symbol loads) have no debugger to answer
+void x86_debug_service(X86Context& ctx) {
+    constexpr uint32_t kPrint = 1;
+    if (ctx.eax == kPrint) {
+        std::string text = kernel::ReadAnsiString(ctx.ecx);
+        while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+        LOGR("debug print: %s", text.c_str());
+    }
+    ctx.eax = 0;
 }
 
 // the guest measured time against a 733.33 MHz time stamp counter

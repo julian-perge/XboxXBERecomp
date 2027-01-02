@@ -45,6 +45,10 @@ bool InCode(uint32_t va);  // cpu/dispatch.cpp
 #define SYM_D3DDevice_BeginPush FFFFFE00
 #define HAS_D3DDevice_BeginPush 0
 #endif
+#ifndef SYM_D3DDevice_BeginStateBig
+#define SYM_D3DDevice_BeginStateBig FFFFFE0D
+#define HAS_D3DDevice_BeginStateBig 0
+#endif
 #ifndef SYM_D3DDevice_EndPush
 #define SYM_D3DDevice_EndPush FFFFFE01
 #define HAS_D3DDevice_EndPush 0
@@ -1336,6 +1340,7 @@ uint32_t g_up_ring = 0, g_up_pos = 0, g_up_header = 0, g_up_fence[2] = {};
 uint32_t UpVertices(const void* src, uint32_t bytes) {
     if (!g_up_ring) {
         g_up_ring = mem::AllocContiguous(kUpRing, 0, 0xFFFFFFFF, 0x1000);
+        mem::LeaveOut(g_up_ring, kUpRing);
         g_up_header = mem::AllocSystem(20);
         std::memset(HostPtr(g_up_header), 0, 20);
         W32(g_up_header, 1);  // a vertex buffer, one reference
@@ -1540,12 +1545,18 @@ HLE_STDCALL(D3DDevice_DrawIndexedVerticesUP, 5) {
     return 0;
 }
 
-// BeginPush(dwords) hands out room for raw hardware commands, EndPush(end) runs what the title wrote there:
-// a primitive between two begin/end writes with its vertices inline or as vertex data, other methods as simple states.
-HLE_STDCALL(D3DDevice_BeginPush, 1) {
+static uint32_t BeginPushCommands(uint32_t dwords) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
-    g_push_begin = ScratchPush(a[0] * 4);
+    g_push_begin = ScratchPush(dwords * 4);
     return g_push_begin;
+}
+
+HLE_STDCALL(D3DDevice_BeginPush, 1) {
+    return BeginPushCommands(a[0]);
+}
+
+HLE_STDCALL(D3DDevice_BeginStateBig, 1) {
+    return BeginPushCommands(a[0]);
 }
 
 // a primitive whose vertices came as an inline array, in the bound vertex format
