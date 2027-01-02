@@ -498,7 +498,8 @@ uint32_t VirtualFromPhysical(uint32_t pa) {
 
 static uint32_t g_left_out = 0;  // pages
 
-void LeaveOut(uint32_t size) {
+void LeaveOut(uint32_t allocation, uint32_t size) {
+    if (!allocation) return;
     std::lock_guard<std::recursive_mutex> lock(g_lock);
     g_left_out += size / kPage;
 }

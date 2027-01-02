@@ -80,6 +80,7 @@ struct File : Object {
     bool listed = false;
     bool delete_on_close = false;
     bool writable = true;  // opened with write access; setting the end of file needs it
+    bool reopen_failed = false;
     std::mutex io;  // threads sharing a handle: seek and transfer stay together
     File() : Object(ObjType::File) {}
     ~File() override {
@@ -501,10 +502,11 @@ static uint64_t Offset(File& f, uint32_t off) {
 static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
     uint32_t h = a[0], event = a[1], apc = a[2], apc_ctx = a[3], iosb = a[4], buf = a[5], len = a[6], off = a[7];
     auto f = FileFromHandle(h);
-    if (!f || (!f->fp && !f->entry)) return kInvalidHandle;
+    if (!f) return kInvalidHandle;
+    std::lock_guard<std::mutex> lock(f->io);
+    if (!f->fp && !f->entry) return kInvalidHandle;
     if (write && f->read_only) return kAccessDenied;
     ResetEvent(*f);
-    std::lock_guard<std::mutex> lock(f->io);
     uint64_t pos = Offset(*f, off);
     if (f->fp) Seek(f->fp, pos);
     uint32_t n = 0;
@@ -534,6 +536,8 @@ KERNEL_EXPORT(211, NtQueryInformationFile, 5) {
     uint32_t h = a[0], iosb = a[1], out = a[2], len = a[3], cls = a[4];
     auto f = FileFromHandle(h);
     if (!f) return kInvalidHandle;
+    std::lock_guard<std::mutex> lock(f->io);
+    if (f->reopen_failed) return kInvalidHandle;
     std::error_code ec;
     uint64_t size = f->dir ? 0 : f->entry ? f->entry->size : fs::file_size(f->host, ec);
     if (f->fp) {
@@ -579,6 +583,8 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
     uint32_t h = a[0], iosb = a[1], in = a[2], cls = a[4];
     auto f = FileFromHandle(h);
     if (!f) return kInvalidHandle;
+    std::lock_guard<std::mutex> lock(f->io);
+    if (f->reopen_failed) return kInvalidHandle;
     if (f->read_only && cls != 14 && cls != 4) return kAccessDenied;
     std::error_code ec;
     switch (cls) {
@@ -590,7 +596,6 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
             // as on the console a read only handle is refused (SetEndOfFile after reading a save)
             if (!f->writable) return kAccessDenied;
             if (f->fp) {
-                std::lock_guard<std::mutex> lock(f->io);
                 std::fflush(f->fp);
                 uint64_t size = fs::file_size(f->host, ec);
                 if (cls == 20 || R64(in) < size) fs::resize_file(f->host, R64(in), ec);
@@ -606,17 +611,20 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
             if (t.disc_folder) return kAccessDenied;
             const std::string& host = t.host;
             if (host.empty()) return kObjectPathNotFound;
-            std::lock_guard<std::mutex> lock(f->io);
-            // Windows won't rename a file while we hold it open
             bool open = f->fp;
-            if (open) std::fclose(f->fp);
+            if (open) {
+                std::fclose(f->fp);
+                f->fp = nullptr;
+            }
             fs::rename(f->host, host, ec);
             if (!ec) f->host = host;
             if (open) f->fp = OpenExisting(f->host);
+            f->reopen_failed = open && !f->fp;
             if (ec) {
                 LOGW("NtSetInformationFile: cannot rename %s to %s", f->xbox.c_str(), target.c_str());
                 return kAccessDenied;
             }
+            if (f->reopen_failed) return kAccessDenied;
             break;
         }
         case 4:  // basic, times and attributes are not kept
@@ -670,6 +678,7 @@ KERNEL_EXPORT(207, NtQueryDirectoryFile, 10) {
              mask = a[8], restart = a[9];
     auto f = FileFromHandle(h);
     if (!f || !f->dir) return kInvalidHandle;
+    std::lock_guard<std::mutex> lock(f->io);
     if (cls != 1) {
         LOG_FIRST(8, "NtQueryDirectoryFile: class %u", cls);
         return kInvalidParameter;
@@ -736,8 +745,11 @@ KERNEL_EXPORT(195, NtDeleteFile, 1) {
 }
 
 KERNEL_EXPORT(198, NtFlushBuffersFile, 2) {
-    if (auto f = FileFromHandle(a[0]))
-        if (f->fp) std::fflush(f->fp);
+    if (auto f = FileFromHandle(a[0])) {
+        std::lock_guard<std::mutex> lock(f->io);
+        if (f->reopen_failed) return kInvalidHandle;
+        if (f->fp && std::fflush(f->fp)) return kAccessDenied;
+    }
     IoStatus(a[1], kSuccess, 0);
     return kSuccess;
 }

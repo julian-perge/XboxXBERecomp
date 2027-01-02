@@ -2014,6 +2014,20 @@ int main(int argc, char** argv) {
         }
     }
     setvbuf(stdout, nullptr, _IOLBF, 0);
+    if (only.empty() || only == "converted vertex mapping") {
+        State state{};
+        auto shader = std::make_shared<VertexShader>();
+        shader->inputs[0] = {0, 2, 0x12};
+        state.vs = shader;
+        state.vs_handle = 0x1001;
+        state.streams[0] = {0x1000, 4};
+        Assembled assembled;
+        kernel::W32(0x1004, (64u << 20) - 8);
+        if (!Assemble(state, 1, 0, 1, nullptr, assembled)) return 2;
+        kernel::W32(0x1004, (64u << 20) - 4);
+        if (Assemble(state, 1, 0, 1, nullptr, assembled)) return 2;
+        if (!only.empty()) return 0;
+    }
     g_reversed_depth = true;
     g.Open();
     auto wanted = [&](const char* name) {

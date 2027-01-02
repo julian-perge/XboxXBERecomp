@@ -284,7 +284,7 @@ bool RawReadable(const State& s, const Inputs& inputs) {
 
 // every stream's vertex range lies in memory the guest has; the console's GPU reads whatever is past the end of its RAM,
 // the host would fault there, so such a draw is skipped
-bool RangeMapped(const State& s, const Inputs& inputs, const DrawRange& d) {
+bool RangeMapped(const State& s, const Inputs& inputs, const DrawRange& d, bool raw) {
     using namespace kernel;
     constexpr uint64_t kPage = 0x1000;
     constexpr int kMaxReports = 8;
@@ -296,6 +296,19 @@ bool RangeMapped(const State& s, const Inputs& inputs, const DrawRange& d) {
         uint32_t data = mem::VirtualFromPhysical(R32(st.vb + kResData));
         uint64_t lo = uint64_t(data) + uint64_t(d.first_vertex) * stride;
         uint64_t hi = lo + uint64_t(d.span) * stride;
+        if (!raw) {
+            uint32_t count = std::min<uint32_t>((in.type >> 4) & 15, 4);
+            uint32_t bytes = 0;
+            switch (in.type & 15) {
+                case 0: case 6: bytes = 4; break;
+                case 1: case 5: bytes = count * 2; break;
+                case 2: bytes = in.type == kTypeFloat2H ? 12 : count * 4; break;
+                case 4: bytes = count; break;
+            }
+            if (!bytes) continue;
+            lo += in.offset;
+            hi = lo + uint64_t(d.span - 1) * stride + bytes;
+        }
         bool mapped = hi <= 0x100000000ull;
         for (uint64_t p = lo & ~(kPage - 1); mapped && p < hi; p += kPage) mapped = mem::IsCommitted(uint32_t(p));
         if (mapped) continue;
@@ -489,10 +502,8 @@ bool Assemble(const State& s, uint32_t prim, uint32_t start, uint32_t count, con
     int nregs = CollectRegs(s, *layout, regs, out);
     if (!nregs) return false;
     Inputs inputs = {*layout, regs, nregs};
-    if (!RangeMapped(s, inputs, d)) return false;
-
-    // the guest's own vertices when the input assembler can read every element of them
     bool raw = RawReadable(s, inputs);
+    if (!RangeMapped(s, inputs, d, raw)) return false;
     if (raw) return AssembleRaw(s, inputs, d, out);
     return AssembleConverted(s, inputs, d, out);
 }

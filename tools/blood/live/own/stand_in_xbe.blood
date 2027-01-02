@@ -46,6 +46,40 @@ const BINDING_PROBE: str = """
         return ctx.eax == 42 ? 0 : 1;
     }
     """
+const FLAGS_PROBE: str = """
+    #define X86_DEFINE_HOST_SERVICES
+    #include "cpu/x86_binding.h"
+    X86_EXTERN_FUNC(sub_00011000);
+
+    int main() {
+        X86Context ctx{};
+        uint8_t memory[256]{};
+        ctx.esp = 128;
+        ctx.eax = 1;
+        sub_00011000(ctx, memory);
+        return ctx.eax == 2 ? 0 : 1;
+    }
+    """
+
+priv fn flags_across_calls(mut place: live.place.Place, mut c: live.checks.Checks, recompiler: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
+    let game = place.new_folder("flags")?
+    let code: Vec<u8> = [0xe8, 19, 0, 0, 0, 0xe8, 17, 0, 0, 0, 0x74, 6, 0xb8, 1, 0, 0, 0, 0xc3, 0xb8, 2, 0, 0, 0, 0xc3, 0x31, 0xc0, 0xc3, 0xc3]
+    let xbe = core.xbe_write.build(core.xbe_write.Image { entry: 0x11000, section: .Some(core.xbe_write.Section { name: ".text", data: code }) }, [])
+    host.files.write("$game/assets/default.xbe", xbe)?
+    host.files.write("$game/config/game.toml", "[xbe]\npath = \"assets/default.xbe\"\nentry = 0x11000\npartitions = 1\ncode_sections = [\".text\"]\nlibrary = \"Game.dll\"\n")?
+    let generated = "$game/generated"
+    place.must(host.program.Call { words: [recompiler.clone(), "$game/config/game.toml", "$game/assets/default.xbe", generated.clone(), "--xdk", "xdk"], folder: place.sdk.clone() })?
+    let probe = "$game/probe.cpp"
+    let program = "$game/${live.cxx.file_name("flags_probe")}"
+    host.files.write(probe, FLAGS_PROBE)?
+    let words: Vec<str> = ["clang++", "-std=c++20", "-DX86_WEAK_FUNC(name,impl)=X86_EXTERN_FUNC(name){impl(ctx,base);}", "-I", "${place.sdk}/runtime", probe, "-o", program.clone()]
+    for name in host.files.names(generated)? {
+        if name.ends_with(".cpp") { words.push("$generated/$name") }
+    }
+    place.must(host.program.Call { words, folder: place.sdk.clone() })?
+    let done = place.ended(host.program.Call { words: [program], folder: place.sdk.clone() })?
+    c.that(done.exit == 0, "the conditional did not see the flags preserved by the second call")
+}
 
 pub fn build(mut place: live.place.Place) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.Problem } {
     live.cxx.host_tool(mut place, "xbe_recomp", std.path.join(place.sdk, TOOLS))?
@@ -59,7 +93,7 @@ pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.s
     let make = host.program.Call { words: [live.place.recomp()?, "xbe", "stand-in", game.clone()], folder: place.sdk.clone() }
     place.must(make)?
     let recompiler = std.path.join(place.sdk, "$TOOLS/${live.cxx.file_name("xbe_recomp")}")
-    place.must(host.program.Call { words: [recompiler, "$game/config/game.toml", "--xdk", "xdk"], folder: place.sdk.clone() })?
+    place.must(host.program.Call { words: [recompiler.clone(), "$game/config/game.toml", "--xdk", "xdk"], folder: place.sdk.clone() })?
 
     let exports = " ${host.files.read_text("$game/generated/game/exports.def")?.replace("\r", " ").replace("\n", " ")} "
     for address in FUNCTIONS { c.that(exports.contains(" __imp__sub_$address "), "no function at 0x$address") }
@@ -76,6 +110,7 @@ pub fn run(mut place: live.place.Place, mut c: live.checks.Checks) needs { std.s
     place.must(host.program.Call { words: ["clang++", "-std=c++20", "-I", "${place.sdk}/runtime", probe.clone(), "-o", program.clone()], folder: place.sdk.clone() })?
     let binding = place.ended(host.program.Call { words: [program], folder: place.sdk.clone() })?
     c.that(binding.exit == 0, "the game binding did not forward the debug service")
+    flags_across_calls(mut place, mut c, recompiler)?
 
     let xbe = "$game/assets/default.xbe"
     let before = host.files.stat(xbe)?.modified

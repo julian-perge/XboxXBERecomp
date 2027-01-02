@@ -154,7 +154,8 @@ bool CodeGen::ReadsFlags(uint32_t va, bool ret_reads) const {
             left &= ~(f->modified | f->set_0 | f->set_1 | f->undefined);
             if (!left) continue;
         }
-        if (i->flow == Flow::Normal || i->flow == Flow::Jcc) todo.push_back({at + i->len, left});
+        if (i->flow == Flow::Normal || i->flow == Flow::Jcc || i->flow == Flow::Call)
+            todo.push_back({at + i->len, left});
         if (i->flow == Flow::Jcc || i->flow == Flow::Jmp || i->flow == Flow::Call) todo.push_back({i->target, left});
         if (auto jt = an_.jump_tables.find(at); jt != an_.jump_tables.end())
             for (uint32_t t : jt->second.targets) todo.push_back({t, left});

@@ -1,4 +1,5 @@
 #include <chrono>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -7,6 +8,7 @@
 #include <iterator>
 #include <map>
 #include <string>
+#include <thread>
 
 #include "core/log.h"
 #include "kernel/kernel.h"
@@ -69,10 +71,10 @@ void Check(bool ok, const char* test, const char* what) {
     std::printf("FAIL %s: %s\n", test, what);
 }
 
-uint32_t Call(const char* name, std::initializer_list<uint32_t> args) {
+uint32_t Call(const char* name, std::initializer_list<uint32_t> args, uint32_t stack = kStack) {
     X86Context context{};
-    context.esp = kStack;
-    uint32_t at = kStack + 4;
+    context.esp = stack;
+    uint32_t at = stack + 4;
     for (uint32_t arg : args) {
         kernel::W32(at, arg);
         at += 4;
@@ -186,7 +188,25 @@ void AnotherHandleSeesTheWholeWrite(const fs::path& partition) {
     if (other) std::fclose(other);
     Check(seen == kBytes, test, "bytes that the other handle reads");
     constexpr char kRenamed[] = "\\Device\\Harddisk0\\Partition1\\renamed.bin";
-    Check(RenameOpenFile(file, kRenamed) == kernel::kSuccess, test, "rename while open");
+    std::atomic<bool> start{false};
+    bool queries_ok = true;
+    std::thread queries([&] {
+        constexpr uint32_t iosb = 0x3200, out = 0x3300, stack = 0x3000;
+        while (!start.load()) std::this_thread::yield();
+        for (int i = 0; i < 128; ++i) {
+            queries_ok &= Call("NtFlushBuffersFile", {file, iosb}, stack) == kernel::kSuccess;
+            queries_ok &= Call("NtQueryInformationFile", {file, iosb, out, 24, 5}, stack) == kernel::kSuccess;
+            queries_ok &= kernel::R64(out + 8) == kBytes;
+        }
+    });
+    start = true;
+    bool renamed = true;
+    for (int i = 0; i < 63; ++i)
+        renamed &= RenameOpenFile(file, i % 2 == 0 ? kRenamed : "\\Device\\Harddisk0\\Partition1\\save.bin") ==
+                   kernel::kSuccess;
+    queries.join();
+    Check(renamed, test, "rename while open");
+    Check(queries_ok, test, "concurrent flush and size query across renames");
     Check(!fs::exists(partition / "save.bin") && fs::exists(partition / "renamed.bin"), test, "rename changed the path");
     Check(WriteFromBuffer(file, 1) == kernel::kSuccess, test, "existing handle writes after rename");
     Handles().erase(file);

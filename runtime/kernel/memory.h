@@ -54,6 +54,6 @@ struct Stats {
 };
 Stats Query();
 // guest memory only this runtime uses; Query leaves it out, or a full game sees less free than on the console
-void LeaveOut(uint32_t size);
+void LeaveOut(uint32_t allocation, uint32_t size);
 
 }  // namespace mem

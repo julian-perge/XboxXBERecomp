@@ -147,7 +147,7 @@ public:
         else if (diag::NoStateDirty())
             LOGR("render thread: XBE_NO_STATE_DIRTY, all draw state after the simple states compared on every command");
         ring_ = mem::AllocSystem(kHeaderRing, 64);
-        mem::LeaveOut(kHeaderRing);
+        mem::LeaveOut(ring_, kHeaderRing);
         cur_ = NewBatch();
         std::thread([this] { Run(); }).detach();
     }
