@@ -234,6 +234,7 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
         }
         XAUDIO2_VOICE_STATE st;
         out.voice->GetState(&st, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+        if (st.BuffersQueued >= depth) full = true;
         if (full && !st.BuffersQueued) {
             full = false;
             ++g_starved;
@@ -250,7 +251,6 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
         xb.AudioBytes = kFrames * kChannels * sizeof(float);
         xb.pAudioData = reinterpret_cast<const BYTE*>(b);
         if (FAILED(out.voice->SubmitSourceBuffer(&xb))) return;
-        if (st.BuffersQueued + 1 >= depth) full = true;
         ++n;
     }
 }
