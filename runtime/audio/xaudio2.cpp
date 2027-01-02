@@ -210,7 +210,9 @@ void RenderUnheard(const std::function<void(float*, uint32_t)>& render, uint32_t
     }
 }
 
-uint32_t Pump(auto& voice, auto update_matrix, const std::function<void(float*, uint32_t)>& render) {
+enum class PumpExit { NoSubmission, Submitted, RejectedBlock };
+
+PumpExit Pump(auto& voice, auto update_matrix, const std::function<void(float*, uint32_t)>& render) {
     constexpr uint32_t kMinQueued = 3;
     constexpr uint32_t kMaxQueued = 10;
     // one slot more than can be queued, so the one rendered is never one XAudio2 still reads
@@ -220,12 +222,12 @@ uint32_t Pump(auto& voice, auto update_matrix, const std::function<void(float*, 
     bool full = false;
     bool stopped = true;
     for (uint32_t n = 0;;) {
-        if (g_device.lost) return 0;
+        if (g_device.lost) return n ? PumpExit::Submitted : PumpExit::NoSubmission;
         if (g_mode_changed.exchange(false)) update_matrix();
         bool paused = g_paused;
         if (paused != stopped) {
             HRESULT result = paused ? voice.Stop() : voice.Start();
-            if (FAILED(result)) return 0;
+            if (FAILED(result)) return n ? PumpExit::Submitted : PumpExit::NoSubmission;
             stopped = paused;
         }
         if (stopped) {
@@ -250,21 +252,25 @@ uint32_t Pump(auto& voice, auto update_matrix, const std::function<void(float*, 
         XAUDIO2_BUFFER xb{};
         xb.AudioBytes = kFrames * kChannels * sizeof(float);
         xb.pAudioData = reinterpret_cast<const BYTE*>(b);
-        if (FAILED(voice.SubmitSourceBuffer(&xb))) return 1;
+        if (FAILED(voice.SubmitSourceBuffer(&xb))) return PumpExit::RejectedBlock;
         ++n;
     }
 }
 
 void RunOutputCycle(auto* voice, auto update_matrix, auto close,
                     const std::function<void(float*, uint32_t)>& render) {
-    uint32_t rendered = 0;
+    PumpExit result = PumpExit::NoSubmission;
     if (voice) {
-        rendered = Pump(*voice, update_matrix, render);
+        result = Pump(*voice, update_matrix, render);
         close();
-        LOGR("audio: output stopped, retrying after silent playback");
     }
     g_queue_ms = 0;
-    RenderUnheard(render, rendered);
+    if (result == PumpExit::Submitted) {
+        LOGR("audio: output stopped, reopening");
+        return;
+    }
+    if (voice) LOGR("audio: output stopped, retrying after silent playback");
+    RenderUnheard(render, result == PumpExit::RejectedBlock ? 1u : 0u);
 }
 
 }  // namespace
