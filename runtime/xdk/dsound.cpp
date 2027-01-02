@@ -1294,7 +1294,7 @@ static uint32_t WriteCursor(const Voice& v) {
     if (!v.playing || !v.bytes) return play;
     uint32_t ahead = v.tag == 0x69 ? 36u * v.channels : BytesOf(v, audio::kMixerFrames);
     if (v.looping && v.loop_len && play >= v.loop_start && play - v.loop_start < v.loop_len) {
-        return v.loop_start + (uint64_t(play - v.loop_start) + ahead) % v.loop_len;
+        return v.loop_start + (uint64_t(play) + ahead) % v.loop_len;
     }
     return (uint64_t(play) + ahead) % v.bytes;
 }

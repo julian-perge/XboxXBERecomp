@@ -86,7 +86,26 @@ void BufferReference() {
     v.loop_len = 80;
     v.pos = 60;
     CallVoice<hle_args_IDirectSoundBuffer_GetCurrentPosition>(buf_GetCurrentPosition, v, {kVoice, kOutput, kOutput + 4});
-    Require(R32(kOutput + 4) == 104, "write cursor must wrap relative to the loop start");
+    Require(R32(kOutput + 4) == 74, "write cursor must match the library inside a nonzero loop");
+    CallVoice<hle_args_IDirectSoundBuffer_Lock>(buf_Lock, v,
+        {kVoice, 0, 8, kOutput, kOutput + 4, 0, 0, 1});
+    Require(R32(kOutput) == kSample + 74 && R32(kOutput + 4) == 8,
+            "lock must use the nonzero loop write cursor");
+    auto cursor = [&](uint32_t expected, const char* why) {
+        CallVoice<hle_args_IDirectSoundBuffer_GetCurrentPosition>(buf_GetCurrentPosition, v, {kVoice, kOutput, kOutput + 4});
+        Require(R32(kOutput + 4) == expected, why);
+    };
+    v.pos = 25;
+    cursor(84, "loop start must be included");
+    v.pos = 65;
+    cursor(194, "loop end must be excluded");
+    v.pos = 60;
+    CallVoice<hle_args_IDirectSoundBuffer_Pause>(buf_Pause, v, {kVoice, 1});
+    cursor(74, "paused playback must retain its write lead");
+    CallVoice<hle_args_IDirectSoundBuffer_Stop>(buf_Stop, v, {kVoice});
+    cursor(120, "stopped playback must report no write lead");
+    CallVoice<hle_args_IDirectSoundBuffer_Play>(buf_Play, v, {kVoice, 0, 0, 0});
+    cursor(184, "non-looping playback must use the linear write lead");
 }
 
 void StreamReference() {
